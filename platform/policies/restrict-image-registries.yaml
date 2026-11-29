@@ -3,7 +3,9 @@
 #   - Redis, from Docker Hub's official images (deploy/apps/redis);
 #   - Postgres, CloudNativePG's image (deploy/platform/postgres), and the operator's own image, which every
 #     Postgres pod runs as an init container to copy its instance manager in.
-# An image from anywhere else is reported. Audit only.
+# An image from anywhere else is reported. Audit only. Two limits before this one may enforce (#82): the ECR
+# pattern accepts any AWS account, since the account ID stays out of git (ADR 0035), and kind's registry
+# is accepted in every environment.
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:
@@ -23,12 +25,13 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers] # kubectl debug adds containers through the second
   variables:
     - name: images
       expression: >-
         object.spec.containers.map(c, c.image) +
-        object.spec.?initContainers.orValue([]).map(c, c.image)
+        object.spec.?initContainers.orValue([]).map(c, c.image) +
+        object.spec.?ephemeralContainers.orValue([]).map(c, c.image)
   validations:
     - expression: >-
         variables.images.all(i,

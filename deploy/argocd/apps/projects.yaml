@@ -38,7 +38,7 @@ spec:
     - https://cloudnative-pg.github.io/charts
     - https://prometheus-community.github.io/helm-charts
     - https://kyverno.github.io/kyverno
-    - https://kedacore.github.io/charts
+  # Their own namespaces only: deploy/test/render.sh checks that no add-on renders into any other.
   destinations:
     - server: https://kubernetes.default.svc
       namespace: traefik
@@ -48,15 +48,7 @@ spec:
       namespace: monitoring
     - server: https://kubernetes.default.svc
       namespace: kyverno
-    - server: https://kubernetes.default.svc
-      namespace: keda
-    # Two objects only, both read-only access: KEDA's RoleBinding to the request-authentication settings
-    # every aggregated API server reads, and the Service that points Prometheus at CoreDNS's metrics.
-    - server: https://kubernetes.default.svc
-      namespace: kube-system
   clusterResourceWhitelist:
-    - group: apiregistration.k8s.io
-      kind: APIService # KEDA's external metrics API
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition
     - group: admissionregistration.k8s.io

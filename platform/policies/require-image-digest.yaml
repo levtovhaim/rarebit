@@ -19,9 +19,15 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers] # kubectl debug adds containers through the second
+  # Every image the pod runs: its containers, its init containers, and any added by kubectl debug
+  variables:
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.image) +
+        object.spec.?initContainers.orValue([]).map(c, c.image) +
+        object.spec.?ephemeralContainers.orValue([]).map(c, c.image)
   validations:
     - expression: >-
-        object.spec.containers.all(c, c.image.contains('@sha256:')) &&
-        object.spec.?initContainers.orValue([]).all(c, c.image.contains('@sha256:'))
-      message: every image is pinned by digest (<tag>@sha256:<digest>)
+        variables.images.all(i, i.matches('@sha256:[0-9a-f]{64}$'))
+      message: every image is pinned by digest (<tag>@sha256:<64 hex digits>)

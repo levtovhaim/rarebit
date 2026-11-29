@@ -56,6 +56,6 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0050](0050-did-you-mean-on-submit.md) | "Did you mean …?" right after an answer is sent: the closest list word, within two edits | accepted |
 | [0051](0051-argo-cd-deploys-each-environment-from-git.md) | Argo CD deploys each environment from git: an app-of-apps with two ApplicationSets, which read each cluster's own settings from its Argo CD cluster Secret | accepted |
 | [0052](0052-local-kubernetes-on-kind.md) | The local Kubernetes environment is a kind cluster with Traefik and a local registry, running images built from the checkout | accepted |
-| [0053](0053-metrics-with-kube-prometheus-stack.md) | Metrics come from kube-prometheus-stack, scraping each service through a ServiceMonitor from the shared chart, with Grafana's dashboards kept in git | accepted |
-| [0054](0054-policies-as-code-with-kyverno-audit-first.md) | The golden path's rules run in the cluster as Kyverno ValidatingPolicies, in Audit mode first, failing open | accepted |
-| [0055](0055-keda-for-event-driven-scaling.md) | KEDA is installed for event-driven scaling, so the game can scale on its players per pod | accepted |
+| [0053](0053-metrics-with-kube-prometheus-stack.md) | Metrics come from kube-prometheus-stack, slimmed down to Prometheus, Grafana and kube-state-metrics | accepted |
+| [0054](0054-policies-as-code-with-kyverno-audit-first.md) | The golden path's rules run in the cluster as Kyverno ValidatingPolicies, in Audit mode first, with the resource webhooks failing open | accepted |
+| [0055](0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md) | Each service is scraped through a ServiceMonitor from the shared chart, and Grafana's dashboards are ConfigMaps in git | accepted |

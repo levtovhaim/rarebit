@@ -42,7 +42,8 @@ port: 8080
 metricsPort: null
 
 # A ServiceMonitor, so Prometheus scrapes /metrics (on the metrics port when there is one). Off by default:
-# its kind exists only where the Prometheus Operator's CRDs are installed (deploy/envs/kind, ADR 0053).
+# its kind exists only where the Prometheus Operator's CRDs are installed (deploy/envs/kind, ADR 0055), and it's
+# rendered only where the cluster serves that kind.
 serviceMonitor:
   enabled: false
   interval: 30s

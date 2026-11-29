@@ -20,9 +20,9 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers] # kubectl debug adds containers through the second
   validations:
     - expression: >-
-        object.spec.containers.all(c,
+        (object.spec.containers + object.spec.?initContainers.orValue([])).all(c,
           c.?securityContext.?readOnlyRootFilesystem.orValue(false) == true)
       message: every container runs with a read-only root filesystem (securityContext.readOnlyRootFilesystem)

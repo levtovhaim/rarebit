@@ -22,3 +22,5 @@ helm template <release> <chart> --repo <repository> --version <version> -n <name
       and ((.["x-kubernetes-preserve-unknown-fields"] // false) | not)
     then . + {additionalProperties: false} else . end)' > deploy/test/schemas/<file>
 ```
+
+The schemas cover kubeconform only. Chart linting beyond `helm lint` (chart-testing, helm-unittest, kube-linter) is #86.

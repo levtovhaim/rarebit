@@ -96,9 +96,9 @@ build_and_push() {
   echo "$tag@$digest"
 }
 
-# wait_synced <application...>: until each is Synced and Healthy, for up to 15 minutes
+# wait_synced <application...>: until each is Synced and Healthy, for up to 20 minutes: a cold start pulls every add-on's images, and some syncs wait on a CRD
 wait_synced() {
-  local end=$((SECONDS + 900)) app state waiting
+  local end=$((SECONDS + 1200)) app state waiting
   while :; do
     waiting=()
     for app in "$@"; do
@@ -106,7 +106,7 @@ wait_synced() {
       [ "$state" = Synced/Healthy ] || waiting+=("$app=${state:-not created yet}")
     done
     [ "${#waiting[@]}" -eq 0 ] && return 0
-    [ "$SECONDS" -lt "$end" ] || die "not Synced and Healthy after 15 min: ${waiting[*]} (docs/runbooks/kind.md)"
+    [ "$SECONDS" -lt "$end" ] || die "not Synced and Healthy after 20 min: ${waiting[*]} (docs/runbooks/kind.md)"
     printf '  waiting: %s\n' "${waiting[*]}"
     sleep 15
   done
@@ -191,7 +191,7 @@ EOF
   REVISION="$revision" yq '(select(.kind == "Application") | .spec.source.targetRevision) = strenv(REVISION)' \
     deploy/argocd/root.yaml | kc apply -f -
 
-  step "Argo CD syncs everything from git (about 5 min)"
+  step "Argo CD syncs everything from git (5 to 10 min)"
   for f in deploy/envs/kind/platform/*.yaml; do apps+=("$(yq '.addon' "$f")"); done
   for f in deploy/apps/*/; do apps+=("$(basename "$f")"); done
   wait_synced root "${apps[@]}"

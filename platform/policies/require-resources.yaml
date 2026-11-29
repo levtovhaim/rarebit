@@ -21,10 +21,11 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers] # kubectl debug adds containers through the second
+  # Containers and init containers; an ephemeral container (kubectl debug) can't set resources at all.
   validations:
     - expression: >-
-        object.spec.containers.all(c,
+        (object.spec.containers + object.spec.?initContainers.orValue([])).all(c,
           has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
           'cpu' in c.resources.requests && 'memory' in c.resources.requests &&
           'memory' in c.resources.limits)

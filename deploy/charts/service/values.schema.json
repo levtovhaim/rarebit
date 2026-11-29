@@ -225,7 +225,7 @@
       }
     },
     "serviceMonitor": {
-      "description": "Prometheus scrapes /metrics: only where the Prometheus Operator's CRDs exist (ADR 0053)",
+      "description": "Prometheus scrapes /metrics: only where the Prometheus Operator's CRDs exist (ADR 0055)",
       "type": "object",
       "additionalProperties": false,
       "required": ["enabled", "interval"],

@@ -2,8 +2,10 @@
 # ADR 0054). The policies themselves are in platform/policies, and they audit, they don't block: Kyverno
 # writes what breaks a rule into PolicyReports, and the golden path's own checks stay the gate.
 #
-# Audit only, so Kyverno must never stand in an API request's way: if Kyverno is down, every webhook it
-# registers lets the request through (failurePolicy Ignore), instead of failing it.
+# Audit only, so Kyverno must never stand in the way of the app's pods: if Kyverno is down, the webhooks
+# that check resources let requests through (failurePolicy Ignore), instead of failing them. The
+# webhooks for Kyverno's own kinds (policies, exceptions) still fail closed: while Kyverno is down, a
+# change to a policy waits, and Argo CD retries it. Moving a policy to Enforce changes this (#82).
 features:
   forceFailurePolicyIgnore:
     enabled: true
@@ -16,6 +18,9 @@ upgrade:
 crds:
   migration:
     enabled: false
+  # Argo CD never prunes Kyverno's CRDs: deleting one deletes every policy and report of its kind.
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 # The chart's `helm test` pod: Argo CD never runs it, but it's pinned like every image the chart renders
 test:
   image:

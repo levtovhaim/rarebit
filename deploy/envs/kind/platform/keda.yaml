@@ -1,9 +1,0 @@
-# Event-driven autoscaling, for the game's players per pod later (deploy/platform/keda, ADR 0055).
-addon: keda
-namespace: keda
-appProject: platform
-createNamespace: true
-chart:
-  repoURL: https://kedacore.github.io/charts
-  name: keda
-  version: 2.21.1 # 2026-11-16

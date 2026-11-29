@@ -20,7 +20,7 @@
 From then on, Argo CD syncs from GitHub:
 
 - `deploy/argocd/apps/`;
-- the add-ons in `deploy/envs/kind/platform/`: Traefik, CloudNativePG, the namespace and Postgres, kube-prometheus-stack (Prometheus and Grafana) and its dashboards, Kyverno and its policies, and KEDA;
+- the add-ons in `deploy/envs/kind/platform/`: Traefik, CloudNativePG, the namespace and Postgres, kube-prometheus-stack (Prometheus and Grafana) and its dashboards, and Kyverno and its policies;
 - every service in `deploy/apps/`.
 
 `up` waits until every Application is Synced and Healthy. Then the game is at <http://127.0.0.1:8090>.
@@ -35,7 +35,7 @@ Day to day:
 | Deploy a change to app code | `make kind-up` again. It rebuilds the images and writes their new digests on the cluster Secret, and Argo CD rolls out what changed. |
 | Play | <http://127.0.0.1:8090>, or `make kind-smoke`: bots play a full game through Traefik. |
 | See Argo CD | `kubectl --context kind-rarebit -n argocd port-forward svc/argocd-server 8091:80`, then <http://127.0.0.1:8091> as `admin`, with the password `up` prints the command for. |
-| See the metrics | `kubectl --context kind-rarebit -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80`, then <http://127.0.0.1:8092> as `admin` (the password command is in `up`'s last lines). The "Game overview" dashboard is under **Dashboards** (ADR 0053). |
+| See the metrics | `kubectl --context kind-rarebit -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80`, then <http://127.0.0.1:8092> as `admin` (the password command is in `up`'s last lines). The "Game overview" dashboard is under **Dashboards** (ADR 0055). |
 | See what breaks a policy | `kubectl --context kind-rarebit -n rarebit get policyreport`, then `-o yaml` on one for each pod's result per policy. Audit only: nothing is refused (ADR 0054). |
 | Deploy another branch | `KIND_REVISION=<branch> make kind-up`. It must exist on GitHub. |
 
@@ -95,10 +95,11 @@ What the usual messages mean:
 | A PolicyReport still shows a failure after the policy was fixed | A result from a rule that no longer applies stays until Kyverno's next background scan (hourly) | delete that report: `kubectl --context kind-rarebit -n rarebit delete policyreport <name>`; Kyverno rebuilds it from the policies as they are |
 | No `rarebit` targets in Prometheus right after a sync | The operator writes the new scrape jobs, and Prometheus loads them on its config reloader's next round, within a few minutes | wait for the next reload; `up{namespace="rarebit"}` shows each pod at 1 |
 | `Unable to create … port is already allocated` from kind | Something else listens on 127.0.0.1:8090 or 5001 | stop it, then `make kind-up` |
+| Pods `Pending`, or `OOMKilled` in `monitoring` or `kyverno` | Docker's VM ran out of memory: with the add-ons, kind's three nodes used about 6.4 GiB together (`docker stats`, 2026-11-29), of which the pods about 2.5 (monitoring about 1, Argo CD 0.7, Kyverno 0.3, the services and Postgres 0.3) and the rest each node's own Kubernetes and caches | check Docker's memory: `docker info --format '{{.MemTotal}}'`, and WSL's limit in `%UserProfile%\.wslconfig`; or `make kind-down` when kind isn't in use |
 
-Removing or renaming an add-on file deletes its Application but leaves what it deployed (`preserveResourcesOnDeletion`), and Argo CD never deletes the namespace or the Postgres cluster (`Delete=false`). To get rid of them, `make kind-down`.
+Removing or renaming an add-on file deletes its Application but leaves what it deployed (`preserveResourcesOnDeletion`), and Argo CD never deletes the namespace or the Postgres cluster (`Delete=false`), nor Kyverno's CRDs (`Prune=false`). To get rid of them, `make kind-down`.
 
-Whoever can push to the branch the cluster deploys controls the cluster: the `platform` project may install CRDs, webhooks and RBAC, on nodes that are privileged containers (ADR 0052). Deploy only branches you trust.
+Whoever can push to the branch the cluster deploys controls the cluster: the `platform` project may install CRDs, webhooks and RBAC, on nodes that are privileged containers (ADR 0052). Deploy only branches you trust. Traefik's own ClusterRole can still read Secrets in every namespace (#84).
 
 ## Fix
 

@@ -22,6 +22,17 @@ kubeProxy:
   enabled: false
 windowsMonitoring:
   enabled: false
+# CoreDNS's scrape needs a Service in kube-system, a namespace no add-on gets (deploy/argocd/apps/projects.yaml)
+coreDns:
+  enabled: false
+# An alert that fires all the time without an Alertmanager, until alerts arrive (#85)
+defaultRules:
+  disabled:
+    PrometheusNotConnectedToAlertmanagers: true
+# The CRDs come with the chart, and the render test refuses turning them off: Argo CD would prune them,
+# and every ServiceMonitor, rule and the Prometheus itself would go with them (deploy/test/render.sh).
+crds:
+  enabled: true
 # The operator's validating webhook for rules needs certificates from hook Jobs; rules come from git and
 # Prometheus reports a bad one anyway, so the webhook, its Jobs and the TLS that rides on them are off.
 prometheusOperator:
@@ -34,6 +45,12 @@ prometheusOperator:
   prometheusConfigReloader:
     image:
       sha: cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 64Mi
   # The image the operator would give a Thanos sidecar. None runs here, but the flag names an image, so it's
   # pinned like every other.
   thanosImage:
@@ -63,11 +80,44 @@ prometheus:
     ruleSelectorNilUsesHelmValues: false
     probeSelectorNilUsesHelmValues: false
     scrapeConfigSelectorNilUsesHelmValues: false
+    # A ServiceMonitor can't make Prometheus read a file of its own (its token, say) and send it to a target
+    arbitraryFSAccessThroughSMs:
+      deny: true
 
 kube-state-metrics:
   image:
     # This subchart adds only the "@": its sha carries the "sha256:" itself
     sha: sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b
+  # The chart's default collectors without secrets: it would read every Secret in the cluster, data
+  # included, only to count them. Without it, its ClusterRole doesn't grant secrets either.
+  collectors:
+    - certificatesigningrequests
+    - configmaps
+    - cronjobs
+    - daemonsets
+    - deployments
+    - endpointslices
+    - horizontalpodautoscalers
+    - ingresses
+    - jobs
+    - leases
+    - limitranges
+    - mutatingwebhookconfigurations
+    - namespaces
+    - networkpolicies
+    - nodes
+    - persistentvolumeclaims
+    - persistentvolumes
+    - poddisruptionbudgets
+    - pods
+    - replicasets
+    - replicationcontrollers
+    - resourcequotas
+    - services
+    - statefulsets
+    - storageclasses
+    - validatingwebhookconfigurations
+    - volumeattachments
   resources:
     requests:
       cpu: 10m
@@ -84,6 +134,16 @@ grafana:
     existingSecret: grafana-admin
     userKey: admin-user
     passwordKey: admin-password
+  # Its ServiceAccount (the dashboard sidecar's) reads ConfigMaps and Secrets in its own namespace only,
+  # through a Role; the chart's default is a ClusterRole that reads them in every namespace.
+  rbac:
+    namespaced: true
+  # No calls out: no update check, no usage reporting.
+  grafana.ini:
+    analytics:
+      check_for_updates: false
+      check_for_plugin_updates: false
+      reporting_enabled: false
   persistence:
     enabled: false
   testFramework:
@@ -91,6 +151,12 @@ grafana:
   sidecar:
     image:
       sha: 52d311dcedd587421a236c4d6c621f05614c40a51386e955e0699dca97ec0880
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 128Mi
     dashboards:
       enabled: true
       label: grafana_dashboard

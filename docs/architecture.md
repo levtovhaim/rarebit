@@ -45,7 +45,7 @@ phone ──WebSocket──> game ──> validator ──> Postgres (word lists
 ```
 your checkout ──make──> images ──push──> local registry (localhost:5001) <──pull── kind nodes
 GitHub (your branch) <──pull── Argo CD ──> Traefik, CloudNativePG, Postgres, Redis, migrate, validator, game, web,
-                                           kube-prometheus-stack, dashboards, Kyverno, policies, KEDA
+                                           kube-prometheus-stack, dashboards, Kyverno, policies
 phone or bots ──> 127.0.0.1:8090 ──> Traefik ──> web (/) and game (/socket.io)
 Prometheus ──scrape /metrics (ServiceMonitors)──> game, validator, web ──> Grafana ("Game overview")
 Kyverno ──audit pods in rarebit──> PolicyReports
@@ -53,9 +53,8 @@ Kyverno ──audit pods in rarebit──> PolicyReports
 
 The bootstrap installs only Argo CD, and writes what git can't hold onto the cluster's Argo CD Secret: the branch to deploy, the registry, and each image's tag and digest. Traefik serves the same Ingress objects the ALB reads in prod. `make kind-smoke` plays a bots game through it.
 
-- **Metrics (ADR 0053):** Prometheus scrapes each service through the ServiceMonitor the shared chart renders when `serviceMonitor.enabled` (on kind only), and Grafana shows the dashboards in `deploy/platform/dashboards/`.
-- **Policies (ADR 0054):** Kyverno checks the app namespace's pods against the golden path's rules in `platform/policies/`. It reports, it doesn't block, and its webhooks fail open.
-- **KEDA (ADR 0055)** is installed for the game's scaling on players later.
+- **Metrics (ADRs 0053, 0055):** Prometheus scrapes each service through the ServiceMonitor the shared chart renders when `serviceMonitor.enabled` (on kind only), and Grafana shows the dashboards in `deploy/platform/dashboards/`.
+- **Policies (ADR 0054):** Kyverno checks the app namespace's pods against the golden path's rules in `platform/policies/`. It reports, it doesn't block, and the webhooks that check the app's resources fail open.
 
 ## Content changes
 

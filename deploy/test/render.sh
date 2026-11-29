@@ -61,9 +61,12 @@ render() {
     if ours "$svc" && [ ! -f "$envs/$env/$svc/image-tags.yaml" ]; then
       sets+=(--set-string "image.tag=$fake_tag")
     fi
+    # kind runs the Prometheus Operator, so its cluster serves ServiceMonitors, as Argo CD tells Helm there.
+    [ "$env" = kind ] && sets+=(--api-versions monitoring.coreos.com/v1/ServiceMonitor)
   fi
   ours "$svc" && sets+=(--set "image.registry=$fake_registry")
-  helm template "$svc" "$chart" "${files[@]}" "${sets[@]}" "$@"
+  # The cluster's Kubernetes version (deploy/kind/cluster.yaml, ADR 0047), for templates that check it
+  helm template "$svc" "$chart" --kube-version 1.37.0 "${files[@]}" "${sets[@]}" "$@"
 }
 
 # The catalog entry a service's labels come from: validator-migrate is the validator's.
@@ -212,24 +215,48 @@ for env in "${environments[@]}"; do
   fi
 done
 
-# Every add-on chart renders with its values, and every image it would run is pinned by digest
-# (CLAUDE.md rule 4): the image fields, and an image passed to a container as a flag (the Prometheus
-# Operator's config reloader). helm template fetches the chart, at its pinned version, from its repository.
+# Every add-on chart renders with its values, as Argo CD renders it (the cluster's Kubernetes version), and:
+#   - every image it would run is pinned by digest (CLAUDE.md rule 4): the image fields, and an image passed
+#     to a container as a flag (the Prometheus Operator's config reloader);
+#   - every object it puts in a namespace lands in one its project allows (deploy/argocd/apps/projects.yaml),
+#     the add-on's own by default.
+# helm template fetches the chart, at its pinned version, from its repository: up to three tries, since a
+# chart repository is a web page that can blink.
+fetch_chart() { # fetch_chart <add-on file> <out>
+  local try
+  for try in 1 2 3; do
+    helm template "$(yq '.addon' "$1")" "$(yq '.chart.name' "$1")" --repo "$(yq '.chart.repoURL' "$1")" \
+      --version "$(yq '.chart.version' "$1")" --kube-version 1.37.0 -n "$(yq '.namespace' "$1")" \
+      -f "$root/deploy/platform/$(yq '.addon' "$1")/values.yaml" >"$2" 2>"$2.err" && return 0
+    [ "$try" = 3 ] || sleep $((try * 5))
+  done
+  return 1
+}
 while IFS= read -r f; do
   [ "$(yq 'has("chart")' "$f")" = true ] || continue
   env="$(basename "$(dirname "$(dirname "$f")")")"
   addon="$(yq '.addon' "$f")"
   out="$tmp/addon_${env}_$addon.yaml"
-  if helm template "$addon" "$(yq '.chart.name' "$f")" --repo "$(yq '.chart.repoURL' "$f")" --version "$(yq '.chart.version' "$f")" \
-    -n "$(yq '.namespace' "$f")" -f "$root/deploy/platform/$addon/values.yaml" >"$out" 2>"$out.err"; then
+  if fetch_chart "$f" "$out"; then
     pass=$((pass + 1))
     unpinned="$({ yq ea -N '.. | select(tag == "!!map" and has("image")) | .image | select(tag == "!!str")' "$out"
       grep -oE -- '--[a-z-]+=[a-z0-9.-]+\.[a-z]{2,}/[^ "]+:[^ "]+' "$out" | cut -d= -f2; } | grep -v '@sha256:[0-9a-f]\{64\}$' | sort -u)"
     assert "$env/$addon: every image pinned by digest${unpinned:+ (not: $(tr '\n' ' ' <<<"$unpinned"))}" test -z "$unpinned"
+    allowed="$(yq "select(.metadata.name == \"$(yq '.appProject' "$f")\") | .spec.destinations[].namespace" "$projects")"
+    outside="$(yq ea -N '.metadata.namespace | select(. != null)' "$out" | sort -u | grep -vxF "$allowed")"
+    assert "$env/$addon: nothing outside its project's namespaces${outside:+ (in: $(tr '\n' ' ' <<<"$outside"))}" test -z "$outside"
   else
     bad "$env/$addon renders: $(grep -m1 -v '^$' "$out.err")"
   fi
 done < <(find "$envs" -path '*/platform/*.yaml' | sort)
+# kube-prometheus-stack's CRDs come with its chart: turned off, Argo CD would prune them, and every
+# ServiceMonitor, rule and the Prometheus itself with them (ADR 0053).
+assert "kube-prometheus-stack keeps its CRDs (crds.enabled)" \
+  test "$(yq '.crds.enabled' "$root/deploy/platform/kube-prometheus-stack/values.yaml")" = true
+# Kyverno's CEL can call out (http.Get, http.Post) and read any resource (resource.Get): a policy that does
+# could send what it sees out of the cluster. The golden path's policies only look at the object (ADR 0054).
+assert "platform/policies: no http. or resource. calls in a policy" \
+  test -z "$(grep -lE '(^|[^A-Za-z0-9_.])(http|resource)\.[A-Za-z]+\(' "$root"/platform/policies/*.yaml)"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'

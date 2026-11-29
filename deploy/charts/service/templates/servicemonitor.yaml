@@ -1,13 +1,20 @@
-{{- if and (eq .Values.mode "deployment") .Values.serviceMonitor.enabled }}
-# Prometheus scrapes this service's /metrics (ADR 0053): the metrics port when the service has one (the
-# web UI's nginx), the service's own port otherwise. Only where Prometheus runs: its kind comes from the
-# Prometheus Operator's CRDs, so an environment without them leaves serviceMonitor off.
+{{- /*
+Prometheus scrapes this service's /metrics (ADR 0055): the metrics port when the service has one (the web
+UI's nginx), the service's own port otherwise. Its kind comes from the Prometheus Operator's CRDs, so it's
+rendered only where the cluster serves that kind: in an environment without them, or while they're still
+being installed, the service deploys without it, and Argo CD adds it once the kind exists.
+*/}}
+{{- if and (eq .Values.mode "deployment") .Values.serviceMonitor.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor") }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
   name: {{ include "service.name" . }}
   labels:
     {{- include "service.labels" . | nindent 4 }}
+  annotations:
+    # After the workload (wave 1): a failure here never holds up the service itself
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   selector:
     matchLabels:
