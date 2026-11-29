@@ -154,3 +154,67 @@ func (v *Validator) Validate(ctx context.Context, category, letter, answer strin
 func valid(word, match, key string) Outcome {
 	return Outcome{Result: Valid, Match: match, Entry: word, Key: key}
 }
+
+// How far an answer that matched nothing may be from the entry the game offers instead ("did
+// you mean …?", ADR 0050). One edit from four letters on is already a typo match, so suggestions
+// cover what it doesn't: two edits from five letters on, one for a four-letter answer.
+const (
+	minSuggestLetters = 4
+	maxSuggestEdits   = 2
+)
+
+// Suggest returns the word-list entry closest to an answer that matched nothing, for the game's
+// "did you mean …?" prompt. It returns "" when the answer is valid or invalid, has fewer than four
+// letters, or no entry is close enough. Ties go to the entry first in the store's order
+// (alphabetical).
+func (v *Validator) Suggest(ctx context.Context, category, letter, answer string) (string, error) {
+	out, err := v.Validate(ctx, category, letter, answer)
+	if err != nil || out.Result != Unknown {
+		return "", err
+	}
+	key := []rune(out.Key)
+	if len(key) < minSuggestLetters {
+		return "", nil
+	}
+	limit := maxSuggestEdits
+	if len(key) == minSuggestLetters {
+		limit = 1
+	}
+	candidates, err := v.store.FuzzyCandidates(ctx, category, letter, len(key)-limit, len(key)+limit, v.fuzzyCandidates)
+	if err != nil {
+		return "", err
+	}
+	best, bestEdits := "", limit+1
+	for _, c := range candidates {
+		if d := edits(key, []rune(c.Key)); d < bestEdits {
+			best, bestEdits = c.Word, d
+		}
+	}
+	return best, nil
+}
+
+// edits is the optimal string alignment distance between two keys: inserting, deleting or
+// replacing a letter, or swapping two neighbouring letters, each counts one.
+func edits(a, b []rune) int {
+	before := make([]int, len(b)+1) // the row two back, for swaps
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			if i > 1 && j > 1 && a[i-1] == b[j-2] && a[i-2] == b[j-1] {
+				cur[j] = min(cur[j], before[j-2]+1)
+			}
+		}
+		before, prev, cur = prev, cur, before
+	}
+	return prev[len(b)]
+}

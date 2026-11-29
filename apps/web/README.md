@@ -9,14 +9,14 @@ The game on a phone: Hebrew, right to left, one hand. React + Vite, built to sta
 | Home | no room | the nickname, open a private room, quick play, join with a code (a `?room=CODE` link fills it in) |
 | Lobby, private | before the game | the room code (one notebook square per character, read aloud easily), a QR code of the join link, sharing, the players, the host's start button |
 | Lobby, quick play | waiting for players | the players, and the countdown once enough are connected |
-| Round | `round` | the letter and the category, the timer, the answer field in the thumb zone; "eliminated, your points are kept" for a player out of the game |
+| Round | `round` | the letter and the category, the timer, the answer field in the thumb zone; under it, "האם התכוונתם ל־X?" when the game has a list word close to the answer just sent (ADR 0050), with כן, לתקן (sends X) and לא, להשאיר את שלי; "eliminated, your points are kept" for a player out of the game |
 | Vote | `voting` | each unknown answer, accept or reject |
 | Results | `results` | every answer with its verdict as a mark and a word, the points, strikes, the standings |
 | End | `ended` | the winners (a tie shows them all), the standings, a new game |
 | Reconnecting | the connection dropped, or the server drains | a banner over the screen; the game goes on underneath once the player is back |
 | Lost | the room can't be rejoined | what happened, and the way home |
 
-Every screen renders from the room snapshot the server pushes. The app adds only what the server doesn't keep for this player: the connection, the answer sent, the votes cast.
+Every screen renders from the room snapshot the server pushes. The app adds only what the server doesn't keep for this player: the connection, the answer sent and any suggestion for it (an `answer:suggest` for an older answer or round is dropped), the votes cast.
 
 ## The design
 

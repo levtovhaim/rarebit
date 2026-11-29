@@ -21,6 +21,11 @@
   - or a pod died while advancing a room. That holds its 15 s lease, and the room waits that long once.
 - A round can't *start* without the playable categories. Each pod caches the validator's list for a minute and shares the last one through Redis (`rb:categories`, kept an hour). With neither, the room retries after 2, 4, 8, then every 10 s, and its state shows `notice: "waiting_for_categories"`.
 - Rounds go on but every answer goes to the vote: the validator is down or failing (answers it can't judge count as unknown).
+- No "did you mean …?" offers (ADR 0050). Answers still count; only the offers are missing.
+  - `game_answer_suggestions_total{outcome="failed"}` rises with the log line `no suggestion: the validator didn't answer`: the validator is down or slower than 1 s.
+  - The same with `no suggestion: couldn't read the room`: Redis failed (`game_redis_errors_total` rises too).
+  - `failed` rises with neither log line: the validator answered with an error. A 404 on `/v1/suggest` means it's older than the feature (during a rollout); a 503 means it refused the lookup to protect validation (`validator_suggestions_total{outcome=~"busy|timeout"}`, [validator runbook](validator.md)).
+  - `skipped` rises: this pod already has 16 lookups in flight, so the validator is slow for everyone.
 
 ## Impact on players
 

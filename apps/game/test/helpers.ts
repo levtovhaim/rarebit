@@ -36,6 +36,11 @@ export const fakeValidator: ValidatorClient = {
     if (answer === "אטלנטיס") return { result: "unknown", key: "אטלנטיס" };
     return { result: "invalid", key: answer };
   },
+  async suggest(_category, _letter, answer) {
+    // שרמוטה is blocked by the filter: a suggestion for it would mean the game didn't skip it.
+    if (answer === "אוסטרליה" || answer === "אוסטרייה" || answer === "שרמוטה") return "אוסטריה";
+    return null;
+  },
 };
 
 export interface Pod {

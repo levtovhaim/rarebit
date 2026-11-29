@@ -20,9 +20,10 @@ import (
 	"github.com/levtovhaim/rarebit/apps/validator/internal/validate"
 )
 
-// Validator checks one answer (validate.Validator in production).
+// Validator checks one answer, or finds the entry closest to it (validate.Validator in production).
 type Validator interface {
 	Validate(ctx context.Context, category, letter, answer string) (validate.Outcome, error)
+	Suggest(ctx context.Context, category, letter, answer string) (string, error)
 }
 
 // Catalog lists the playable categories (store.Store in production).
@@ -66,17 +67,28 @@ type Drain struct {
 	OnStart         func()        // called when the drain starts, e.g. to restore signal handling
 }
 
+// maxConcurrentSuggestions caps the suggestion lookups in flight, so they can never take the
+// database pool from validation (ADR 0050): with the default DB_MAX_CONNS of 10, six connections
+// stay for answers. A request beyond it gets 503 busy at once, and the game shows no suggestion.
+const maxConcurrentSuggestions = 4
+
+// suggestTimeout bounds a suggestion lookup below the game's 1 s wait, so the validator answers
+// "no suggestion in time" before the game gives up on it.
+const suggestTimeout = 800 * time.Millisecond
+
 // Server serves the API. Create it with New.
 type Server struct {
-	opts     Options
-	draining atomic.Bool
-	answers  *prometheus.CounterVec
-	handler  http.Handler
+	opts         Options
+	draining     atomic.Bool
+	answers      *prometheus.CounterVec
+	suggestions  *prometheus.CounterVec
+	suggestSlots chan struct{}
+	handler      http.Handler
 }
 
 // New builds the handler and registers the metrics on a registry of its own.
 func New(opts Options) *Server {
-	s := &Server{opts: opts}
+	s := &Server{opts: opts, suggestSlots: make(chan struct{}, maxConcurrentSuggestions)}
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
@@ -91,6 +103,10 @@ func New(opts Options) *Server {
 		Name: "validator_answers_total",
 		Help: "Validated answers by result, and by match (valid) or reason (invalid).",
 	}, []string{"result", "detail"})
+	s.suggestions = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "validator_suggestions_total",
+		Help: "Suggestion requests by outcome: suggested, none, busy (refused: too many at once), timeout.",
+	}, []string{"outcome"})
 	draining := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "validator_draining", Help: "1 while the process is shutting down and /readyz fails.",
 	}, func() float64 { return boolGauge(s.draining.Load()) })
@@ -98,7 +114,7 @@ func New(opts Options) *Server {
 		Name: "validator_content_normalizer_mismatch",
 		Help: "1 when the loaded word-list keys came from another normalizer version than this binary's.",
 	}, func() float64 { return boolGauge(s.normalizerMismatch()) })
-	reg.MustRegister(requests, duration, s.answers, draining, mismatch)
+	reg.MustRegister(requests, duration, s.answers, s.suggestions, draining, mismatch)
 
 	mux := http.NewServeMux()
 	route := func(pattern, name string, h http.HandlerFunc) {
@@ -107,6 +123,7 @@ func New(opts Options) *Server {
 			promhttp.InstrumentHandlerCounter(requests.MustCurryWith(labels), h)))
 	}
 	route("POST /v1/validate", "/v1/validate", s.validate)
+	route("POST /v1/suggest", "/v1/suggest", s.suggest)
 	route("GET /v1/categories", "/v1/categories", s.categories)
 	route("GET /healthz", "/healthz", s.healthz)
 	route("GET /readyz", "/readyz", s.readyz)
@@ -176,7 +193,8 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
+// decode reads a {category, letter, answer} body, or writes the error and returns false.
+func (s *Server) decode(w http.ResponseWriter, r *http.Request) (request, bool) {
 	var req request
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.opts.BodyLimit))
 	dec.DisallowUnknownFields()
@@ -184,25 +202,40 @@ func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSON(w, http.StatusRequestEntityTooLarge, apiError{"too_large", "request body is too large"})
-			return
+			return req, false
 		}
 		writeJSON(w, http.StatusBadRequest, apiError{"bad_request", "body must be {category, letter, answer}"})
+		return req, false
+	}
+	return req, true
+}
+
+// failed writes the response for a lookup error and reports whether there was one.
+func (s *Server) failed(w http.ResponseWriter, req request, what string, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, validate.ErrUnknownCategory):
+		writeJSON(w, http.StatusBadRequest, apiError{"unknown_category", err.Error()})
+	case errors.Is(err, validate.ErrBadLetter):
+		writeJSON(w, http.StatusBadRequest, apiError{"bad_letter", err.Error()})
+	default:
+		// The answer text stays out of the logs: it's player input.
+		s.opts.Log.Error(what+" failed", "category", req.Category, "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"unavailable", "the word lists can't be read right now"})
+	}
+	return true
+}
+
+func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
+	req, ok := s.decode(w, r)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RequestTimeout)
 	defer cancel()
 	out, err := s.opts.Validator.Validate(ctx, req.Category, req.Letter, req.Answer)
-	switch {
-	case errors.Is(err, validate.ErrUnknownCategory):
-		writeJSON(w, http.StatusBadRequest, apiError{"unknown_category", err.Error()})
-		return
-	case errors.Is(err, validate.ErrBadLetter):
-		writeJSON(w, http.StatusBadRequest, apiError{"bad_letter", err.Error()})
-		return
-	case err != nil:
-		// The answer text stays out of the logs: it's player input.
-		s.opts.Log.Error("validation failed", "category", req.Category, "err", err)
-		writeJSON(w, http.StatusServiceUnavailable, apiError{"unavailable", "the word lists can't be read right now"})
+	if s.failed(w, req, "validation", err) {
 		return
 	}
 	detail := out.Match
@@ -211,6 +244,45 @@ func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.answers.WithLabelValues(string(out.Result), detail).Inc()
 	writeJSON(w, http.StatusOK, out)
+}
+
+// suggest answers {"suggestion": entry} with the word-list entry closest to an answer that
+// matched nothing, or {"suggestion": null} (ADR 0050).
+func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
+	req, ok := s.decode(w, r)
+	if !ok {
+		return
+	}
+	select {
+	case s.suggestSlots <- struct{}{}:
+		defer func() { <-s.suggestSlots }()
+	default:
+		s.suggestions.WithLabelValues("busy").Inc()
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"busy", "too many suggestions at once"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), min(s.opts.RequestTimeout, suggestTimeout))
+	defer cancel()
+	word, err := s.opts.Validator.Suggest(ctx, req.Category, req.Letter, req.Answer)
+	if err != nil && ctx.Err() != nil {
+		// Out of time, or the game gave up: a slow bonus, not a database fault to page on.
+		s.opts.Log.Debug("suggestion timed out", "category", req.Category)
+		s.suggestions.WithLabelValues("timeout").Inc()
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"timeout", "no suggestion in time"})
+		return
+	}
+	if s.failed(w, req, "suggestion", err) {
+		return
+	}
+	body := struct {
+		Suggestion *string `json:"suggestion"`
+	}{}
+	outcome := "none"
+	if word != "" {
+		body.Suggestion, outcome = &word, "suggested"
+	}
+	s.suggestions.WithLabelValues(outcome).Inc()
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) categories(w http.ResponseWriter, r *http.Request) {

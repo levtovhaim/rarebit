@@ -114,6 +114,22 @@ describe("the state reducer", () => {
     expect(s.phase).toEqual({ deadline: 160_000, ms: 60_000 });
   });
 
+  it("keeps a 'did you mean' offer for the answer it was made for, and drops it after", () => {
+    let s = reducer(initialState, { type: "seated", seat, room: room(), receivedAt: 0 });
+    s = reducer(s, { type: "answered", round: 1, text: "נורבגיה" });
+    // a late offer, for another answer or another round, is dropped
+    expect(reducer(s, { type: "suggested", round: 1, answer: "שוודיה", word: "שבדיה" }).suggestion).toBeNull();
+    expect(reducer(s, { type: "suggested", round: 2, answer: "נורבגיה", word: "נורווגיה" }).suggestion).toBeNull();
+    s = reducer(s, { type: "suggested", round: 1, answer: "נורבגיה", word: "נורווגיה" });
+    expect(s.suggestion).toEqual({ round: 1, answer: "נורבגיה", word: "נורווגיה" });
+    // "no, keep mine"
+    expect(reducer(s, { type: "dismissSuggestion" }).suggestion).toBeNull();
+    // a new answer (taking the offer, or any other) replaces it
+    expect(reducer(s, { type: "answered", round: 1, text: "נורווגיה" }).suggestion).toBeNull();
+    // and a new round drops it
+    expect(reducer(s, { type: "state", room: room({ round: 2, deadline: 160_000 }), receivedAt: 0 }).suggestion).toBeNull();
+  });
+
   it("ignores a late snapshot of another room", () => {
     const s = reducer(initialState, { type: "seated", seat, room: room(), receivedAt: 0 });
     expect(reducer(s, { type: "state", room: room({ code: "ABCDEF" }), receivedAt: 0 })).toBe(s);

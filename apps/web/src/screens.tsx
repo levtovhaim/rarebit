@@ -279,11 +279,20 @@ export function Round(props: ScreenProps) {
   const timeUp = room.deadline !== null && remainingMs(room.deadline, props.state.offset, now) === 0;
   const out = mine?.eliminated || mine?.left;
   const sent = props.state.sent?.round === room.round ? props.state.sent.text : null;
+  // "Did you mean …?" for the answer just sent (ADR 0050), until a new answer replaces it.
+  const offer = props.state.suggestion;
+  const suggestion = offer && offer.round === room.round && offer.answer === sent && !timeUp ? offer.word : null;
 
   function onSend(e: FormEvent) {
     e.preventDefault();
     const answer = text.trim();
     if (answer && !timeUp) void props.conn.answer(room.round, answer);
+  }
+
+  function onUseSuggestion() {
+    if (!suggestion || timeUp) return;
+    setText(suggestion);
+    void props.conn.answer(room.round, suggestion);
   }
 
   return (
@@ -335,6 +344,25 @@ export function Round(props: ScreenProps) {
             <p className="lead" aria-live="polite">
               {timeUp ? T.timeUp : sent ? `${T.sent(sent)} · ${T.canChange}` : ""}
             </p>
+            {/* Announced when it appears; buttons, not a submit, so Enter still sends the field. */}
+            <div className="suggest" aria-live="polite">
+              {suggestion ? (
+                <>
+                  <p className="suggest-question">
+                    {T.didYouMeanLead}
+                    <bdi className="suggest-word">{suggestion}</bdi>?
+                  </p>
+                  <div className="row">
+                    <button type="button" className="button button-ink" onClick={onUseSuggestion} aria-label={`${T.useSuggestion}: ${suggestion}`}>
+                      {T.useSuggestion}
+                    </button>
+                    <button type="button" className="button button-quiet" onClick={() => props.conn.dismissSuggestion()}>
+                      {T.keepMine}
+                    </button>
+                  </div>
+                </>
+              ) : null}
+            </div>
           </form>
         )}
         <ErrorNote code={props.state.error} />

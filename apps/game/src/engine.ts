@@ -35,6 +35,17 @@ export const GRACE_MS = 250;
 const retryDelay = (retries: number) => Math.min(2000 * 2 ** retries, 10_000);
 /** How often a pod refreshes the categories it shares with the others through Redis. */
 const SHARE_CATEGORIES_MS = 60_000;
+/** Shorter answers get no "did you mean …?": the validator's own minimum, checked here to skip the call. */
+const MIN_SUGGEST_LETTERS = 4;
+/** No lookup this close to the deadline: no time left to act on it, and round-close validation is due. */
+const SUGGEST_BEFORE_DEADLINE_MS = 1000;
+const hebrewLetters = (s: string) => s.replace(/[^א-ת]/g, "").length;
+
+/** Whether an answer can get a "did you mean …?" at all: four Hebrew letters or more, and not blocked. */
+export function suggestible(raw: string): boolean {
+  const answer = cleanAnswer(raw);
+  return hebrewLetters(answer) >= MIN_SUGGEST_LETTERS && !isBlocked(answer, "answer");
+}
 
 export type Emit = (room: string, event: string, payload: unknown) => void;
 
@@ -284,6 +295,30 @@ export function createEngine(d: EngineDeps) {
     async answer(code: string, id: string, round: number, raw: string): Promise<void> {
       const result = await d.store.acceptAnswer(code, round, id, cleanAnswer(raw));
       if (result !== "ok") throw new GameError(result);
+    },
+
+    /**
+     * "Did you mean …?" for an answer just stored (ADR 0050): the closest list entry, or null. Only
+     * for a suggestible answer, while its round runs with a second or more left, and never a word
+     * the filter would block. Never throws: a suggestion is a bonus.
+     */
+    async suggest(code: string, round: number, raw: string): Promise<string | null> {
+      if (!suggestible(raw)) return null;
+      const end = d.metrics.suggestSeconds.startTimer();
+      try {
+        const room = await d.store.getRoom(code);
+        if (!room || room.phase !== "round" || room.round !== round || !room.category || !room.letter) return null;
+        if (room.deadline === null || room.deadline - now() < SUGGEST_BEFORE_DEADLINE_MS) return null;
+        const word = await d.validator.suggest(room.category.id, room.letter, cleanAnswer(raw));
+        return word && !isBlocked(word, "answer") ? word : null;
+      } catch (err) {
+        d.metrics.redisErrorsTotal.inc();
+        d.metrics.suggestionsTotal.inc({ outcome: "failed" });
+        d.log.warn({ err: String(err), room_id: code }, "no suggestion: couldn't read the room");
+        return null;
+      } finally {
+        end();
+      }
     },
 
     async vote(code: string, voterId: string, round: number, ownerId: string, accept: boolean): Promise<void> {

@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isBlocked } from "../src/filter/filter.js";
 import { filterCompact, filterTokens } from "../src/filter/normalize.js";
@@ -39,5 +40,17 @@ describe("isBlocked", () => {
     { text: "", field: "answer", blocked: false },
   ] as const)("$field \"$text\" → $blocked", ({ text, field, blocked }) => {
     expect(isBlocked(text, field)).toBe(blocked);
+  });
+
+  // A list word the filter blocks would be masked as an answer and dropped as a "did you mean" offer.
+  it("blocks no word in the word lists", () => {
+    const dir = new URL("../../../data/categories/", import.meta.url);
+    const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    expect(files.length).toBeGreaterThan(0);
+    const blocked = files.flatMap((f) => {
+      const category = JSON.parse(readFileSync(new URL(f, dir), "utf8")) as { lists: { words: string[] }[] };
+      return category.lists.flatMap((l) => l.words).filter((w) => isBlocked(w, "answer")).map((w) => `${f}: ${w}`);
+    });
+    expect(blocked).toEqual([]);
   });
 });

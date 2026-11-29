@@ -146,6 +146,70 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(line(joined.playerId)).toMatchObject({ verdict: "valid", points: 10 });
   });
 
+  /** Collects a player's "did you mean" offers. */
+  function offers(s: Socket): any[] {
+    const got: any[] = [];
+    s.on("answer:suggest", (p) => got.push(p));
+    return got;
+  }
+
+  /** Sends an answer, and waits for its lookup (which runs after the acknowledgement) to finish. */
+  async function submit(s: Socket, answer: string, round = 1) {
+    expect(await call(s, "answer:submit", { round, answer })).toEqual({ ok: true });
+    await sleep(150);
+  }
+
+  it("offers a list word as its own event after the acknowledgement, once a round", async () => {
+    const config = testConfig({ ROUND_SECONDS: "8" });
+    const [a, b] = [await pod("a", config), await pod("b", config)];
+    const { host, guest, created } = await privateRoom(a, b);
+    const third = await player(a);
+    expect((await call(third, "room:join", { roomCode: created.roomCode, nickname: "יוסי" })).ok).toBe(true);
+    const [hostOffers, guestOffers, thirdOffers] = [offers(host), offers(guest), offers(third)];
+    const started = next(host, "round:start");
+    await call(host, "game:start");
+    await started;
+
+    await Promise.all([
+      (async () => {
+        // A blocked answer gets no lookup, even though the fake validator would suggest something.
+        await submit(host, "שרמוטה");
+        // A typo the fake validator has a suggestion for.
+        await submit(host, "אוסטרליה");
+        // One offer a round: the next typo gets none. Taking it is sending the suggested word.
+        await submit(host, "אוסטרייה");
+        await submit(host, "אוסטריה");
+      })(),
+      (async () => {
+        // At most three lookups a round: after three answers with nothing to suggest, a typo gets none.
+        for (const answer of ["ארגנטינה", "אבגדה", "אבגדו", "אוסטרליה"]) await submit(guest, answer);
+      })(),
+      (async () => {
+        // An answer under four letters isn't looked up, so it doesn't count: the third lookup still offers.
+        for (const answer of ["אבג", "ארגנטינה", "אבגדה", "אוסטרליה"]) await submit(third, answer);
+      })(),
+    ]);
+
+    expect(hostOffers).toEqual([{ round: 1, answer: "אוסטרליה", suggestion: "אוסטריה" }]);
+    expect(guestOffers).toEqual([]);
+    expect(thirdOffers).toEqual([{ round: 1, answer: "אוסטרליה", suggestion: "אוסטריה" }]);
+    const results = await next(host, "round:results");
+    expect(results.answers.find((x: any) => x.playerId === created.playerId)).toMatchObject({ answer: "אוסטריה", verdict: "valid" });
+  });
+
+  it("offers nothing in the round's last second", async () => {
+    const a = await pod("a");
+    const { host } = await privateRoom(a, a);
+    const hostOffers = offers(host);
+    const started = next(host, "round:start");
+    await call(host, "game:start");
+    const r1 = await started;
+    // The answer still counts; the offer would come too late to act on.
+    await sleep(r1.deadline - r1.serverNow - 700);
+    await submit(host, "אוסטרליה");
+    expect(hostOffers).toEqual([]);
+  });
+
   it("matches three quick-play players across pods and starts after the countdown", async () => {
     const [a, b] = [await pod("a"), await pod("b")];
     const players = [await player(a), await player(b), await player(a)];

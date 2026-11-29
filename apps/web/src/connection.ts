@@ -79,6 +79,11 @@ export class GameConnection {
     return reply.ok;
   }
 
+  /** "No, keep mine": the answer already sent stays. */
+  dismissSuggestion(): void {
+    this.o.dispatch({ type: "dismissSuggestion" });
+  }
+
   async vote(round: number, owner: string, accept: boolean): Promise<void> {
     const reply = await this.call("vote:cast", { round, playerId: owner, accept }, true);
     if (reply.ok) this.o.dispatch({ type: "voted", round, owner, accept });
@@ -128,6 +133,12 @@ export class GameConnection {
       socket.once("connect", () => {
         socket.removeAllListeners("connect_error");
         socket.on("room:state", (room: RoomSnapshot) => this.onState(room));
+        // "Did you mean …?" for an answer sent: the store keeps it only for the latest one (ADR 0050).
+        socket.on("answer:suggest", (p: { round?: unknown; answer?: unknown; suggestion?: unknown }) => {
+          if (typeof p?.round === "number" && typeof p.answer === "string" && typeof p.suggestion === "string" && p.suggestion !== "") {
+            this.o.dispatch({ type: "suggested", round: p.round, answer: p.answer, word: p.suggestion });
+          }
+        });
         socket.on("server:draining", () => void this.reconnect("draining", true));
         socket.on("disconnect", () => {
           if (this.socket === socket && !this.closed) void this.reconnect("dropped", true);

@@ -25,6 +25,8 @@ export interface State {
   phase: { deadline: number; ms: number } | null;
   /** The answer this player sent in the current round. */
   sent: { round: number; text: string } | null;
+  /** "Did you mean …?": the list word the game offered for the answer just sent (ADR 0050). */
+  suggestion: { round: number; answer: string; word: string } | null;
   /** Votes this player cast in the current round: answer owner -> accept. */
   votes: { round: number; byOwner: Record<string, boolean> };
   /** An error code to show, until the next action. */
@@ -41,6 +43,8 @@ export type Action =
   | { type: "state"; room: RoomSnapshot; receivedAt: number }
   | { type: "token"; token: string }
   | { type: "answered"; round: number; text: string }
+  | { type: "suggested"; round: number; answer: string; word: string }
+  | { type: "dismissSuggestion" }
   | { type: "voted"; round: number; owner: string; accept: boolean }
   | { type: "error"; code: string }
   | { type: "clearError" }
@@ -55,6 +59,7 @@ export const initialState: State = {
   offset: 0,
   phase: null,
   sent: null,
+  suggestion: null,
   votes: { round: 0, byOwner: {} },
   error: null,
   lost: false,
@@ -76,6 +81,7 @@ function withRoom(state: State, room: RoomSnapshot, receivedAt: number): State {
     offset,
     phase,
     sent: newRound ? null : state.sent,
+    suggestion: newRound ? null : state.suggestion,
     votes: state.votes.round === room.round ? state.votes : { round: room.round, byOwner: {} },
   };
 }
@@ -89,7 +95,12 @@ export function reducer(state: State, action: Action): State {
     case "reconnecting":
       return { ...state, connection: "reconnecting", reconnectReason: action.reason };
     case "seated":
-      return { ...withRoom({ ...state, sent: null, phase: null }, action.room, action.receivedAt), seat: action.seat, error: null, lost: false };
+      return {
+        ...withRoom({ ...state, sent: null, suggestion: null, phase: null }, action.room, action.receivedAt),
+        seat: action.seat,
+        error: null,
+        lost: false,
+      };
     case "state":
       // A snapshot for another room (a late push from one we left) is ignored.
       if (state.seat && action.room.code !== state.seat.roomCode) return state;
@@ -97,7 +108,14 @@ export function reducer(state: State, action: Action): State {
     case "token":
       return state.seat ? { ...state, seat: { ...state.seat, token: action.token } } : state;
     case "answered":
-      return { ...state, sent: { round: action.round, text: action.text }, error: null };
+      // Any new answer drops the offer: it was for the answer before.
+      return { ...state, sent: { round: action.round, text: action.text }, suggestion: null, error: null };
+    case "suggested":
+      // Kept only for the answer sent last, in the round still on screen: a late offer is dropped.
+      if (state.sent?.round !== action.round || state.sent.text !== action.answer || state.room?.round !== action.round) return state;
+      return { ...state, suggestion: { round: action.round, answer: action.answer, word: action.word } };
+    case "dismissSuggestion":
+      return { ...state, suggestion: null };
     case "voted":
       return {
         ...state,

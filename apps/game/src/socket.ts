@@ -3,7 +3,7 @@
 // each socket has a token-bucket rate limit.
 import type { Server, Socket } from "socket.io";
 import { z } from "zod";
-import type { Engine, Joined } from "./engine.js";
+import { suggestible, type Engine, type Joined } from "./engine.js";
 import { ROOM_CODE } from "./ids.js";
 import type { Logger } from "./log.js";
 import type { Metrics } from "./metrics.js";
@@ -37,7 +37,17 @@ type Ack = (reply: Record<string, unknown>) => void;
 interface SocketData {
   roomCode?: string;
   playerId?: string;
+  /** "Did you mean …?" in one room's round ("code:round"): lookups made, one in flight, one shown (ADR 0050). */
+  suggest?: { key: string; lookups: number; pending: boolean; shown: boolean };
 }
+
+/** Per round and connection: at most this many lookups, one at a time, and one suggestion shown. */
+const MAX_SUGGEST_LOOKUPS = 3;
+/**
+ * Per pod: lookups in flight at most. A reconnect resets a connection's counts, so this is the bound
+ * a scripted client can't get around; past it, an answer just gets no suggestion.
+ */
+const MAX_SUGGEST_IN_FLIGHT = 16;
 
 /** Joins and resumes refused for a wrong room code or token before the socket is cut off. */
 const MAX_FAILED_JOINS = 5;
@@ -62,6 +72,7 @@ export function attachSockets(
   deps: { metrics: Metrics; log: Logger; draining: () => boolean; now?: () => number },
 ): void {
   const now = deps.now ?? Date.now;
+  let suggestionsInFlight = 0;
 
   io.on("connection", (socket: Socket) => {
     const data = socket.data as SocketData;
@@ -165,14 +176,44 @@ export function attachSockets(
     });
 
     on("answer:submit", async ({ round: r, answer }) => {
+      const { code, playerId } = bound();
       const end = deps.metrics.answerAckSeconds.startTimer();
       try {
-        const { code, playerId } = bound();
         await engine.answer(code, playerId, r, answer);
       } finally {
         end();
       }
+      // The answer counts and is acknowledged now. "Did you mean …?" follows as its own event, to
+      // this player only, so it never holds or reorders acknowledgements (ADR 0050).
+      lookUpSuggestion(code, r, answer);
     });
+
+    /** At most once a round per connection, one lookup at a time, and never past the pod's cap. */
+    function lookUpSuggestion(code: string, r: number, answer: string): void {
+      if (!suggestible(answer)) return; // short or blocked: no lookup, and no lookup spent
+      const key = `${code}:${r}`;
+      if (data.suggest?.key !== key) data.suggest = { key, lookups: 0, pending: false, shown: false };
+      const s = data.suggest;
+      if (s.shown || s.pending || s.lookups >= MAX_SUGGEST_LOOKUPS) return;
+      if (suggestionsInFlight >= MAX_SUGGEST_IN_FLIGHT) {
+        deps.metrics.suggestionsTotal.inc({ outcome: "skipped" });
+        return;
+      }
+      s.lookups++;
+      s.pending = true;
+      suggestionsInFlight++;
+      void engine
+        .suggest(code, r, answer)
+        .then((suggestion) => {
+          if (!suggestion || !socket.connected) return;
+          s.shown = true;
+          socket.emit("answer:suggest", { round: r, answer, suggestion });
+        })
+        .finally(() => {
+          s.pending = false;
+          suggestionsInFlight--;
+        });
+    }
 
     on("vote:cast", async ({ round: r, playerId: owner, accept }) => {
       const { code, playerId } = bound();

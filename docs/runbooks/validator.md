@@ -22,6 +22,8 @@
 
 With no ready validator pod, the Service has no endpoints. The game treats every answer as `unknown` and sends it to the room vote: rounds still finish, but every answer needs a vote. New rounds start from the category list the game pods cached or shared; a game pod with neither can't start a round until a validator pod is ready ([game runbook](game.md)). Nothing is lost, and validation works again as soon as one pod is ready.
 
+A ready pod whose `/v1/suggest` answers 503 `busy` or `timeout` (`validator_suggestions_total{outcome=~"busy|timeout"}`) is a different thing: it refuses "did you mean …?" lookups to keep validation fast (ADR 0050), and only the offers are missing. Lasting `timeout`s mean slow Postgres queries; check `validator_http_request_duration_seconds` for `/v1/validate` too.
+
 ## Diagnose (first 5 minutes)
 
 1. Is it every pod or one? Every pod points at Postgres, the schema or the content load. One pod points at that pod (its node, its network).
@@ -37,7 +39,7 @@ With no ready validator pod, the Service has no endpoints. The game treats every
    - `relation "schema_migrations" does not exist`: never migrated; see the migrate Job.
    - `the schema is at migration N and this binary needs M`: this image is newer than the schema; the migrate Job for this release didn't run or failed.
    - `no word lists loaded yet`: the schema exists but no content load finished.
-   - `validation failed` or `listing categories failed` (level ERROR): a request to `/v1/validate` or `/v1/categories` hit a Postgres error; the cause is in `err`.
+   - `validation failed`, `suggestion failed` or `listing categories failed` (level ERROR): a request to `/v1/validate`, `/v1/suggest` or `/v1/categories` hit a Postgres error; the cause is in `err`.
 3. The migrate Job:
    ```bash
    kubectl -n <namespace> get jobs -l app.kubernetes.io/name=validator-migrate

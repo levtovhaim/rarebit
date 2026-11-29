@@ -64,6 +64,38 @@ describe("validator client", () => {
     expect(Date.now() - started).toBeLessThan(9000); // two attempts of 3.5 s
   });
 
+  describe("suggest", () => {
+    it.each([
+      { name: "a close entry", replies: [{ status: 200, body: { suggestion: "נורווגיה" } }], want: "נורווגיה" },
+      { name: "nothing close", replies: [{ status: 200, body: { suggestion: null } }], want: null },
+      { name: "an empty suggestion", replies: [{ status: 200, body: { suggestion: "" } }], want: null },
+      { name: "a validator without the endpoint (404)", replies: [{ status: 404 }], want: null },
+      { name: "a 503 is not retried", replies: [{ status: 503 }, { status: 200, body: { suggestion: "x" } }], want: null },
+      { name: "a body that isn't JSON", replies: [{ status: 200, raw: "<html>bad gateway" }], want: null },
+    ])("$name", async ({ replies, want }: { replies: Reply[]; want: string | null }) => {
+      const v = await fake(replies);
+      const client = createValidatorClient(v.url, log, metrics);
+      expect(await client.suggest("country", "נ", "נורבגיה")).toBe(want);
+      expect(v.calls()).toBe(1);
+    });
+
+    it("gives up within a second, so the answer's acknowledgement isn't held", { timeout: 5_000 }, async () => {
+      const v = await fake(["hang"]);
+      const client = createValidatorClient(v.url, log, metrics);
+      const started = Date.now();
+      expect(await client.suggest("country", "נ", "נורבגיה")).toBeNull();
+      expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it("counts the outcomes", async () => {
+      const v = await fake([{ status: 200, body: { suggestion: "נורווגיה" } }]);
+      const before = (await metrics.suggestionsTotal.get()).values.find((x) => x.labels.outcome === "suggested")?.value ?? 0;
+      await createValidatorClient(v.url, log, metrics).suggest("country", "נ", "נורבגיה");
+      const after = (await metrics.suggestionsTotal.get()).values.find((x) => x.labels.outcome === "suggested")?.value ?? 0;
+      expect(after - before).toBe(1);
+    });
+  });
+
   describe("categories", () => {
     const list = [{ id: "country", name: "ארץ", kind: "regular", letters: ["א"] }];
     const want = [{ id: "country", name: "ארץ", letters: ["א"] }];

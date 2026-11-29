@@ -35,7 +35,7 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `quickplay:join` | `{ nickname }` | the same |
 | `room:resume` | `{ roomCode, playerId, token }` | `token, state`: after a reconnect, on any pod. The token is new; the old one stops working. |
 | `game:start` | `{}` | host only, private rooms, 2+ players |
-| `answer:submit` | `{ round, answer }` | can be resent until the deadline; the last one counts |
+| `answer:submit` | `{ round, answer }` | can be resent until the deadline; the last one counts. A "did you mean …?" offer may follow as `answer:suggest` |
 | `vote:cast` | `{ round, playerId, accept }` | `playerId` is the answer's author |
 | `room:leave` | `{}` | before the game the player is gone; during it they're out, keeping their points |
 | `room:sync` | `{}` | `state`, for a client that suspects it missed an event |
@@ -46,6 +46,7 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `round:start` | `{ round, letter, category: { id, name }, deadline, serverNow }` |
 | `vote:start` | `{ round, items: [{ playerId, nickname, answer }], deadline, serverNow }` |
 | `round:results` | `{ round, letter, category, answers: [{ playerId, nickname, answer, verdict, final, points, strike }], standings, serverNow }` |
+| `answer:suggest` | `{ round, answer, suggestion }`, to the player who sent `answer` only: the list word closest to an answer that matched nothing ("did you mean …?", ADR 0050). At most one a round; a client shows it only while `answer` is still its latest answer in that round |
 | `game:end` | `{ winners: [playerId], standings }` |
 | `server:draining` | `{}`: reconnect (to another pod) and send `room:resume` |
 
@@ -85,7 +86,9 @@ Error codes:
 | `game_players_connected` | | sockets on this pod (sum across pods) |
 | `game_rounds_total` | | rounds finished |
 | `game_answers_total` | `result` | `valid`, `invalid`, `empty`, `blocked`, `accepted`, `rejected` (unknown answers after the vote) |
-| `game_answer_ack_seconds` | | from receiving an answer to acknowledging it |
+| `game_answer_ack_seconds` | | from receiving an answer to acknowledging it (the suggestion lookup comes after) |
+| `game_answer_suggestions_total` | `outcome` | "did you mean …?" lookups: `suggested`, `none`, `failed` (the validator or Redis didn't answer, or the validator has no `/v1/suggest`), `skipped` (16 already in flight on this pod) |
+| `game_answer_suggest_seconds` | | each lookup: reading the room and asking the validator |
 | `game_validation_seconds` | | validator calls, retry included |
 | `game_matchmaking_wait_seconds` | | quick play: from joining to the game starting |
 | `game_matchmaking_queue_length` | | players in the open quick-play room |

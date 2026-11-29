@@ -16,12 +16,17 @@ import (
 )
 
 type fakeValidator struct {
-	out validate.Outcome
-	err error
+	out        validate.Outcome
+	suggestion string
+	err        error
 }
 
 func (f fakeValidator) Validate(context.Context, string, string, string) (validate.Outcome, error) {
 	return f.out, f.err
+}
+
+func (f fakeValidator) Suggest(context.Context, string, string, string) (string, error) {
+	return f.suggestion, f.err
 }
 
 type fakeReady struct {
@@ -77,6 +82,67 @@ func TestValidate(t *testing.T) {
 func TestValidateRejectsGet(t *testing.T) {
 	if code, _ := do(t, newServer(fakeValidator{}, fakeReady{}), "GET", "/v1/validate", ""); code != http.StatusMethodNotAllowed {
 		t.Errorf("GET /v1/validate = %d, want 405", code)
+	}
+}
+
+func TestSuggest(t *testing.T) {
+	answer := `{"category":"country","letter":"נ","answer":"נורבגיה"}`
+	tests := []struct {
+		name     string
+		v        fakeValidator
+		body     string
+		wantCode int
+		wantBody string
+	}{
+		{"an entry is close", fakeValidator{suggestion: "נורווגיה"}, answer, 200, `{"suggestion":"נורווגיה"}`},
+		{"nothing close", fakeValidator{}, answer, 200, `{"suggestion":null}`},
+		{"malformed json", fakeValidator{}, `{"category":`, 400, `"bad_request"`},
+		{"body too large", fakeValidator{}, `{"answer":"` + strings.Repeat("א", 200) + `"}`, 413, `"too_large"`},
+		{"unknown category", fakeValidator{err: validate.ErrUnknownCategory}, `{}`, 400, `"unknown_category"`},
+		{"bad letter", fakeValidator{err: validate.ErrBadLetter}, `{}`, 400, `"bad_letter"`},
+		{"store down", fakeValidator{err: errors.New("connection refused")}, `{}`, 503, `"unavailable"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, body := do(t, newServer(tt.v, fakeReady{}), "POST", "/v1/suggest", tt.body)
+			if code != tt.wantCode || !strings.Contains(body, tt.wantBody) {
+				t.Errorf("got %d %s, want %d with %s", code, body, tt.wantCode, tt.wantBody)
+			}
+		})
+	}
+	if code, _ := do(t, newServer(fakeValidator{}, fakeReady{}), "GET", "/v1/suggest", ""); code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /v1/suggest = %d, want 405", code)
+	}
+}
+
+func TestSuggestionsMetric(t *testing.T) {
+	s := newServer(fakeValidator{suggestion: "נורווגיה"}, fakeReady{})
+	do(t, s, "POST", "/v1/suggest", `{"category":"country","letter":"נ","answer":"נורבגיה"}`)
+	if _, body := do(t, s, "GET", "/metrics", ""); !strings.Contains(body, `validator_suggestions_total{outcome="suggested"} 1`) {
+		t.Errorf("/metrics has no suggested count:\n%s", body)
+	}
+}
+
+// With every slot taken, a suggestion is refused at once, and validation still answers: the
+// suggestions can't take the database pool from it.
+func TestSuggestBusy(t *testing.T) {
+	s := newServer(fakeValidator{suggestion: "נורווגיה", out: validate.Outcome{Result: validate.Unknown}}, fakeReady{})
+	for range maxConcurrentSuggestions {
+		s.suggestSlots <- struct{}{}
+	}
+	answer := `{"category":"country","letter":"נ","answer":"נורבגיה"}`
+	if code, body := do(t, s, "POST", "/v1/suggest", answer); code != http.StatusServiceUnavailable || !strings.Contains(body, `"busy"`) {
+		t.Errorf("POST /v1/suggest with no slot = %d %s, want 503 busy", code, body)
+	}
+	if code, _ := do(t, s, "POST", "/v1/validate", answer); code != http.StatusOK {
+		t.Errorf("POST /v1/validate with no suggestion slot = %d, want 200", code)
+	}
+	if _, body := do(t, s, "GET", "/metrics", ""); !strings.Contains(body, `validator_suggestions_total{outcome="busy"} 1`) {
+		t.Errorf("/metrics has no busy count:\n%s", body)
+	}
+	<-s.suggestSlots // one slot free again: served
+	if code, body := do(t, s, "POST", "/v1/suggest", answer); code != http.StatusOK || !strings.Contains(body, "נורווגיה") {
+		t.Errorf("POST /v1/suggest with a free slot = %d %s, want 200 with the suggestion", code, body)
 	}
 }
 
@@ -151,6 +217,10 @@ func (b blockingValidator) Validate(ctx context.Context, _, _, _ string) (valida
 	case <-ctx.Done():
 		return validate.Outcome{}, ctx.Err()
 	}
+}
+
+func (b blockingValidator) Suggest(context.Context, string, string, string) (string, error) {
+	return "", nil
 }
 
 func TestRunDrains(t *testing.T) {

@@ -132,3 +132,71 @@ func TestValidateStoreErrorsPropagate(t *testing.T) {
 		t.Errorf("Validate() error = %v, want %v", err, boom)
 	}
 }
+
+func TestSuggest(t *testing.T) {
+	store := &fakeStore{words: map[string][]string{
+		"country": {"נורווגיה", "פרו"},
+		"company": {"וולוו"},
+		"animal":  {"כלבה", "ממותה"},
+		"tie":     {"אבגדה", "אבגדו"}, // the store's order is alphabetical, as in Postgres
+	}}
+	v := New(store, 64, 500)
+	tests := []struct {
+		name, category, letter, answer, want string
+	}{
+		{"two edits, a spelling the matcher misses (ב for וו)", "country", "נ", "נורבגיה", "נורווגיה"},
+		{"two edits: a letter extra and one wrong", "company", "ו", "ובולבו", "וולוו"},
+		{"one edit is already a valid typo, so nothing to suggest", "animal", "מ", "ממוטה", ""},
+		{"an exact answer gets nothing", "country", "נ", "נורווגיה", ""},
+		{"three edits is too far", "country", "נ", "נורבגיזז", ""},
+		{"four letters allow one edit, not two", "animal", "כ", "כלזז", ""},
+		{"three letters get nothing", "country", "פ", "פרא", ""},
+		{"the wrong letter gets nothing", "country", "א", "נורבגיה", ""},
+		{"ties go to the first entry", "tie", "א", "אבגזז", "אבגדה"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := v.Suggest(context.Background(), tt.category, tt.letter, tt.answer)
+			if err != nil {
+				t.Fatalf("Suggest() error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("Suggest(%q) = %q, want %q", tt.answer, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSuggestErrors(t *testing.T) {
+	v := New(&fakeStore{words: map[string][]string{"country": {"ישראל"}}}, 64, 500)
+	if _, err := v.Suggest(context.Background(), "planet", "א", "אבגד"); !errors.Is(err, ErrUnknownCategory) {
+		t.Errorf("Suggest() unknown category error = %v, want ErrUnknownCategory", err)
+	}
+	boom := errors.New("db down")
+	v = New(&fakeStore{words: map[string][]string{"country": {}}, err: boom}, 64, 500)
+	if _, err := v.Suggest(context.Background(), "country", "א", "אבגדה"); !errors.Is(err, boom) {
+		t.Errorf("Suggest() store error = %v, want %v", err, boom)
+	}
+}
+
+func TestEdits(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want int
+	}{
+		{"", "", 0},
+		{"אבג", "", 3},
+		{"", "אבג", 3},
+		{"אבג", "אבג", 0},
+		{"אב", "בא", 1},            // a swap of neighbours counts one
+		{"ממוטה", "ממותה", 1},      // one letter replaced
+		{"נורבגיה", "נורווגיה", 2}, // one replaced, one added
+		{"ובולבו", "וולוו", 2},     // one removed, one replaced
+		{"אבגד", "דגבא", 3},        // the outer letters replaced, the middle two swapped
+	}
+	for _, tt := range tests {
+		if got := edits([]rune(tt.a), []rune(tt.b)); got != tt.want {
+			t.Errorf("edits(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
+		}
+	}
+}

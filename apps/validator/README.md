@@ -47,6 +47,14 @@ Errors from `/v1/validate` are JSON, `{"error": "<code>", "message": "..."}`:
 
 On a 503, or when no validator answers at all, the game retries once (the call is read-only), then treats the answer as `unknown` (apps/game/README.md → The game). Other paths and methods (a `GET` on `/v1/validate`, say) get Go's plain-text 404 or 405.
 
+`POST /v1/suggest`, with the same body, finds the entry closest to an answer that matched nothing, for the game's "did you mean …?" (ADR 0050). It answers `{"suggestion": "<entry>"}` or `{"suggestion": null}`:
+- only for an `unknown` answer: valid and invalid ones get `null`;
+- by edit distance (insert, delete, replace, or swap two neighbours), among entries with the same first letter;
+- at most two edits from five letters on, one for four letters, none below;
+- ties go to the entry first in alphabetical order.
+
+Its errors are the same as `/v1/validate`'s, plus two 503s that keep it from crowding out validation: `busy` when four lookups are already running on this replica, and `timeout` when one takes over 800 ms. The game shows nothing for either and doesn't retry.
+
 `GET /v1/categories` lists what a round can use: every live category, with the round letters that have at least `min_letter_words` (3) entries in it, in alphabet order. A letter with fewer entries isn't listed, so the game never picks it for that category. Retired categories, and categories with no such letter, don't appear.
 
 ```json
@@ -69,6 +77,7 @@ The game caches it; it changes only with a content load. A 503 means Postgres fa
 | `validator_http_requests_total` | `route`, `method`, `code` | error rate per route (a 503 on `/v1/validate` means Postgres) |
 | `validator_http_request_duration_seconds` | `route`, `code` | latency |
 | `validator_answers_total` | `result`, `detail` (the match or the reason) | the share of `unknown` answers shows thin word lists |
+| `validator_suggestions_total` | `outcome`: `suggested`, `none`, `busy`, `timeout` | how often a "did you mean …?" finds a word; `busy` and `timeout` are lookups refused to protect validation |
 | `validator_draining` | | 1 during shutdown |
 | `validator_content_normalizer_mismatch` | | 1 when the loaded keys came from another normalizer version than this binary's: expected briefly during a rollout, a problem if it lasts ([issue 24](https://github.com/levtovhaim/rarebit/issues/24)) |
 
@@ -90,7 +99,7 @@ Environment variables, all checked at startup; the process exits with every prob
 | `VALIDATOR_SHUTDOWN_TIMEOUT` | `20s` | how long in-flight requests get after that |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 
-Fixed timeouts (ADR 0015): 3 s per API request (`/v1/validate`, `/v1/categories`), 1 s per readiness check, 2 s per new connection or dial. In Postgres: `statement_timeout` 2.5 s and `lock_timeout` 1 s on the request pool.
+Fixed timeouts (ADR 0015): 3 s per API request (`/v1/validate`, `/v1/categories`; 800 ms for `/v1/suggest`), 1 s per readiness check, 2 s per new connection or dial. In Postgres: `statement_timeout` 2.5 s and `lock_timeout` 1 s on the request pool.
 
 On SIGTERM the process:
 1. fails `/readyz` and turns keep-alives off, so every response closes its connection and clients reconnect to other pods;

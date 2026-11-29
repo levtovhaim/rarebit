@@ -1,5 +1,6 @@
-// The validator's HTTP API (apps/validator/README.md): one answer per POST /v1/validate, and the
-// playable categories from GET /v1/categories, cached.
+// The validator's HTTP API (apps/validator/README.md): one answer per POST /v1/validate, the
+// "did you mean …?" entry from POST /v1/suggest, and the playable categories from
+// GET /v1/categories, cached.
 import type { Logger } from "./log.js";
 import type { Metrics } from "./metrics.js";
 import type { CategoryInfo } from "./rules.js";
@@ -11,10 +12,14 @@ export type Check =
 
 export interface ValidatorClient {
   validate(category: string, letter: string, answer: string): Promise<Check>;
+  /** The word-list entry closest to an answer that matched nothing, or null (ADR 0050). Never throws. */
+  suggest(category: string, letter: string, answer: string): Promise<string | null>;
   categories(): Promise<CategoryInfo[]>;
 }
 
 const REQUEST_TIMEOUT_MS = 3500; // the validator gives up on Postgres after 3 s
+/** A player waits on the answer's acknowledgement for this, at most: a suggestion is a bonus. */
+const SUGGEST_TIMEOUT_MS = 1000;
 const CATEGORIES_TTL_MS = 60_000;
 /** After a failed fetch with nothing cached, callers get the failure without a new request for this long. */
 const CATEGORIES_RETRY_MS = 5_000;
@@ -96,6 +101,32 @@ export function createValidatorClient(
         return UNAVAILABLE;
       } finally {
         end();
+      }
+    },
+
+    // One attempt, no retry: the answer is already stored, and a late suggestion is no use.
+    async suggest(category, letter, answer) {
+      try {
+        const res = await fetch(`${base}/v1/suggest`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ category, letter, answer }),
+          signal: AbortSignal.timeout(SUGGEST_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+          // A validator older than the endpoint answers 404 or 405: no suggestions, same game.
+          await res.body?.cancel();
+          metrics.suggestionsTotal.inc({ outcome: "failed" });
+          return null;
+        }
+        const out = (await res.json()) as { suggestion?: unknown };
+        const word = typeof out.suggestion === "string" && out.suggestion !== "" ? out.suggestion : null;
+        metrics.suggestionsTotal.inc({ outcome: word ? "suggested" : "none" });
+        return word;
+      } catch (err) {
+        metrics.suggestionsTotal.inc({ outcome: "failed" });
+        log.warn({ err: String(err), category }, "no suggestion: the validator didn't answer");
+        return null;
       }
     },
 

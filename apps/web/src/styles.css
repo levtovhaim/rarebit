@@ -319,6 +319,37 @@ h2.lead {
   gap: 10px;
 }
 
+/* "Did you mean …?" under the answer: a margin note in the marker's yellow, the word in ink. */
+.suggest:empty {
+  display: none;
+}
+
+.suggest {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--marker) 35%, var(--paper));
+  border-inline-start: 4px solid var(--marker);
+  border-radius: var(--radius);
+}
+
+.suggest-question {
+  margin: 0;
+  font-size: 17px;
+  color: var(--graphite);
+}
+
+.suggest-word {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.suggest .row {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 .row > .grow {
   flex: 1;
   min-width: 0;
