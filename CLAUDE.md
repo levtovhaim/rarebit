@@ -22,7 +22,7 @@
 - `data/`: word lists and categories as files. Content changes only by PR: data CI → preview → review → merge queue → a new validator image → its `validator migrate` Job.
 - `ci/runner-policy.yaml`: which runner each job class (`heavy-build`, `docker`, `e2e`, `tf-plan`, `light`) uses on each OS.
 - `platform/cli`: `plat`, the golden-path CLI (Python + Typer). Commands: `status`, `doctor`, `env`, `new-service`, `bench`, `agents`, `cost`.
-- `deploy/`: one generic Helm chart (`charts/service`), Argo CD app-of-apps and ApplicationSets (platform, apps, previews), and per-env values.
+- `deploy/`: one generic Helm chart (`charts/service`), Argo CD's app-of-apps and ApplicationSets (`argocd/`: platform and services, previews to come), per-env values and add-ons (`envs/<env>/`), and the local kind cluster (`kind/`).
 - `infra/`: plain Terraform modules (`infra/modules`) plus a thin Terragrunt live layer (`infra/live`).
 - `tests/`: Playwright e2e (Linux, Windows, macOS × Chromium, Firefox, WebKit), arena scenarios, balance simulations, and the content agents' eval set.
 - Data pipeline: game → Redis Stream → ingest worker → Postgres (answers partitioned by month, with retention) → `rarity` job → a versioned rarity table, which the game reads through a cache.
@@ -49,7 +49,7 @@
 - `make bots`: `npm ci`, type check, unit tests and build in `apps/bots`. `make bots-integration` plays the bots against two real game servers (`apps/game/dist`), a throwaway Redis and a fake validator, including a server killed and one drained mid-round. Run both whenever `apps/bots` or `apps/game` changes (after `make game`). `make bots-image-smoke` builds the bots image and checks its contract: run it whenever `apps/bots` or `data/categories/` changes.
 - `make up` / `make smoke` / `make down`: local stack with docker compose (`compose/`): Postgres, migrate, the validator, Redis, two game replicas and the web UI behind nginx on 127.0.0.1:8080 (play there); `smoke` = the bots image plays a full game through it.
 - `make deploy`: `helm lint` the shared chart, render every service in `deploy/apps` with it, validate the manifests with kubeconform, and check them against the golden path and each service's shutdown timing (`deploy/test/render.sh`, ADR 0045). Run it whenever `deploy/` or `catalog/` changes.
-- `make kind-up` / `make kind-down`: local Kubernetes (kind) with Argo CD syncing from git. Planned: until it's built, both targets exit 2.
+- `make kind-up` / `make kind-smoke` / `make kind-down`: local Kubernetes (kind, `deploy/kind/kind.sh`, ADR 0051): a local registry with the images built from your checkout, Argo CD, then everything else from your branch as pushed to GitHub (push first); `kind-smoke` = bots play a full game through it. It changes Docker on this machine only, never AWS. Run it whenever `deploy/argocd/`, `deploy/kind/` or `deploy/envs/kind/` changes. Runbook `docs/runbooks/kind.md`.
 - `plat doctor`: verify tools, versions, AWS identity and kube context.
 - `plat env up` / `plat env down`: create or destroy the AWS platform. **A human runs it or approves the exact command** (rule 2). Until `plat` exists, `bash platform/env.sh up` / `down` does it (ADR 0049), and `bash platform/env.sh status` shows what exists (read-only); runbook `docs/runbooks/eks.md`.
 - PR labels: `preview` creates the PR's preview environment and runs the test arena; `arena:full` adds the full persona tournament.

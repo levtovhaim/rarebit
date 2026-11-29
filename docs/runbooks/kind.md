@@ -1,0 +1,123 @@
+# Runbook: the local kind cluster and Argo CD
+
+- **Alert(s):** none; a local environment
+- **Service:** every service in `deploy/apps`, on a kind cluster on this machine (ADR 0051)
+- **Severity:** ticket
+- **Last fired on purpose:** not yet
+
+## What it means
+
+`make kind-up` (`deploy/kind/kind.sh up`) builds a local Kubernetes environment where Argo CD deploys everything from git:
+
+1. a registry container, `kind-registry`, on 127.0.0.1:5001;
+2. a kind cluster, `rarebit`: one control plane and two workers, Kubernetes 1.37 (`deploy/kind/cluster.yaml`);
+3. the validator, game and web images, built from your checkout and pushed to that registry as `local-<sha7>` (with `-dirty` when the working tree has changes);
+4. Argo CD, the only thing installed by hand (`deploy/argocd/values.yaml`);
+5. the `rarebit` namespace and the Redis password;
+6. this cluster's settings for Argo CD: the Secret `in-cluster` in `argocd`, with the branch to deploy and the images just built;
+7. the root Application, at your branch.
+
+From then on, Argo CD syncs from GitHub:
+
+- `deploy/argocd/apps/`;
+- the add-ons in `deploy/envs/kind/platform/`: Traefik, CloudNativePG, the namespace and Postgres;
+- every service in `deploy/apps/`.
+
+`up` waits until every Application is Synced and Healthy. Then the game is at <http://127.0.0.1:8090>.
+
+It changes Docker on this machine only, never AWS, and costs nothing. `make kind-down` deletes the cluster and the registry.
+
+Day to day:
+
+| You want to | Do |
+|---|---|
+| Deploy a change to `deploy/` | Commit and push. Argo CD looks at git every 60 s, plus up to 30 s jitter; **Refresh** in the UI looks now. |
+| Deploy a change to app code | `make kind-up` again. It rebuilds the images and writes their new digests on the cluster Secret, and Argo CD rolls out what changed. |
+| Play | <http://127.0.0.1:8090>, or `make kind-smoke`: bots play a full game through Traefik. |
+| See Argo CD | `kubectl --context kind-rarebit -n argocd port-forward svc/argocd-server 8091:80`, then <http://127.0.0.1:8091> as `admin`, with the password `up` prints the command for. |
+| Deploy another branch | `KIND_REVISION=<branch> make kind-up`. It must exist on GitHub. |
+
+## Impact on players
+
+None: no player uses kind. It's where changes to `deploy/` are tried before prod, and where the drills run.
+
+## Diagnose (first 5 minutes)
+
+All read-only:
+
+1. Which Applications aren't Synced and Healthy:
+
+   ```bash
+   kubectl --context kind-rarebit -n argocd get applications
+   ```
+
+2. Why, for one of them: its conditions and the last sync's result.
+
+   ```bash
+   kubectl --context kind-rarebit -n argocd get application <name> -o jsonpath='{.status.conditions}{"\n"}{.status.operationState.message}{"\n"}'
+   ```
+
+3. The pods and events in the app namespace:
+
+   ```bash
+   kubectl --context kind-rarebit -n rarebit get pods
+   kubectl --context kind-rarebit -n rarebit get events --sort-by=.lastTimestamp | tail -20
+   ```
+
+4. What the ApplicationSets generated, or why they couldn't:
+
+   ```bash
+   kubectl --context kind-rarebit -n argocd get applicationset platform services -o jsonpath='{range .items[*]}{.metadata.name}: {.status.conditions}{"\n"}{end}'
+   ```
+
+5. What this cluster tells Argo CD:
+
+   ```bash
+   kubectl --context kind-rarebit -n argocd get secret in-cluster -o jsonpath='{.metadata.annotations}{"\n"}'
+   ```
+
+What the usual messages mean:
+
+| What you see | Cause | Fix |
+|---|---|---|
+| `origin has no branch <name>` from `up` | Argo CD reads git from GitHub, and the branch isn't there | push it, or set `KIND_REVISION` |
+| `note: origin/<branch> is at …` from `up` | Commits not pushed yet: Argo CD deploys GitHub's version, with images from your checkout | push, and Argo CD catches up within 90 s |
+| `postgres`: `the server could not find the requested resource` in its first minute | Its kind comes from CloudNativePG's CRD, not installed yet | none: it retries, and syncs once `cloudnative-pg` is in |
+| `validator-migrate` Progressing for a few minutes | The Job retries until Postgres answers (up to 6 times in 15 min, ADR 0014) | none, unless it ends Degraded: then its pod's logs |
+| A pod in `ImagePullBackOff` for `localhost:5001/…` | The registry isn't on kind's network, or the image wasn't pushed | `make kind-up` again: it reconnects the registry and pushes the images |
+| `ApplicationSet` condition `ErrorOccurred` with `map has no entry for key` | An add-on file, or the cluster Secret, misses a field the template reads (`missingkey=error`) | the field in the file or in `kind.sh` |
+| `is not permitted in project` | A resource kind, source or namespace outside its AppProject (`deploy/argocd/apps/projects.yaml`) | add it to the project, in review, if it belongs there |
+| `Unable to create … port is already allocated` from kind | Something else listens on 127.0.0.1:8090 or 5001 | stop it, then `make kind-up` |
+
+## Fix
+
+Everything here changes only the local kind cluster and Docker on this machine:
+
+- **An Application stuck after a fix was pushed:** press **Refresh** in the UI. Or ask for a hard refresh, which reads git now:
+
+  ```bash
+  kubectl --context kind-rarebit -n argocd annotate application <name> argocd.argoproj.io/refresh=hard --overwrite
+  ```
+
+- **Something made by hand:** nothing to do. Self-heal puts back what git says within the next look at the cluster.
+- **Start over:**
+
+  ```bash
+  make kind-down
+  make kind-up
+  ```
+
+## Verify
+
+- `kubectl --context kind-rarebit -n argocd get applications`: every row `Synced` and `Healthy`.
+- `make kind-smoke` passes: bots play a full game through Traefik.
+
+## Roll back or escalate
+
+- **A bad change to `deploy/`:** revert the commit and push. Argo CD deploys the revert like any other commit.
+- **A bad image from your checkout:** check out the last good commit, then `make kind-up`.
+
+## Prevention
+
+- `make deploy` renders every service in every environment, kind included, before a push.
+- The render test checks kind's add-on files, and that no `image-tags.yaml` pins a local digest in git.

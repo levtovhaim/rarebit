@@ -74,6 +74,14 @@ connect_registry() {
   fi
 }
 
+# The checkout's short commit, with -dirty when the working tree has changes
+source_tag() {
+  local sha status
+  sha="$(git rev-parse --short=7 HEAD)"
+  status="$(git status --porcelain)"
+  echo "$sha${status:+-dirty}"
+}
+
 # build_and_push <service> <tag>: the image from this checkout, pushed; prints <tag>@<digest>
 build_and_push() {
   local svc=$1 tag=$2 ref digest var
@@ -104,10 +112,8 @@ wait_synced() {
 }
 
 up() {
-  local revision sha svc tags=() apps=() f
+  local revision svc tags=() apps=() f
   revision="$(revision_to_deploy)"
-  sha="$(git rev-parse --short=7 HEAD)"
-  [ -z "$(git status --porcelain)" ] || sha+="-dirty"
 
   step "Registry"
   start_registry
@@ -117,20 +123,21 @@ up() {
     kind create cluster --config deploy/kind/cluster.yaml --wait 3m
   connect_registry
 
-  # Images before Argo CD: its first sync needs every tag.
+  # Images before Argo CD: its first sync needs every tag. Each tag names the commit it's built from, read
+  # just before its build, as the image's own label is (the Makefile's IMAGE_SHA).
   for svc in validator game web; do
     step "Image: $svc"
-    tags+=("$svc=$(build_and_push "$svc" "local-$sha")")
+    tags+=("$svc=$(build_and_push "$svc" "local-$(source_tag)")")
   done
 
   step "Argo CD"
   hm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm --version "$argocd_chart" \
     -n argocd --create-namespace -f deploy/argocd/values.yaml --wait --timeout 10m
 
-  # Before the first sync: the namespace (Argo CD adopts it), and the one secret git can't hold, made here
-  # once and kept on every run after.
+  # Before the first sync, once: the namespace (Argo CD's namespace Application owns it after), and the one
+  # secret git can't hold, kept on every run after.
   step "Namespace, Redis's password"
-  kc apply -f deploy/platform/namespace/namespace.yaml
+  kc get namespace rarebit >/dev/null 2>&1 || kc apply -f deploy/platform/namespace/namespace.yaml
   kc -n rarebit get secret redis >/dev/null 2>&1 ||
     kc -n rarebit create secret generic redis --from-literal=password="$(openssl rand -hex 24)"
 

@@ -32,6 +32,16 @@ make down    # removes it all
 
 What runs and how: [compose/README.md](compose/README.md).
 
+The same services on local Kubernetes, deployed by Argo CD from your branch on GitHub (push it first):
+
+```bash
+make kind-up     # a kind cluster, images built from your checkout, Argo CD, then everything from git: play at http://127.0.0.1:8090
+make kind-smoke  # three bots play a full game through it
+make kind-down   # deletes the cluster and its registry
+```
+
+How it works: [ADR 0051](docs/adr/0051-argo-cd-deploys-each-environment-from-git.md) and [docs/runbooks/kind.md](docs/runbooks/kind.md).
+
 ## Contributing
 
 Read [CLAUDE.md](CLAUDE.md) first. It holds the rules every contributor follows, the architecture and the documentation map. Every change goes through a pull request. Run `make check` before every commit. Changes to platform paths (CI and the runner policy, infrastructure, GitOps including per-environment values, the `plat` CLI and policies, ADRs, quality gates, tool and scanner config, agent rules and the service catalog) request a review from their code owners ([CODEOWNERS](.github/CODEOWNERS)). Decisions are recorded as ADRs in `docs/adr/`.
