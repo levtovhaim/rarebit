@@ -1,0 +1,76 @@
+# Argo CD itself (chart argo-cd 10.19.1, Argo CD v3.6.3), installed by the bootstrap (deploy/kind/kind.sh,
+# ADR 0051). The only thing a person installs: everything else in the cluster comes from git through it.
+# Slim on purpose: one replica of each component, no SSO, no notifications yet.
+global:
+  image:
+    # v3.6.3, uploaded 2026-11-24 and under the 7-day floor: it fixes GHSA-w7rw-fg89-2cjf (one
+    # unauthenticated request crashes the API server), GHSA-mfgm-4p7x-3ccr, GHSA-rxm8-qc6h-3c8h and
+    # GHSA-rvmf-gjc9-wjgq (all HIGH), open in v3.6.2. By digest, like every image.
+    tag: v3.6.3@sha256:f2e45010dbd6aeff01b845d212b436b2d8e7f44d90d437274906c2ab21e59e0d
+  logging:
+    format: json # JSON logs to stdout, like every service (CLAUDE.md rule 7)
+  # The chart's NetworkPolicies: each component accepts only the traffic it needs.
+  networkPolicy:
+    create: true
+
+configs:
+  params:
+    # The UI and API over plain HTTP inside the cluster: reached only through kubectl port-forward, so
+    # there's no TLS to terminate (docs/runbooks/kind.md).
+    server.insecure: true
+  cm:
+    # How often Argo CD looks at git for a new commit: within a minute of a push, plus up to 30 s of
+    # jitter (the chart's defaults are 120 s and 60 s).
+    timeout.reconciliation: 60s
+    timeout.reconciliation.jitter: 30s
+    # No shell into pods from the UI, no anonymous access: changes come from git, and so do their reviews.
+    exec.enabled: false
+    users.anonymous.enabled: false
+
+# Argo CD's cache. The same Redis the game runs, by digest (deploy/apps/redis): the chart's default image
+# was last pushed in June 2026.
+redis:
+  image:
+    repository: docker.io/library/redis
+    tag: 8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+# No SSO: the admin user, its password in argocd-initial-admin-secret. Notifications arrive with previews.
+dex:
+  enabled: false
+notifications:
+  enabled: false
+
+controller:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+repoServer:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+server:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+applicationSet:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

@@ -122,9 +122,9 @@
       "required": ["registry", "repository", "tag"],
       "properties": {
         "registry": {
-          "description": "Our ECR registry (set at install time), or Docker Hub for an upstream image",
+          "description": "Our ECR registry, or kind's local one (set at install time), or Docker Hub for an upstream image",
           "type": "string",
-          "pattern": "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|docker\\.io)$"
+          "pattern": "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001|docker\\.io)$"
         },
         "repository": {
           "description": "One of our repositories (main or PR), or an upstream image we run",
@@ -225,12 +225,12 @@
       }
     },
     "ingress": {
-      "description": "Joins the one ALB (IngressGroup rarebit). The group, scheme, listener, target type and health check are the chart's; a service sets only its order in the group and its target group's attributes.",
+      "description": "Joins the one ALB (IngressGroup rarebit); on kind, Traefik serves the same Ingress. The group,scheme, listener, target type and health check are the chart's; a service sets only its order in the group and its target group's attributes.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
-        "className": { "const": "alb" },
+        "className": { "description": "alb in AWS, traefik on kind (deploy/platform/traefik)", "enum": ["alb", "traefik"] },
         "annotations": {
           "type": "object",
           "propertyNames": {

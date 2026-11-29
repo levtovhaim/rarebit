@@ -1,0 +1,43 @@
+# Traefik (chart traefik 42.4.1, Traefik v3.7.19): kind's ingress controller, where prod has the AWS Load
+# Balancer Controller (deploy/envs/kind/platform/traefik.yaml). It serves the Ingresses of class traefik,
+# the game's (/socket.io) and the web UI's (/), on NodePort 30080, which kind publishes on 127.0.0.1:8090
+# (deploy/kind/cluster.yaml).
+image:
+  # v3.7.19, uploaded 2026-11-19, by digest; the version tells the chart which features it has
+  digest: sha256:a6c0194dda77bcb804824580f36fa7edc56e315b1acfe933366c8b52844a78a4
+versionOverride: v3.7.19
+deployment:
+  replicas: 1
+ingressClass:
+  enabled: true
+  isDefaultClass: false
+  name: traefik
+providers:
+  # Plain Ingresses only, the same objects the ALB reads in prod: no Traefik-specific routes.
+  kubernetesCRD:
+    enabled: false
+  kubernetesIngress:
+    enabled: true
+    # Each Ingress gets 127.0.0.1 as its address, so Argo CD sees it Healthy. A NodePort Service has no
+    # address of its own to copy.
+    publishedService:
+      enabled: false
+    ingressEndpoint:
+      ip: 127.0.0.1
+service:
+  spec:
+    type: NodePort
+ports:
+  web:
+    nodePort: 30080
+  websecure:
+    expose:
+      default: false
+log:
+  format: json
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

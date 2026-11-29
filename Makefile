@@ -5,7 +5,7 @@ SHELL := bash
 .DEFAULT_GOAL := help
 MAKEFLAGS += --no-builtin-rules
 
-.PHONY: help check infra deploy native hebrew-lib validator validator-integration validator-image validator-image-smoke game game-integration game-image game-image-smoke bots bots-integration bots-image bots-image-smoke web web-image web-image-smoke up smoke down kind-up kind-down
+.PHONY: help check infra deploy native hebrew-lib validator validator-integration validator-image validator-image-smoke game game-integration game-image game-image-smoke bots bots-integration bots-image bots-image-smoke web web-image web-image-smoke up smoke down kind-up kind-smoke kind-down
 
 help: ## Show the targets
 	@grep -hE '^[a-zA-Z_ -]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-24s %s\n", $$1, $$2}'
@@ -193,5 +193,12 @@ down: ## Stop the local stack and remove its containers, network and data
 	$(COMPOSE) down --volumes --remove-orphans
 	rm -f compose/.env
 
-kind-up kind-down: ## Not implemented yet (they arrive with kind)
-	@echo "make $@: not implemented yet" >&2; exit 2
+kind-up: ## Local Kubernetes: kind, a registry with images from this checkout, Argo CD, then everything from git (deploy/kind/kind.sh)
+	bash deploy/kind/kind.sh up
+
+kind-smoke: bots-image ## Bots play a full game through kind's Traefik (make kind-up first)
+	docker run --rm --network kind --read-only --cap-drop ALL --security-opt no-new-privileges \
+		$(BOTS_IMAGE) synthetic --url http://rarebit-control-plane:30080 --origin http://127.0.0.1:8090 --timeout 300
+
+kind-down: ## Delete the kind cluster and its registry
+	bash deploy/kind/kind.sh down

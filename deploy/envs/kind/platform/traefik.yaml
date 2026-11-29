@@ -1,0 +1,9 @@
+# An add-on kind runs (deploy/argocd/apps/platform.yaml): its Application's name and namespace, and a
+# chart (values in deploy/platform/<addon>/values.yaml) or a folder of manifests.
+addon: traefik
+namespace: traefik
+createNamespace: true
+chart:
+  repoURL: https://traefik.github.io/charts
+  name: traefik
+  version: 42.4.1 # 2026-11-17; 43.0.0 is a new major, 5 days old

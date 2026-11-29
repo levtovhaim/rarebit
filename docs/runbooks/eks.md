@@ -92,7 +92,7 @@ When it's down, there's no game at the link. A Redis restart ends the games in p
 4. **The app namespace, before anything runs in it** (its labels only apply to pods created after them):
 
    ```bash
-   kubectl apply -f deploy/platform/namespace.yaml
+   kubectl apply -f deploy/platform/namespace/namespace.yaml
    ```
 
 5. **The AWS Load Balancer Controller** (its role comes through Pod Identity):

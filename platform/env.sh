@@ -157,7 +157,7 @@ up() {
   use_cluster
   kc wait node --all --for=condition=Ready --timeout=10m
   step "Namespace"
-  kc apply -f deploy/platform/namespace.yaml
+  kc apply -f deploy/platform/namespace/namespace.yaml
 
   step "AWS Load Balancer Controller"
   helm repo add eks https://aws.github.io/eks-charts --force-update >/dev/null

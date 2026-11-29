@@ -1,0 +1,42 @@
+# The root of everything Argo CD deploys (app-of-apps, ADR 0051). The bootstrap applies this file once
+# (deploy/kind/kind.sh), with targetRevision set to the branch to deploy; from then on, Argo CD syncs
+# deploy/argocd/apps/ from git: the projects and the two ApplicationSets, which create every other
+# Application.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  description: The root application, which syncs only deploy/argocd/apps
+  sourceRepos:
+    - https://github.com/levtovhaim/rarebit.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+  # Only what deploy/argocd/apps holds: no workloads, no secrets, nothing outside argocd.
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: argoproj.io
+      kind: AppProject
+    - group: argoproj.io
+      kind: ApplicationSet
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: root
+  source:
+    repoURL: https://github.com/levtovhaim/rarebit.git
+    path: deploy/argocd/apps
+    targetRevision: main # the bootstrap sets the branch it deploys
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true    # an ApplicationSet removed from git is removed from the cluster
+      selfHeal: true # a change made by hand is put back

@@ -1,0 +1,6 @@
+# The validator's Postgres, a CloudNativePG cluster (deploy/platform/postgres). Its kind comes from the
+# operator's CRD, so its first syncs fail until cloudnative-pg is in, then succeed on a retry.
+addon: postgres
+namespace: rarebit
+createNamespace: false
+manifests: deploy/platform/postgres

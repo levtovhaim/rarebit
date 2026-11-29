@@ -1,0 +1,73 @@
+# The services, per environment (ADR 0051): one Application for each folder in deploy/apps/, from the
+# shared chart (deploy/charts/service, ADR 0045) with the same three layers of values that
+# platform/env.sh passes to helm: the service's, the environment's, and the environment's image tag.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: services
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - matrix:
+        generators:
+          # 1. The environment: each cluster with a rarebit/env label, and the settings the bootstrap
+          #    wrote on it (deploy/kind/kind.sh): the branch, the registry, the images it built.
+          - clusters:
+              selector:
+                matchExpressions:
+                  - key: rarebit/env
+                    operator: Exists
+          # 2. What runs there: every service folder in deploy/apps, at that branch.
+          - git:
+              repoURL: https://github.com/levtovhaim/rarebit.git
+              revision: '{{ index .metadata.annotations "rarebit/revision" }}'
+              directories:
+                - path: deploy/apps/*
+              requeueAfterSeconds: 60
+  template:
+    metadata:
+      name: '{{ .path.basename }}'
+    spec:
+      project: rarebit
+      destination:
+        server: '{{ .server }}'
+        namespace: rarebit
+      sources:
+        # The chart, rendered with this service's values
+        - repoURL: https://github.com/levtovhaim/rarebit.git
+          targetRevision: '{{ index .metadata.annotations "rarebit/revision" }}'
+          path: deploy/charts/service
+          helm:
+            releaseName: '{{ .path.basename }}'
+            valueFiles:
+              - '$values/deploy/apps/{{ .path.basename }}/values.yaml'
+              - '$values/deploy/envs/{{ index .metadata.labels "rarebit/env" }}/{{ .path.basename }}/values.yaml'
+              - '$values/deploy/envs/{{ index .metadata.labels "rarebit/env" }}/{{ .path.basename }}/image-tags.yaml'
+            # An environment has layers only for some services (redis has none on kind).
+            ignoreMissingValueFiles: true
+            # Last and strongest: what git can't hold, from the cluster's own settings. Only for a
+            # service whose image the bootstrap built; redis keeps its upstream image.
+            values: |
+              {{- with index .metadata.annotations (printf "rarebit/image-%s" .path.basename) }}
+              image:
+                registry: {{ index $.metadata.annotations "rarebit/registry" }}
+                tag: {{ . }}
+              {{- end }}
+        # The same repo again, as the "$values" the value files above are read from
+        - repoURL: https://github.com/levtovhaim/rarebit.git
+          targetRevision: '{{ index .metadata.annotations "rarebit/revision" }}'
+          ref: values
+      syncPolicy:
+        automated:
+          prune: true    # a service removed from git is removed from the cluster
+          selfHeal: true # a change made by hand is put back
+        # The services start in any order and converge: the migrate Job waits for Postgres itself, the
+        # validator isn't ready before the first migrate, and a sync before the namespace exists retries.
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m

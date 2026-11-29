@@ -1,0 +1,11 @@
+# kind: Traefik routes /socket.io here (deploy/platform/traefik), and players open the web UI on
+# 127.0.0.1:8090 (deploy/kind/cluster.yaml), a fixed origin, so it's a value here, not a ConfigMap as in prod.
+ingress:
+  className: traefik
+extraEnv:
+  - name: ALLOWED_ORIGINS
+    value: http://127.0.0.1:8090,http://localhost:8090
+  # Every connection reaches the pods from one address, the node's (kube-proxy translates a NodePort's
+  # source), so the per-address cap would count all players as one; it's for the real internet.
+  - name: MAX_CONNECTIONS_PER_IP
+    value: "1000"

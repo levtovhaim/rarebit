@@ -100,11 +100,38 @@ for env in "${environments[@]}"; do
   # An environment's folders name services in deploy/apps; it deploys every service there, with its
   # own layers where it has them (docs/runbooks/eks.md).
   while IFS= read -r d; do
+    [ "$d" = platform ] && continue
     [ -d "$apps/$d" ] || bad "deploy/envs/$env/$d isn't a service in deploy/apps"
   done < <(find "$envs/$env" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+  # Its add-ons (deploy/argocd/apps/platform.yaml): each file names an Application that no service's name
+  # takes, its namespace, and either a chart, exactly pinned, with values in deploy/platform/<addon>/, or a
+  # folder of manifests.
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] || continue
+    id="$env/platform/$(basename "$f")"
+    addon="$(yq '.addon' "$f")"
+    assert "$id: names its add-on, namespace and whether to create it" \
+      yq -e 'has("addon") and has("namespace") and (.createNamespace | tag == "!!bool")' "$f"
+    assert "$id: the add-on is named after its file" test "$addon.yaml" = "$(basename "$f")"
+    assert "$id: no service has the add-on's name" test ! -d "$apps/$addon"
+    assert "$id: a chart or a folder of manifests, not both" \
+      yq -e '(has("chart") and (has("manifests") | not)) or (has("manifests") and (has("chart") | not))' "$f"
+    if [ "$(yq 'has("chart")' "$f")" = true ]; then
+      assert "$id: the chart's repository, name and exact version" \
+        yq -e '.chart.repoURL | test("^https://")' "$f"
+      assert "$id: the chart's version is exact" bash -c "[[ \"\$(yq '.chart.version' '$f')\" =~ ^[0-9]+\.[0-9]+\.[0-9]+\$ ]]"
+      assert "$id: its values are in deploy/platform/$addon/values.yaml" test -f "$root/deploy/platform/$addon/values.yaml"
+    else
+      assert "$id: its manifests folder exists" test -d "$root/$(yq '.manifests' "$f")"
+    fi
+  done
   for svc in "${services[@]}"; do
     tags="$envs/$env/$svc/image-tags.yaml"
-    if ours "$svc"; then
+    if ours "$svc" && [ "$env" = kind ]; then
+      # kind runs images built from the checkout, which its bootstrap passes to Argo CD (ADR 0051): a
+      # digest from one machine means nothing on another.
+      assert "kind/$svc: no image-tags.yaml (kind's images come from its bootstrap)" test ! -e "$tags"
+    elif ours "$svc"; then
       # A promotion changes only this file (CLAUDE.md → Conventions), and it has no code owner: it may
       # hold an image tag and nothing else.
       if [ -f "$tags" ]; then
@@ -181,11 +208,13 @@ done
 for set in - "${environments[@]}"; do
   ingresses="$(for id in "${renders[@]}"; do
     [ "${id%%/*}" = "$set" ] || continue
-    yq ea -o=json -I0 'select(.kind == "Ingress") | {"svc": "'"${id#*/}"'", "a": .metadata.annotations, "paths": [.spec.rules[].http.paths[] | .path], "ports": [.spec.rules[].http.paths[].backend.service.port.name]}' "$tmp/${set}_${id#*/}.yaml"
+    yq ea -o=json -I0 'select(.kind == "Ingress") | {"svc": "'"${id#*/}"'", "class": .spec.ingressClassName, "a": .metadata.annotations, "paths": [.spec.rules[].http.paths[] | .path], "ports": [.spec.rules[].http.paths[].backend.service.port.name]}' "$tmp/${set}_${id#*/}.yaml"
   done | jq -s -c 'map(select(has("svc")))')" # yq prints an empty object for a file with no Ingress
   label="${set/#-/deploy\/apps}"
   [ "$set" != - ] && [ "$ingresses" = "[]" ] && continue
   assert "$label: only game and web have an Ingress" test "$(jq -c '[.[].svc] | sort' <<<"$ingresses")" = '["game","web"]'
+  # One entry point per environment: the ALB in AWS, Traefik on kind, never half and half.
+  assert "$label: every Ingress has the same class" test "$(jq '[.[].class] | unique | length' <<<"$ingresses")" = 1
   assert "$label: every Ingress joins IngressGroup rarebit" test "$(jq '[.[].a["alb.ingress.kubernetes.io/group.name"] == "rarebit"] | all' <<<"$ingresses")" = true
   assert "$label: every Ingress has the same group settings" \
     test "$(jq '[.[].a | del(.["alb.ingress.kubernetes.io/group.order"], .["alb.ingress.kubernetes.io/target-group-attributes"])] | unique | length' <<<"$ingresses")" = 1
@@ -294,7 +323,8 @@ refuse "a deployment without a grace period" redis --set terminationGracePeriodS
 refuse "no resources" redis --set resources=null
 refuse "no memory limit" redis --set resources.limits=null
 refuse "a CPU limit (it only throttles)" redis --set resources.limits.cpu=1
-refuse "an ingress class other than alb" redis --set ingress.className=nginx
+refuse "an ingress class other than alb or traefik" redis --set ingress.className=nginx
+refuse "a local registry other than kind's" game --set image.registry=localhost:5000
 refuse "another IngressGroup" game --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/group\.name=other'
 refuse "an annotation the chart doesn't allow" game --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/actions\.redirect=x'
 refuse "a volume from the node (hostPath)" redis --set 'volumes[0].name=host' --set 'volumes[0].hostPath.path=/'

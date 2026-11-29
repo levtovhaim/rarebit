@@ -1,0 +1,75 @@
+# The add-ons under the services, per environment (ADR 0051): one Application for each file in
+# deploy/envs/<env>/platform/, a chart from its Helm repository or a folder of manifests from this repo.
+#
+# The matrix multiplies two generators:
+#   1. clusters: every cluster Argo CD knows that has a rarebit/env label, with the settings the bootstrap
+#      wrote on it (deploy/kind/kind.sh): the environment, and the branch to deploy;
+#   2. git files: that environment's add-on files, read at that branch.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"] # a misspelled field fails the render instead of rendering empty
+  generators:
+    - matrix:
+        generators:
+          - clusters:
+              selector:
+                matchExpressions:
+                  - key: rarebit/env
+                    operator: Exists
+          - git:
+              repoURL: https://github.com/levtovhaim/rarebit.git
+              revision: '{{ index .metadata.annotations "rarebit/revision" }}'
+              files:
+                - path: 'deploy/envs/{{ index .metadata.labels "rarebit/env" }}/platform/*.yaml'
+              requeueAfterSeconds: 60 # a new add-on file is picked up within a minute
+  template:
+    metadata:
+      name: '{{ .addon }}'
+    spec:
+      project: platform
+      destination:
+        server: '{{ .server }}'
+        namespace: '{{ .namespace }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace={{ .createNamespace }}
+          # Server-side apply: the operators' CRDs are too big for the annotation client-side apply keeps.
+          - ServerSideApply=true
+          # A custom resource whose CRD another add-on installs (the Postgres cluster) waits for it.
+          - SkipDryRunOnMissingResource=true
+        # Add-ons that need each other converge by retrying: 10 tries, 10 s doubling to 3 min.
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
+  # Where the Application's manifests come from differs by add-on, so it's added here, where templates can
+  # branch. A chart takes its values from this repo through a second source, the "values" reference.
+  templatePatch: |
+    spec:
+      sources:
+      {{- if hasKey . "chart" }}
+        - repoURL: '{{ .chart.repoURL }}'
+          chart: '{{ .chart.name }}'
+          targetRevision: '{{ .chart.version }}'
+          helm:
+            releaseName: '{{ .addon }}'
+            valueFiles:
+              - '$values/deploy/platform/{{ .addon }}/values.yaml'
+        - repoURL: https://github.com/levtovhaim/rarebit.git
+          targetRevision: '{{ index .metadata.annotations "rarebit/revision" }}'
+          ref: values
+      {{- else }}
+        - repoURL: https://github.com/levtovhaim/rarebit.git
+          targetRevision: '{{ index .metadata.annotations "rarebit/revision" }}'
+          path: '{{ .manifests }}'
+      {{- end }}

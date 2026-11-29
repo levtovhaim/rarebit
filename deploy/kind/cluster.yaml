@@ -1,0 +1,18 @@
+# The local cluster (make kind-up, deploy/kind/kind.sh): one control plane and two workers, on
+# Kubernetes 1.37 like prod's EKS (ADR 0047), from kind 0.33.0's node image by digest.
+# Traefik's NodePort 30080 is the only port published, on 127.0.0.1:8090: the game and its web UI.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: rarebit
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8090
+        listenAddress: 127.0.0.1
+        protocol: TCP
+  - role: worker
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  - role: worker
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
