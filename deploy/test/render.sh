@@ -89,7 +89,7 @@ check_render() {
   if render "$svc" "$env" >"$out" 2>"$out.err"; then
     pass=$((pass + 1))
     renders+=("$id")
-    assert "$id passes kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" "$out"
+    assert "$id passes kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$out"
   else
     bad "$id renders: $(grep -m1 -v '^$' "$out.err")"
   fi
@@ -131,7 +131,7 @@ for env in "${environments[@]}"; do
     assert "$id: the add-on and namespace are Kubernetes names" \
       yq -e '(.addon | test("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")) and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))' "$f"
     assert "$id: no service has the add-on's name" test ! -d "$apps/$addon"
-    assert "$id: project $project is platform or rarebit-platform" bash -c "[[ '$project' =~ ^(platform|rarebit-platform)\$ ]]"
+    assert "$id: project $project is platform, rarebit-platform or policies" bash -c "[[ '$project' =~ ^(platform|rarebit-platform|policies)\$ ]]"
     assert "$id: project $project allows namespace $(yq '.namespace' "$f")" bash -c \
       "yq 'select(.metadata.name == \"$project\") | .spec.destinations[].namespace' '$projects' | grep -qx \"\$(yq '.namespace' '$f')\""
     assert "$id: a chart or a folder of manifests, not both" \
@@ -144,7 +144,12 @@ for env in "${environments[@]}"; do
       assert "$id: its values are in deploy/platform/$addon/values.yaml" test -f "$root/deploy/platform/$addon/values.yaml"
     else
       assert "$id: its manifests are a folder in deploy/platform/" bash -c \
-        "m=\"\$(yq '.manifests' '$f')\"; [[ \$m =~ ^deploy/platform/[a-z0-9-]+\$ ]] && [ -d '$root'/\"\$m\" ]"
+        "m=\"\$(yq '.manifests' '$f')\"; [[ \$m =~ ^(deploy/platform/[a-z0-9-]+|platform/policies)\$ ]] && [ -d '$root'/\"\$m\" ]"
+      # Valid against their schemas, the custom ones in deploy/test/schemas. CloudNativePG's Cluster is
+      # the one kind skipped: its schema is 420 KB, and prod applies the same file as it is (ADR 0048).
+      assert "$id: its manifests pass kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
+        -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+        -skip postgresql.cnpg.io/v1/Cluster "$root/$(yq '.manifests' "$f")"
     fi
   done
   for svc in "${services[@]}"; do
@@ -196,6 +201,35 @@ for f in "$root/deploy/platform/namespace/namespace.yaml" "$root/deploy/platform
     "yq '.metadata.annotations[\"argocd.argoproj.io/sync-options\"]' '$f' | tr ',' '\n' | grep -qx Delete=false &&
      yq '.metadata.annotations[\"argocd.argoproj.io/sync-options\"]' '$f' | tr ',' '\n' | grep -qx Prune=false"
 done
+# A ServiceMonitor's kind comes from the Prometheus Operator's CRDs (ADR 0053): only kind runs Prometheus,
+# and a Helm install into prod, which has no such CRDs, would fail on one.
+for env in "${environments[@]}"; do
+  monitors="$(cat "$tmp/${env}"_*.yaml 2>/dev/null | yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
+  if [ "$env" = kind ]; then
+    assert "kind: game, validator and web have a ServiceMonitor" test "$monitors" = game,validator,web
+  else
+    assert "$env: no ServiceMonitor (no Prometheus there)" test -z "$monitors"
+  fi
+done
+
+# Every add-on chart renders with its values, and every image it would run is pinned by digest
+# (CLAUDE.md rule 4): the image fields, and an image passed to a container as a flag (the Prometheus
+# Operator's config reloader). helm template fetches the chart, at its pinned version, from its repository.
+while IFS= read -r f; do
+  [ "$(yq 'has("chart")' "$f")" = true ] || continue
+  env="$(basename "$(dirname "$(dirname "$f")")")"
+  addon="$(yq '.addon' "$f")"
+  out="$tmp/addon_${env}_$addon.yaml"
+  if helm template "$addon" "$(yq '.chart.name' "$f")" --repo "$(yq '.chart.repoURL' "$f")" --version "$(yq '.chart.version' "$f")" \
+    -n "$(yq '.namespace' "$f")" -f "$root/deploy/platform/$addon/values.yaml" >"$out" 2>"$out.err"; then
+    pass=$((pass + 1))
+    unpinned="$({ yq ea -N '.. | select(tag == "!!map" and has("image")) | .image | select(tag == "!!str")' "$out"
+      grep -oE -- '--[a-z-]+=[a-z0-9.-]+\.[a-z]{2,}/[^ "]+:[^ "]+' "$out" | cut -d= -f2; } | grep -v '@sha256:[0-9a-f]\{64\}$' | sort -u)"
+    assert "$env/$addon: every image pinned by digest${unpinned:+ (not: $(tr '\n' ' ' <<<"$unpinned"))}" test -z "$unpinned"
+  else
+    bad "$env/$addon renders: $(grep -m1 -v '^$' "$out.err")"
+  fi
+done < <(find "$envs" -path '*/platform/*.yaml' | sort)
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'
@@ -221,7 +255,7 @@ for id in "${renders[@]}"; do
   # Labels: CLAUDE.md → Conventions, the owner and tier from the catalog
   want_owner="$(yq '.spec.owner | sub("^user:"; "")' "$cat" 2>/dev/null)"
   want_tier="$(yq '.metadata.labels.tier' "$cat" 2>/dev/null)"
-  for kind in "$(q 'select(.kind == "Deployment" or .kind == "Job") | .kind')" Service ServiceAccount Ingress; do
+  for kind in "$(q 'select(.kind == "Deployment" or .kind == "Job") | .kind')" Service ServiceAccount Ingress ServiceMonitor; do
     [ "$(q "[select(.kind == \"$kind\")] | length")" = 0 ] && continue
     labels="$(q "select(.kind == \"$kind\") | .metadata.labels")"
     assert "$id $kind: part-of rarebit" test "$(yq '.["app.kubernetes.io/part-of"]' <<<"$labels")" = rarebit

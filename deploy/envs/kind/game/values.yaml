@@ -9,3 +9,7 @@ extraEnv:
   # source), so the per-address cap would count all players as one; it's for the real internet.
   - name: MAX_CONNECTIONS_PER_IP
     value: "1000"
+
+# Prometheus scrapes /metrics here (kube-prometheus-stack on kind, ADR 0053).
+serviceMonitor:
+  enabled: true

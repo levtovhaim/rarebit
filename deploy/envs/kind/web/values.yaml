@@ -1,3 +1,7 @@
 # kind: Traefik serves the web UI on / (deploy/platform/traefik).
 ingress:
   className: traefik
+
+# Prometheus scrapes /metrics here (kube-prometheus-stack on kind, ADR 0053).
+serviceMonitor:
+  enabled: true

@@ -1,0 +1,9 @@
+# Metrics: Prometheus, Grafana and kube-state-metrics (deploy/platform/kube-prometheus-stack, ADR 0053).
+addon: kube-prometheus-stack
+namespace: monitoring
+appProject: platform
+createNamespace: true
+chart:
+  repoURL: https://prometheus-community.github.io/helm-charts
+  name: kube-prometheus-stack
+  version: 93.7.0 # 2026-11-22; 93.8.0 and newer are under 7 days old

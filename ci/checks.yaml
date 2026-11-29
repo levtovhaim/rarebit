@@ -26,6 +26,7 @@ checks:
   deploy:
     - deploy/
     - catalog/ # the chart's owner and tier labels come from the catalog
+    - platform/policies/ # the render test validates the Kyverno policies Argo CD deploys
   native:
     - native/
     - data/categories/ # rarebit-cli's tests load the real word lists

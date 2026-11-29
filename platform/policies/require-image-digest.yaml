@@ -1,0 +1,27 @@
+# Every image in the app namespace is pinned by digest (CLAUDE.md rule 4): <tag>@sha256:<digest>, so a tag
+# can never point at another image after review. Audit only (ADR 0054).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-image-digest
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rarebit
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        object.spec.containers.all(c, c.image.contains('@sha256:')) &&
+        object.spec.?initContainers.orValue([]).all(c, c.image.contains('@sha256:'))
+      message: every image is pinned by digest (<tag>@sha256:<digest>)

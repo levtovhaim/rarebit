@@ -1,0 +1,31 @@
+# Every container in the app namespace asks for CPU and memory and has a memory limit (the shared chart's
+# schema requires them; ADR 0045), so the scheduler can place it and the kernel can't take a node's memory.
+# Audit only (ADR 0054): a pod that breaks it is reported in the namespace's PolicyReport, not refused.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-resources
+  annotations:
+    # Its kind comes from Kyverno's CRDs: a sync waits for them instead of failing its dry run.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true # pods already running are checked too, not only new ones
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rarebit
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        object.spec.containers.all(c,
+          has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
+          'cpu' in c.resources.requests && 'memory' in c.resources.requests &&
+          'memory' in c.resources.limits)
+      message: every container requests CPU and memory and limits memory

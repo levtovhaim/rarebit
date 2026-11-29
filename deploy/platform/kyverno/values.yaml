@@ -1,0 +1,70 @@
+# Kyverno (chart 3.10.0, Kyverno v1.20.0): policies as code on kind (deploy/envs/kind/platform/kyverno.yaml,
+# ADR 0054). The policies themselves are in platform/policies, and they audit, they don't block: Kyverno
+# writes what breaks a rule into PolicyReports, and the golden path's own checks stay the gate.
+#
+# Audit only, so Kyverno must never stand in an API request's way: if Kyverno is down, every webhook it
+# registers lets the request through (failurePolicy Ignore), instead of failing it.
+features:
+  forceFailurePolicyIgnore:
+    enabled: true
+
+# Off: Helm hooks that run extra images at install, upgrade and uninstall. Argo CD owns upgrades, and a
+# kind cluster is deleted whole.
+upgrade:
+  legacyPolicyCheck:
+    enabled: false
+crds:
+  migration:
+    enabled: false
+# The chart's `helm test` pod: Argo CD never runs it, but it's pinned like every image the chart renders
+test:
+  image:
+    tag: v1.20.0@sha256:6079a30d75fe7ba868a5a7e5dfa71ee92a3a8bae97adcea1c8cfb1009280ee6c
+webhooksCleanup:
+  enabled: false
+
+# Every image by digest (CLAUDE.md rule 4)
+admissionController:
+  replicas: 1
+  initContainer:
+    image:
+      tag: v1.20.0@sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
+  container:
+    image:
+      tag: v1.20.0@sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 384Mi
+backgroundController:
+  replicas: 1
+  image:
+    tag: v1.20.0@sha256:c72df38320a48fc9de10f9d23d087a117853bb08207b7f60f6d1e8457fb3ddb7
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+cleanupController:
+  replicas: 1
+  image:
+    tag: v1.20.0@sha256:0f9ce0c203561c52499e871a987ff987371f57385fcafe7af1a01dfd6db1feee
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+reportsController:
+  replicas: 1
+  image:
+    tag: v1.20.0@sha256:f54e3cc106fadb1a615d0ec11c42f741f51d3580a5f70dfbe7bd7ec58864ef03
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

@@ -12,6 +12,10 @@ global:
   # The chart's NetworkPolicies: each component accepts only the traffic it needs.
   networkPolicy:
     create: true
+    # And a default-deny for everything else coming in: the repo server and Redis take connections only
+    # from Argo CD's own components. The UI and API server's own policy still allows any source (the chart
+    # has no setting for it); it's reached through kubectl port-forward, and SSO comes before prod (#78).
+    defaultDenyIngress: true
 
 configs:
   params:

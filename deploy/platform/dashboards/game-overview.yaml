@@ -1,0 +1,101 @@
+# The "Game overview" Grafana dashboard, as code (ADR 0053): Grafana's sidecar loads every ConfigMap labeled
+# grafana_dashboard: "1" in the monitoring namespace (deploy/platform/kube-prometheus-stack/values.yaml).
+# The metrics are the game's and the validator's own (apps/game/README.md, apps/validator/README.md), and
+# $__rate_interval is Grafana's: at least four scrape intervals, so a rate always has samples to work with.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-game-overview
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/part-of: rarebit
+data:
+  game-overview.json: |
+    {
+      "title": "Game overview",
+      "uid": "rarebit-game-overview",
+      "tags": ["rarebit"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "refresh": "10s",
+      "time": { "from": "now-30m", "to": "now" },
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "Players connected",
+          "description": "Sockets on all game pods",
+          "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "expr": "sum(game_players_connected)" }]
+        },
+        {
+          "id": 2, "type": "stat", "title": "Rooms active",
+          "description": "Read from Redis, so every pod reports the same number: max per type, not a sum",
+          "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "expr": "sum(max by (type) (game_rooms_active))" }]
+        },
+        {
+          "id": 3, "type": "stat", "title": "Rounds per minute",
+          "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "expr": "sum(rate(game_rounds_total[$__rate_interval])) * 60" }]
+        },
+        {
+          "id": 4, "type": "stat", "title": "Validator pods ready",
+          "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "expr": "sum(kube_deployment_status_replicas_ready{namespace=\"rarebit\", deployment=\"validator\"})" }]
+        },
+        {
+          "id": 5, "type": "timeseries", "title": "Answer acknowledged, p95 (seconds)",
+          "description": "From receiving an answer to acknowledging it, across all game pods",
+          "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+          "targets": [{ "refId": "A", "legendFormat": "p95",
+            "expr": "histogram_quantile(0.95, sum by (le) (rate(game_answer_ack_seconds_bucket[$__rate_interval])))" }]
+        },
+        {
+          "id": 6, "type": "timeseries", "title": "Answers per second, by result",
+          "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "legendFormat": "{{result}}",
+            "expr": "sum by (result) (rate(game_answers_total[$__rate_interval]))" }]
+        },
+        {
+          "id": 7, "type": "timeseries", "title": "Validator requests per second, by status code",
+          "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "legendFormat": "{{route}} {{code}}",
+            "expr": "sum by (route, code) (rate(validator_http_requests_total[$__rate_interval]))" }]
+        },
+        {
+          "id": 8, "type": "timeseries", "title": "Validator latency, p95 (seconds)",
+          "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+          "targets": [{ "refId": "A", "legendFormat": "{{route}}",
+            "expr": "histogram_quantile(0.95, sum by (le, route) (rate(validator_http_request_duration_seconds_bucket[$__rate_interval])))" }]
+        },
+        {
+          "id": 9, "type": "timeseries", "title": "Disconnects and refused connections per second",
+          "description": "A rollout shows here as server-initiated disconnects; refusals by reason show a bad origin or a pod that isn't ready",
+          "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            { "refId": "A", "legendFormat": "disconnect: {{reason}}",
+              "expr": "sum by (reason) (rate(game_ws_disconnects_total[$__rate_interval]))" },
+            { "refId": "B", "legendFormat": "refused: {{reason}}",
+              "expr": "sum by (reason) (rate(game_connections_refused_total[$__rate_interval]))" }
+          ]
+        },
+        {
+          "id": 10, "type": "timeseries", "title": "\"Did you mean …?\" lookups per second, by outcome",
+          "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "legendFormat": "{{outcome}}",
+            "expr": "sum by (outcome) (rate(game_answer_suggestions_total[$__rate_interval]))" }]
+        }
+      ]
+    }

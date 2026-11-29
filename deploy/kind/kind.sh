@@ -135,13 +135,28 @@ up() {
   hm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm --version "$argocd_chart" \
     -n argocd --create-namespace -f deploy/argocd/values.yaml --wait --timeout 10m
 
-  # Before the first sync, once: the namespace (Argo CD's namespace Application owns it after), and the one
-  # secret git can't hold, kept on every run after.
-  step "Namespace, Redis's password"
+  # Before the first sync, once: the namespaces that hold secrets git can't hold, and those secrets, kept on
+  # every run after. Argo CD owns the app namespace after (its namespace Application); monitoring gets the
+  # same Pod Security labels Argo CD gives the namespaces it creates (deploy/argocd/apps/platform.yaml).
+  step "Namespaces, Redis's and Grafana's passwords"
   kc get namespace rarebit >/dev/null 2>&1 || kc apply -f deploy/platform/namespace/namespace.yaml
-  # Through stdin, not the command line, where other processes could read it; without openssl's newline.
+  kc get namespace monitoring >/dev/null 2>&1 || kc apply -f - <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.37
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.37
+EOF
+  # Through stdin, not the command line, where other processes could read them; without openssl's newline.
   kc -n rarebit get secret redis >/dev/null 2>&1 ||
     openssl rand -hex 24 | tr -d '\n' | kc -n rarebit create secret generic redis --from-file=password=/dev/stdin
+  kc -n monitoring get secret grafana-admin >/dev/null 2>&1 ||
+    openssl rand -hex 24 | tr -d '\n' | kc -n monitoring create secret generic grafana-admin \
+      --from-literal=admin-user=admin --from-file=admin-password=/dev/stdin
 
   # This cluster as Argo CD sees it: the environment, the branch, and the images built above, which git
   # can't hold. The ApplicationSets read them from here (deploy/argocd/apps).
@@ -187,6 +202,8 @@ EOF
   printf '\nRarebit on kind: http://127.0.0.1:%s\n' "$port"
   printf 'Argo CD: kubectl --context %s -n argocd port-forward svc/argocd-server 8091:80, then http://127.0.0.1:8091 as admin\n' "$ctx"
   printf '         (password: kubectl --context %s -n argocd get secret argocd-initial-admin-secret -o jsonpath={.data.password} | base64 -d)\n' "$ctx"
+  printf 'Grafana: kubectl --context %s -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80, then http://127.0.0.1:8092 as admin\n' "$ctx"
+  printf '         (password: kubectl --context %s -n monitoring get secret grafana-admin -o jsonpath={.data.admin-password} | base64 -d)\n' "$ctx"
 }
 
 down() {

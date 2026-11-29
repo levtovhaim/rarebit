@@ -1,0 +1,31 @@
+# A long-running pod in the app namespace has a readiness and a liveness probe (CLAUDE.md rule 7: /readyz
+# and /healthz). A Job's pod runs to completion and has none, so pods owned by a Job are left out.
+# Audit only (ADR 0054).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-probes
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rarebit
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  matchConditions:
+    - name: not-a-job
+      expression: >-
+        !object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'Job')
+  validations:
+    - expression: >-
+        object.spec.containers.all(c, has(c.readinessProbe) && has(c.livenessProbe))
+      message: every container of a long-running pod has a readiness and a liveness probe

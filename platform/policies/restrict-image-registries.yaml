@@ -1,0 +1,40 @@
+# The app namespace runs only our images and the few upstream ones we chose and pinned (ADR 0054):
+#   - ours, from an ECR registry in eu-central-1 (main or PR repositories) or from kind's local registry;
+#   - Redis, from Docker Hub's official images (deploy/apps/redis);
+#   - Postgres, CloudNativePG's image (deploy/platform/postgres), and the operator's own image, which every
+#     Postgres pod runs as an init container to copy its instance manager in.
+# An image from anywhere else is reported. Audit only.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: restrict-image-registries
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rarebit
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.image) +
+        object.spec.?initContainers.orValue([]).map(c, c.image)
+  validations:
+    - expression: >-
+        variables.images.all(i,
+          i.matches('^[0-9]{12}\\.dkr\\.ecr\\.eu-central-1\\.amazonaws\\.com/rarebit/') ||
+          i.startsWith('localhost:5001/rarebit/') ||
+          i.startsWith('docker.io/library/redis:') ||
+          i.startsWith('ghcr.io/cloudnative-pg/postgresql:') ||
+          i.startsWith('ghcr.io/cloudnative-pg/cloudnative-pg:'))
+      message: images come from our registries, Docker Hub's official Redis or CloudNativePG's Postgres

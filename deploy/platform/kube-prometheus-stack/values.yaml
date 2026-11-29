@@ -1,0 +1,105 @@
+# kube-prometheus-stack (chart 93.7.0, Prometheus Operator v0.95.2): metrics on kind
+# (deploy/envs/kind/platform/kube-prometheus-stack.yaml, ADR 0053). Slim on purpose:
+#   - Prometheus keeps 24 h in memory-backed storage, enough for a session and a drill;
+#   - Grafana shows the dashboards in deploy/platform/dashboards (the "Game overview") and the chart's own;
+#   - no Alertmanager yet (alerts come with Phase 6), no node exporter (kind's nodes are containers), and
+#     none of the control plane's own scrapers, which kind doesn't expose.
+# Every image is pinned by digest, as everywhere (CLAUDE.md rule 4): the charts add "@sha256:" to each sha
+# (kube-state-metrics only "@"), and deploy/test/render.sh checks every rendered image.
+
+# Not on kind
+alertmanager:
+  enabled: false
+nodeExporter:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeProxy:
+  enabled: false
+windowsMonitoring:
+  enabled: false
+# The operator's validating webhook for rules needs certificates from hook Jobs; rules come from git and
+# Prometheus reports a bad one anyway, so the webhook, its Jobs and the TLS that rides on them are off.
+prometheusOperator:
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  image:
+    sha: 7986c2afa118c9dea07d01c5e1a29555824582e92f6ee8607591d1a7178acf29
+  prometheusConfigReloader:
+    image:
+      sha: cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
+  # The image the operator would give a Thanos sidecar. None runs here, but the flag names an image, so it's
+  # pinned like every other.
+  thanosImage:
+    sha: 0a546b98a8dd47735456ab389983675ee363d68127e334937a9fceeea10da5e7
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+prometheus:
+  prometheusSpec:
+    image:
+      sha: 9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba
+    retention: 24h
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1536Mi
+    # Every ServiceMonitor, PodMonitor and rule in the cluster, not only the ones labeled with this
+    # release: the services' ServiceMonitors come from the shared chart (deploy/charts/service).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
+
+kube-state-metrics:
+  image:
+    # This subchart adds only the "@": its sha carries the "sha256:" itself
+    sha: sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+grafana:
+  image:
+    sha: 54e297ac67e2b72572f926892f4e06074dc4f79f2a56ed9a9ca9a88a46f28733
+  # The admin password: a Secret the bootstrap makes once (deploy/kind/kind.sh), never in git. The chart's
+  # own default password is a well-known string, and a random one would change on every Argo CD render.
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  persistence:
+    enabled: false
+  testFramework:
+    enabled: false
+  sidecar:
+    image:
+      sha: 52d311dcedd587421a236c4d6c621f05614c40a51386e955e0699dca97ec0880
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      # Ours are ConfigMaps in this namespace (deploy/platform/dashboards)
+      searchNamespace: monitoring
+  resources:
+    requests:
+      cpu: 20m
+      memory: 128Mi
+    limits:
+      memory: 384Mi

@@ -6,3 +6,7 @@ extraEnv:
       secretKeyRef:
         name: rarebit-pg-app
         key: uri
+
+# Prometheus scrapes /metrics here (kube-prometheus-stack on kind, ADR 0053).
+serviceMonitor:
+  enabled: true

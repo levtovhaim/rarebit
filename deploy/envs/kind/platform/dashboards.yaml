@@ -1,0 +1,6 @@
+# Grafana's dashboards, as ConfigMaps its sidecar loads (deploy/platform/dashboards, ADR 0053).
+addon: dashboards
+namespace: monitoring
+appProject: platform
+createNamespace: false
+manifests: deploy/platform/dashboards

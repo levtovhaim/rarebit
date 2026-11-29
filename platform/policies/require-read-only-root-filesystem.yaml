@@ -1,0 +1,28 @@
+# Every container in the app namespace runs with a read-only root filesystem (CLAUDE.md rule 7): what an
+# attacker or a bug writes can't outlive the pod or change its binaries. The restricted Pod Security
+# Standard doesn't cover this one. Audit only (ADR 0054).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-read-only-root-filesystem
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rarebit
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        object.spec.containers.all(c,
+          c.?securityContext.?readOnlyRootFilesystem.orValue(false) == true)
+      message: every container runs with a read-only root filesystem (securityContext.readOnlyRootFilesystem)

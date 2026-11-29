@@ -1,0 +1,19 @@
+{{- if and (eq .Values.mode "deployment") .Values.serviceMonitor.enabled }}
+# Prometheus scrapes this service's /metrics (ADR 0053): the metrics port when the service has one (the
+# web UI's nginx), the service's own port otherwise. Only where Prometheus runs: its kind comes from the
+# Prometheus Operator's CRDs, so an environment without them leaves serviceMonitor off.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "service.name" . }}
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "service.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: {{ ternary "metrics" .Values.portName (not (empty .Values.metricsPort)) }}
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+{{- end }}
