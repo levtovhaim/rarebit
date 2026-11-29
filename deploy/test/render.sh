@@ -260,6 +260,15 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   unguarded="$(yq ea -N 'select(.kind == "CustomResourceDefinition") | select((.metadata.annotations["argocd.argoproj.io/sync-options"] // "") | test("(^|,)Prune=false(,|$)") | not) | .metadata.name' "$out")"
   assert "kyverno: every CRD it renders carries Prune=false${unguarded:+ (not: $(tr '\n' ' ' <<<"$unguarded"))}" test -z "$unguarded"
 done
+# Each Grafana dashboard is valid JSON with a title and a uid: Argo CD sees only a ConfigMap, and a broken one
+# just vanishes from Grafana, its sidecar's log the only trace (ADR 0055).
+for f in "$root"/deploy/platform/dashboards/*.yaml; do
+  [ -e "$f" ] || continue
+  while IFS= read -r key; do
+    assert "${f#"$root"/} $key: valid JSON with a title and a uid" \
+      bash -c "yq '.data[\"$key\"]' '$f' | jq -e '.title and .uid' >/dev/null"
+  done < <(yq '.data | keys | .[]' "$f")
+done
 # Kyverno's CEL can call out (http.Get, http.Post) and read any resource (resource.Get): a policy that does
 # could send what it sees out of the cluster. The golden path's policies only look at the object (ADR 0054).
 assert "platform/policies: no http. or resource. calls in a policy" \
