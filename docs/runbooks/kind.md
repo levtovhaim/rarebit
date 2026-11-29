@@ -23,7 +23,7 @@ From then on, Argo CD syncs from GitHub:
 - the add-ons in `deploy/envs/kind/platform/`: Traefik, CloudNativePG, the namespace and Postgres, kube-prometheus-stack (Prometheus and Grafana) and its dashboards, and Kyverno and its policies;
 - every service in `deploy/apps/`.
 
-`up` waits until every Application is Synced and Healthy. Then the game is at <http://127.0.0.1:8090>.
+`up` waits until every Application is Synced and Healthy. Then the game is at <http://127.0.0.1:8090>. From nothing it took 8 min 7 s on 2026-11-29, with the image builds cached: about 3 min to the root Application, then 5 min of Argo CD syncing.
 
 It changes Docker on this machine only, never AWS, and costs nothing. `make kind-down` deletes the cluster and the registry.
 
