@@ -13,14 +13,14 @@
 2. a kind cluster, `rarebit`: one control plane and two workers, Kubernetes 1.37 (`deploy/kind/cluster.yaml`);
 3. the validator, game and web images, built from your checkout and pushed to that registry as `local-<sha7>` (with `-dirty` when the working tree has changes);
 4. Argo CD, the only thing installed by hand (`deploy/argocd/values.yaml`);
-5. the `rarebit` namespace and the Redis password;
+5. the `rarebit` and `monitoring` namespaces, the Redis password and Grafana's admin password;
 6. this cluster's settings for Argo CD: the Secret `in-cluster` in `argocd`, with the branch to deploy and the images just built;
 7. the root Application, at your branch.
 
 From then on, Argo CD syncs from GitHub:
 
 - `deploy/argocd/apps/`;
-- the add-ons in `deploy/envs/kind/platform/`: Traefik, CloudNativePG, the namespace and Postgres;
+- the add-ons in `deploy/envs/kind/platform/`: Traefik, CloudNativePG, the namespace and Postgres, kube-prometheus-stack (Prometheus and Grafana) and its dashboards, Kyverno and its policies, and KEDA;
 - every service in `deploy/apps/`.
 
 `up` waits until every Application is Synced and Healthy. Then the game is at <http://127.0.0.1:8090>.
@@ -35,6 +35,8 @@ Day to day:
 | Deploy a change to app code | `make kind-up` again. It rebuilds the images and writes their new digests on the cluster Secret, and Argo CD rolls out what changed. |
 | Play | <http://127.0.0.1:8090>, or `make kind-smoke`: bots play a full game through Traefik. |
 | See Argo CD | `kubectl --context kind-rarebit -n argocd port-forward svc/argocd-server 8091:80`, then <http://127.0.0.1:8091> as `admin`, with the password `up` prints the command for. |
+| See the metrics | `kubectl --context kind-rarebit -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80`, then <http://127.0.0.1:8092> as `admin` (the password command is in `up`'s last lines). The "Game overview" dashboard is under **Dashboards** (ADR 0053). |
+| See what breaks a policy | `kubectl --context kind-rarebit -n rarebit get policyreport`, then `-o yaml` on one for each pod's result per policy. Audit only: nothing is refused (ADR 0054). |
 | Deploy another branch | `KIND_REVISION=<branch> make kind-up`. It must exist on GitHub. |
 
 ## Impact on players

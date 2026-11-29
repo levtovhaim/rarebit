@@ -12,6 +12,11 @@ spec:
   evaluation:
     background:
       enabled: true
+  # Kyverno also checks the pod templates of the controllers it generates rules for. A Job's template has
+  # no owner yet, so the condition below can't skip it: Deployments only.
+  autogen:
+    podControllers:
+      controllers: [deployments]
   matchConstraints:
     namespaceSelector:
       matchLabels:
