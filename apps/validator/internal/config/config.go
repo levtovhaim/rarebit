@@ -21,6 +21,7 @@ type Config struct {
 	Addr              string        // VALIDATOR_ADDR, ":8080"
 	DatabaseURL       string        // DATABASE_URL, required
 	DataDir           string        // VALIDATOR_DATA_DIR, "/data" (migrate only)
+	MigrateDBWait     time.Duration // VALIDATOR_MIGRATE_DB_WAIT, 10m (0-30m): migrate waits this long for its database
 	MaxAnswerRunes    int           // VALIDATOR_MAX_ANSWER_RUNES, 64 (1-256)
 	FuzzyCandidates   int           // VALIDATOR_FUZZY_CANDIDATES, 500 (1-5000)
 	DBMaxConns        int32         // DB_MAX_CONNS, 10 (1-100)
@@ -46,6 +47,7 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, errors.New("DATABASE_URL isn't a valid Postgres URL"))
 	}
 	c.DataDir = orDefault(getenv("VALIDATOR_DATA_DIR"), "/data")
+	c.MigrateDBWait = durationIn(getenv, "VALIDATOR_MIGRATE_DB_WAIT", 10*time.Minute, 0, 30*time.Minute, &errs)
 	c.MaxAnswerRunes = intIn(getenv, "VALIDATOR_MAX_ANSWER_RUNES", 64, 1, 256, &errs)
 	c.FuzzyCandidates = intIn(getenv, "VALIDATOR_FUZZY_CANDIDATES", 500, 1, 5000, &errs)
 	c.DBMaxConns = int32(intIn(getenv, "DB_MAX_CONNS", 10, 1, 100, &errs))

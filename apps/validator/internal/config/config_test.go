@@ -14,7 +14,8 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Addr != ":8080" || c.MaxAnswerRunes != 64 || c.DrainDelay != 5*time.Second || c.LogLevel != slog.LevelInfo {
+	if c.Addr != ":8080" || c.MaxAnswerRunes != 64 || c.DrainDelay != 5*time.Second || c.LogLevel != slog.LevelInfo ||
+		c.MigrateDBWait != 10*time.Minute {
 		t.Errorf("defaults wrong: %+v", c)
 	}
 }
@@ -32,6 +33,7 @@ func TestLoadRejects(t *testing.T) {
 		{"bad duration", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_DRAIN_DELAY": "soon"}, "VALIDATOR_DRAIN_DELAY"},
 		{"shutdown too short", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_SHUTDOWN_TIMEOUT": "10ms"}, "VALIDATOR_SHUTDOWN_TIMEOUT"},
 		{"bad log level", map[string]string{"DATABASE_URL": "postgres://x", "LOG_LEVEL": "loud"}, "LOG_LEVEL"},
+		{"migrate wait too long", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_MIGRATE_DB_WAIT": "31m"}, "VALIDATOR_MIGRATE_DB_WAIT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

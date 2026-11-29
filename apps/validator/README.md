@@ -92,6 +92,7 @@ Environment variables, all checked at startup; the process exits with every prob
 | `DATABASE_URL` | required | `postgres://user:pass@host:5432/db?sslmode=verify-full`; its format is checked at startup. In Kubernetes it comes from a Secret: `serve` should use a read-only role, `migrate` the owner role (ADR 0014). |
 | `VALIDATOR_ADDR` | `:8080` | listen address |
 | `VALIDATOR_DATA_DIR` | `/data` | `migrate` only: the directory that holds `categories/` |
+| `VALIDATOR_MIGRATE_DB_WAIT` | `10m` | `migrate` only: how long it waits for the database to accept connections (0–30m), trying again after 1 s, 2 s, 4 s … then every 10 s. A wrong password or database name fails at once. On a fresh cluster the Job starts before Postgres exists; waiting inside one pod keeps the Job's retries for real failures |
 | `VALIDATOR_MAX_ANSWER_RUNES` | `64` | longer answers are `invalid`/`too_long` (1–256) |
 | `VALIDATOR_FUZZY_CANDIDATES` | `500` | the most entries compared for a typo (1–5000) |
 | `DB_MAX_CONNS` | `10` | request pool size per pod (1–100); the readiness check uses one connection more |

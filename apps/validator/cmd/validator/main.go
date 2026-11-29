@@ -144,12 +144,16 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, migrateTimeout)
-	defer cancel()
-	conn, err := store.Connect(ctx, cfg.DatabaseURL)
+	// Wait for the database first, outside the migration's own timeout: on a fresh cluster the Job starts
+	// before Postgres exists, and a failed pod would spend one of the Job's retries on that.
+	conn, err := store.ConnectWhenUp(ctx, cfg.DatabaseURL, cfg.MigrateDBWait, func(err error, next time.Duration) {
+		log.Warn("the database doesn't accept connections yet; trying again", "err", err, "in", next.String())
+	})
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, migrateTimeout)
+	defer cancel()
 	defer func() { // bounded even when ctx is done: a partitioned network must not hang the Job
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

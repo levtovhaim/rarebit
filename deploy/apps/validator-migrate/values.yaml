@@ -18,7 +18,8 @@ resources:
   limits:
     memory: 256Mi
 job:
-  # Rides out a database that's still starting (a fresh cluster's Postgres takes minutes): up to 6
-  # retries within 15 minutes, longer than migrate's own 5-minute timeout.
+  # migrate itself waits up to 10 minutes for its database to accept connections (VALIDATOR_MIGRATE_DB_WAIT):
+  # on a fresh cluster the Job starts before Postgres exists. The retries are for real failures, and the
+  # deadline, counted from the Job's creation, covers the wait plus migrate's own 5-minute timeout.
   backoffLimit: 6
-  activeDeadlineSeconds: 900
+  activeDeadlineSeconds: 1200

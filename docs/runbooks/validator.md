@@ -64,7 +64,9 @@ Match the error in the log:
 | `migration NNNN_x changed after it was applied` | someone edited a merged migration | revert the edit and add a new migration with the change |
 | `take the migration lock: ... deadline exceeded` | another run held the lock for the whole 5-minute run limit | find it: `SELECT pid, state, query_start, query FROM pg_stat_activity WHERE application_name = 'rarebit-validator-migrate';` If it's a stuck run, end it with `SELECT pg_terminate_backend(<pid>);` (state-changing), then rerun the Job |
 | `lock timeout` during a migration | the DDL waited 5 s for a table lock held by a long transaction | rerun the Job when the long transaction ends; find it in `pg_stat_activity` (`xact_start`) |
-| `failed to connect ...` | Postgres is unreachable from the Job | as for "not ready" above |
+| `the database doesn't accept connections yet; trying again` (WARN), repeated | normal while Postgres starts: `migrate` waits up to `VALIDATOR_MIGRATE_DB_WAIT` (10 min) for it, without failing the Job's pod | none while Postgres is coming up; if it lasts, as for "not ready" above |
+| `the database didn't accept connections within 10m0s: failed to connect ...` | Postgres didn't come up within the wait | as for "not ready" above, then rerun the Job |
+| `failed to connect ...` with `password authentication failed` or `database "…" does not exist` | the wrong credentials or database name: `migrate` doesn't wait for these, since waiting won't fix them | fix the Secret that `DATABASE_URL` comes from, then rerun the Job |
 
 Rerunning the migrate Job is always safe: applied migrations are skipped, and an unchanged content load does nothing.
 
