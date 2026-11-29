@@ -35,6 +35,7 @@ checks:
     - data/ # the content tests read the word lists
   game:
     - apps/game/
+    - data/categories/ # a filter test checks that no list word is blocked
   web:
     - apps/web/
     - apps/game/README.md # a web test checks every error code listed there has its UI text

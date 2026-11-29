@@ -198,6 +198,7 @@ done <<'EOF'
 native data/categories/x.json rarebit-cli's tests load the real word lists
 validator native/hebrew-normalize/x.cc cgo links the library
 validator data/categories/x.json the content tests read the word lists
+game data/categories/x.json a filter test checks that no list word is blocked
 web apps/game/README.md a web test checks the UI text for every error code listed there
 bots apps/game/src/x.ts the integration tests run the real game servers
 bots data/categories/x.json the scripted bots answer from the word lists
