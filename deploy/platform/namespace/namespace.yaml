@@ -6,10 +6,14 @@
 #     it (ADR 0045), and so do CloudNativePG's.
 # It must exist, with these labels, before the first pod in it: labels added later don't change pods
 # that already run.
+# Argo CD never deletes it (ADR 0051): not when its Application goes, not when a sync prunes. Deleting a
+# namespace deletes everything in it, the database and the secrets git doesn't hold included.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: rarebit
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
   labels:
     app.kubernetes.io/part-of: rarebit
     elbv2.k8s.aws/pod-readiness-gate-inject: enabled

@@ -228,5 +228,5 @@ The order matters. The LB controller created the ALB, its target groups and secu
 
 - `platform/env.sh` runs these steps in this order, with the waits and the leak check (ADR 0049).
 - `plat env up` and `plat env down` will call it, and the nightly teardown will run `down --yes`.
-- Argo CD replaces steps 4 to 10 (ADR 0048).
+- Argo CD replaces steps 4 to 10 (ADR 0048): it deploys kind from git already (ADR 0051), and prod follows in #78.
 - Until the nightly teardown exists, run `down` at the end of every session, and set no `KEEP_ALIVE_UNTIL`: nothing tears this down for you.

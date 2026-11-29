@@ -2,5 +2,6 @@
 # operator's CRD, so its first syncs fail until cloudnative-pg is in, then succeed on a retry.
 addon: postgres
 namespace: rarebit
+project: rarebit-platform
 createNamespace: false
 manifests: deploy/platform/postgres

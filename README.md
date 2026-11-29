@@ -40,7 +40,7 @@ make kind-smoke  # three bots play a full game through it
 make kind-down   # deletes the cluster and its registry
 ```
 
-How it works: [ADR 0051](docs/adr/0051-argo-cd-deploys-each-environment-from-git.md) and [docs/runbooks/kind.md](docs/runbooks/kind.md).
+How it works: ADRs [0051](docs/adr/0051-argo-cd-deploys-each-environment-from-git.md) and [0052](docs/adr/0052-local-kubernetes-on-kind.md), and [docs/runbooks/kind.md](docs/runbooks/kind.md).
 
 ## Contributing
 

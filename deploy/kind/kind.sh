@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The local Kubernetes environment: a kind cluster in which Argo CD deploys everything from git (ADR 0051,
-# docs/runbooks/kind.md).
+# The local Kubernetes environment: a kind cluster in which Argo CD deploys everything from git (ADRs 0051,
+# 0052, docs/runbooks/kind.md).
 #
 #   bash deploy/kind/kind.sh up     (make kind-up)    the cluster, a local registry with images built from
 #                                                     your checkout, Argo CD, then everything else from git
@@ -19,7 +19,8 @@ registry=kind-registry
 registry_port=5001
 # registry 3.1.2, uploaded 2026-11-11, by digest
 registry_image=docker.io/library/registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
-# Argo CD v3.6.3: the chart is under 7 days old, taken for the security fixes it carries (ADR 0051)
+# Chart argo-cd 10.19.1 (2026-11-24), the first with Argo CD v3.6.3: under 7 days old, taken for the
+# security fixes it carries (deploy/argocd/values.yaml, ADR 0051)
 argocd_chart=10.19.1
 
 die() {
@@ -138,8 +139,9 @@ up() {
   # secret git can't hold, kept on every run after.
   step "Namespace, Redis's password"
   kc get namespace rarebit >/dev/null 2>&1 || kc apply -f deploy/platform/namespace/namespace.yaml
+  # Through stdin, not the command line, where other processes could read it; without openssl's newline.
   kc -n rarebit get secret redis >/dev/null 2>&1 ||
-    kc -n rarebit create secret generic redis --from-literal=password="$(openssl rand -hex 24)"
+    openssl rand -hex 24 | tr -d '\n' | kc -n rarebit create secret generic redis --from-file=password=/dev/stdin
 
   # This cluster as Argo CD sees it: the environment, the branch, and the images built above, which git
   # can't hold. The ApplicationSets read them from here (deploy/argocd/apps).
@@ -190,9 +192,12 @@ EOF
 down() {
   step "Cluster"
   kind delete cluster --name "$cluster"
-  step "Registry"
+  step "Registry, and the images built for it"
   docker rm -fv "$registry" >/dev/null 2>&1 || true
-  printf '\nkind is down: no cluster, no registry.\n'
+  local image
+  docker image ls --format '{{.Repository}}:{{.Tag}}' | grep "^localhost:$registry_port/rarebit/" |
+    while IFS= read -r image; do docker image rm "$image" >/dev/null; done || true
+  printf '\nkind is down: no cluster, no registry, no local images.\n'
 }
 
 [ $# -eq 1 ] || usage

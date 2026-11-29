@@ -1,7 +1,7 @@
 # Runbook: the local kind cluster and Argo CD
 
 - **Alert(s):** none; a local environment
-- **Service:** every service in `deploy/apps`, on a kind cluster on this machine (ADR 0051)
+- **Service:** every service in `deploy/apps`, on a kind cluster on this machine (ADRs 0051, 0052)
 - **Severity:** ticket
 - **Last fired on purpose:** not yet
 
@@ -87,7 +87,14 @@ What the usual messages mean:
 | A pod in `ImagePullBackOff` for `localhost:5001/…` | The registry isn't on kind's network, or the image wasn't pushed | `make kind-up` again: it reconnects the registry and pushes the images |
 | `ApplicationSet` condition `ErrorOccurred` with `map has no entry for key` | An add-on file, or the cluster Secret, misses a field the template reads (`missingkey=error`) | the field in the file or in `kind.sh` |
 | `is not permitted in project` | A resource kind, source or namespace outside its AppProject (`deploy/argocd/apps/projects.yaml`) | add it to the project, in review, if it belongs there |
+| An Application `OutOfSync` with its last sync `Failed`, and no new attempt | It used up its 10 retries (about 20 min), and Argo CD doesn't retry the same commit on its own | fix the cause, then start a sync (Fix, below) |
+| `validator-migrate` Degraded, its Job `Failed` | The Job used its 6 tries or its 15 min before Postgres answered; its name is a hash of its template, so nothing makes a new one | delete the Job (Fix, below): self-heal makes a new one |
+| Every Application with `ComparisonError` … `unable to resolve` the branch | The branch was deleted on GitHub, as it is when its pull request merges | `KIND_REVISION=main make kind-up`, or your next branch |
 | `Unable to create … port is already allocated` from kind | Something else listens on 127.0.0.1:8090 or 5001 | stop it, then `make kind-up` |
+
+Removing or renaming an add-on file deletes its Application but leaves what it deployed (`preserveResourcesOnDeletion`), and Argo CD never deletes the namespace or the Postgres cluster (`Delete=false`). To get rid of them, `make kind-down`.
+
+Whoever can push to the branch the cluster deploys controls the cluster: the `platform` project may install CRDs, webhooks and RBAC, on nodes that are privileged containers (ADR 0052). Deploy only branches you trust.
 
 ## Fix
 
@@ -97,6 +104,18 @@ Everything here changes only the local kind cluster and Docker on this machine:
 
   ```bash
   kubectl --context kind-rarebit -n argocd annotate application <name> argocd.argoproj.io/refresh=hard --overwrite
+  ```
+
+- **A sync that ran out of retries:** once the cause is fixed and pushed, start a sync, as the UI's **Sync** button does:
+
+  ```bash
+  kubectl --context kind-rarebit -n argocd patch application <name> --type merge -p '{"operation":{"initiatedBy":{"username":"admin"},"sync":{}}}'
+  ```
+
+- **A failed migrate Job:** delete it, and self-heal makes a new one from the same template:
+
+  ```bash
+  kubectl --context kind-rarebit -n rarebit delete job -l app.kubernetes.io/name=validator-migrate
   ```
 
 - **Something made by hand:** nothing to do. Self-heal puts back what git says within the next look at the cluster.

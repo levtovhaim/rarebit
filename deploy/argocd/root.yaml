@@ -40,3 +40,10 @@ spec:
     automated:
       prune: true    # an ApplicationSet removed from git is removed from the cluster
       selfHeal: true # a change made by hand is put back
+    # A failed sync tries again, as every Application does (docs/runbooks/kind.md)
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

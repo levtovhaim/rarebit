@@ -13,6 +13,10 @@ metadata:
 spec:
   goTemplate: true
   goTemplateOptions: ["missingkey=error"] # a misspelled field fails the render instead of rendering empty
+  # An Application this set stops generating (a renamed add-on file, a cluster that lost its label) is
+  # deleted, but what it deployed stays: an add-on holds the database and its volume.
+  syncPolicy:
+    preserveResourcesOnDeletion: true
   generators:
     - matrix:
         generators:
@@ -26,12 +30,17 @@ spec:
               revision: '{{ index .metadata.annotations "rarebit/revision" }}'
               files:
                 - path: 'deploy/envs/{{ index .metadata.labels "rarebit/env" }}/platform/*.yaml'
+                # The promotion lane's file name (.github/CODEOWNERS) is never an add-on.
+                - path: 'deploy/envs/{{ index .metadata.labels "rarebit/env" }}/platform/image-tags.yaml'
+                  exclude: true
               requeueAfterSeconds: 60 # a new add-on file is picked up within a minute
   template:
     metadata:
       name: '{{ .addon }}'
     spec:
-      project: platform
+      # platform for the operators in their own namespaces; rarebit-platform for what goes into the app
+      # namespace (deploy/argocd/apps/projects.yaml). deploy/test/render.sh checks the file's choice.
+      project: '{{ .project }}'
       destination:
         server: '{{ .server }}'
         namespace: '{{ .namespace }}'
@@ -43,9 +52,15 @@ spec:
           - CreateNamespace={{ .createNamespace }}
           # Server-side apply: the operators' CRDs are too big for the annotation client-side apply keeps.
           - ServerSideApply=true
-          # A custom resource whose CRD another add-on installs (the Postgres cluster) waits for it.
-          - SkipDryRunOnMissingResource=true
-        # Add-ons that need each other converge by retrying: 10 tries, 10 s doubling to 3 min.
+        # A namespace Argo CD creates gets the restricted Pod Security Standard, like the app namespace.
+        managedNamespaceMetadata:
+          labels:
+            pod-security.kubernetes.io/enforce: restricted
+            pod-security.kubernetes.io/enforce-version: v1.37
+            pod-security.kubernetes.io/warn: restricted
+            pod-security.kubernetes.io/warn-version: v1.37
+        # Add-ons that need each other converge by retrying: 10 tries, 10 s doubling to 3 min, about 20 min
+        # in all (docs/runbooks/kind.md: a sync that ran out of retries).
         retry:
           limit: 10
           backoff:
@@ -53,23 +68,24 @@ spec:
             factor: 2
             maxDuration: 3m
   # Where the Application's manifests come from differs by add-on, so it's added here, where templates can
-  # branch. A chart takes its values from this repo through a second source, the "values" reference.
+  # branch. This text is parsed as YAML after it's filled in, so every value from git goes in as a JSON
+  # string (toJson): a quote or a newline in a file can't add a field to the Application.
   templatePatch: |
     spec:
       sources:
       {{- if hasKey . "chart" }}
-        - repoURL: '{{ .chart.repoURL }}'
-          chart: '{{ .chart.name }}'
-          targetRevision: '{{ .chart.version }}'
+        - repoURL: {{ .chart.repoURL | toJson }}
+          chart: {{ .chart.name | toJson }}
+          targetRevision: {{ .chart.version | toJson }}
           helm:
-            releaseName: '{{ .addon }}'
+            releaseName: {{ .addon | toJson }}
             valueFiles:
-              - '$values/deploy/platform/{{ .addon }}/values.yaml'
+              - {{ printf "$values/deploy/platform/%s/values.yaml" .addon | toJson }}
         - repoURL: https://github.com/levtovhaim/rarebit.git
-          targetRevision: '{{ index .metadata.annotations "rarebit/revision" }}'
+          targetRevision: {{ index .metadata.annotations "rarebit/revision" | toJson }}
           ref: values
       {{- else }}
         - repoURL: https://github.com/levtovhaim/rarebit.git
-          targetRevision: '{{ index .metadata.annotations "rarebit/revision" }}'
-          path: '{{ .manifests }}'
+          targetRevision: {{ index .metadata.annotations "rarebit/revision" | toJson }}
+          path: {{ .manifests | toJson }}
       {{- end }}

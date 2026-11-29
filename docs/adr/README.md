@@ -55,3 +55,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0049](0049-prod-up-and-down-as-one-script.md) | Prod's bring-up and teardown are one bash script, which `plat env` will call | accepted |
 | [0050](0050-did-you-mean-on-submit.md) | "Did you mean …?" right after an answer is sent: the closest list word, within two edits | accepted |
 | [0051](0051-argo-cd-deploys-each-environment-from-git.md) | Argo CD deploys each environment from git: an app-of-apps with two ApplicationSets, which read each cluster's own settings from its Argo CD cluster Secret | accepted |
+| [0052](0052-local-kubernetes-on-kind.md) | The local Kubernetes environment is a kind cluster with Traefik and a local registry, running images built from the checkout | accepted |

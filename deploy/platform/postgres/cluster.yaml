@@ -7,6 +7,10 @@ kind: Cluster
 metadata:
   name: rarebit-pg
   namespace: rarebit
+  # Under Argo CD (ADR 0051): a sync waits for CloudNativePG's CRD instead of failing its dry run, and the
+  # cluster, with its volume and data, is never deleted by Argo CD, not even when its Application goes.
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true,Delete=false,Prune=false
   labels:
     app.kubernetes.io/name: postgres
     app.kubernetes.io/part-of: rarebit

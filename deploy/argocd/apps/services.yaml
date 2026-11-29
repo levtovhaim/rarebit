@@ -48,12 +48,13 @@ spec:
             # An environment has layers only for some services (redis has none on kind).
             ignoreMissingValueFiles: true
             # Last and strongest: what git can't hold, from the cluster's own settings. Only for a
-            # service whose image the bootstrap built; redis keeps its upstream image.
+            # service whose image the bootstrap built; redis keeps its upstream image. Each value goes in
+            # as a JSON string, so nothing in an annotation can add a Helm value of its own.
             values: |
               {{- with index .metadata.annotations (printf "rarebit/image-%s" .path.basename) }}
               image:
-                registry: {{ index $.metadata.annotations "rarebit/registry" }}
-                tag: {{ . }}
+                registry: {{ index $.metadata.annotations "rarebit/registry" | toJson }}
+                tag: {{ . | toJson }}
               {{- end }}
         # The same repo again, as the "$values" the value files above are read from
         - repoURL: https://github.com/levtovhaim/rarebit.git

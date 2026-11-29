@@ -22,6 +22,8 @@
 /deploy/                   @haimlevtov
 # ...except the image-tag files: promotion PRs change only these and must merge without a human
 /deploy/envs/**/image-tags.yaml
+# ...but never in an environment's add-ons: every file there can install cluster-wide objects
+/deploy/envs/*/platform/   @haimlevtov
 
 # The platform CLI (`plat env up/down` creates and destroys the AWS platform) and policies
 /platform/                 @haimlevtov
