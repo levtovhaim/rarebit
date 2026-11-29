@@ -25,7 +25,7 @@
 
 **The rules are `ValidatingPolicy` objects in `platform/policies/`,** deployed by their own add-on and their own AppProject, which allows that kind and nothing else. Each one:
 
-- **Matches pods in the app namespace,** `rarebit`, including containers added with `kubectl debug` (`pods/ephemeralcontainers`).
+- **Matches pods in the app namespace,** `rarebit`. A container added with `kubectl debug` shows in the pod's spec, so the image rules report it at the next background scan; Kyverno can't scan the `pods/ephemeralcontainers` subresource itself.
 - **Has `validationActions: [Audit]`:** a pod that breaks it is recorded in the namespace's PolicyReport, and nothing is refused.
 - **Runs in the background too,** so the pods already running are checked, not only new ones.
 - **Reads only the object in front of it:** the render test refuses a policy that calls Kyverno's `http.` or `resource.` functions.

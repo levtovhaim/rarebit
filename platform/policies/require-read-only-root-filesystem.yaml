@@ -20,7 +20,7 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods, pods/ephemeralcontainers] # kubectl debug adds containers through the second
+        resources: [pods]
   validations:
     - expression: >-
         (object.spec.containers + object.spec.?initContainers.orValue([])).all(c,

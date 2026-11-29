@@ -19,8 +19,9 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods, pods/ephemeralcontainers] # kubectl debug adds containers through the second
-  # Every image the pod runs: its containers, its init containers, and any added by kubectl debug
+        resources: [pods]
+  # Every image the pod runs: its containers, its init containers, and any added by kubectl debug, which
+  # shows in the pod's spec, so the background scan reports it (Kyverno can't scan the subresource itself)
   variables:
     - name: images
       expression: >-

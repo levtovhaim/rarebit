@@ -18,7 +18,12 @@ upgrade:
 crds:
   migration:
     enabled: false
-  # Argo CD never prunes Kyverno's CRDs: deleting one deletes every policy and report of its kind.
+  # Argo CD never prunes Kyverno's CRDs: deleting one deletes every policy and report of its kind. This
+  # covers the kyverno.io, reports and wgpolicyk8s.io groups; kyverno-api, below, the policies.kyverno.io one.
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
+# The subchart with the policies.kyverno.io CRDs, ValidatingPolicy among them (platform/policies)
+kyverno-api:
   annotations:
     argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 # The chart's `helm test` pod: Argo CD never runs it, but it's pinned like every image the chart renders

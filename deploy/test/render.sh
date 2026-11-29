@@ -253,6 +253,13 @@ done < <(find "$envs" -path '*/platform/*.yaml' | sort)
 # ServiceMonitor, rule and the Prometheus itself with them (ADR 0053).
 assert "kube-prometheus-stack keeps its CRDs (crds.enabled)" \
   test "$(yq '.crds.enabled' "$root/deploy/platform/kube-prometheus-stack/values.yaml")" = true
+# Kyverno's CRDs, from its chart and its kyverno-api subchart, are never pruned: deleting one deletes every
+# policy or report of its kind (ADR 0054).
+for out in "$tmp"/addon_*_kyverno.yaml; do
+  [ -e "$out" ] || continue
+  unguarded="$(yq ea -N 'select(.kind == "CustomResourceDefinition") | select((.metadata.annotations["argocd.argoproj.io/sync-options"] // "") | test("(^|,)Prune=false(,|$)") | not) | .metadata.name' "$out")"
+  assert "kyverno: every CRD it renders carries Prune=false${unguarded:+ (not: $(tr '\n' ' ' <<<"$unguarded"))}" test -z "$unguarded"
+done
 # Kyverno's CEL can call out (http.Get, http.Post) and read any resource (resource.Get): a policy that does
 # could send what it sees out of the cluster. The golden path's policies only look at the object (ADR 0054).
 assert "platform/policies: no http. or resource. calls in a policy" \
