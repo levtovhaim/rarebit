@@ -7,7 +7,7 @@
 ## Context
 
 - **Every service already serves Prometheus metrics** on `/metrics` (CLAUDE.md rule 7): the game and the validator on their main port, the web UI's nginx on a port of its own (9113).
-- **Nothing collects them yet.** Phase 3's gate asks for a dashboard with a live game's metrics, and later phases need alerts and SLOs on the same data.
+- **Nothing collects them yet.** A dashboard should show a live game's metrics, and alerts and SLOs need the same data (#85).
 - **Argo CD deploys everything from git** (ADR 0051), so whatever collects and shows metrics should come from git too, dashboards included.
 - **kind runs on a laptop** (ADR 0052): memory is the limit, and kind's control plane doesn't expose its own components' metrics.
 
@@ -19,7 +19,7 @@
 - **kube-state-metrics,** for the state of Kubernetes objects (replicas ready, restarts);
 - **Grafana,** its admin password a Secret the bootstrap makes, never in git;
 - **off on kind:**
-  - Alertmanager: alerts come later, in Phase 6;
+  - Alertmanager: alerts come later (#85);
   - the node exporter: kind's nodes are containers;
   - the control plane's scrapers, which kind doesn't expose;
   - the operator's admission webhook, along with the hook Jobs that make its certificates.
@@ -55,12 +55,12 @@
   - every service's metrics follow from one value in the chart;
   - dashboards are reviewed like code.
 - **Bad / risks:**
-  - **Memory:** Prometheus may use up to 1.5 GiB on kind.
-  - **The data is lost with its pod:** the 24 h are kept in memory-backed storage.
+  - **Memory:** the monitoring namespace used about 0.8 GiB on kind (819 MiB measured on 2026-11-29: Prometheus, Grafana, kube-state-metrics and the operator), and Prometheus may grow to its 1.5 GiB limit.
+  - **The data is lost with its pod:** the 24 h are kept in the pod's emptyDir, not on a volume.
   - **Prod has no metrics until it runs the same add-on (#78);** the ServiceMonitors stay off there until then.
   - **The CRD schemas in `deploy/test/schemas/` must be taken again** when the chart's version changes (their README).
 - **Follow-ups:**
-  - alerts and SLOs (Phase 6);
+  - alerts and SLOs (#85);
   - metrics in prod (#78).
 
 ## How we'll know it was right

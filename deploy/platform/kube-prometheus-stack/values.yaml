@@ -1,8 +1,8 @@
 # kube-prometheus-stack (chart 93.7.0, Prometheus Operator v0.95.2): metrics on kind
 # (deploy/envs/kind/platform/kube-prometheus-stack.yaml, ADR 0053). Slim on purpose:
-#   - Prometheus keeps 24 h in memory-backed storage, enough for a session and a drill;
+#   - Prometheus keeps 24 h in its pod's emptyDir, lost with the pod: enough for a session and a drill;
 #   - Grafana shows the dashboards in deploy/platform/dashboards (the "Game overview") and the chart's own;
-#   - no Alertmanager yet (alerts come with Phase 6), no node exporter (kind's nodes are containers), and
+#   - no Alertmanager yet (alerts come with #85), no node exporter (kind's nodes are containers), and
 #     none of the control plane's own scrapers, which kind doesn't expose.
 # Every image is pinned by digest, as everywhere (CLAUDE.md rule 4): the charts add "@sha256:" to each sha
 # (kube-state-metrics only "@"), and deploy/test/render.sh checks every rendered image.

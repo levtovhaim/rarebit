@@ -55,12 +55,12 @@
   - What runs in the app namespace is checked against the same rules as what's merged. A difference shows in its PolicyReport: `kubectl get policyreport -n rarebit`.
   - Kyverno can't take the cluster down: its webhooks fail open.
 - **Bad / risks:**
-  - **Audit doesn't stop anything:** a violation is only reported. Nothing alerts on a report yet (Phase 6).
-  - **Kyverno's own pods use about 0.5 GiB** on kind.
+  - **Audit doesn't stop anything:** a violation is only reported. Nothing alerts on a report yet (#85).
+  - **Kyverno's own pods use about 0.2 GiB** on kind (218 MiB measured on 2026-11-29).
   - **The policies match the `rarebit` namespace only:** a new app namespace needs adding to them.
 - **Follow-ups:**
-  - Enforce, policy by policy, once each report has stayed clean;
-  - an alert on new violations (Phase 6);
+  - Enforce, policy by policy, once each report has stayed clean (#82);
+  - an alert on new violations (#85);
   - Kyverno in prod (#78).
 
 ## How we'll know it was right

@@ -92,6 +92,8 @@ What the usual messages mean:
 | An Application `OutOfSync` with its last sync `Failed`, and no new attempt | It used up its 10 retries (about 20 min), and Argo CD doesn't retry the same commit on its own | fix the cause, then start a sync (Fix, below) |
 | `validator-migrate` Degraded, its Job `Failed` | The Job used its 6 tries or its 15 min before Postgres answered; its name is a hash of its template, so nothing makes a new one | delete the Job (Fix, below): self-heal makes a new one |
 | Every Application with `ComparisonError` … `unable to resolve` the branch | The branch was deleted on GitHub, as it is when its pull request merges | `KIND_REVISION=main make kind-up`, or your next branch |
+| A PolicyReport still shows a failure after the policy was fixed | A result from a rule that no longer applies stays until Kyverno's next background scan (hourly) | delete that report: `kubectl --context kind-rarebit -n rarebit delete policyreport <name>`; Kyverno rebuilds it from the policies as they are |
+| No `rarebit` targets in Prometheus right after a sync | The operator writes the new scrape jobs, and Prometheus loads them on its config reloader's next round, within a few minutes | wait for the next reload; `up{namespace="rarebit"}` shows each pod at 1 |
 | `Unable to create … port is already allocated` from kind | Something else listens on 127.0.0.1:8090 or 5001 | stop it, then `make kind-up` |
 
 Removing or renaming an add-on file deletes its Application but leaves what it deployed (`preserveResourcesOnDeletion`), and Argo CD never deletes the namespace or the Postgres cluster (`Delete=false`). To get rid of them, `make kind-down`.

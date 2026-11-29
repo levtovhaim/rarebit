@@ -42,6 +42,13 @@ make kind-down   # deletes the cluster and its registry
 
 How it works: ADRs [0051](docs/adr/0051-argo-cd-deploys-each-environment-from-git.md) and [0052](docs/adr/0052-local-kubernetes-on-kind.md), and [docs/runbooks/kind.md](docs/runbooks/kind.md).
 
+The kind cluster also runs:
+- **Prometheus and Grafana,** with the "Game overview" dashboard ([ADR 0053](docs/adr/0053-metrics-with-kube-prometheus-stack.md));
+- **Kyverno,** auditing the app namespace against the golden path's rules ([ADR 0054](docs/adr/0054-policies-as-code-with-kyverno-audit-first.md));
+- **KEDA,** for scaling later ([ADR 0055](docs/adr/0055-keda-for-event-driven-scaling.md)).
+
+The runbook says how to open each.
+
 ## Contributing
 
 Read [CLAUDE.md](CLAUDE.md) first. It holds the rules every contributor follows, the architecture and the documentation map. Every change goes through a pull request. Run `make check` before every commit. Changes to platform paths (CI and the runner policy, infrastructure, GitOps including per-environment values, the `plat` CLI and policies, ADRs, quality gates, tool and scanner config, agent rules and the service catalog) request a review from their code owners ([CODEOWNERS](.github/CODEOWNERS)). Decisions are recorded as ADRs in `docs/adr/`.
