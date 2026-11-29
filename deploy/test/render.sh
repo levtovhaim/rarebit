@@ -120,9 +120,13 @@ for env in "${environments[@]}"; do
     [ -e "$f" ] || continue
     id="$env/platform/$(basename "$f")"
     addon="$(yq '.addon' "$f")"
-    project="$(yq '.project' "$f")"
+    project="$(yq '.appProject' "$f")"
     assert "$id: names its add-on, namespace, project and whether to create the namespace" \
-      yq -e 'has("addon") and has("namespace") and has("project") and (.createNamespace | tag == "!!bool")' "$f"
+      yq -e 'has("addon") and has("namespace") and has("appProject") and (.createNamespace | tag == "!!bool")' "$f"
+    # The matrix merges these keys with the cluster generator's own (name, server, project, metadata...),
+    # and the cluster's win: a file's "project" was replaced by the cluster's empty one. Only these keys.
+    assert "$id: only the keys the platform ApplicationSet reads" \
+      yq -e '(keys - ["addon", "namespace", "appProject", "createNamespace", "chart", "manifests"]) | length == 0' "$f"
     assert "$id: the add-on is named after its file" test "$addon.yaml" = "$(basename "$f")"
     assert "$id: the add-on and namespace are Kubernetes names" \
       yq -e '(.addon | test("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")) and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))' "$f"

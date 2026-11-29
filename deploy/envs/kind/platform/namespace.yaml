@@ -2,6 +2,6 @@
 # once before the first sync, so the services' Secret has somewhere to go; this Application owns it after.
 addon: namespace
 namespace: rarebit
-project: rarebit-platform
+appProject: rarebit-platform
 createNamespace: false
 manifests: deploy/platform/namespace

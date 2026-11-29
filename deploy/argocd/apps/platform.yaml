@@ -40,7 +40,7 @@ spec:
     spec:
       # platform for the operators in their own namespaces; rarebit-platform for what goes into the app
       # namespace (deploy/argocd/apps/projects.yaml). deploy/test/render.sh checks the file's choice.
-      project: '{{ .project }}'
+      project: '{{ .appProject }}'
       destination:
         server: '{{ .server }}'
         namespace: '{{ .namespace }}'
