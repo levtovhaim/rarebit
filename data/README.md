@@ -36,7 +36,7 @@ One file per category in `categories/`, named by its id:
 
 Spellings that differ in other letters do need their own entry, e.g. שבדיה / שוודיה (ב vs וו).
 
-**Names and titles** (people, brands, companies, movies, series) are listed as players write them. The round's letter is the first letter of the answer, so:
+**Names and titles** (people, surnames, brands, companies, movies, series) are listed as players write them. The round's letter is the first letter of the answer, so:
 - list the full name, and also the surname alone when that's how people say it (דוד בן גוריון, בן גוריון);
 - list a foreign title by its Hebrew title in Israel (מלך האריות), or by the original name when that's what people say (פרוזן).
 
@@ -61,3 +61,7 @@ python data/tools/check_data.py --coverage
 ```
 
 The validator's `GET /v1/categories` leaves out a letter that has fewer than 3 words in a category, so rounds never use it. Some gaps are real: few country names start with ז, ח, כ or ע.
+
+### Words from played games
+
+Answers that a room accepted by vote are a good source of missing words, but a vote isn't a check: friends accept jokes and reject real answers. Judge each one on its own: is it really in that category, and is this how players write it? Then check that no entry matches it already (`rarebit-cli check <category> <letter> <answer>` exits 1 for an unknown answer, 0 if a list word already matches it, exactly or as a spelling variant or typo). Historical figures are people who have died; living ones go under מפורסם.
