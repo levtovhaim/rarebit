@@ -1,6 +1,6 @@
 # CI runner evaluation
 
-Compares GitHub-hosted runners with Incredibuild runners for the job classes this repo will run. This first round is a **spike**: it records what each fleet offers and how it behaves on small, reproducible workloads, before any real CI exists. Later rounds use the real build: `runner-edge.yml` with `plat bench ci` (ADR 0065: start-up per fleet and OS, alone and in bursts, and an abseil-cpp compile, timed from the Actions API; findings to come with its first runs; #67), and after it burst, cache and compile benchmarks.
+Compares GitHub-hosted runners with Incredibuild runners for the job classes this repo will run. This first round is a **spike**: it records what each fleet offers and how it behaves on small, reproducible workloads, before any real CI exists. Later rounds use the real build: `runner-edge.yml` with `plat bench ci` (ADR 0065: start-up per fleet and OS, alone and in bursts, and an abseil-cpp compile, timed from the Actions API; #67). Its results are in [`ci-runner-findings.md`](ci-runner-findings.md).
 
 ## Setup
 
@@ -82,7 +82,7 @@ The first real checks (`ci.yml` on pull request #71, run 46008430705, 2026-11-27
 | `lint` (`make check`) | GitHub-hosted | 2 s | 41 s |
 | `infra`, `game`, `bots`, `web` | GitHub-hosted | 2–3 s | 67 s, 61 s, 100 s, 12 s |
 
-- The three Incredibuild jobs, queued within 4 seconds of each other, started one after another: the probe at 13:42:39, `validator` at 13:43:41 (just after the probe finished), `native` at 13:49:39. Each job had its own runner (runner IDs 24, 25 and 37), so this run shows no machine reused between jobs. It does look like one machine at a time, possibly a trial limit; that's not confirmed (#67).
+- The three Incredibuild jobs, queued within 4 seconds of each other, started one after another: the probe at 13:42:39, `validator` at 13:43:41 (just after the probe finished), `native` at 13:49:39. Each job had its own runner (runner IDs 24, 25 and 37), so this run shows no machine reused between jobs. It does look like one machine at a time, possibly a trial limit; that's not confirmed (#67). The bursts of 2026-11-30 didn't bear it out: 20 jobs got 16 machines, started over about 4 minutes ([findings](ci-runner-findings.md), 5).
 - A runner's name, `Incredibuild-run-<job ID>`, is the ID of the job it was started for, not of the job it ran: `validator` ran on the runner named after `native`'s job.
 - Both checks are far below the break-even: under a minute of work each, behind 8–14 minutes of queue. #67 settles their class with medians.
 
