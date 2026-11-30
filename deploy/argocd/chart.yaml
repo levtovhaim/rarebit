@@ -1,0 +1,8 @@
+# The Argo CD chart every bootstrap installs: kind's (deploy/kind/kind.sh) and each AWS environment's
+# (infra/live/<env>/gitops, ADR 0070). One pin, so every cluster runs the same Argo CD; its values are
+# deploy/argocd/values.yaml. Not under apps/: the root doesn't sync this file.
+repository: https://argoproj.github.io/argo-helm
+name: argo-cd
+# 10.19.1 (2026-11-24), the first with Argo CD v3.6.3: under 7 days old when taken, for the security
+# fixes it carries (deploy/argocd/values.yaml, ADR 0051)
+version: 10.19.1

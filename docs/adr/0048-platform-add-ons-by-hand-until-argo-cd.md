@@ -1,6 +1,6 @@
 # 0048. Until Argo CD, the in-cluster add-ons and the services are installed by a person with Helm, from pinned versions and values in git
 
-- **Status:** accepted
+- **Status:** superseded by ADR 0070 (Terraform installs Argo CD and the root; Argo CD deploys the add-ons and services)
 - **Date:** 2026-11-27
 - **Deciders:** platform owner
 

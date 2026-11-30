@@ -17,9 +17,10 @@ locals {
   # repository policies name them.
   ci_role_path = "/ci/"
   ci_roles = {
-    pr      = "gha-ci-pr"   # pull requests: push PR images
-    main    = "gha-ci-main" # main: push main images
-    tf_plan = "gha-tf-plan" # pull requests: terraform plan, read-only
+    pr       = "gha-ci-pr"    # pull requests: push PR images
+    main     = "gha-ci-main"  # main: push main images
+    tf_plan  = "gha-tf-plan"  # pull requests: terraform plan, read-only
+    teardown = "gha-teardown" # environment teardown: take prod down at night (ADR 0075)
   }
 
   # Units whose state holds personal data: the pull request plan role may not read their state, and the
@@ -27,7 +28,8 @@ locals {
   # unit's first apply.
   #   _global/cost-alerts: the alert address
   #   prod/eks: the operator's home address (the API's allowed /32) and IAM user (its access entry)
-  private_state_units = ["_global/cost-alerts", "prod/eks"]
+  #   prod/gitops: its plan reads the cluster's description and prod/eks's outputs (ADR 0070)
+  private_state_units = ["_global/cost-alerts", "prod/eks", "prod/gitops"]
 
   # The repository on GitHub whose workflows may take these roles, with the numeric IDs GitHub puts
   # in its tokens' sub (immutable subject, ADR 0038). They're public: gh api repos/levtovhaim/rarebit

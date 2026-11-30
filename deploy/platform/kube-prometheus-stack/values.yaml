@@ -22,7 +22,7 @@ kubeProxy:
   enabled: false
 windowsMonitoring:
   enabled: false
-# CoreDNS's scrape needs a Service in kube-system, a namespace no add-on gets (deploy/argocd/apps/projects.yaml)
+# CoreDNS's scrape needs a Service in kube-system, a namespace only Karpenter's project may use (deploy/argocd/apps/projects.yaml)
 coreDns:
   enabled: false
 # An alert that fires all the time without an Alertmanager, until alerts arrive (#85)

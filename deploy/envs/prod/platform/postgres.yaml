@@ -1,0 +1,9 @@
+# The validator's Postgres, a CloudNativePG cluster (deploy/platform/postgres, a chart in this repo). In
+# prod it backs up to S3 and restores on a new cluster, with the values the bootstrap writes on the cluster
+# (rarebit/values-postgres, ADR 0073). Its kind comes from the operator's CRD, so its first syncs fail
+# until cloudnative-pg is in, then succeed on a retry.
+addon: postgres
+namespace: rarebit
+appProject: rarebit-platform
+createNamespace: false
+manifests: deploy/platform/postgres

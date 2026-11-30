@@ -1,0 +1,152 @@
+name: teardown
+
+# Takes prod down every night, so a forgotten environment never bills past the evening (ADR 0075; rule 6).
+# The repository variable KEEP_ALIVE_UNTIL (a date and time, e.g. 2026-12-01T18:00Z) skips the nightly
+# run until then; a run started by hand with force takes it down anyway.
+#
+# It runs platform/env.sh down --yes, the same teardown a person runs: Postgres's last backup, the services
+# and their ALB, Karpenter's nodes, then Terraform destroys Argo CD, the cluster and the network, and the
+# leak check (docs/runbooks/eks.md).
+#
+# - The role, gha-teardown, trusts only jobs in the GitHub environment teardown, whose deployment rule
+#   admits main only (a repository setting): a pull request's code never reaches it. It reads through
+#   ReadOnlyAccess and removes only what's tagged Env=prod (infra/modules/github-oidc).
+# - The cluster's API answers only the operator's address: the job adds its runner's own for the run, then
+#   the cluster goes. Its access entry gives the role cluster admin (infra/modules/eks).
+# - The logs are public: before anything reads them, the job masks the cluster's allowed addresses and the
+#   names in its access entries, and Terraform's output goes to a file, not the log (platform/env.sh).
+
+on:
+  schedule:
+    - cron: "17 21 * * *" # 21:17 UTC, every night
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Take prod down even before KEEP_ALIVE_UNTIL
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One teardown at a time; a second one waits rather than racing the first.
+concurrency:
+  group: teardown
+  cancel-in-progress: false
+
+jobs:
+  runners:
+    # zizmor suggests the self-repository form ($/...), but actionlint 1.7.12 rejects it (#68).
+    uses: ./.github/workflows/_runners.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
+  teardown:
+    name: take prod down
+    needs: runners
+    # tf-plan's class: Terraform with an AWS role, so it never leaves GitHub-hosted runners (ci/runner-policy.yaml).
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels)['tf-plan'].linux }}
+    environment: teardown
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_REGION: eu-central-1
+      RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
+      TF_IN_AUTOMATION: "1"
+      TG_NON_INTERACTIVE: "true"
+    steps:
+      - name: Keep it up until KEEP_ALIVE_UNTIL?
+        id: when
+        env:
+          KEEP_ALIVE_UNTIL: ${{ vars.KEEP_ALIVE_UNTIL }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ -n "$KEEP_ALIVE_UNTIL" ] && [ "$FORCE" != true ]; then
+            until="$(date -u -d "$KEEP_ALIVE_UNTIL" +%s 2>/dev/null)" ||
+              { echo "::error::KEEP_ALIVE_UNTIL isn't a date and time: $KEEP_ALIVE_UNTIL. Taking prod down."; until=0; }
+            if [ "$(date -u +%s)" -lt "$until" ]; then
+              echo "::notice::KEEP_ALIVE_UNTIL is $KEEP_ALIVE_UNTIL: prod stays up."
+              echo "run=false" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "run=true" >>"$GITHUB_OUTPUT"
+
+      - name: Check out
+        if: steps.when.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the tools
+        if: steps.when.outputs.run == 'true'
+        uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository] (#68)
+        with:
+          tools: terraform terragrunt kubectl
+          github-token: ${{ github.token }}
+
+      - name: Take the teardown role
+        if: steps.when.outputs.run == 'true'
+        uses: ./.github/actions/aws-role # zizmor: ignore[self-repository] (#68)
+        with:
+          role: gha-teardown
+          account: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
+          session: gha-${{ github.run_id }}-teardown
+
+      - name: Is anything up?
+        id: up
+        if: steps.when.outputs.run == 'true'
+        run: |
+          clusters="$(aws eks list-clusters --query 'clusters' --output text)"
+          vpcs="$(aws ec2 describe-vpcs --filters Name=tag:Project,Values=rarebit Name=tag:Env,Values=prod --query 'Vpcs[].VpcId' --output text)"
+          if [ -z "$clusters$vpcs" ]; then
+            echo "Nothing of prod is up."
+            echo "run=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "run=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      # The cluster's description and access entries hold an operator's home address and IAM user name
+      # (ADR 0047): masked before any later step can print them.
+      - name: Mask the cluster's addresses and names
+        if: steps.up.outputs.run == 'true'
+        run: |
+          if aws eks describe-cluster --name rarebit-prod >/dev/null 2>&1; then
+            for cidr in $(aws eks describe-cluster --name rarebit-prod --query 'cluster.resourcesVpcConfig.publicAccessCidrs' --output text); do
+              echo "::add-mask::$cidr"
+              echo "::add-mask::${cidr%/*}"
+            done
+            for arn in $(aws eks list-access-entries --cluster-name rarebit-prod --query 'accessEntries' --output text); do
+              echo "::add-mask::$arn"
+              echo "::add-mask::${arn##*/}"
+            done
+          fi
+
+      # For this run only: the cluster goes at the end of it, the allowed addresses with it.
+      - name: Let this runner reach the cluster's API
+        if: steps.up.outputs.run == 'true'
+        run: | # zizmor: ignore[github-env] the value is checked to be an address first
+          mine="$(curl -fsS --max-time 5 https://checkip.amazonaws.com)"
+          [[ $mine =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "::error::couldn't read this runner's address"; exit 1; }
+          echo "RAREBIT_ADMIN_CIDR=$mine/32" >>"$GITHUB_ENV"
+          aws eks describe-cluster --name rarebit-prod >/dev/null 2>&1 || { echo "No cluster: nothing to reach."; exit 0; }
+          cidrs="$(aws eks describe-cluster --name rarebit-prod --query 'cluster.resourcesVpcConfig.publicAccessCidrs' --output json)"
+          if jq -e --arg c "$mine/32" 'index($c) != null' <<<"$cidrs" >/dev/null; then exit 0; fi
+          config="$(jq -c --arg c "$mine/32" '{endpointPublicAccess: true, endpointPrivateAccess: true, publicAccessCidrs: (. + [$c])}' <<<"$cidrs")"
+          id="$(aws eks update-cluster-config --name rarebit-prod --resources-vpc-config "$config" --query 'update.id' --output text)"
+          for _ in $(seq 60); do
+            status="$(aws eks describe-update --name rarebit-prod --update-id "$id" --query 'update.status' --output text)"
+            [ "$status" = Successful ] && exit 0
+            [ "$status" = InProgress ] || { echo "::error::the API's address update ended $status"; exit 1; }
+            sleep 10
+          done
+          echo "::error::the API's address update took over 10 minutes"
+          exit 1
+
+      - name: Take prod down
+        if: steps.up.outputs.run == 'true'
+        run: bash platform/env.sh down --yes

@@ -1,0 +1,11 @@
+# Karpenter: the nodes for everything but the system pods (deploy/platform/karpenter, ADR 0072). Its chart
+# is only in an OCI registry: repoURL without oci://, as Argo CD writes it (deploy/argocd/values.yaml
+# declares the registry as an OCI Helm repository).
+addon: karpenter
+namespace: karpenter
+appProject: karpenter
+createNamespace: true
+chart:
+  repoURL: public.ecr.aws/karpenter
+  name: karpenter
+  version: 1.15.3 # 2026-11-20

@@ -12,3 +12,8 @@ variable "admin_cidrs" {
   description = "Your own address as a /32: the only one that may reach the cluster's API."
   type        = list(string)
 }
+
+variable "backup_bucket_arn" {
+  description = "A bucket for Postgres's backups (infra/modules/backup-bucket/examples/basic)."
+  type        = string
+}

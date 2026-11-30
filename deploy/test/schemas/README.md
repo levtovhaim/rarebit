@@ -6,8 +6,14 @@
 |---|---|---|
 | `monitoring.coreos.com/servicemonitor_v1.json` | the shared chart's ServiceMonitor | the CRD `servicemonitors.monitoring.coreos.com` in kube-prometheus-stack 93.7.0 |
 | `policies.kyverno.io/validatingpolicy_v1.json` | the policies in `platform/policies` | the CRD `validatingpolicies.policies.kyverno.io` in Kyverno's chart 3.10.0 |
+| `karpenter.sh/nodepool_v1.json` | `deploy/platform/karpenter-nodes/nodepool.yaml` | the CRD `nodepools.karpenter.sh` in Karpenter's chart 1.15.3 (`--include-crds`: it keeps them in `crds/`) |
+| `karpenter.k8s.aws/ec2nodeclass_v1.json` | `deploy/platform/karpenter-nodes/ec2nodeclass.yaml` | the CRD `ec2nodeclasses.karpenter.k8s.aws` in Karpenter's chart 1.15.3 |
+| `external-secrets.io/externalsecret_v1.json` | `deploy/platform/external-secrets-config`, `deploy/platform/rarebit-secrets` | the CRD `externalsecrets.external-secrets.io` in External Secrets' chart 2.15.0 |
+| `postgresql.cnpg.io/scheduledbackup_v1.json` | the Postgres chart's ScheduledBackup (`deploy/platform/postgres`) | the CRD `scheduledbackups.postgresql.cnpg.io` in CloudNativePG's chart 0.29.2 |
 
-Each is the CRD's `v1` `openAPIV3Schema`, taken from the add-on's pinned chart (`deploy/envs/kind/platform/`), then made strict.
+Two kinds are skipped instead: CloudNativePG's `Cluster` and External Secrets' `ClusterSecretStore`, whose schemas are 420 and 455 KB (the second lists every secret provider).
+
+Each is the CRD's `v1` `openAPIV3Schema`, taken from the add-on's pinned chart (`deploy/envs/<env>/platform/`), then made strict.
 - **The CRD's schema lists the fields it knows, but doesn't refuse others,** so a misspelled field would pass kubeconform.
 - **`jq` adds `"additionalProperties": false`** to every object that lists its properties, as kubeconform's own CRD converter does in strict mode. It skips the objects that may hold anything (`x-kubernetes-preserve-unknown-fields`).
 
@@ -23,6 +29,8 @@ helm template <release> <chart> --repo <repository> --version <version> -n <name
     then . + {additionalProperties: false} else . end)' > deploy/test/schemas/<file>
 ```
 
-Argo CD's own kinds (Application, ApplicationSet, AppProject), which `deploy/argocd` holds, aren't stored here: the ApplicationSet schema alone is 2 MB. On each run, `render.sh` takes them in the same way from the Argo CD chart at the version `deploy/kind/kind.sh` installs.
+For a chart in an OCI registry (Karpenter's), `<chart> --repo <repository>` is `oci://<repository>/<chart>`.
+
+Argo CD's own kinds (Application, ApplicationSet, AppProject), which `deploy/argocd` holds, aren't stored here: the ApplicationSet schema alone is 2 MB. On each run, `render.sh` takes them in the same way from the Argo CD chart at the version `deploy/argocd/chart.yaml` pins.
 
 The schemas are for kubeconform only. The chart's other linting (helm-unittest, `ct lint`, kube-linter) is in Part 5 of `deploy/test/render.sh` (ADR 0057).

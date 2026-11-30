@@ -1,0 +1,25 @@
+# Grafana's admin login (deploy/platform/kube-prometheus-stack reads the Secret grafana-admin), from the
+# password infra/modules/gitops made in SSM (ADR 0071). kind's bootstrap makes the same Secret itself.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: grafana-admin
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: ssm
+  target:
+    name: grafana-admin
+    creationPolicy: Owner
+    template:
+      data:
+        admin-user: admin
+        admin-password: "{{ .password }}"
+  data:
+    - secretKey: password
+      remoteRef:
+        key: /rarebit/prod/grafana-admin-password

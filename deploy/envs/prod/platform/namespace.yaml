@@ -1,0 +1,7 @@
+# The app namespace, with its Pod Security labels (deploy/platform/namespace). The bootstrap applies it
+# once before the first sync, so the services' Secret has somewhere to go; this Application owns it after.
+addon: namespace
+namespace: rarebit
+appProject: rarebit-platform
+createNamespace: false
+manifests: deploy/platform/namespace

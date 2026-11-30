@@ -262,19 +262,19 @@ cachers="$(grep -lE 'uses:[[:space:]]*(actions/cache|jdx/mise-action|actions/set
   grep -v '/spike-runner\.yml$' || true)"
 assert "no workflow but the runner measurements restores a cache" test -z "$cachers"
 [ -z "$cachers" ] || echo "  restores a cache: $cachers" >&2
-# An OIDC token is what an AWS role trusts: only the image push and the plan may get one, and in ci.yml
-# only the jobs that call them (ADR 0061). Until IAM pins the main role to the build workflow (#62),
+# An OIDC token is what an AWS role trusts: only the image push, the plan and the nightly teardown may get
+# one, and in ci.yml only the jobs that call them (ADRs 0061, 0075). Until IAM pins the main role to the build workflow (#62),
 # this is what keeps any other workflow on main from taking it. A job gets one from `id-token: write`
 # or `write-all`, at the workflow's level or its own, in a .yml or a .yaml file (GitHub runs both).
 # shellcheck disable=SC2016 # yq's own $p, $top and $j, not shell expansions
 oidc_jobs='(.permissions // {}) as $p | (($p == "write-all") or ([$p] | map(select(tag == "!!map") | has("id-token")) | any)) as $top
   | (.jobs // {}) | to_entries[] | (.value.permissions // {}) as $j
   | select($top or ($j == "write-all") or ([$j] | map(select(tag == "!!map") | has("id-token")) | any)) | .key'
-want_oidc='ci.yml:images ci.yml:plan _build-service.yml:push _tf-plan.yml:plan'
+want_oidc='ci.yml:images ci.yml:plan _build-service.yml:push _tf-plan.yml:plan teardown.yml:teardown'
 have_oidc="$(find "$root/.github/workflows" -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) | sort | while IFS= read -r f; do
   yq "$oidc_jobs" "$f" | sed "s|^|$(basename "$f"):|"
 done | sort | tr '\n' ' ' | sed 's/ $//')"
-assert "only the image push and the plan get an OIDC token (${have_oidc:-none})" \
+assert "only the image push, the plan and the teardown get an OIDC token (${have_oidc:-none})" \
   test "$have_oidc" = "$(tr ' ' '\n' <<<"$want_oidc" | sort | tr '\n' ' ' | sed 's/ $//')"
 
 echo "changed-checks tests: $pass passed, $fail failed"

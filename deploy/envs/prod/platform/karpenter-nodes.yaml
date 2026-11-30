@@ -1,0 +1,7 @@
+# Karpenter's NodePool and EC2NodeClass (deploy/platform/karpenter-nodes, ADR 0072). Cluster-wide kinds from
+# Karpenter's CRDs: the first syncs wait for the karpenter add-on, then retry.
+addon: karpenter-nodes
+namespace: karpenter
+appProject: karpenter
+createNamespace: false
+manifests: deploy/platform/karpenter-nodes

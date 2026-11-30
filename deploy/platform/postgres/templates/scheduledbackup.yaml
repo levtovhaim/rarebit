@@ -1,0 +1,24 @@
+{{- if .Values.backup }}
+# A base backup at once when the cluster is up, so its generation is restorable within minutes, then one
+# a night (ADR 0073). Between them, the WAL archive keeps every change: a restore replays it to the end.
+# The teardown takes one more before the cluster goes (platform/env.sh down).
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: rarebit-pg-daily
+  namespace: rarebit
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: rarebit
+    owner: haimlevtov
+    tier: "1"
+spec:
+  schedule: "0 0 3 * * *" # 03:00 UTC (CloudNativePG's schedule has a seconds field)
+  immediate: true
+  backupOwnerReference: self
+  method: barmanObjectStore
+  cluster:
+    name: rarebit-pg
+{{- end }}

@@ -1,0 +1,7 @@
+# What the gitops module puts into the cluster besides Argo CD itself: its cluster Secret and the root
+# project and Application (infra/modules/gitops). It renders the manifests it's given, nothing else.
+apiVersion: v2
+name: rarebit-bootstrap
+description: The cluster Secret and root Application Terraform hands to Argo CD (ADR 0070)
+type: application
+version: 1.0.0

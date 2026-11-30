@@ -19,9 +19,8 @@ registry=kind-registry
 registry_port=5001
 # registry 3.1.2, uploaded 2026-11-11, by digest
 registry_image=docker.io/library/registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
-# Chart argo-cd 10.19.1 (2026-11-24), the first with Argo CD v3.6.3: under 7 days old, taken for the
-# security fixes it carries (deploy/argocd/values.yaml, ADR 0051)
-argocd_chart=10.19.1
+# The Argo CD chart, the one every environment installs (deploy/argocd/chart.yaml)
+argocd_chart=deploy/argocd/chart.yaml
 
 die() {
   printf 'kind: %s\n' "$*" >&2
@@ -132,8 +131,8 @@ up() {
   done
 
   step "Argo CD"
-  hm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm --version "$argocd_chart" \
-    -n argocd --create-namespace -f deploy/argocd/values.yaml --wait --timeout 10m
+  hm upgrade --install argocd "$(yq '.name' "$argocd_chart")" --repo "$(yq '.repository' "$argocd_chart")" \
+    --version "$(yq '.version' "$argocd_chart")" -n argocd --create-namespace -f deploy/argocd/values.yaml --wait --timeout 10m
 
   # Before the first sync, once: the namespaces that hold secrets git can't hold, and those secrets, kept on
   # every run after. Argo CD owns the app namespace after (its namespace Application); monitoring gets the

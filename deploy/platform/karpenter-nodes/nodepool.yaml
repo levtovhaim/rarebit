@@ -1,0 +1,18 @@
+# Which nodes Karpenter may start, and when it takes them away (ADR 0072). Everything that doesn't fit on
+# the managed node (infra/modules/eks) lands on these: the services, Postgres, the operators.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: default
+  annotations:
+    # Its kind comes from Karpenter's CRDs: the first syncs wait for the karpenter add-on, then retry.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default # ec2nodeclass.yaml
+      # TODO(human): requirements (capacity types, instance types, architecture), expireAfter, limits and
+      # disruption: which nodes, how long they live, the cost ceiling, and when Karpenter takes one away.

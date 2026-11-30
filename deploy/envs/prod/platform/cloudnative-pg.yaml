@@ -1,0 +1,9 @@
+# The Postgres operator, the same chart and values on every cluster.
+addon: cloudnative-pg
+namespace: cnpg-system
+appProject: platform
+createNamespace: true
+chart:
+  repoURL: https://cloudnative-pg.github.io/charts
+  name: cloudnative-pg
+  version: 0.29.2

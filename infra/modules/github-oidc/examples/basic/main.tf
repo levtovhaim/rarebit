@@ -27,7 +27,7 @@ module "github_oidc" {
   github_repository_id = "2002"
   account_id           = data.aws_caller_identity.current.account_id
   region               = "eu-central-1"
-  roles                = { pr = "example-ci-pr", main = "example-ci-main", tf_plan = "example-tf-plan" }
+  roles                = { pr = "example-ci-pr", main = "example-ci-main", tf_plan = "example-tf-plan", teardown = "example-teardown" }
   main_repositories    = ["example/service"]
   pr_repositories      = ["example/pr/service"]
   state_bucket         = "example-tfstate"

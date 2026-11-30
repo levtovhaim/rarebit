@@ -26,8 +26,14 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 
+{{- /* The image: from the service's own registry (an upstream image), or else the one the environment
+gives every service of ours (global.registry: the ApplicationSet reads it from the cluster, ADR 0070). */ -}}
 {{- define "service.image" -}}
-{{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag }}
+{{- $registry := .Values.image.registry | default (.Values.global).registry | default "" -}}
+{{- if not (regexMatch "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001|docker\\.io)$" $registry) -}}
+{{- fail (printf "the image needs a registry: image.registry, or global.registry for our own images (our ECR, kind's localhost:5001 or docker.io), not %q" $registry) -}}
+{{- end -}}
+{{ $registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag }}
 {{- end -}}
 
 {{- define "service.probe" -}}

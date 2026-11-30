@@ -69,6 +69,7 @@ inputs = {
 | [aws_iam_role.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/iam_role) | resource |
 | [aws_iam_role_policies_exclusive.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/iam_role_policies_exclusive) | resource |
 | [aws_iam_role_policy.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/iam_role_policy) | resource |
+| [aws_iam_role_policy_attachment.teardown_read_only](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachment.tf_plan_read_only](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachments_exclusive.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/iam_role_policy_attachments_exclusive) | resource |
 
@@ -83,15 +84,17 @@ inputs = {
 | main\_repositories | Names of the ECR repositories for main images (rarebit/<service>): the main role may push to these. | `list(string)` | n/a | yes |
 | pr\_repositories | Names of the ECR repositories for PR images (rarebit/pr/<service>): the pr role may push to and delete from these. | `list(string)` | n/a | yes |
 | region | The region of the ECR repositories. | `string` | n/a | yes |
-| roles | The role names: pr (pull request image builds), main (main image builds), tf\_plan (pull request terraform plans). | `map(string)` | n/a | yes |
+| roles | The role names: pr (pull request image builds), main (main image builds), tf\_plan (pull request terraform plans), teardown (the nightly environment teardown). | `map(string)` | n/a | yes |
 | state\_bucket | The Terraform state bucket: the only bucket whose objects the tf\_plan role may read (each unit's state, except those in private\_state\_prefixes). | `string` | n/a | yes |
 | private\_state\_prefixes | Unit paths (state keys under the bucket, e.g. \_global/cost-alerts) whose state holds personal data: the tf\_plan role may not read them. | `list(string)` | `[]` | no |
 | role\_path | The IAM path for the roles, e.g. /ci/; repository policies match the roles by their ARN, which includes it. | `string` | `"/ci/"` | no |
+| teardown\_env | The environment the teardown role takes down: the Env tag it may remove, and its units' state folder (infra/live/<env>). | `string` | `"prod"` | no |
+| teardown\_github\_environment | The GitHub environment whose jobs may take the teardown role. Its deployment rule (a repository setting) must admit main only. | `string` | `"teardown"` | no |
 
 ## Outputs
 
 | Name | Description |
 | ---- | ----------- |
 | provider\_arn | ARN of the IAM OIDC provider for GitHub Actions. |
-| role\_arns | Role ARN by key (pr, main, tf\_plan): the role-to-assume of each workflow job. |
+| role\_arns | Role ARN by key (pr, main, tf\_plan, teardown): the role-to-assume of each workflow job. |
 <!-- END_TF_DOCS -->

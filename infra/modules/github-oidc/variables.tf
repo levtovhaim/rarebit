@@ -60,12 +60,34 @@ variable "role_path" {
 }
 
 variable "roles" {
-  description = "The role names: pr (pull request image builds), main (main image builds), tf_plan (pull request terraform plans)."
+  description = "The role names: pr (pull request image builds), main (main image builds), tf_plan (pull request terraform plans), teardown (the nightly environment teardown)."
   type        = map(string)
 
   validation {
-    condition     = toset(keys(var.roles)) == toset(["pr", "main", "tf_plan"])
-    error_message = "Name exactly three roles: pr, main and tf_plan."
+    condition     = toset(keys(var.roles)) == toset(["pr", "main", "tf_plan", "teardown"])
+    error_message = "Name exactly four roles: pr, main, tf_plan and teardown."
+  }
+}
+
+variable "teardown_github_environment" {
+  description = "The GitHub environment whose jobs may take the teardown role. Its deployment rule (a repository setting) must admit main only."
+  type        = string
+  default     = "teardown"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]+$", var.teardown_github_environment))
+    error_message = "A GitHub environment name: letters, digits, dashes and underscores."
+  }
+}
+
+variable "teardown_env" {
+  description = "The environment the teardown role takes down: the Env tag it may remove, and its units' state folder (infra/live/<env>)."
+  type        = string
+  default     = "prod"
+
+  validation {
+    condition     = can(regex("^[a-z0-9-]+$", var.teardown_env)) && var.teardown_env != "global"
+    error_message = "teardown_env is an environment's name, and never global (ADR 0037)."
   }
 }
 
