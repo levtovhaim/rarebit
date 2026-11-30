@@ -125,11 +125,13 @@ module "karpenter" {
 
   cluster_name = module.eks.cluster_name
 
-  iam_role_name            = "${var.name}-karpenter"
-  iam_role_use_name_prefix = false
-  iam_policy_name          = "${var.name}-karpenter"
-  # The module's own default, written down: the policy as a managed policy, named and tagged like the rest.
+  iam_role_name              = "${var.name}-karpenter"
+  iam_role_use_name_prefix   = false
+  iam_policy_name            = "${var.name}-karpenter"
   iam_policy_use_name_prefix = false
+  # An inline policy on the role: the controller's policy is longer than the 6,144 characters a managed policy
+  # may hold (IAM refused it, LimitExceeded); an inline one may hold 10,240. It goes with the role.
+  enable_inline_policy = true
 
   namespace       = "karpenter"
   service_account = "karpenter"
