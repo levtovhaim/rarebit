@@ -191,10 +191,13 @@ module "postgres_pod_identity" {
   attach_custom_policy = true
   policy_statements = [
     {
+      # IfExists: barman-cloud first checks the bucket with HeadBucket, which IAM authorizes as ListBucket with
+      # no prefix at all; a plain StringLike refused it (prod, 2026-11-30). A listing with any other prefix is
+      # still refused; one with none shows object names, never contents.
       sid       = "ListThisEnvironmentsBackups"
       actions   = ["s3:ListBucket"]
       resources = [var.backup_bucket_arn]
-      condition = [{ test = "StringLike", variable = "s3:prefix", values = ["${var.backup_prefix}/*", var.backup_prefix] }]
+      condition = [{ test = "StringLikeIfExists", variable = "s3:prefix", values = ["${var.backup_prefix}/*", var.backup_prefix] }]
     },
     {
       sid       = "FindTheBucketsRegion"
