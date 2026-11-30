@@ -23,4 +23,4 @@ helm template <release> <chart> --repo <repository> --version <version> -n <name
     then . + {additionalProperties: false} else . end)' > deploy/test/schemas/<file>
 ```
 
-The schemas cover kubeconform only. Chart linting beyond `helm lint` (chart-testing, helm-unittest, kube-linter) is #86.
+The schemas are for kubeconform only. The chart's other linting (helm-unittest, `ct lint`, kube-linter) is in Part 5 of `deploy/test/render.sh` (ADR 0057).

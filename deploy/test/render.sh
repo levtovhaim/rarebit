@@ -451,6 +451,7 @@ refuse "a deployment without a grace period" redis --set terminationGracePeriodS
 refuse "no resources" redis --set resources=null
 refuse "no memory limit" redis --set resources.limits=null
 refuse "a CPU limit (it only throttles)" redis --set resources.limits.cpu=1
+refuse "Recreate with more than one replica (every pod stops at once)" game --set rollout.strategy=Recreate
 refuse "an ingress class other than alb or traefik" redis --set ingress.className=nginx
 refuse "a local registry other than kind's" game --set image.registry=localhost:5000
 refuse "another IngressGroup" game --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/group\.name=other'

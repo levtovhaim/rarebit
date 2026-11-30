@@ -1,36 +1,26 @@
 # kube-linter's configuration for every service the shared chart renders (make deploy, ADR 0057).
 # Every built-in check runs, those a newer kube-linter adds included, except the ones excluded below,
-# each with its reason. Each rule has one owner, so a finding is reported once.
+# each with its reason. Where a check overlaps render.sh or the values schema, both run: kube-linter
+# looks at every container, render.sh at the chart's container with this project's exact rule.
 checks:
   addAllBuiltIn: true
   exclude:
-    # Checked by render.sh or the values schema instead, with this project's exact rule:
-    - run-as-non-root # render.sh: runs as non-root
-    - no-read-only-root-fs # render.sh: read-only root filesystem
-    - privilege-escalation-container # render.sh: no privilege escalation
-    - drop-net-raw-capability # render.sh: drops every capability, not only NET_RAW
-    - latest-tag # the schema and render.sh: pinned by digest, never latest
-    - unset-cpu-requirements # render.sh: requests CPU and memory, and limits memory; the schema refuses a CPU limit
-    - unset-memory-requirements # the same
-    - no-liveness-probe # render.sh and the schema: probes on every Deployment; a Job runs to completion
+    # Owned by render.sh and the schema, and they'd fire on what's deliberate:
+    - no-liveness-probe # probes on every Deployment (render.sh, the schema); a Job runs to completion
     - no-readiness-probe # the same
-    - required-label-owner # render.sh: the owner label, from the service's catalog entry
-    - privileged-ports # the schema refuses a port below 1024
-    - docker-sock # the schema and render.sh: nothing from the node (no hostPath at all)
-    - sensitive-host-mounts # the same
-    - writable-host-mount # the same
-    - schema-validation # render.sh: kubeconform, strict, with the CRDs' schemas, and no download per run
+    - schema-validation # render.sh runs kubeconform, strict, with the CRDs' schemas, and no download per run
     # Don't apply to this project:
     - use-namespace # the namespace is the Argo CD Application's destination (or helm -n), never the chart's
-    - env-value-from # Secrets come from outside the chart: kind's bootstrap, External Secrets in AWS (rule 5)
-    - read-secret-from-env-var # config comes from env vars (rule 5), a Secret's value among them; never git
     - job-ttl-seconds-after-finished # Argo CD would see a Job its TTL deleted as missing, and run it again
-    - restart-policy # Kubernetes allows only Always for a Deployment's pods, which is its default
-    - no-rolling-update-strategy # Redis rolls with Recreate on purpose (render.sh checks it): never two side by side
-    - minimum-three-replicas # replica counts are each service's; two, spread across nodes, outlive a node loss
+    - restart-policy # a Deployment's pods allow only Always, the default; a Job's Never is deliberate (unit tests)
+    - no-rolling-update-strategy # Recreate only for a single-replica store, Redis; the schema refuses it otherwise
+    - minimum-three-replicas # replica counts are each service's; two and a disruption budget survive a drain
     - no-anti-affinity # the chart spreads replicas with topology spread constraints, which this check doesn't see
     - no-node-affinity # every node runs any service; the scheduler places pods by their requests
     - dnsconfig-options # the services call in-cluster names only; the cluster's DNS defaults suit them
     - required-annotation-email # a service's owner is its catalog entry (the owner label); no email in a public repo
     - sorted-keys # key order in Helm's output means nothing
+    # Accepted risks (ADR 0057):
+    - read-secret-from-env-var # config is env vars (rule 5): a Secret's value shows in the process's environment
+    - env-value-from # the Secrets come from outside the chart, so a misspelled name fails only at run time
     - non-isolated-pod # no NetworkPolicies yet: #72 adds them, and removes this line

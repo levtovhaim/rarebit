@@ -22,6 +22,21 @@ tests:
           path: metadata.annotations["alb.ingress.kubernetes.io/healthcheck-path"]
           value: /readyz
 
+  - it: is internet-facing on HTTP port 80, drops invalid headers, and takes two passes to be healthy
+    asserts:
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/scheme"]
+          value: internet-facing
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/listen-ports"]
+          value: '[{"HTTP": 80}]'
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/load-balancer-attributes"]
+          value: routing.http.drop_invalid_header_fields.enabled=true
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/healthy-threshold-count"]
+          value: "2"
+
   - it: times the health check out before its next interval (AWS refuses the target group otherwise)
     asserts:
       - equal:

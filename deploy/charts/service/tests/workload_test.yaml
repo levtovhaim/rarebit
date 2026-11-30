@@ -108,21 +108,33 @@ tests:
           path: spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds
           value: 15
 
-  - it: leaves a lost node after 30 s with fastNodeFailover
+  - it: leaves a lost or not-ready node after 30 s with fastNodeFailover
     set:
       replicas: 1
       fastNodeFailover: true
     asserts:
-      - lengthEqual:
-          path: spec.template.spec.tolerations
-          count: 2
       - equal:
-          path: spec.template.spec.tolerations[1]
+          path: spec.template.spec.tolerations
           value:
-            key: node.kubernetes.io/unreachable
-            operator: Exists
-            effect: NoExecute
-            tolerationSeconds: 30
+            - key: node.kubernetes.io/not-ready
+              operator: Exists
+              effect: NoExecute
+              tolerationSeconds: 30
+            - key: node.kubernetes.io/unreachable
+              operator: Exists
+              effect: NoExecute
+              tolerationSeconds: 30
+
+  - it: keeps Kubernetes' default node tolerations without fastNodeFailover
+    asserts:
+      - notExists:
+          path: spec.template.spec.tolerations
+
+  - it: gives the pod no environment variables for other Services (enableServiceLinks)
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
 
   - it: probes the service's port, readiness and liveness each with its own path
     asserts:
@@ -136,6 +148,22 @@ tests:
           value:
             path: /healthz
             port: http
+
+  - it: waits initialDelaySeconds before the first probe only when it's set
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].readinessProbe.initialDelaySeconds
+
+  - it: waits initialDelaySeconds before the first probe
+    set:
+      probes.readiness.initialDelaySeconds: 5
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.initialDelaySeconds
+          value: 5
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.timeoutSeconds
+          value: 2
 
   - it: probes a TCP service by connecting to its port
     set:
@@ -188,21 +216,82 @@ tests:
             emptyDir:
               sizeLimit: 64Mi
 
+  - it: mounts the service's own volumes, beside /tmp
+    set:
+      tmpVolume: true
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 64Mi
+      volumeMounts:
+        - name: data
+          mountPath: /data
+          readOnly: false
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+            - name: data
+              emptyDir:
+                sizeLimit: 64Mi
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /data
+              readOnly: false
+
   - it: makes a task a Job named after its pod template, which never restarts its container
     values:
       - ../ci/job-values.yaml
     asserts:
       - isKind:
           of: Job
-      - matchRegex:
+      # The hash of the sample's pod labels and pod spec: a change here means every Job is a new one.
+      - equal:
           path: metadata.name
-          pattern: ^example-[0-9a-f]{8}$
+          value: example-74038668
       - equal:
           path: spec.template.spec.restartPolicy
           value: Never
       - equal:
           path: spec.backoffLimit
           value: 6
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 900
+
+  - it: names a Job with a different image differently, so it runs again (a Job's template can't change)
+    values:
+      - ../ci/job-values.yaml
+    set:
+      image.tag: main-1111111@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    asserts:
+      - notEqual:
+          path: metadata.name
+          value: example-74038668
+      - matchRegex:
+          path: metadata.name
+          pattern: ^example-[0-9a-f]{8}$
+
+  - it: takes a task's own retries and deadline (validator migrate waits for its database, ADR 0056)
+    values:
+      - ../ci/job-values.yaml
+    set:
+      job.backoffLimit: 3
+      job.activeDeadlineSeconds: 1200
+    asserts:
+      - equal:
+          path: spec.backoffLimit
+          value: 3
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 1200
 
   - it: gives a Job no probes, ports or grace period (it runs to completion)
     values:

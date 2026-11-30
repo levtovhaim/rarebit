@@ -281,5 +281,15 @@
       "probes": { "type": "object" },
       "terminationGracePeriodSeconds": { "type": "integer" }
     }
-  }
+  },
+  "allOf": [
+    {
+      "description": "Recreate stops every pod before the new ones start: only for a single replica (a store like Redis), never for a service whose replicas keep it up through a rollout",
+      "if": {
+        "required": ["rollout"],
+        "properties": { "rollout": { "required": ["strategy"], "properties": { "strategy": { "const": "Recreate" } } } }
+      },
+      "then": { "properties": { "replicas": { "const": 1 } } }
+    }
+  ]
 }

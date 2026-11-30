@@ -1,3 +1,4 @@
 # Not part of what Helm and Argo CD render: the chart's unit tests and ct's sample values (make deploy).
-tests/
-ci/
+# Anchored to the chart's root, so a templates/tests/ or templates/ci/ folder would still render.
+/tests/
+/ci/
