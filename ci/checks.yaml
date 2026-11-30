@@ -18,6 +18,7 @@ all:
   - .github/workflows/_runners.yml
   - .github/workflows/_build-service.yml
   - .github/workflows/_tf-plan.yml
+  - .github/workflows/_build-native.yml
   - .github/actions/
   - ci/
   - .mise.toml
@@ -37,6 +38,8 @@ checks:
     - apps/validator/internal/config/config.go
     - apps/validator/cmd/validator/main.go
     - docs/runbooks/kind.md # the render test checks the kinds its removal step deletes
+  cli:
+    - platform/cli/ # plat, the platform's command line (ADR 0066)
   native:
     - native/
     - data/categories/ # rarebit-cli's tests load the real word lists

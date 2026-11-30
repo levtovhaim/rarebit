@@ -1,0 +1,29 @@
+[project]
+name = "rarebit-plat"
+version = "0.1.0"
+description = "plat, the platform's command line (ADR 0066)"
+readme = "README.md"
+requires-python = ">=3.14"
+# Pinned exactly, at the newest release at least 7 days old (.claude/skills/dependency-versioning);
+# uv.lock pins everything else, resolved with --exclude-newer at the same cutoff.
+dependencies = ["typer==0.29.2"]
+
+[project.scripts]
+plat = "plat.cli:app"
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[build-system]
+requires = ["uv_build==0.13.9"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.uv]
+# The 7-day floor (.claude/skills/dependency-versioning): no package version newer than this resolves.
+exclude-newer = "7 days"
+
+[tool.uv.build-backend]
+module-name = "plat"

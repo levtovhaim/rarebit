@@ -1,7 +1,8 @@
 name: mise tools
 description: >-
   Installs mise, checked against its release's SHA-256, then the .mise.toml tools named in `tools`, and
-  puts only their directories on PATH: no shims, nothing from .mise.toml's [env] (ADR 0044). Linux x64.
+  puts only their directories on PATH: no shims, nothing from .mise.toml's [env] (ADR 0044). Linux x64
+  and macOS arm64 (Windows jobs use the runner's own tools, ADR 0064).
 
 inputs:
   tools:
@@ -25,16 +26,22 @@ runs:
         # The hash is the release's SHASUMS256.txt entry for this file, checked against a download.
         MISE_VERSION: 2026.11.10
         MISE_SHA256_LINUX_X64: 70a3cf7776ea97cfdae0b4c49ef348782c454b43b0bb77823cf029840c332946
+        MISE_SHA256_MACOS_ARM64: 0ff163f78007130393ed5303aad06bc5e793c0bd298bc77eeb5913a3748e1922
       run: | # zizmor: ignore[github-env]
-        if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
-          echo "::error::the mise-tools action installs mise on Linux x64 only so far: add the release's SHA-256 for $RUNNER_OS $RUNNER_ARCH"
-          exit 1
-        fi
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64) platform=linux-x64 sum="$MISE_SHA256_LINUX_X64" ;;
+          macOS/ARM64) platform=macos-arm64 sum="$MISE_SHA256_MACOS_ARM64" ;;
+          *)
+            echo "::error::the mise-tools action installs mise on Linux x64 and macOS arm64 only: add the release's SHA-256 for $RUNNER_OS $RUNNER_ARCH"
+            exit 1
+            ;;
+        esac
         dir="$RUNNER_TEMP/mise/release"
         mkdir -p "$dir"
         curl -fsSL --retry 3 -o "$dir/mise.tar.gz" \
-          "https://github.com/jdx/mise/releases/download/v$MISE_VERSION/mise-v$MISE_VERSION-linux-x64.tar.gz"
-        echo "$MISE_SHA256_LINUX_X64  $dir/mise.tar.gz" | sha256sum --check --strict -
+          "https://github.com/jdx/mise/releases/download/v$MISE_VERSION/mise-v$MISE_VERSION-$platform.tar.gz"
+        # shasum is on both; sha256sum isn't on macOS
+        echo "$sum  $dir/mise.tar.gz" | shasum -a 256 --check --strict -
         tar -xzf "$dir/mise.tar.gz" -C "$dir"
         "$dir/mise/bin/mise" --version
         echo "$dir/mise/bin" >>"$GITHUB_PATH"

@@ -1,0 +1,89 @@
+name: _build-native
+
+# Reusable: builds and tests the C++ code in native/ on one OS, with that OS's CMake preset: the three
+# steps `make native` runs (ADRs 0009, 0064). The runner is the policy's for heavy-build on that OS
+# (ci/runner-policy.yaml): Linux on Incredibuild, Windows and macOS on GitHub-hosted runners.
+#
+# - Linux and macOS: CMake and Ninja are the .mise.toml pins (.github/actions/mise-tools, ADR 0044).
+# - Windows: the windows-msvc preset uses the Visual Studio generator, with the runner's own CMake and
+#   MSVC; their versions are printed (ADR 0064). There's no mise for Windows here yet.
+# - GoogleTest comes through FetchContent, pinned by hash (ADR 0011). No compiler cache: nothing is
+#   restored from the Actions cache (ADR 0044), so every build is cold.
+
+on:
+  workflow_call:
+    inputs:
+      runner-labels:
+        description: The resolver's labels output (.github/workflows/_runners.yml)
+        type: string
+        required: true
+      os:
+        description: linux, windows or macos
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  native:
+    name: native ${{ inputs.os }}
+    runs-on: ${{ fromJSON(inputs.runner-labels)['heavy-build'][inputs.os] }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      OS: ${{ inputs.os }}
+    steps:
+      - name: Pick the preset
+        id: preset
+        run: |
+          case "$OS" in
+            linux) echo "name=linux-gcc" >>"$GITHUB_OUTPUT" ;;
+            macos) echo "name=macos-clang" >>"$GITHUB_OUTPUT" ;;
+            windows) echo "name=windows-msvc" >>"$GITHUB_OUTPUT" ;;
+            *) echo "::error::unknown OS '$OS'"; exit 1 ;;
+          esac
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install CMake and Ninja
+        if: inputs.os != 'windows'
+        uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository] (#68)
+        with:
+          tools: cmake ninja
+          github-token: ${{ github.token }}
+
+      - name: The tools this build runs with
+        run: |
+          cmake --version | head -n1
+          if [ "$OS" = windows ]; then
+            # The newest MSVC on the image, as the Visual Studio generator picks it
+            "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property catalog_productDisplayVersion || true
+          else
+            ninja --version
+            c++ --version | head -n1
+          fi
+
+      - name: Configure
+        env:
+          PRESET: ${{ steps.preset.outputs.name }}
+        working-directory: native
+        run: cmake --preset "$PRESET"
+
+      - name: Build
+        env:
+          PRESET: ${{ steps.preset.outputs.name }}
+        working-directory: native
+        run: cmake --build --preset "$PRESET"
+
+      - name: Test
+        env:
+          PRESET: ${{ steps.preset.outputs.name }}
+        working-directory: native
+        run: ctest --preset "$PRESET"
