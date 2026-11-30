@@ -13,8 +13,9 @@
 ## Decision
 
 **A `plan` check (`ci/checks.yaml`, paths `infra/`) runs `.github/workflows/_tf-plan.yml`:**
-- **On a pull request from this repository:** it takes `gha-tf-plan` through `.github/actions/aws-role`, and runs `terragrunt plan -lock=false` in every unit under `infra/live`, except the private state units listed in `infra/live/_global/shared.hcl`.
-- **One comment with every unit's plan,** updated on each push: each unit's summary line, and its plan's tail in a folded section. The account ID is replaced with `<account>`: comments aren't masked like logs.
+- **Two jobs, so no job holds both a role and the right to write on the pull request:** `plan` takes `gha-tf-plan` and hands the plans on as an artifact; `comment` has no role and posts.
+- **On a pull request from this repository:** `plan` takes `gha-tf-plan` through `.github/actions/aws-role`, and runs `terragrunt plan -lock=false` in every unit under `infra/live`, except the private state units listed in `infra/live/_global/shared.hcl`.
+- **One comment with every unit's plan,** updated on each push, found by its marker and its author (anyone can post a comment with the marker): each unit's summary line, and its plan's tail in a folded section. The account ID is replaced with `<account>`: comments aren't masked like logs.
 - **Infracost,** when the secret `INFRACOST_API_KEY` exists: `infracost diff` on each plan (with the account ID replaced too), posted by `infracost comment github --behavior update`, with Infracost Cloud off.
 - **On main, the merge queue and manual runs,** the check passes without planning: the role trusts only pull requests, and main's state is what an apply leaves.
 - **A failed plan fails the check,** after its comment is posted.

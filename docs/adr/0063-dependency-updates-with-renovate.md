@@ -31,9 +31,11 @@ Every Renovate pull request runs CI like any other, and the skill's cascade chec
 
 ## Consequences
 
-- **Good:** updates arrive as reviewed pull requests, never younger than 7 days.
+- **Good:** updates arrive as reviewed pull requests, never younger than 7 days but for a known vulnerability's fix.
 - **Bad / risks:**
-  - **the Renovate app gets write access** to contents and pull requests: a person installs it, for this repository only;
+  - **the Renovate app gets write access** to contents, pull requests and workflows: a person installs it, for this repository only;
+  - **accepted risk: a Renovate pull request runs CI like any pull request from this repository,** with its roles (`gha-tf-plan`, which reads the account; `gha-ci-pr`, which pushes PR images) and secrets. A compromised Renovate could change a workflow, the Makefile or a unit in its pull request and run it under those roles; a provider bump runs the new provider in the plan before anyone reviews it. Keeping the roles from it would take a customized OIDC subject with the actor (IAM), not a workflow condition, which the pull request itself could edit;
+  - **security updates:** Renovate may open a pull request for a known vulnerability before 7 days, as the skill's security exception allows;
   - **the 7-day floor applies to what Renovate bumps, not to the transitive packages a lockfile update pulls in:** the cascade check in the skill still applies;
   - **mise's own binary and hash** (`.github/actions/mise-tools`) stay manual: a version and its hash move together.
 

@@ -10,15 +10,20 @@ name: _build-service
 #         runner-labels: ${{ needs.runners.outputs.labels }}
 #         service: game
 #
+# Two jobs, so that nothing a build runs can get at AWS:
+# - build: builds the image, checks it names its commit, scans it, and hands it to push as an artifact.
+#   No OIDC token: a compromised tool here (make, trivy, mise's downloads) can't take a role.
+# - push: only when a role was chosen. Takes the role, then runs the AWS CLI and Docker, nothing else.
+#
 # - A pull request's image is built from its head commit and pushed to rarebit/pr/<service> as
 #   pr-<number>-<sha7> by the pull request role; main's is pushed to rarebit/<service> as main-<sha7>
 #   by the main role (ADRs 0036, 0038, 0040). The merge queue and a fork's pull request build and scan
 #   only: GitHub gives them no token any role trusts.
 # - The role comes from GitHub's OIDC token, read with curl and handed to the AWS CLI as a web identity
-#   token file: no third-party action, no stored key. The token's claims are printed first.
-# - Trivy fails the build on any HIGH or CRITICAL vulnerability that has a fix.
-# - Tags are immutable. When a tag exists already, the image there must carry this commit in its
-#   org.opencontainers.image.revision label: then this run's push is skipped; any other image fails it.
+#   token file (.github/actions/aws-role): no third-party action, no stored key.
+# - Trivy fails the build on any HIGH or CRITICAL vulnerability that has a fix, and on any secret.
+# - Tags are immutable. When a tag exists already, the image there must be these exact bytes (the same
+#   config digest), as when this push job is re-run: then the push is skipped. Anything else fails it.
 # - The ECR login goes into a Docker config of the job's own, deleted at the end with the token file.
 # - The account ID is the secret RAREBIT_AWS_ACCOUNT_ID (ADR 0035), so the logs mask it; the job summary
 #   names the repository and tag without the registry's host.
@@ -43,19 +48,20 @@ permissions: {}
 jobs:
   build:
     name: image ${{ inputs.service }}
-    # The class that may hold AWS credentials stays on GitHub-hosted runners (ci/runner-policy.yaml, github_only).
+    # The docker class stays on GitHub-hosted runners (ci/runner-policy.yaml, github_only).
     runs-on: ${{ fromJSON(inputs.runner-labels).docker.linux }}
     timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write
     defaults:
       run:
         shell: bash
     env:
-      AWS_REGION: eu-central-1
       SERVICE: ${{ inputs.service }}
-      ACCOUNT: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
+    outputs:
+      role: ${{ steps.where.outputs.role }}
+      repo: ${{ steps.where.outputs.repo }}
+      tag: ${{ steps.where.outputs.tag }}
     steps:
       - name: Check the service
         run: |
@@ -82,7 +88,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          # A fork's head repository has another name; a deleted fork's has none (and still isn't this one).
+          PR_FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           commit="$(git rev-parse HEAD)"
           sha7="${commit:0:7}"
@@ -101,7 +108,7 @@ jobs:
               fi
               ;;
           esac
-          printf '%s=%s\n' commit "$commit" role "$role" repo "$repo" tag "$tag" >>"$GITHUB_OUTPUT"
+          printf '%s=%s\n' sha7 "$sha7" role "$role" repo "$repo" tag "$tag" >>"$GITHUB_OUTPUT"
           echo "commit $commit -> ${repo:-(no push)}${tag:+:$tag}${role:+, as $role}"
 
       - name: Build
@@ -109,45 +116,93 @@ jobs:
           var="$(tr '[:lower:]' '[:upper:]' <<<"$SERVICE")_IMAGE"
           make "$SERVICE-image" "$var=rarebit-$SERVICE:ci"
 
+      # The Makefile stamps the short commit (IMAGE_SHA), which /version reports too.
       - name: Check the image names this commit
         env:
-          COMMIT: ${{ steps.where.outputs.commit }}
+          SHA7: ${{ steps.where.outputs.sha7 }}
         run: |
           revision="$(docker image inspect "rarebit-$SERVICE:ci" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
-          [ "$revision" = "$COMMIT" ] || { echo "::error::the image's revision label is '$revision', not $COMMIT"; exit 1; }
+          [ "$revision" = "$SHA7" ] || { echo "::error::the image's revision label is '$revision', not $SHA7"; exit 1; }
 
-      - name: Scan (fails on a fixable HIGH or CRITICAL)
-        run: trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln --no-progress "rarebit-$SERVICE:ci"
+      - name: Scan (fails on a fixable HIGH or CRITICAL, or a secret)
+        run: |
+          trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln,secret --no-progress \
+            "rarebit-$SERVICE:ci"
 
-      - name: Take the ${{ steps.where.outputs.role }} role
+      - name: Save the image for the push
         if: steps.where.outputs.role != ''
+        run: docker save "rarebit-$SERVICE:ci" | gzip -1 >"$RUNNER_TEMP/image.tar.gz"
+
+      - name: Hand the image to the push
+        if: steps.where.outputs.role != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ inputs.service }}
+          path: ${{ runner.temp }}/image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true # a re-run of this job replaces its own earlier upload
+
+  push:
+    name: push ${{ inputs.service }}
+    needs: build
+    if: needs.build.outputs.role != ''
+    runs-on: ${{ fromJSON(inputs.runner-labels).docker.linux }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_REGION: eu-central-1
+      SERVICE: ${{ inputs.service }}
+      ACCOUNT: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
+    steps:
+      # Only the action that takes the role, from this commit: no build, no tool from a download.
+      - name: Check out the role action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/aws-role
+
+      - name: Get the image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ inputs.service }}
+          path: ${{ runner.temp }}/image
+
+      - name: Load the image
+        run: gunzip -c "$RUNNER_TEMP/image/image.tar.gz" | docker load
+
+      - name: Take the ${{ needs.build.outputs.role }} role
         uses: ./.github/actions/aws-role # zizmor: ignore[self-repository] (#68)
         with:
-          role: ${{ steps.where.outputs.role }}
+          role: ${{ needs.build.outputs.role }}
           account: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
           session: gha-${{ github.run_id }}-${{ inputs.service }}
 
       - name: Push
-        id: push
-        if: steps.where.outputs.role != ''
         env:
-          COMMIT: ${{ steps.where.outputs.commit }}
-          REPO: ${{ steps.where.outputs.repo }}
-          TAG: ${{ steps.where.outputs.tag }}
+          REPO: ${{ needs.build.outputs.repo }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           registry="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
           remote="$registry/$REPO:$TAG"
           export DOCKER_CONFIG="$RUNNER_TEMP/docker-login"
           mkdir -p "$DOCKER_CONFIG" && chmod 700 "$DOCKER_CONFIG"
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+          # The image's config digest: what its bytes are, whatever its tag or labels say.
+          local_config="$(docker image inspect "rarebit-$SERVICE:ci" --format '{{ .Id }}')"
           existing="$(aws ecr describe-images --repository-name "$REPO" --image-ids "imageTag=$TAG" \
             --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
           if [[ $existing =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            revision="$(docker buildx imagetools inspect "$remote" --format '{{ json .Image }}' |
-              jq -r '.config.Labels["org.opencontainers.image.revision"] // ""')"
-            [ "$revision" = "$COMMIT" ] ||
-              { echo "::error::$REPO:$TAG exists with revision '$revision', not $COMMIT: tags are immutable"; exit 1; }
-            echo "$REPO:$TAG is already this commit's image: kept"
+            remote_config="$(aws ecr batch-get-image --repository-name "$REPO" --image-ids "imageTag=$TAG" \
+              --query 'images[0].imageManifest' --output text | jq -r '.config.digest')"
+            [ "$remote_config" = "$local_config" ] ||
+              { echo "::error::$REPO:$TAG exists with other content (config $remote_config, this build's $local_config): tags are immutable, push a new commit"; exit 1; }
+            echo "$REPO:$TAG already holds this image: kept"
             digest="$existing"
           else
             docker tag "rarebit-$SERVICE:ci" "$remote"
@@ -156,9 +211,8 @@ jobs:
               --query 'imageDetails[0].imageDigest' --output text)"
             [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $REPO:$TAG after the push"; exit 1; }
           fi
-          echo "digest=$digest" >>"$GITHUB_OUTPUT"
           echo "| $SERVICE | \`$REPO:$TAG\` | \`$digest\` |" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Log out, and drop the token
         if: always()
-        run: rm -rf "$RUNNER_TEMP/docker-login" "$RUNNER_TEMP/aws"
+        run: rm -rf "$RUNNER_TEMP/docker-login" "$RUNNER_TEMP/aws" "$RUNNER_TEMP/image"

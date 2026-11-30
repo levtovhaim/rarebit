@@ -13,7 +13,8 @@ inputs:
 
 # zizmor flags this action's writes to GITHUB_PATH and GITHUB_ENV, which are dangerous in a job a
 # pull_request_target or workflow_run starts with untrusted code: no workflow that uses it runs on those
-# triggers (ci/test-changed-checks.sh lists the wiring).
+# triggers, and zizmor's own dangerous-triggers audit, which make check runs on every workflow, refuses
+# them. The values written are fixed paths under RUNNER_TEMP and mise's own directories.
 runs:
   using: composite
   steps:

@@ -70,7 +70,8 @@ repos:
         name: zizmor (GitHub Actions security)
         entry: zizmor --offline
         language: system
-        files: ^\.github/workflows/[^/]+\.ya?ml$
+        # The workflows, and the composite actions they use (which hold the OIDC token's handling)
+        files: ^\.github/(workflows/[^/]+|actions/[^/]+/action)\.ya?ml$
       - id: shellcheck
         name: shellcheck
         # -x: follow `source`d files too (paths in `# shellcheck source=` are relative to the repo root)

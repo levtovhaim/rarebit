@@ -24,14 +24,20 @@ runs:
         ROLE: ${{ inputs.role }}
         ACCOUNT: ${{ inputs.account }}
         SESSION: ${{ inputs.session }}
-      run: |
+      # Every value that reaches GITHUB_ENV is checked first: a newline in one would set any variable for
+      # the job's later steps, which hold the role.
+      run: | # zizmor: ignore[github-env]
         [[ $ACCOUNT =~ ^[0-9]{12}$ ]] || { echo "::error::the secret RAREBIT_AWS_ACCOUNT_ID isn't set to the account ID"; exit 1; }
         [[ $ROLE =~ ^[a-z0-9-]+$ ]] || { echo "::error::'$ROLE' isn't a role name"; exit 1; }
+        # STS's own pattern for a role session name
+        [[ $SESSION =~ ^[A-Za-z0-9+=,.@_-]{2,64}$ ]] || { echo "::error::'$SESSION' isn't a role session name"; exit 1; }
         [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || { echo "::error::no OIDC token for this job: it needs id-token: write"; exit 1; }
         dir="$RUNNER_TEMP/aws"
         mkdir -p "$dir" && chmod 700 "$dir"
         curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
           "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value >"$dir/web-identity-token"
+        # Masked like a secret: a debug log of the STS call would show it (actions/core masks its own tokens).
+        echo "::add-mask::$(<"$dir/web-identity-token")"
         # The claims the role's trust policy checks (infra/modules/github-oidc), to compare when it refuses
         payload="$(cut -d. -f2 "$dir/web-identity-token" | tr '_-' '/+')"
         while [ $((${#payload} % 4)) -ne 0 ]; do payload="$payload="; done
