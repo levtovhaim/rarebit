@@ -27,6 +27,10 @@ checks:
     - deploy/
     - catalog/ # the chart's owner and tier labels come from the catalog
     - platform/policies/ # the render test validates the Kyverno policies Argo CD deploys
+    # The render test reads the migrate Job's database wait and timeout from the validator's code
+    - apps/validator/internal/config/config.go
+    - apps/validator/cmd/validator/main.go
+    - docs/runbooks/kind.md # the render test checks the kinds its removal step deletes
   native:
     - native/
     - data/categories/ # rarebit-cli's tests load the real word lists

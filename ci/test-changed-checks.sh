@@ -204,6 +204,9 @@ bots apps/game/src/x.ts the integration tests run the real game servers
 bots data/categories/x.json the scripted bots answer from the word lists
 deploy catalog/game.yaml the chart's owner and tier labels come from the catalog
 deploy platform/policies/x.yaml the render test validates the Kyverno policies Argo CD deploys
+deploy apps/validator/internal/config/config.go the render test reads the migrate wait's default
+deploy apps/validator/cmd/validator/main.go the render test reads migrate's timeout
+deploy docs/runbooks/kind.md the render test checks the kinds its removal step deletes
 EOF
 
 # Every workflow ci.yml runs, directly or through another one, is wiring: a change to it runs every

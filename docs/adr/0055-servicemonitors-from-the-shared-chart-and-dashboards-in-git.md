@@ -1,6 +1,6 @@
 # 0055. Each service is scraped through a ServiceMonitor from the shared chart, and Grafana's dashboards are ConfigMaps in git
 
-- **Status:** accepted
+- **Status:** accepted; the ServiceMonitor's sync wave 1 superseded by ADR 0059 (the ServiceMonitor syncs in its workload's wave)
 - **Date:** 2026-11-29
 - **Deciders:** platform owner
 

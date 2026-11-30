@@ -140,3 +140,7 @@ spec:
       kind: PodDisruptionBudget
     - group: monitoring.coreos.com
       kind: ServiceMonitor # where Prometheus runs (serviceMonitor in the chart, ADR 0053)
+  # A service removed from git keeps running (ADR 0058): what's left in the namespace without an Application
+  # shows as a warning on the project's Applications, until it's deleted (docs/runbooks/kind.md).
+  orphanedResources:
+    warn: true

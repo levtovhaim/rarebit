@@ -274,12 +274,18 @@ assert "kube-prometheus-stack keeps its CRDs (crds.enabled)" \
 # CloudNativePG's CRDs come with its chart too, with helm.sh/resource-policy: keep, which Argo CD honors as
 # Delete=false only, not Prune=false: were the Cluster CRD to leave the render (crds.create false, or a chart
 # that moved it), Argo CD would prune it, and every Postgres cluster and its volume with it.
-for out in "$tmp"/addon_*_cloudnative-pg.yaml; do
-  [ -e "$out" ] || continue
-  id="$(basename "$out" .yaml)"
-  id="${id#addon_}"
-  assert "${id%%_*}/cloudnative-pg: its chart renders the Cluster CRD (crds.create)" \
-    test "$(yq ea -N 'select(.kind == "CustomResourceDefinition") | .metadata.name' "$out" | grep -cx clusters.postgresql.cnpg.io)" = 1
+for env in "${environments[@]}"; do
+  postgres=0 operators=0
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] || continue
+    [ "$(yq '.manifests // ""' "$f")" = deploy/platform/postgres ] && postgres=1
+    [ "$(yq '.chart.name // ""' "$f")" = cloudnative-pg ] || continue
+    operators=$((operators + 1))
+    out="$tmp/addon_${env}_$(yq '.addon' "$f").yaml"
+    assert "$env/$(yq '.addon' "$f"): CloudNativePG's chart renders the Cluster CRD (crds.create)" \
+      test "$(yq ea -N 'select(.kind == "CustomResourceDefinition") | .metadata.name' "$out" 2>/dev/null | grep -cx clusters.postgresql.cnpg.io)" = 1
+  done
+  [ "$postgres" = 0 ] || assert "$env: its Postgres cluster's operator, CloudNativePG, is one of its add-ons" test "$operators" -ge 1
 done
 # Kyverno's CRDs, from its chart and its kyverno-api subchart, are never pruned: deleting one deletes every
 # policy or report of its kind (ADR 0054).
@@ -299,25 +305,41 @@ for f in "$root"/deploy/platform/dashboards/*.yaml; do
 done
 # Kyverno's CEL can call out (http.Get, http.Post), read any resource (resource.Get), a global context entry
 # (globalContext.Get) or an image's registry data (imagedata.Get): a policy that does could send what it sees
-# out of the cluster. The golden path's policies only look at the object (ADR 0054). CEL allows spaces and line
-# breaks around the dot and before the parenthesis, so each file is read with every space removed.
-calls="$(for f in "$root"/platform/policies/*.yaml; do
-  tr -d '[:space:]' <"$f" | grep -qE '(^|[^A-Za-z0-9_.])(http|resource|globalContext|image[A-Za-z]*)\.[A-Za-z]+\(' && echo "${f#"$root"/}"
-done)"
-assert "platform/policies: no call out of the object (http, resource, globalContext, imagedata)${calls:+ (in: $(tr '\n' ' ' <<<"$calls"))}" \
-  test -z "$calls"
+# out of the cluster. The golden path's policies only look at the object (ADR 0054). The check reads what
+# Kyverno reads: every CEL expression (a key ending in "expression"), as YAML decodes it, so an escape such as
+# \x68 is an h. It refuses any use of those names, called or not, since (http).Get, or a variable set to http,
+# calls out just the same; a comment or a string that names one is refused too, and reworded.
+policies="$root/platform/policies"
+others="$(find "$policies" -mindepth 1 ! -name '*.yaml' -printf '%P\n')"
+# Argo CD applies a folder's .yml, .json and .jsonnet files as well, which these checks wouldn't read.
+assert "platform/policies: .yaml files only${others:+ (not: $(tr '\n' ' ' <<<"$others"))}" test -z "$others"
+calls="" read_exprs=0
+for f in "$policies"/*.yaml; do
+  [ -e "$f" ] || continue
+  if ! exprs="$(yq ea -N '.. | select(tag == "!!map") | to_entries[] | select(.key | test("(?i)expression$")) | .value | select(tag == "!!str")' "$f")"; then
+    calls+="${f#"$root"/} (unreadable) "
+    continue
+  fi
+  [ -n "$exprs" ] && read_exprs=$((read_exprs + 1))
+  grep -qE "(^|[^A-Za-z0-9_.'\"])(http|resource|globalContext|imagedata)([^A-Za-z0-9_]|\$)" <<<"$exprs" && calls+="${f#"$root"/} "
+done
+assert "platform/policies: the call-out check read the expressions of every policy ($read_exprs files)" \
+  test "$read_exprs" -gt 0 -a "$read_exprs" = "$(find "$policies" -maxdepth 1 -name '*.yaml' | wc -l)"
+assert "platform/policies: no call out of the object (http, resource, globalContext, imagedata)${calls:+ (in: $calls)}" test -z "$calls"
 
-# Argo CD's own chart and manifests (deploy/argocd, ADR 0051). The bootstrap installs the chart at the version
-# deploy/kind/kind.sh pins and applies root.yaml; Argo CD syncs deploy/argocd/apps from git after that.
+# Argo CD's own chart and manifests (deploy/argocd, ADR 0051). The bootstrap installs the chart at the version and
+# from the repository deploy/kind/kind.sh pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.
 #   - The chart, like an add-on's: every image by digest, everything in argocd.
 #   - The manifests against the schemas of Argo CD's CRDs in that chart, made strict (deploy/test/schemas/README.md).
 #     They're taken from the chart on each run: ApplicationSet's alone is 2 MB.
-#   - The guards a typo would drop silently: what an ApplicationSet deletes, missingkey=error, the branch read
-#     that fails when the cluster has none, and a root project that deploys nothing but projects and sets.
+#   - The guards a typo would drop silently (ADRs 0051, 0058): what an ApplicationSet deletes, missingkey=error, the
+#     reads of the cluster's branch and environment that fail when it has none, the text Argo CD parses after
+#     filling it in, and a root that deploys nothing but projects and sets.
 argocd_version="$(sed -n 's/^argocd_chart=\([0-9][0-9.]*\)$/\1/p' "$root/deploy/kind/kind.sh")"
+argocd_repo="$(sed -n 's/.* argo-cd --repo \(https:[^ ]*\) .*/\1/p' "$root/deploy/kind/kind.sh")"
 argocd_out="$tmp/argocd.yaml"
-if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
-  helm_fetch "$argocd_out" argocd argo-cd https://argoproj.github.io/argo-helm "$argocd_version" argocd "$root/deploy/argocd/values.yaml"; then
+if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
+  helm_fetch "$argocd_out" argocd argo-cd "$argocd_repo" "$argocd_version" argocd "$root/deploy/argocd/values.yaml"; then
   pass=$((pass + 1))
   unpinned="$(unpinned_images "$argocd_out")"
   assert "argo-cd $argocd_version: every image pinned by digest${unpinned:+ (not: $(tr '\n' ' ' <<<"$unpinned"))}" test -z "$unpinned"
@@ -335,24 +357,60 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
     -schema-location "$tmp/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     "$root/deploy/argocd/root.yaml" "$root"/deploy/argocd/apps/*.yaml
 else
-  bad "argo-cd ${argocd_version:-(no version in deploy/kind/kind.sh)} renders: $(grep -m1 -v '^$' "$argocd_out.err" 2>/dev/null)"
+  bad "argo-cd ${argocd_version:-(no version in deploy/kind/kind.sh)} from ${argocd_repo:-(no repository in deploy/kind/kind.sh)} renders: $(grep -m1 -v '^$' "$argocd_out.err" 2>/dev/null)"
 fi
-for f in "$root"/deploy/argocd/apps/*.yaml; do
+apps_dir="$root/deploy/argocd/apps"
+# The root applies every .yml, .json and .jsonnet file in the folder too, which these checks wouldn't read.
+others="$(find "$apps_dir" -mindepth 1 ! -name '*.yaml' -printf '%P\n')"
+assert "deploy/argocd/apps: .yaml files only${others:+ (not: $(tr '\n' ' ' <<<"$others"))}" test -z "$others"
+# all_sets <file> <condition>: true when the file has an ApplicationSet and every one meets the condition
+# (yq applies "and" and "all" to the wrong input here, so both tests run on the list, then all of them)
+all_sets() { yq ea -e "[select(.kind == \"ApplicationSet\") | $2] | [length > 0, all] | all" "$1"; }
+# count <fixed text> <file>: how many times the text appears, however many on one line
+count() { grep -oF -- "$1" "$2" | wc -l; }
+appsets=0
+for f in "$apps_dir"/*.yaml; do
   [ "$(yq ea '[select(.kind == "ApplicationSet")] | length' "$f")" = 0 ] && continue
+  appsets=$((appsets + 1))
   id="deploy/argocd/apps/$(basename "$f")"
-  # ADR 0051 (the add-ons) and ADR 0058 (the services): the generated Applications get no finalizer.
   assert "$id: an Application it stops generating leaves what it deployed (preserveResourcesOnDeletion)" \
-    yq ea -e 'select(.kind == "ApplicationSet") | .spec.syncPolicy.preserveResourcesOnDeletion == true' "$f"
+    all_sets "$f" '.spec.syncPolicy.preserveResourcesOnDeletion == true'
+  # The controller adds its resources finalizer only to a template that names none of its own.
+  assert "$id: its Applications get no finalizer from the template" \
+    all_sets "$f" '(.spec.template.metadata | has("finalizers") | not) and ((.spec.templatePatch // "") | test("finalizers") | not)'
   assert "$id: a field its template misses fails the render (missingkey=error)" \
-    yq ea -e 'select(.kind == "ApplicationSet") | .spec.goTemplate == true and (.spec.goTemplateOptions // [] | any_c(. == "missingkey=error"))' "$f"
-  reads="$(grep -c '"rarebit/revision"' "$f")"
-  guarded="$(grep -cF 'or (index .metadata.annotations "rarebit/revision") (fail ' "$f")"
-  assert "$id: every read of the cluster's branch fails when it has none ($guarded of $reads)" test "$reads" -gt 0 -a "$guarded" = "$reads"
+    all_sets "$f" '.spec.goTemplate == true and (.spec.goTemplateOptions // [] | any_c(. == "missingkey=error"))'
+  assert "$id: a retried sync takes the latest commit (retry.refresh)" all_sets "$f" '.spec.template.spec.syncPolicy.retry.refresh == true'
+  for read in 'annotations "rarebit/revision"' 'labels "rarebit/env"'; do
+    reads="$(count "${read#* }" "$f")"
+    guarded="$(count "or (index .metadata.$read) (fail " "$f")"
+    assert "$id: every read of the cluster's ${read#* } fails when it has none ($guarded of $reads)" test "$reads" -gt 0 -a "$guarded" = "$reads"
+  done
+  assert "$id: no key built in a raw string, out of the guards' sight" test "$(count '`rarebit/' "$f")" = 0
+  # Text Argo CD parses as YAML after filling it in decodes with unknown fields dropped, not refused: a misspelled
+  # key would vanish without an error. Only the keys the template is known to need.
+  keys() { grep -oE '^[[:space:]]*(- )?[A-Za-z][A-Za-z0-9]*:' | sed -E 's/^[[:space:]]*(- )?//; s/:$//' | sort -u; }
+  extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.templatePatch // ""' "$f" | keys |
+    grep -vxE 'spec|sources|repoURL|chart|targetRevision|helm|releaseName|valueFiles|ref|path')"
+  assert "$id: its templatePatch holds only the keys it's known to need${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
+  extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.template.spec.sources[]?.helm.values // ""' "$f" | keys |
+    grep -vxE 'image|registry|tag')"
+  assert "$id: its Helm values text holds only image.registry and image.tag${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
 done
-assert "deploy/argocd/root.yaml: the root project deploys only AppProjects and ApplicationSets, into argocd" \
+assert "deploy/argocd/apps: the platform and services ApplicationSets were checked ($appsets)" test "$appsets" -ge 2
+assert "deploy/argocd/root.yaml: the root project deploys only AppProjects and ApplicationSets, into argocd here" \
   yq ea -e 'select(.kind == "AppProject" and .metadata.name == "root") | (.spec.clusterResourceWhitelist | length == 0) and
     (([.spec.namespaceResourceWhitelist[] | .group + "/" + .kind] | sort | join(",")) == "argoproj.io/AppProject,argoproj.io/ApplicationSet") and
-    (([.spec.destinations[].namespace] | join(",")) == "argocd")' "$root/deploy/argocd/root.yaml"
+    (([.spec.destinations[] | .server + " " + .namespace] | join(",")) == "https://kubernetes.default.svc argocd")' "$root/deploy/argocd/root.yaml"
+assert "deploy/argocd/root.yaml: the root Application is in that project, and syncs deploy/argocd/apps only" \
+  yq ea -e 'select(.kind == "Application" and .metadata.name == "root") | .spec.project == "root" and .spec.source.path == "deploy/argocd/apps"
+    and .spec.syncPolicy.retry.refresh == true' "$root/deploy/argocd/root.yaml"
+# The root project lets the root sync AppProjects, so one named root under apps/ would replace it.
+assert "deploy/argocd/apps: no AppProject named root" test "$(yq ea '[select(.kind == "AppProject" and .metadata.name == "root")] | length' "$apps_dir"/*.yaml)" = 0
+# The runbook's step for removing a service deletes the kinds the services' project allows, no fewer.
+want="$(yq 'select(.metadata.name == "rarebit") | .spec.namespaceResourceWhitelist[].kind | downcase' "$projects" | sort | tr '\n' ,)"
+have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/name=' "$root/docs/runbooks/kind.md" | head -1 | cut -d' ' -f2 | tr ',' '\n' | sort | tr '\n' ,)"
+assert "docs/runbooks/kind.md: removing a service deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'

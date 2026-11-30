@@ -38,11 +38,12 @@ spec:
     namespace: argocd
   syncPolicy:
     automated:
-      prune: true    # an ApplicationSet removed from git is removed from the cluster
+      prune: true    # an ApplicationSet removed from git is removed; its Applications go, their workloads stay (ADR 0058)
       selfHeal: true # a change made by hand is put back
     # A failed sync tries again, as every Application does (docs/runbooks/kind.md)
     retry:
       limit: 10
+      refresh: true # each try takes the latest commit, so a fix pushed meanwhile goes out on the next (ADR 0060)
       backoff:
         duration: 10s
         factor: 2

@@ -54,7 +54,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0048](0048-platform-add-ons-by-hand-until-argo-cd.md) | Until Argo CD, the in-cluster add-ons and the services are installed by a person with Helm, from pinned versions and values in git | accepted |
 | [0049](0049-prod-up-and-down-as-one-script.md) | Prod's bring-up and teardown are one bash script, which `plat env` will call | accepted |
 | [0050](0050-did-you-mean-on-submit.md) | "Did you mean …?" right after an answer is sent: the closest list word, within two edits | accepted |
-| [0051](0051-argo-cd-deploys-each-environment-from-git.md) | Argo CD deploys each environment from git: an app-of-apps with two ApplicationSets, which read each cluster's own settings from its Argo CD cluster Secret | accepted; the migrate Job retrying until Postgres answers superseded by 0056, and a service removed from git being removed from the cluster by 0058 |
+| [0051](0051-argo-cd-deploys-each-environment-from-git.md) | Argo CD deploys each environment from git: an app-of-apps with two ApplicationSets, which read each cluster's own settings from its Argo CD cluster Secret | accepted; the migrate Job retrying until Postgres answers superseded by 0056, and prune removing a whole service by 0058 |
 | [0052](0052-local-kubernetes-on-kind.md) | The local Kubernetes environment is a kind cluster with Traefik and a local registry, running images built from the checkout | accepted |
 | [0053](0053-metrics-with-kube-prometheus-stack.md) | Metrics come from kube-prometheus-stack, slimmed down to Prometheus, Grafana and kube-state-metrics | accepted |
 | [0054](0054-policies-as-code-with-kyverno-audit-first.md) | The golden path's rules run in the cluster as Kyverno ValidatingPolicies, in Audit mode first, with the resource webhooks failing open | accepted |
@@ -63,3 +63,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0057](0057-chart-unit-tests-ct-lint-and-kube-linter.md) | The shared chart has unit tests (helm-unittest), ct lint and kube-linter, alongside render.sh's own checks | accepted |
 | [0058](0058-services-keep-their-workloads-when-their-application-goes.md) | The services ApplicationSet keeps a service's workloads when its Application goes, as the platform set does | accepted |
 | [0059](0059-servicemonitor-in-the-workloads-sync-wave.md) | A service's ServiceMonitor syncs in the same wave as its workload | accepted |
+| [0060](0060-retried-syncs-take-the-latest-commit.md) | A retried sync takes the latest commit (`retry.refresh`) | accepted |

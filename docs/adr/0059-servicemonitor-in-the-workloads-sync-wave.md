@@ -1,19 +1,20 @@
 # 0059. A service's ServiceMonitor syncs in the same wave as its workload
 
-- **Status:** accepted
+- **Status:** accepted; supersedes ADR 0055 in part (the ServiceMonitor's sync wave 1)
 - **Date:** 2026-11-30
 - **Deciders:** platform owner
-
-Supersedes, in [0055](0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md), the ServiceMonitor's sync wave 1.
 
 ## Context
 
 - **ADR 0055 put each service's ServiceMonitor in sync wave 1,** after its workload, so that a failure there would never hold up the service.
 - **Argo CD starts a later wave only once every object in the earlier waves is healthy.** With the ServiceMonitor in wave 1, every sync of the game, the validator and the web UI waited for its Deployment's rollout to finish.
-- **So a rollout that never becomes healthy held the whole sync,** whether from a crash loop, an image that can't be pulled, or pods waiting for a failed migrate:
-  - the sync stays running until the Deployment's progress deadline (600 s by default) marks it Degraded;
-  - then it fails, and retries up to 10 times (about 20 min);
-  - automated sync starts nothing new while one runs, so the commit that reverts the change waits behind it, up to about 30 minutes, unless someone ends the operation by hand.
+- **So a rollout that never became healthy held its sync, and automated sync starts nothing new while one runs.** The commit that reverts the change waited behind it.
+- **On kind, 2026-11-30:**
+  - the game's image was set to one that can't be pulled. Its sync stayed at `waiting for healthy state of apps/Deployment/game`;
+  - the revert hadn't deployed 4 minutes after it was made;
+  - it deployed 6 s after the stuck sync was ended by hand.
+
+  Left alone, the sync waits until the Deployment's progress deadline (600 s by default) marks it Degraded, then fails and retries. That wasn't measured.
 - **What wave 1 was for is covered without it:**
   - the template renders the ServiceMonitor only where the cluster serves its kind (`.Capabilities`);
   - `SkipDryRunOnMissingResource` covers the moment the operator's CRDs are being installed.
@@ -23,6 +24,8 @@ Supersedes, in [0055](0055-servicemonitors-from-the-shared-chart-and-dashboards-
 **The ServiceMonitor has no sync wave: it syncs in wave 0, with the workload.**
 - A sync ends once its objects are applied, and health is reported apart from it, so the next commit syncs at once.
 - No object the shared chart renders has a sync wave: the render test refuses one in any service's render, and the ServiceMonitor's unit test checks that it has none.
+
+This covers a rollout that fails its health. A commit the API server refuses fails the sync itself; a revert behind one of those is ADR 0060's.
 
 ## Alternatives considered
 
@@ -34,9 +37,12 @@ Supersedes, in [0055](0055-servicemonitors-from-the-shared-chart-and-dashboards-
 
 ## Consequences
 
-- **Good:** a revert deploys on Argo CD's next look at git, however broken the rollout before it.
-- **Bad / risks:** a ServiceMonitor that fails to apply fails its service's sync, which shows on the service's Application, in the same sync as the workload.
+- **Good:** on kind, with the same image that can't be pulled, the sync ended at once, and the revert rolled out 7 s after it was made.
+- **Bad / risks:**
+  - a ServiceMonitor that fails to apply fails its service's sync, which shows on the service's Application, in the same sync as the workload;
+  - **a broken rollout no longer shows as a failed sync, only as Synced and Degraded.** Whatever watches for one has to watch health, not sync: the alerts in #85, a dashboard, a script.
+- **Follow-ups:** the deploy alerts (#85) key on an Application's health.
 
 ## How we'll know it was right
 
-- On kind: with a rollout that can't become healthy, the sync ends once applied, and the revert after it deploys within Argo CD's next look at git, not after the progress deadline.
+- A revert of a rollout that can't become healthy deploys on Argo CD's next look at git. Measured on kind: 7 s.

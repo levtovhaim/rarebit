@@ -5,8 +5,9 @@
 #   1. clusters: every cluster Argo CD knows that has a rarebit/env label, with the settings the bootstrap
 #      wrote on it (deploy/kind/kind.sh): the environment, and the branch to deploy;
 #   2. git files: that environment's add-on files, read at that branch.
-# Every read of the branch fails when the cluster has none: an annotation read with index is empty, not an
-# error under missingkey=error, and an empty revision would deploy the repository's default branch.
+# Every read of the branch, and of the environment, fails when the cluster has none: a label or annotation
+# read with index is empty, not an error under missingkey=error, and an empty revision would deploy the
+# repository's default branch.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -31,9 +32,9 @@ spec:
               repoURL: https://github.com/levtovhaim/rarebit.git
               revision: '{{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") }}'
               files:
-                - path: 'deploy/envs/{{ index .metadata.labels "rarebit/env" }}/platform/*.yaml'
+                - path: 'deploy/envs/{{ or (index .metadata.labels "rarebit/env") (fail "the cluster Secret has no rarebit/env label value") }}/platform/*.yaml'
                 # The promotion lane's file name (.github/CODEOWNERS) is never an add-on.
-                - path: 'deploy/envs/{{ index .metadata.labels "rarebit/env" }}/platform/image-tags.yaml'
+                - path: 'deploy/envs/{{ or (index .metadata.labels "rarebit/env") (fail "the cluster Secret has no rarebit/env label value") }}/platform/image-tags.yaml'
                   exclude: true
               requeueAfterSeconds: 60 # a new add-on file is picked up within a minute
   template:
@@ -65,6 +66,7 @@ spec:
         # in all (docs/runbooks/kind.md: a sync that ran out of retries).
         retry:
           limit: 10
+          refresh: true # each try takes the latest commit, so a fix pushed meanwhile goes out on the next (ADR 0060)
           backoff:
             duration: 10s
             factor: 2
