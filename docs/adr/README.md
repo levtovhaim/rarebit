@@ -64,3 +64,6 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0058](0058-services-keep-their-workloads-when-their-application-goes.md) | The services ApplicationSet keeps a service's workloads when its Application goes, as the platform set does | accepted |
 | [0059](0059-servicemonitor-in-the-workloads-sync-wave.md) | A service's ServiceMonitor syncs in the same wave as its workload | accepted |
 | [0060](0060-retried-syncs-take-the-latest-commit.md) | A retried sync takes the latest commit (`retry.refresh`) | accepted |
+| [0061](0061-ci-builds-scans-and-pushes-the-images.md) | CI builds, scans and pushes each changed service's image, taking its AWS role through OIDC with no third-party action | accepted |
+| [0062](0062-terraform-plans-and-infracost-on-pull-requests.md) | Pull requests that change infra/ get a Terraform plan and an Infracost estimate as one comment each, from a read-only role | accepted |
+| [0063](0063-dependency-updates-with-renovate.md) | Dependency updates come from Renovate, with a 7-day minimum release age | accepted |

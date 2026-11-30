@@ -24,11 +24,17 @@ The `ci-ok` job's summary has a table with every job's result and verdict, and t
 | `pick the checks` fails with `changed-checks: …` | `ci/checks.yaml` is malformed (the message says how), or the base commit is missing |
 | A check didn't run, but the change needed it | The change touched a path no check covers in `ci/checks.yaml` |
 | `make` fails with `command not found`, or a tool runs at a version `.mise.toml` doesn't pin | A tool the target needs isn't in that job's `tools` list in `ci.yml`. When the runner image has its own copy (CMake, Ninja, Node.js, Python, jq, yq), that copy runs instead; the `Install the tools` step lists what mise installed |
-| `Install mise` fails with `FAILED` from `sha256sum` | The downloaded mise isn't the release the hash in `_make.yml` names. Don't change the hash to make it pass: compare it with the release's `SHASUMS256.txt` first. A mismatch with the release itself is a supply-chain incident |
+| `Install mise` fails with `FAILED` from `sha256sum` | The downloaded mise isn't the release the hash in `.github/actions/mise-tools/action.yml` names. Don't change the hash to make it pass: compare it with the release's `SHASUMS256.txt` first. A mismatch with the release itself is a supply-chain incident |
 | `Install mise` or `Install the tools` fails on a download | GitHub's API limit (the install uses the run's token), or a download host is down. The message names the tool |
 | `gate scripts on the runner image` fails, but `make check` passes locally | The runner image's `yq` or `jq` changed behavior. The job's log prints both versions |
 | `tflint --init` fails with a rate limit | The lint job lost its `github-token: true` |
 | The pull request shows no `ci-ok` at all, or the run shows a startup failure | GitHub refused the workflow before any job ran: a YAML error, an action the repository's Actions policy doesn't allow, or a reusable workflow that doesn't exist. The run's page names it. Until #69 requires `ci-ok`, nothing blocks the merge, so don't merge without it |
+| `image <service>` fails at `Scan` | Trivy found a HIGH or CRITICAL vulnerability with a fix in the image: update the base image or the package (`.claude/skills/dependency-versioning`). Never lower the severity or skip the scan |
+| `image <service>` fails with `exists with revision …: tags are immutable` | Another commit's image already has this tag: a rebuilt commit can't replace an image, and a tag is never trusted for existing (ADR 0061). Push a new commit |
+| `Take the … role` fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The token's claims, printed just before, don't match the role's trust (`infra/modules/github-oidc`): compare `sub` with the trusted one (`docs/runbooks/github-oidc.md`) |
+| `image` or `plan` fails with `the secret RAREBIT_AWS_ACCOUNT_ID isn't set` | The repository secret is missing: a person sets it (ADR 0035) |
+| `terraform plan` fails, or its comment says `the plan failed` for a unit | That unit's plan, folded in the comment and in the job's log. A unit whose resources are down plans to create everything: that's expected (ADR 0062) |
+| The plan comment has no cost section, and the job notes `no INFRACOST_API_KEY` | The Infracost key isn't set yet (#61) |
 | A `heavy-build` job (`native`, `validator`) stays queued | The Incredibuild fleet isn't taking jobs: `docs/runbooks/ci-runner-fallback.md`. There's no queue-time check yet (#67) |
 
 ## Impact on players
