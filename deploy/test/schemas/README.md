@@ -23,4 +23,6 @@ helm template <release> <chart> --repo <repository> --version <version> -n <name
     then . + {additionalProperties: false} else . end)' > deploy/test/schemas/<file>
 ```
 
+Argo CD's own kinds (Application, ApplicationSet, AppProject), which `deploy/argocd` holds, aren't stored here: the ApplicationSet schema alone is 2 MB. On each run, `render.sh` takes them in the same way from the Argo CD chart at the version `deploy/kind/kind.sh` installs.
+
 The schemas are for kubeconform only. The chart's other linting (helm-unittest, `ct lint`, kube-linter) is in Part 5 of `deploy/test/render.sh` (ADR 0057).
