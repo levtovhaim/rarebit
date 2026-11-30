@@ -218,5 +218,73 @@ for label in $(q '.fleets.incredibuild[]' | jq -r '.'); do
   assert "actionlint knows $label" grep -qx -- "    - $label" "$lint"
 done
 
+# --- Part 4: the verify job's verdict on the probes (ci/probe-verdict.sh) -------------------------
+verdict="$here/probe-verdict.sh"
+now="$(jq -n '"2026-11-30T14:45:00Z" | fromdateiso8601')"
+groups='{"heavy-build":{"linux":"incredibuild","macos":"GitHub Actions"},"e2e":{"macos":"GitHub Actions"},"light":{"macos":"GitHub Actions"}}'
+
+# probe <name> <status> <conclusion> <label> <runner> <group> <minutes since created>: one job as the
+# jobs API returns it; an empty conclusion, runner or group is null, as for a job with no runner.
+probe() {
+  jq -nc --arg n "$1" --arg s "$2" --arg c "$3" --arg l "$4" --arg r "$5" --arg g "$6" --argjson ago "$7" \
+    --argjson now "$now" 'def orNull: if . == "" then null else . end;
+      {name: $n, status: $s, conclusion: ($c | orNull), labels: [$l], runner_name: ($r | orNull),
+       runner_group_name: ($g | orNull), created_at: ($now - $ago * 60 | todateiso8601)}'
+}
+ib_ok="$(probe "heavy-build on linux" completed success incredibuild-ubuntu-2404 Incredibuild-run-1 incredibuild 2)"
+ib_queued_5="$(probe "heavy-build on linux" queued "" incredibuild-ubuntu-2404 "" "" 5)"
+ib_queued_11="$(probe "heavy-build on linux" queued "" incredibuild-ubuntu-2404 "" "" 11)"
+ib_wrong_group="$(probe "heavy-build on linux" completed success incredibuild-ubuntu-2404 "GitHub Actions 9" "GitHub Actions" 2)"
+light_ok="$(probe "light on macos" completed success macos-26 "GitHub Actions 1" "GitHub Actions" 15)"
+light_running="$(probe "light on macos" in_progress "" macos-26 "GitHub Actions 1" "GitHub Actions" 11)"
+light_failed="$(probe "light on macos" completed failure macos-26 "GitHub Actions 1" "GitHub Actions" 15)"
+heavy_mac_ok="$(probe "heavy-build on macos" completed success macos-26 "GitHub Actions 2" "GitHub Actions" 15)"
+heavy_mac_queued_11="$(probe "heavy-build on macos" queued "" macos-26 "" "" 11)"
+heavy_mac_dropped="$(probe "heavy-build on macos" completed cancelled macos-26 "" "" 15)"
+e2e_mac_ok="$(probe "e2e on macos" completed success macos-26 "GitHub Actions 3" "GitHub Actions" 15)"
+e2e_mac_queued_11="$(probe "e2e on macos" queued "" macos-26 "" "" 11)"
+e2e_mac_dropped="$(probe "e2e on macos" completed cancelled macos-26 "" "" 15)"
+
+# verdict <name> <expected exit> <text the output must contain, or empty> <probe JSON...>; WANT is the
+# number of probes given unless set, and GROUPS_JSON replaces the expected groups.
+verdict() {
+  local name=$1 want_exit=$2 want_text=$3 rc
+  shift 3
+  printf '%s\n' "$@" | jq -sc . | EXPECTED_GROUPS="${GROUPS_JSON:-$groups}" WANT="${WANT:-$#}" NOW="$now" \
+    GITHUB_STEP_SUMMARY="$tmp/summary-$pass-$fail" bash "$verdict" >"$tmp/verdict" 2>&1
+  rc=$?
+  if [ "$rc" != "$want_exit" ]; then
+    bad "$name: exit $rc, want $want_exit ($(tail -n1 "$tmp/verdict"))"
+  elif [ -n "$want_text" ] && ! grep -qF -- "$want_text" "$tmp/verdict"; then
+    bad "$name: no '$want_text' in: $(cat "$tmp/verdict")"
+  else
+    pass=$((pass + 1))
+  fi
+}
+
+verdict "every probe passed in its group: pass" 0 "" "$ib_ok" "$light_ok" "$heavy_mac_ok" "$e2e_mac_ok"
+WANT=4 verdict "a probe the API doesn't list yet: wait" 3 "" "$ib_ok" "$light_ok" "$heavy_mac_ok"
+verdict "a probe queued for 5 minutes: wait" 3 "" "$ib_queued_5" "$light_ok" "$heavy_mac_ok"
+verdict "the vendor's probe queued for 11 minutes, alone on its label: its fleet isn't taking jobs" 1 \
+  "isn't taking jobs: heavy-build on linux" "$ib_queued_11" "$light_ok" "$heavy_mac_ok"
+verdict "two macOS probes queued for 11 minutes while the third passed on the same label: pass" 0 \
+  "::warning::heavy-build on macos: GitHub never gave it a runner on macos-26; light on macos passed" \
+  "$ib_ok" "$light_ok" "$heavy_mac_queued_11" "$e2e_mac_queued_11"
+assert "and each gets a warning" test "$(grep -c '::warning::' "$tmp/verdict")" = 2
+verdict "the same two dropped by GitHub after 15 minutes, as on 2026-11-30: pass" 0 "" \
+  "$ib_ok" "$light_ok" "$heavy_mac_dropped" "$e2e_mac_dropped"
+verdict "a dropped probe with no other probe passing on its label: fail" 1 "heavy-build on macos: cancelled" \
+  "$ib_ok" "$heavy_mac_dropped"
+verdict "queued for 11 minutes while another probe on its label is still running: wait" 3 "" \
+  "$ib_ok" "$light_running" "$heavy_mac_queued_11"
+verdict "a probe in the wrong runner group: fail" 1 "expected 'incredibuild'" "$ib_wrong_group" "$light_ok"
+verdict "a failed probe: fail" 1 "light on macos: failure" "$ib_ok" "$light_failed"
+GROUPS_JSON='{"heavy-build":{"linux":"incredibuild"},"e2e":{"macos":"other"},"light":{"macos":"GitHub Actions"}}' \
+  verdict "a probe on the same label passed, but in another expected group: no proof" 1 "isn't taking jobs: e2e on macos" \
+  "$ib_ok" "$light_ok" "$e2e_mac_queued_11"
+verdict "the job summary gets the table" 0 "" "$ib_ok" "$light_ok" "$heavy_mac_dropped"
+assert "with the probe GitHub never started" grep -q '| heavy-build on macos | not started by GitHub | | GitHub Actions | light on macos passed on macos-26 |' "$tmp"/summary-*
+assert "the runner policy workflow runs on a change to the verdict" grep -qx '      - ci/probe-verdict.sh' "$workflows/runner-policy.yml"
+
 echo "runner policy tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
