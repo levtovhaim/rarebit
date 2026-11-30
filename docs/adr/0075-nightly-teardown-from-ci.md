@@ -19,9 +19,14 @@
 - **A fourth CI role, `gha-teardown`** (`infra/modules/github-oidc`):
   - trusted only by jobs in the GitHub environment `teardown` (`sub = repo:<owner>@<id>/<repo>@<id>:environment:teardown`), whose deployment rule admits main only, a repository setting the runbook names;
   - reads through ReadOnlyAccess, with the plan role's denies (secret values, account and billing data, data reads, objects outside the state bucket) except the cluster's description and access entries;
-  - writes only `prod/`'s state, and allows only removal verbs (Delete, Detach, Disassociate, Remove, Revoke, Release, plus the API's allowed addresses and a group's size) on resources whose `Env` tag is `prod`, or that have none (a rule inside a tagged security group);
+  - reads no object but `prod/`'s state (not the cost alerts' state, not a backup), and writes only that;
+  - allows only removal verbs (Delete, Detach, Disassociate, Remove, Revoke, Release, plus the API's allowed addresses and the empty policy that deletes a queue's) on resources whose `Env` tag is `prod`, or that have none (a rule inside a tagged security group), and outside IAM only in the environment's region;
+  - may change an Auto Scaling group only to empty it (`autoscaling:MaxSize` 0), as Terraform's destroy does: never to start instances;
   - an access entry in the cluster gives it cluster admin (`infra/modules/eks`).
-- **Before anything prints them, the job masks** the API's allowed addresses and the access entries' principals; then it adds its runner's own address to the API's allowed list for the run (the cluster goes at its end). `env.sh` writes Terraform's output to a file in CI, printing only the summary or the error's first lines.
+- **Before anything prints them, the job masks** the API's allowed addresses and the access entries' principals; then it adds its runner's own address to the API's allowed list for the run, and a last step that always runs takes it off again while the cluster exists. `env.sh` writes Terraform's output to a file in CI, printing only the summary or the error's first lines.
+- **Its destroys don't refresh first** (`-refresh=false` in CI): the role can't read the SSM parameters' values, which a refresh reads.
+- **A fresh OIDC token every 2 minutes:** each new Terraform, kubectl or aws process assumes the role from the token file again, and GitHub's token outlives only minutes; the job refreshes the file while the teardown runs, up to its 120-minute limit.
+- **`plat doctor` checks the environment's branch rule** (main only), since GitHub makes an environment a job names, unprotected, when it doesn't exist.
 - **It runs on the `tf-plan` runner class:** GitHub-hosted, never the vendor's runners, since it holds AWS credentials (`ci/runner-policy.yaml`).
 
 ## Alternatives considered
@@ -41,7 +46,8 @@
   - **a role in CI can delete prod.** Only main's code, in the protected environment, can take it, and only for what's tagged prod; `_global` (state, registries, backups, CI roles) is tagged `global` and out of reach;
   - **`IfExists` lets it remove untagged resources too:** only removal verbs, and nothing in the account is untagged on purpose;
   - **a permission Terraform's destroy needs but the role lacks stops the run half way,** with prod partly down and still billing: the job fails, and the runbook's leak check finds what's left;
-  - **the environment's branch rule is a repository setting, not code:** without it, a workflow run from another branch could take the role. The runbook sets it before the role is applied.
+  - **the environment's branch rule is a repository setting, not code:** without it, a workflow run from another branch could take the role. The runbook sets it before the role is applied, and `plat doctor` checks it. Pinning the token's subject to `teardown.yml@refs/heads/main` (`job_workflow_ref`) would close this in IAM itself, but takes a custom subject template for the whole repository, and every CI role's trust policy with it: a follow-up;
+  - **cluster admin through its access entry:** it could read every Secret, or start a pod under a controller's service account and act with its AWS role. Only main's reviewed code in the protected environment takes the role, and the cluster is deleted at the end of the run. A Kubernetes role with only the deletes `env.sh down` makes is a follow-up.
 
 ## How we'll know it was right
 

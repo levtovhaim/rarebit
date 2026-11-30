@@ -167,7 +167,6 @@ locals {
     "autoscaling:DeleteAutoScalingGroup",
     "autoscaling:DeleteLifecycleHook",
     "autoscaling:DeleteTags",
-    "autoscaling:UpdateAutoScalingGroup", # Terraform scales the group to 0 before it deletes it
     "ec2:DeleteInternetGateway",
     "ec2:DeleteLaunchTemplate",
     "ec2:DeleteNetworkInterface",
@@ -194,6 +193,14 @@ locals {
     "eks:UpdateClusterConfig", # adds the runner's own address to the API's allowed ones, for kubectl
     "events:DeleteRule",
     "events:RemoveTargets",
+    "sqs:DeleteQueue",
+    "sqs:SetQueueAttributes", # deleting a queue policy (Karpenter's) sets the queue's Policy to empty
+    "ssm:DeleteParameter",
+    "ssm:DeleteParameters",
+  ]
+
+  # IAM's part of the teardown, apart: IAM is global, so its calls carry no region to check.
+  teardown_iam_verbs = [
     "iam:DeleteInstanceProfile",
     "iam:DeletePolicy",
     "iam:DeletePolicyVersion",
@@ -201,9 +208,6 @@ locals {
     "iam:DeleteRolePolicy",
     "iam:DetachRolePolicy",
     "iam:RemoveRoleFromInstanceProfile",
-    "sqs:DeleteQueue",
-    "ssm:DeleteParameter",
-    "ssm:DeleteParameters",
   ]
 
   # What each role may do. No CI role but the teardown gets rights on IAM, and the teardown's only
@@ -281,8 +285,15 @@ locals {
           Action   = local.data_reads
           Resource = "*"
         }],
-        local.bucket_denies,
         [
+          {
+            # Its environment's state only: not another unit's (the cost alerts' address), not a backup.
+            Sid         = "NoObjectsButItsEnvironmentsState"
+            Effect      = "Deny"
+            Action      = "s3:GetObject*"
+            NotResource = "arn:aws:s3:::${var.state_bucket}/${var.teardown_env}/*"
+          },
+          local.bucket_denies[1],
           {
             Sid    = "ItsEnvironmentsState"
             Effect = "Allow"
@@ -291,11 +302,36 @@ locals {
             Resource = "arn:aws:s3:::${var.state_bucket}/${var.teardown_env}/*"
           },
           {
-            Sid       = "RemoveWhatItsEnvironmentTagsAsItsOwn"
+            Sid      = "RemoveWhatItsEnvironmentTagsAsItsOwn"
+            Effect   = "Allow"
+            Action   = local.teardown_verbs
+            Resource = "*"
+            Condition = {
+              StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env }
+              # The environment's region only: an untagged resource elsewhere (another region's default
+              # VPC) is out of reach.
+              StringEquals = { "aws:RequestedRegion" = var.region }
+            }
+          },
+          {
+            Sid       = "RemoveItsEnvironmentsRoles"
             Effect    = "Allow"
-            Action    = local.teardown_verbs
+            Action    = local.teardown_iam_verbs
             Resource  = "*"
             Condition = { StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env } }
+          },
+          {
+            # Terraform empties an Auto Scaling group (the NAT instance's) before it deletes it: only ever to
+            # zero, so the role can't use the call to start instances.
+            Sid      = "EmptyItsEnvironmentsGroups"
+            Effect   = "Allow"
+            Action   = "autoscaling:UpdateAutoScalingGroup"
+            Resource = "*"
+            Condition = {
+              StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env }
+              StringEquals         = { "aws:RequestedRegion" = var.region }
+              NumericEquals        = { "autoscaling:MaxSize" = "0" }
+            }
           },
         ],
       )

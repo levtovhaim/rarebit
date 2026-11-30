@@ -60,6 +60,7 @@
 2. **Infra-changing commands need a human's decision.** Never run these on your own:
    - `terraform` or `terragrunt` `apply`/`destroy`/`import`/`state`/`force-unlock`/`refresh`/`taint`/`untaint`, and `init -migrate-state`
    - `plat env up` / `plat env down`, and `bash platform/env.sh up` / `down`
+   - `gh workflow run teardown.yml` (it takes prod down from CI, ADR 0075)
    - `kubectl apply`/`delete` outside your own preview namespace
    - `helm install`/`upgrade`/`uninstall`/`rollback`
    - any `aws` command that creates, changes or deletes something

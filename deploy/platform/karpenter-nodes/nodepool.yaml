@@ -14,5 +14,35 @@ spec:
         group: karpenter.k8s.aws
         kind: EC2NodeClass
         name: default # ec2nodeclass.yaml
-      # TODO(human): requirements (capacity types, instance types, architecture), expireAfter, limits and
-      # disruption: which nodes, how long they live, the cost ceiling, and when Karpenter takes one away.
+      # Spot first: Karpenter picks the cheapest offering it's allowed, and spot is about half the price
+      # (m7i-flex.large $0.051 vs c7i-flex.large $0.097 on-demand, 2026-11-30). On-demand stays allowed, so
+      # when spot is short, or the account's plan refuses it, Karpenter falls back instead of leaving pods Pending.
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["spot", "on-demand"]
+        # The two Free-plan x86 types big enough for these pods (describe-instance-types, free-tier-eligible)
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: ["c7i-flex.large", "m7i-flex.large"]
+        # Our images are built for amd64 only
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+      # A node lives at most a week, so it gets the pinned image again and never runs for months unpatched
+      expireAfter: 168h
+      # A draining node goes after 10 minutes even if a pod won't leave, so a teardown never hangs on it
+      terminationGracePeriod: 10m
+  # The cost ceiling: 8 vCPU is four 2-vCPU nodes, about $0.40/h even all on-demand, and well under the
+  # account's quotas (16 vCPU on-demand, 32 spot)
+  limits:
+    cpu: "8"
+    memory: 32Gi
+  disruption:
+    # Remove empty nodes, and move pods onto fewer nodes when they fit
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    # Wait 5 minutes after pods change, so a rollout doesn't churn nodes
+    consolidateAfter: 5m
+    # At most one node taken away at a time, so both game replicas never move at once
+    budgets:
+      - nodes: "1"

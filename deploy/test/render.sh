@@ -495,6 +495,8 @@ for id in "${renders[@]}"; do
     [ "$(q "[select(.kind == \"$kind\")] | length")" = 0 ] && continue
     labels="$(q "select(.kind == \"$kind\") | .metadata.labels")"
     assert "$id $kind: part-of rarebit" test "$(yq '.["app.kubernetes.io/part-of"]' <<<"$labels")" = rarebit
+    # prod's teardown deletes the services by these two labels (platform/env.sh down)
+    assert "$id $kind: managed-by Helm" test "$(yq '.["app.kubernetes.io/managed-by"]' <<<"$labels")" = Helm
     assert "$id $kind: name label" test "$(yq '.["app.kubernetes.io/name"]' <<<"$labels")" = "$svc"
     assert "$id $kind: owner $want_owner (catalog)" test "$(yq '.owner' <<<"$labels")" = "$want_owner"
     assert "$id $kind: tier $want_tier (catalog)" test "$(yq '.tier' <<<"$labels")" = "$want_tier"

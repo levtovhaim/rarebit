@@ -18,7 +18,9 @@
 - **A bucket in `_global`,** `rarebit-backups-<account>-<region>` (`infra/modules/backup-bucket`): versioned, a deleted object's version kept 30 days, nobody may delete the bucket or a version, TLS only, SSE-S3. No teardown reaches it (ADR 0037).
 - **Each cluster is a generation,** `pg-<the EKS cluster's creation time>`, so every run of the gitops unit while it lives names the same one. It writes its WAL continuously and its base backups (one at once, then nightly, kept 7 days) to `s3://<bucket>/<env>/<generation>/`, and nothing else.
 - **A new cluster restores from the newest older generation that holds a base backup** (a `backup.info` under `base/`), replaying its WAL to the end, then writes to its own folder. No such generation: it starts empty. The gitops unit computes both and writes them on the cluster Secret (`rarebit/values-postgres`); the Postgres add-on is a chart in this repo (`deploy/platform/postgres`) that the platform ApplicationSet renders with those values (ADR 0070). `RAREBIT_PG_RESTORE_FROM` (none, or a generation) overrides the choice.
-- **`env.sh down` takes one more base backup before anything else,** and waits for it: the WAL archive already holds every change but the last few minutes, and the backup ends with a WAL switch. If it fails, `down` stops, unless it runs unattended (`--yes`, the nightly teardown), which goes on and loses those minutes at most.
+- **`env.sh down` takes one more base backup once the services are gone** (nothing writes any more), and waits for it: it ends with a WAL switch, so the next cluster restores up to that moment. If it fails, `down` stops, unless it runs unattended (`--yes`, the nightly teardown):
+  - when this generation already has a finished base backup, it goes on: that backup and the WAL archive hold all but the last few minutes;
+  - when it has none, nothing of it is in S3: Postgres's volume is set to `Retain` and kept, and the run fails at its leak check, naming the volume (the runbook's recovery).
 - **In-tree Barman Cloud for now,** with CloudNativePG's `system` image (the same 18.7 build as the minimal image before), and Pod Identity for the role (`inheritFromIAMRole`: the AWS SDK's default chain). The role may list, read and write only `<env>/` in the bucket.
 
 ## Alternatives considered
@@ -40,6 +42,8 @@
 - **Bad / risks:**
   - **old generations stay** (megabytes each); deleting them is by hand, from the oldest;
   - **a generation whose only base backup failed** still has a `backup.info` (status FAILED), and the next cluster would try it: the runbook sets `RAREBIT_PG_RESTORE_FROM` to the one before;
+  - **`RAREBIT_PG_RESTORE_FROM=none` starts a generation that hides the older ones:** once it has a base backup, it's the newest, and every later `up` restores it. Use it only to start over on purpose; to skip one bad generation, name the one before;
+  - **Renovate holds CloudNativePG on the 1.30 line** (chart 0.29.x) until the plugin migration;
   - **in-tree Barman is deprecated:** the move to the plugin (and cert-manager) is due before CloudNativePG 1.32.
 - **Follow-ups:** the Barman Cloud plugin; a lifecycle or script that keeps the last few generations.
 

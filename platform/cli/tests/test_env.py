@@ -101,6 +101,20 @@ def test_check_admin_cidr_never_prints_the_address():
     assert not env.check_admin_cidr(None, "198.51.100.7/32").ok
 
 
+@pytest.mark.parametrize(
+    "policy,branches,ok",
+    [
+        ('{"protected_branches":false,"custom_branch_policies":true}', '["main"]', True),
+        (None, None, False),  # no environment: GitHub would make one, unprotected, on the first run
+        ("null", "[]", False),  # an environment with no deployment rule
+        ('{"protected_branches":false,"custom_branch_policies":true}', '["main","ci/*"]', False),
+        ('{"protected_branches":true,"custom_branch_policies":false}', "[]", False),
+    ],
+)
+def test_check_teardown_environment(policy, branches, ok):
+    assert env.check_teardown_environment(policy, branches).ok is ok
+
+
 def test_env_up_asks_before_it_runs(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(env, "run", lambda cmd, cwd: calls.append(cmd) or 0)

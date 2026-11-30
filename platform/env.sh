@@ -40,11 +40,14 @@ step() {
 kc() { kubectl --context "$ctx" "$@"; }
 
 # tg <unit> <apply|destroy>: one Terragrunt unit under infra/live/prod. In CI its output goes to a file
-# only, since public logs would show what the plan prints: IAM user names, addresses (ADR 0075).
+# only, since public logs would show what the plan prints: IAM user names, addresses (ADR 0075). A destroy
+# in CI doesn't refresh first: the teardown's role can't read the SSM parameters' values, which a refresh
+# reads, and what it destroys is what the state says.
 tg() {
   local flags=() log
   [ "$yes" = 0 ] || flags=(-auto-approve)
   if [ -n "${CI:-}" ]; then
+    [ "$2" != destroy ] || flags+=(-refresh=false)
     log="${RUNNER_TEMP:-/tmp}/terragrunt-$1-$2.log"
     if (cd "infra/live/prod/$1" && terragrunt "$2" "${flags[@]}" -no-color) >"$log" 2>&1; then
       grep -E '^(Apply|Destroy) complete' "$log" || true
@@ -88,10 +91,11 @@ controller_leftovers() {
     --query 'SecurityGroups[].GroupId' || return 1
 }
 
-# The instances Karpenter started for this cluster (ADR 0072): outside Terraform, like the ALB.
+# The instances Karpenter started for this cluster (ADR 0072): outside Terraform, like the ALB. Karpenter
+# tags each with the cluster's ownership tag and its NodePool.
 karpenter_instances() {
   aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
-    --filters "Name=tag:karpenter.sh/discovery,Values=$cluster" "Name=tag-key,Values=karpenter.sh/nodepool" \
+    --filters "Name=tag:kubernetes.io/cluster/$cluster,Values=owned" "Name=tag-key,Values=karpenter.sh/nodepool" \
     Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down
 }
 
@@ -292,6 +296,23 @@ EOF
   done
 }
 
+# Whether this cluster's generation already has a finished base backup: then its WAL archive holds every
+# change but the last few minutes, even without the last backup (ADR 0073).
+postgres_has_a_backup() {
+  [ -n "$(kc -n "$ns" get cluster.postgresql.cnpg.io rarebit-pg -o jsonpath='{.status.firstRecoverabilityPoint}' 2>/dev/null)" ]
+}
+
+# Keeps Postgres's volume when its data is nowhere else: its PersistentVolume is set to Retain, so deleting
+# the cluster leaves the EBS volume (2 GiB, cents a month). Prints the volume's ID.
+keep_postgres_volume() {
+  local pv volume
+  pv="$(kc -n "$ns" get pvc -l cnpg.io/cluster=rarebit-pg -o jsonpath='{.items[0].spec.volumeName}')" || return 1
+  [ -n "$pv" ] || return 1
+  kc patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}' >/dev/null || return 1
+  volume="$(kc get pv "$pv" -o jsonpath='{.spec.csi.volumeHandle}')" || return 1
+  echo "$volume"
+}
+
 down() {
   if [ "$yes" = 0 ]; then
     local answer
@@ -302,16 +323,11 @@ down() {
   # What the controllers made (the ALB, Postgres's volume, Karpenter's nodes) is deleted by the same
   # controllers, so it goes while they still run, and before the cluster. Without a cluster, there's
   # nothing of theirs left to delete this way.
-  local state
+  local state kept_volume=""
   state="$(cluster_status)"
   if [ "$state" != NONE ]; then
     step "kubectl"
     use_cluster
-    step "Postgres's last backup"
-    if ! backup_postgres; then
-      [ "$yes" = 1 ] || die "the backup didn't finish (runbook: Postgres's backup fails). Fix it and run again, or run with --yes to go on without it: the WAL archive holds all but the last few minutes"
-      echo "  going on without it (--yes): the WAL archive holds all but the last few minutes" >&2
-    fi
     # Since ADR 0058 a deleted Application leaves its workloads, and Argo CD would put back what's deleted
     # below: its controllers stop first.
     step "Argo CD stops syncing"
@@ -326,15 +342,29 @@ down() {
     fi
     # The kinds the rarebit project allows (deploy/argocd/apps/projects.yaml; deploy/test/render.sh
     # checks this list against it), so nothing of a service is left: its Ingress takes the ALB with it.
+    # Only the shared chart's objects (managed-by Helm): CloudNativePG's own Services and service account,
+    # which carry part-of too, stay until the cluster goes, so its last backup still has its role.
     step "Services, and the ALB with their Ingresses"
-    kc -n "$ns" delete deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor -l app.kubernetes.io/part-of=rarebit \
+    kc -n "$ns" delete deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm \
       --ignore-not-found --wait --timeout=5m
     wait_gone "the ALB, its target groups and security groups" 600 controller_leftovers
+    # The services are gone, so nothing writes any more: the last backup holds everything (ADR 0073).
+    step "Postgres's last backup"
+    if ! backup_postgres; then
+      [ "$yes" = 1 ] || die "the backup didn't finish (runbook: Postgres's backup fails). Fix it and run again, or run with --yes to go on without it"
+      if postgres_has_a_backup; then
+        echo "  going on without it (--yes): this generation's earlier backup and its WAL archive hold all but the last few minutes" >&2
+      else
+        # Nothing of this generation is in S3: its data is only on the volume, which stays.
+        kept_volume="$(keep_postgres_volume)" || die "the backup failed, this generation has none, and Postgres's volume couldn't be kept: stopping before anything is deleted"
+        echo "  kept Postgres's volume $kept_volume: this generation has no backup (runbook: Postgres's volume was kept)" >&2
+      fi
+    fi
     step "Postgres and its volume"
     if kc get crd clusters.postgresql.cnpg.io >/dev/null 2>&1; then
       kc -n "$ns" delete cluster.postgresql.cnpg.io rarebit-pg --ignore-not-found --wait --timeout=5m
     fi
-    wait_gone "Postgres's volume" 600 kc get pv -o name
+    [ -n "$kept_volume" ] || wait_gone "Postgres's volume" 600 kc get pv -o name
     # Karpenter drains and terminates its nodes, then removes the instance profile it made for them,
     # which would otherwise stop the node role's deletion (ADR 0072).
     step "Karpenter's nodes"
@@ -363,7 +393,9 @@ down() {
   step "Network (about 3 min)"
   tg network destroy
   step "Leak check"
-  leftovers || die "something is left, and it may bill (runbook: Tear down, leak check)"
+  local kept=""
+  [ -z "$kept_volume" ] || kept=". The Postgres volume $kept_volume is kept on purpose: its data has no backup (runbook: Postgres's volume was kept)"
+  leftovers || die "something is left, and it may bill (runbook: Tear down, leak check)$kept"
   printf '\nprod is down. Nothing that bills by the hour is left; Postgres waits in S3 for the next up.\n'
 }
 

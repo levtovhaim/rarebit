@@ -46,7 +46,9 @@ jobs:
     # tf-plan's class: Terraform with an AWS role, so it never leaves GitHub-hosted runners (ci/runner-policy.yaml).
     runs-on: ${{ fromJSON(needs.runners.outputs.labels)['tf-plan'].linux }}
     environment: teardown
-    timeout-minutes: 60
+    # The longest path: the API update, the waits for the ALB, the backup, Karpenter's nodes (up to 10 min
+    # each), then three destroys. A job cut off mid-destroy leaves a lock only a person may break (rule 2).
+    timeout-minutes: 120
     permissions:
       contents: read
       id-token: write
@@ -114,17 +116,19 @@ jobs:
       # (ADR 0047): masked before any later step can print them.
       - name: Mask the cluster's addresses and names
         if: steps.up.outputs.run == 'true'
+        # Each read lands in a variable first, so a failed call stops the job instead of masking nothing.
         run: |
-          if aws eks describe-cluster --name rarebit-prod >/dev/null 2>&1; then
-            for cidr in $(aws eks describe-cluster --name rarebit-prod --query 'cluster.resourcesVpcConfig.publicAccessCidrs' --output text); do
-              echo "::add-mask::$cidr"
-              echo "::add-mask::${cidr%/*}"
-            done
-            for arn in $(aws eks list-access-entries --cluster-name rarebit-prod --query 'accessEntries' --output text); do
-              echo "::add-mask::$arn"
-              echo "::add-mask::${arn##*/}"
-            done
-          fi
+          aws eks describe-cluster --name rarebit-prod >/dev/null 2>&1 || { echo "No cluster: nothing to mask."; exit 0; }
+          cidrs="$(aws eks describe-cluster --name rarebit-prod --query 'cluster.resourcesVpcConfig.publicAccessCidrs' --output text)"
+          arns="$(aws eks list-access-entries --cluster-name rarebit-prod --query 'accessEntries' --output text)"
+          for cidr in $cidrs; do
+            echo "::add-mask::$cidr"
+            echo "::add-mask::${cidr%/*}"
+          done
+          for arn in $arns; do
+            echo "::add-mask::$arn"
+            echo "::add-mask::${arn##*/}"
+          done
 
       # For this run only: the cluster goes at the end of it, the allowed addresses with it.
       - name: Let this runner reach the cluster's API
@@ -147,6 +151,32 @@ jobs:
           echo "::error::the API's address update took over 10 minutes"
           exit 1
 
+      # GitHub's OIDC token expires within minutes, and every new Terraform, kubectl or aws process takes the
+      # role from the token file again: a fresh token in the file every 2 minutes, for as long as it runs.
       - name: Take prod down
         if: steps.up.outputs.run == 'true'
-        run: bash platform/env.sh down --yes
+        run: |
+          refresh() {
+            curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value >"$AWS_WEB_IDENTITY_TOKEN_FILE.new" &&
+              echo "::add-mask::$(<"$AWS_WEB_IDENTITY_TOKEN_FILE.new")" &&
+              mv "$AWS_WEB_IDENTITY_TOKEN_FILE.new" "$AWS_WEB_IDENTITY_TOKEN_FILE"
+          }
+          refresh
+          (while sleep 120; do refresh || echo "::warning::couldn't refresh the OIDC token"; done) &
+          trap 'kill $! 2>/dev/null' EXIT
+          bash platform/env.sh down --yes
+
+      # Whatever happened: while the cluster still exists, the runner's shared address leaves its API's list.
+      - name: Take the runner's address off the API
+        if: always() && steps.up.outputs.run == 'true' && env.RAREBIT_ADMIN_CIDR != ''
+        run: |
+          curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value >"$AWS_WEB_IDENTITY_TOKEN_FILE"
+          echo "::add-mask::$(<"$AWS_WEB_IDENTITY_TOKEN_FILE")"
+          aws eks describe-cluster --name rarebit-prod >/dev/null 2>&1 || { echo "No cluster: nothing to take back."; exit 0; }
+          cidrs="$(aws eks describe-cluster --name rarebit-prod --query 'cluster.resourcesVpcConfig.publicAccessCidrs' --output json)"
+          jq -e --arg c "$RAREBIT_ADMIN_CIDR" 'index($c) != null' <<<"$cidrs" >/dev/null || exit 0
+          config="$(jq -c --arg c "$RAREBIT_ADMIN_CIDR" '{endpointPublicAccess: true, endpointPrivateAccess: true, publicAccessCidrs: (. - [$c])}' <<<"$cidrs")"
+          aws eks update-cluster-config --name rarebit-prod --resources-vpc-config "$config" --query 'update.id' --output text ||
+            echo "::warning::couldn't take the runner's address off the API: remove it by hand (docs/runbooks/eks.md)"

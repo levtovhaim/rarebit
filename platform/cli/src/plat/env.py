@@ -7,6 +7,7 @@ checks `doctor` runs, and the state `status` reads. The pure functions are teste
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -138,6 +139,21 @@ def check_admin_cidr(found_ip: str | None, configured: str | None) -> Check:
     return Check("API address", True, "RAREBIT_ADMIN_CIDR is your address")
 
 
+def check_teardown_environment(policy: str | None, branches: str | None) -> Check:
+    """The GitHub environment teardown must admit main only: the teardown role trusts any job in it (ADR 0075)."""
+    name = "teardown env"
+    if policy is None:
+        return Check(name, False, "the GitHub environment teardown doesn't exist, or gh can't read it (docs/runbooks/eks.md, step 0)")
+    try:
+        p = json.loads(policy) or {}
+        names = json.loads(branches) if branches else []
+    except json.JSONDecodeError:
+        return Check(name, False, "couldn't read its deployment rule")
+    if not p.get("custom_branch_policies") or p.get("protected_branches") or names != ["main"]:
+        return Check(name, False, "its deployment rule must admit the branch main only (docs/runbooks/eks.md, step 0)")
+    return Check(name, True, "deploys from main only")
+
+
 # --- calls out -------------------------------------------------------------------------------------------
 
 
@@ -168,4 +184,8 @@ def doctor_checks(root: Path) -> list[Check]:
     checks.append(check_admin_cidr(ip, os.environ.get("RAREBIT_ADMIN_CIDR")))
     gh = probe(["gh", "auth", "status"])
     checks.append(Check("GitHub login", gh is not None, "gh is logged in" if gh is not None else "gh auth login"))
+    repo = "repos/levtovhaim/rarebit/environments/teardown"
+    policy = probe(["gh", "api", repo, "--jq", ".deployment_branch_policy"], cwd=root)
+    branches = probe(["gh", "api", f"{repo}/deployment-branch-policies", "--jq", "[.branch_policies[].name]"], cwd=root)
+    checks.append(check_teardown_environment(policy, branches))
     return checks

@@ -228,10 +228,36 @@ run "the_teardown_role_only_removes_what_its_environment_tags_as_its_own" {
       for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : [
         for a in flatten([s.Action]) :
         s.Effect == "Deny" || try(s.Sid, "") == "ItsEnvironmentsState" ||
-        can(regex("^[a-z0-9-]+:(Delete|Detach|Disassociate|Remove|Revoke|Release)[A-Za-z]+$|^eks:UpdateClusterConfig$|^autoscaling:UpdateAutoScalingGroup$", a))
+        can(regex("^[a-z0-9-]+:(Delete|Detach|Disassociate|Remove|Revoke|Release)[A-Za-z]+$|^eks:UpdateClusterConfig$|^autoscaling:UpdateAutoScalingGroup$|^sqs:SetQueueAttributes$", a))
       ]
     ]))
-    error_message = "The teardown role's allowed actions only remove things (plus the API's allowed addresses and a group's size)."
+    error_message = "The teardown role's allowed actions only remove things (plus the API's allowed addresses, a group's size and a queue's policy)."
+  }
+
+  # Everything but IAM, which is global, only in the environment's region
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Effect == "Deny" || try(s.Sid, "") == "ItsEnvironmentsState" || alltrue([for a in flatten([s.Action]) : startswith(a, "iam:")]) ||
+      try(s.Condition.StringEquals["aws:RequestedRegion"], "") == "eu-central-1"
+    ])
+    error_message = "Every removal outside IAM is limited to the environment's region."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Condition.NumericEquals["autoscaling:MaxSize"], "") == "0" if s.Effect == "Allow" && contains(flatten([s.Action]), "autoscaling:UpdateAutoScalingGroup")
+    ])
+    error_message = "An Auto Scaling group may only be emptied (MaxSize 0), never grown."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Effect == "Deny" && s.Action == "s3:GetObject*" && try(s.NotResource, "") == "arn:aws:s3:::test-tfstate/prod/*"
+    ])
+    error_message = "The teardown role reads no object but its environment's state (not the cost alerts' state, not a backup)."
   }
 
   assert {

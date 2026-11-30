@@ -43,7 +43,9 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | A node from Karpenter never becomes Ready | Its role's access entry or its security group: `kubectl get nodeclaims`, then the instance's console output in the EC2 console |
 | `redis` or `grafana-admin` Secret missing | External Secrets: `kubectl get externalsecret -A` (the `READY` column and its message). `AccessDenied` means the Pod Identity association or the parameter's path |
 | Postgres stays `Setting up primary` after `up` | Its restore: `kubectl -n rarebit logs -l cnpg.io/jobRole=full-recovery`. A generation with no good base backup: set `RAREBIT_PG_RESTORE_FROM` to an older one (`aws s3 ls s3://rarebit-backups-<account>-eu-central-1/prod/`), or `none` to start empty, then tear down and bring up again |
-| `env.sh down` stops at `Postgres's last backup` | `kubectl -n rarebit describe backup <name>`. Fix it and run again, or run `down --yes` to go on without it: the WAL archive holds all but the last few minutes |
+| `env.sh down` stops at `Postgres's last backup` | `kubectl -n rarebit describe backup <name>`. Fix it and run again, or run `down --yes`: it goes on when this generation has an earlier base backup (the WAL archive holds all but the last few minutes), and keeps the volume when it has none |
+| `down --yes` fails at the leak check: `Postgres's volume … is kept on purpose` | The last backup failed and this generation had none: its data is only on that EBS volume (2 GiB, cents a month). Don't delete it. On the next `up`, before Argo CD's first sync of `postgres`, make a PersistentVolume for it and a claim `rarebit-pg-1` bound to it, and bootstrap the cluster from that volume, or start a throwaway Postgres on it and `pg_dump` the data. Ask for help: there's no script for it yet |
+| `plat doctor`: `teardown env` fails | GitHub's environment `teardown` is missing, or admits other branches than main: any branch's workflow could then take the teardown role. Bring up, step 0 |
 | `env.sh down` stops at `still there` (the ALB, target groups, security groups, a volume, an instance) | The controllers didn't delete them in time. Check their logs, then delete them by hand (Tear down, step 3) and run again |
 | `terragrunt destroy` in `eks` fails: `DeleteConflict` on the Karpenter node role | Karpenter's instance profile is still attached: `kubectl delete ec2nodeclasses --all` didn't finish before the cluster went. `aws iam list-instance-profiles-for-role --role-name rarebit-prod-karpenter-node`, then remove the role from it and delete it (rule 2) |
 | `terragrunt destroy` in `network` hangs on the VPC | Something a controller created is still there: an ALB, a target group, a security group, a Karpenter instance's network interface (Tear down, step 3) |
@@ -113,7 +115,15 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
 
 The order matters. The LB controller made the ALB, its target groups and security groups; the EBS CSI driver made Postgres's volume; Karpenter made its nodes and their instance profile. All of them are outside Terraform, so they go while their controllers still run, before the cluster and the VPC. Since ADR 0058, deleting Argo CD's Applications leaves the workloads running, so the teardown deletes them itself.
 
-1. **Postgres's last backup** (ADR 0073), and wait for `completed`:
+1. **Argo CD stops, then the services go by label** (the shared chart's objects, of every kind the `rarebit` project allows), and with their Ingresses the ALB. CloudNativePG's own objects stay, so its backup still has its role:
+
+   ```bash
+   kubectl -n argocd scale statefulset argocd-application-controller --replicas=0
+   kubectl -n argocd scale deployment argocd-applicationset-controller --replicas=0
+   kubectl -n rarebit delete deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm --wait
+   ```
+
+2. **Postgres's last backup** (ADR 0073), now that nothing writes, and wait for `completed`:
 
    ```bash
    kubectl -n rarebit apply -f - <<'EOF'
@@ -128,14 +138,6 @@ The order matters. The LB controller made the ALB, its target groups and securit
        name: rarebit-pg
    EOF
    kubectl -n rarebit get backup before-down -w
-   ```
-
-2. **Argo CD stops, then the services go by label** (the kinds the `rarebit` project allows), and with their Ingresses the ALB:
-
-   ```bash
-   kubectl -n argocd scale statefulset argocd-application-controller --replicas=0
-   kubectl -n argocd scale deployment argocd-applicationset-controller --replicas=0
-   kubectl -n rarebit delete deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor -l app.kubernetes.io/part-of=rarebit --wait
    ```
 
 3. **Wait until the ALB, its target groups and security groups, Postgres's volume and Karpenter's nodes are gone.** Each command must print nothing; run them again until they do:
@@ -179,4 +181,4 @@ The order matters. The LB controller made the ALB, its target groups and securit
   gh variable delete KEEP_ALIVE_UNTIL     # when you're done
   ```
 
-  To take it down now from CI: `gh workflow run teardown.yml -f force=true`.
+  To take it down now from CI: `gh workflow run teardown.yml -f force=true` (rule 2: a person runs it).
