@@ -181,12 +181,26 @@ def _gh(args: list[str]) -> object:
     return json.loads(out)
 
 
+def _gh_all(path: str, key: str) -> list[dict]:
+    """Every item of a paged list: gh fetches each page (--paginate) and returns them as one JSON array of
+    pages (--slurp); their `key` lists are joined here. Without --slurp, gh prints one JSON document per
+    page, which json.loads refuses (a burst of 20 on 5 runners is over 100 jobs, so 2 pages)."""
+    pages = _gh([path, "--paginate", "--slurp"])
+    return [item for page in pages for item in page.get(key, [])]  # type: ignore[union-attr]
+
+
 def fetch_rows(repo: str, workflow: str, runs: int) -> list[Row]:
-    """The last `runs` completed runs of a workflow, every attempt of each."""
+    """The last `runs` completed runs of a workflow (at most 100: one page), every attempt of each."""
     listing = _gh([f"repos/{repo}/actions/workflows/{workflow}/runs?status=completed&per_page={runs}"])
     rows: list[Row] = []
     for run in listing.get("workflow_runs", [])[:runs]:  # type: ignore[union-attr]
         for attempt in range(1, int(run.get("run_attempt", 1)) + 1):
-            jobs = _gh([f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100", "--paginate"])
-            rows.extend(rows_from_jobs(int(run["id"]), attempt, jobs.get("jobs", [])))  # type: ignore[union-attr]
+            jobs = _gh_all(f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100", "jobs")
+            rows.extend(rows_from_jobs(int(run["id"]), attempt, jobs))
     return rows
+
+
+def repo_root() -> Path:
+    """The checkout's top directory, so the default output lands in the repository from any directory in it."""
+    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True).stdout
+    return Path(out.strip())

@@ -97,6 +97,48 @@ def test_summarize_groups_by_kind_fleet_os_and_attempt():
     assert sums[("compile", "github", "windows", 1)].compile_median_s == 390.0
 
 
+def test_fetch_rows_joins_every_page_of_jobs(monkeypatch: pytest.MonkeyPatch):
+    calls = []
+
+    def fake_gh(args):
+        calls.append(args)
+        if "/workflows/" in args[0]:
+            return {"workflow_runs": [{"id": 7, "run_attempt": 2}]}
+        # --slurp: one array holding each page's object
+        if "/attempts/1/" in args[0]:
+            return [{"jobs": JOBS[:2]}, {"jobs": JOBS[2:3]}]
+        return [{"jobs": JOBS[3:4]}]
+
+    monkeypatch.setattr(bench, "_gh", fake_gh)
+    rows = bench.fetch_rows("o/r", "runner-edge.yml", 5)
+    assert [(r.attempt, r.job) for r in rows] == [
+        (1, "startup github linux 1"),
+        (1, "startup github linux 2"),
+        (1, "startup incredibuild linux 1"),
+        (2, "compile github windows"),
+    ]
+    assert all(c[1:] == ["--paginate", "--slurp"] for c in calls if "/jobs" in c[0])
+
+
+def test_the_default_output_is_in_the_checkout_from_any_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from typer.testing import CliRunner
+
+    from plat import cli
+
+    monkeypatch.setattr(bench, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(bench, "fetch_rows", lambda repo, workflow, runs: bench.rows_from_jobs(1, 1, JOBS))
+    monkeypatch.chdir(tmp_path.parent)
+    result = CliRunner().invoke(cli.app, ["bench", "ci"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "docs" / "benchmarks" / "data" / "runner-edge.csv").is_file()
+
+
+def test_repo_root_is_the_checkout(monkeypatch: pytest.MonkeyPatch):
+    here = Path(__file__).resolve().parent
+    monkeypatch.chdir(here)
+    assert (bench.repo_root() / "platform" / "cli" / "tests" / "test_bench.py").is_file()
+
+
 def test_markdown_and_csv(tmp_path: Path):
     rows = bench.rows_from_jobs(1, 1, JOBS)
     table = bench.markdown(bench.summarize(rows))

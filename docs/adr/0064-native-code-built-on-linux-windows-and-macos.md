@@ -30,7 +30,8 @@
 - **Good:** a change that breaks MSVC or clang fails its pull request, not a release.
 - **Bad / risks:**
   - **Windows builds with whatever CMake and MSVC the image has that week:** a runner image update can change them, and the job's log is where to look;
-  - **three builds per native change,** the Windows one the slowest.
+  - **three builds per native change,** the Windows one the slowest;
+  - **the check runs on the policy's `heavy-build` runners, Incredibuild's on Linux.** That's fine for a check that holds no credentials. The signed `rarebit-cli` release builds will hold signing keys, so they need a class of their own in `github_only`, like `docker` and `tf-plan`.
 
 ## How we'll know it was right
 

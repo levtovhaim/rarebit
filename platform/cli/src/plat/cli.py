@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 import typer
 
@@ -18,10 +19,14 @@ def bench_ci(
     workflow: str = typer.Option("runner-edge.yml", help="The workflow file whose runs to read"),
     runs: int = typer.Option(5, min=1, max=100, help="How many of its last completed runs"),
     repo: str = typer.Option("levtovhaim/rarebit", help="owner/name"),
-    out: Path = typer.Option(Path("docs/benchmarks/data/runner-edge.csv"), help="Where the rows go"),
+    out: Optional[Path] = typer.Option(
+        None, help="Where the rows go [default: docs/benchmarks/data/runner-edge.csv in this checkout]"
+    ),
 ) -> None:
     """Job and step timings of a workflow's runs, from the Actions API (gh's login): a CSV of every job,
     and a table of queue and compile times per fleet and OS (ADR 0065)."""
+    if out is None:
+        out = bench_lib.repo_root() / "docs" / "benchmarks" / "data" / "runner-edge.csv"
     rows = bench_lib.fetch_rows(repo, workflow, runs)
     if not rows:
         typer.echo(f"no finished jobs in the last {runs} runs of {workflow}", err=True)

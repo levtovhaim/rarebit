@@ -32,7 +32,8 @@
 - **Good:** queue time and build time per fleet and OS, from GitHub's own records, repeatable on demand.
 - **Bad / risks:**
   - **every run uses Incredibuild trial minutes,** and a burst of 20 on five runners meets GitHub's concurrency limit of the free plan: a limit hit is a finding, recorded as one;
-  - **abseil-cpp measures compile speed, not our build:** the CI checks' own timings, which `plat bench ci` can read too, are the second source.
+  - **abseil-cpp measures compile speed, not our build:** the CI checks' own timings, which `plat bench ci` can read too, are the second source;
+  - **a step's timestamps come from the runner, a job's from GitHub:** a runner with a wrong clock skews `compile_s` but not `queue_s` or `run_s`. The CSV keeps both, and a compile time longer than its job's run time marks a bad clock.
 
 ## How we'll know it was right
 

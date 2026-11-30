@@ -62,9 +62,17 @@ jobs:
         id: pick
         env:
           BURST_INPUT: ${{ inputs.burst }}
+          RUNNER_FLEET: ${{ vars.RUNNER_FLEET }}
         run: |
           # Every OS each fleet has, with the policy's own labels: one source for them (ci/runner-policy.yaml).
+          # shellcheck disable=SC2016 # $fleet is a yq variable, not a shell one
           targets="$(yq -o=json -I0 '[.fleets | to_entries[] | .key as $fleet | .value | to_entries[] | {"fleet": $fleet, "os": .key, "label": .value}]' ci/runner-policy.yaml)"
+          # The kill switch (docs/runbooks/ci-runner-fallback.md): with RUNNER_FLEET=github, nothing runs on
+          # the vendor's runners, measurements included.
+          if [ "$RUNNER_FLEET" = github ]; then
+            targets="$(jq -c '[.[] | select(.fleet == "github")]' <<<"$targets")"
+            echo "::warning::RUNNER_FLEET=github: measuring the GitHub-hosted runners only"
+          fi
           # A manual run starts the burst it was given; the weekly run has no input, so 1: each fleet's
           # start-up alone, cheaply, as a trend.
           burst="${BURST_INPUT:-1}"
@@ -108,7 +116,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions
+          # .mise.toml holds the CMake and Ninja pins that mise-tools installs.
+          sparse-checkout: |
+            .github/actions
+            .mise.toml
           sparse-checkout-cone-mode: false
 
       - name: Install CMake and Ninja

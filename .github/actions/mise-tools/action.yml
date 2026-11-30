@@ -58,6 +58,12 @@ runs:
         MISE_YES: "1"
       run: | # zizmor: ignore[github-env]
         read -ra tools <<<"$TOOLS"
+        # Fail closed: without .mise.toml, or for a tool it doesn't pin, `mise install` would take the
+        # newest release instead of the pin.
+        [ -f .mise.toml ] || { echo "::error::no .mise.toml in $PWD: check it out (a sparse checkout must list it)"; exit 1; }
+        for tool in "${tools[@]}"; do
+          [ -n "$(mise current "$tool" 2>/dev/null)" ] || { echo "::error::.mise.toml pins no version of '$tool'"; exit 1; }
+        done
         mise install "${tools[@]}"
         mise bin-paths >>"$GITHUB_PATH"
         mise ls --installed
