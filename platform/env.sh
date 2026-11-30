@@ -205,6 +205,11 @@ up() {
   step "kubectl"
   use_cluster
   kc wait node --all --for=condition=Ready --timeout=10m
+  # The app namespace, once, before Argo CD's first sync, as kind's bootstrap does (ADR 0051): with its
+  # labels before any pod runs in it. Argo CD's namespace Application owns it after, but reports its own
+  # destination namespace as Synced while it's missing, so it never creates it (prod, 2026-11-30).
+  step "The app namespace"
+  kc get namespace "$ns" >/dev/null 2>&1 || kc apply -f deploy/platform/namespace/namespace.yaml
   # From here on, Terraform installs Argo CD and the root, and stops (ADR 0070). Argo CD deploys the rest
   # from git: the operators, Karpenter's nodes, Postgres (restored from its last backup, ADR 0073), the
   # secrets from SSM (ADR 0071) and the services.

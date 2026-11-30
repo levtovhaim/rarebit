@@ -38,6 +38,8 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | The `eks` apply fails creating the teardown's access entry | `gha-teardown` doesn't exist yet: apply `_global/github-oidc` first (Bring up, step 0) |
 | `terragrunt` in `eks` or `gitops` fails with `… is not in private_state_units` | Someone took it out of `infra/live/_global/shared.hcl`: its state would become readable by pull request plans (ADR 0042) |
 | `env.sh up` waits at `The ALB` | The controller isn't up, or can't make the ALB. `kubectl -n argocd get application aws-load-balancer-controller` (Synced/Healthy?), then `kubectl -n aws-load-balancer-controller logs deploy/aws-load-balancer-controller`: a missing subnet tag, its Pod Identity role, or no VPC named `rarebit-prod` |
+| Every Application in `rarebit` fails: `namespaces "rarebit" not found` | The app namespace wasn't made before Argo CD's first sync (Bring up, step 2): Argo CD's `namespace` Application shows its own destination namespace as Synced while it's missing, and never makes it. Apply it, then push any commit or sync the Applications again |
+| `kube-prometheus-stack` stays `Progressing`, with no Prometheus pod | The operator started before its CRDs and logged `prometheuses … not installed`: it never runs that controller. `kubectl -n monitoring rollout restart deployment kube-prometheus-stack-operator` (its sync wave 1 prevents it on a new cluster) |
 | An Application stays `Progressing` or `Degraded` | `kubectl -n argocd get application <name> -o yaml` → `status.conditions` and `status.operationState.message`. A sync that waits on a CRD (`postgres`, `karpenter-nodes`, the ExternalSecrets) retries for about 20 minutes, then stops: `kubectl -n argocd patch application <name> --type merge -p '{"operation":{"sync":{}}}'` starts it again |
 | Pods stuck `Pending`, and no new node | Karpenter: `kubectl -n karpenter logs deploy/karpenter`. The NodePool's limits, an instance type the account's plan refuses (`not eligible for Free Tier`), or no spot capacity |
 | A node from Karpenter never becomes Ready | Its role's access entry or its security group: `kubectl get nodeclaims`, then the instance's console output in the EC2 console |
@@ -77,6 +79,7 @@ When it's down, there's no game at the link. A Redis restart ends the games in p
    cd infra/live/prod/network && terragrunt apply && cd -
    cd infra/live/prod/eks && terragrunt apply && cd -
    aws eks update-kubeconfig --profile rarebit --region eu-central-1 --name rarebit-prod --alias rarebit-prod
+   kubectl --context rarebit-prod apply -f deploy/platform/namespace/namespace.yaml   # once, before Argo CD (ADR 0051)
    cd infra/live/prod/gitops && terragrunt apply && cd -
    ```
 

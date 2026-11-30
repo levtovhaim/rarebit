@@ -36,6 +36,11 @@ crds:
 # The operator's validating webhook for rules needs certificates from hook Jobs; rules come from git and
 # Prometheus reports a bad one anyway, so the webhook, its Jobs and the TLS that rides on them are off.
 prometheusOperator:
+  # After the CRDs: the operator decides at start which controllers to run, by the CRDs it finds. Started
+  # in the same wave as them (prod's first sync, 2026-11-30), it logged "prometheuses not installed" and
+  # never ran Prometheus. Wave 1 waits until the CRDs of wave 0 are established.
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
   admissionWebhooks:
     enabled: false
   tls:
