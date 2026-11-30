@@ -1,6 +1,6 @@
 # 0005. Route CI jobs to a runner fleet by job class
 
-- **Status:** accepted
+- **Status:** accepted; the class `gate` added to `github_only` by ADR 0043, the cache rule made stricter by ADR 0044, and the 10-minute queue rule of the runner policy check narrowed by ADR 0067 (a probe GitHub dropped passes when another probe proved its label)
 - **Date:** 2026-11-27 (proposed 2026-11-23)
 - **Deciders:** @haimlevtov
 

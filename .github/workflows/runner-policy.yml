@@ -82,12 +82,15 @@ jobs:
   # Waits for the probes and checks each one's runner group in the jobs API. The group is set on
   # GitHub's side, so unlike a runner's own name, a runner can't claim another fleet's. The verdict is
   # ci/probe-verdict.sh: a probe still queued after 10 minutes, with no other probe passing on its label,
-  # fails this job, because its fleet isn't taking jobs (the fallback runbook).
+  # fails this job, because its fleet isn't taking jobs (the fallback runbook). It runs on `gate`, which
+  # is github_only: the vendor's machine never judges the vendor's routing, whatever RUNNER_FLEET says.
+  # 50 minutes: GitHub dropped unserved jobs after 15 to 45 minutes (2026-11-30), and a probe still
+  # queued is waited for.
   verify:
     name: verify where the probes ran
     needs: runners
-    runs-on: ${{ fromJSON(needs.runners.outputs.labels).light.linux }}
-    timeout-minutes: 30
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 50
     permissions:
       actions: read
       contents: read
@@ -114,6 +117,6 @@ jobs:
             rc=0
             jq -c --argjson pairs "$PAIRS" '[.jobs[] | select(.name as $n | any($pairs[]; "\(.class) on \(.os)" == $n))]' \
               <<<"$jobs" | bash ci/probe-verdict.sh || rc=$?
-            [ "$rc" = 3 ] || exit "$rc"
+            [ "$rc" = 75 ] || exit "$rc"
             sleep 15
           done

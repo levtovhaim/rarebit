@@ -8,7 +8,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0002](0002-cli-credentials-aws-login.md) | Short-lived CLI credentials with `aws login`, no access keys | accepted |
 | [0003](0003-tool-versions-with-mise.md) | Pin tool versions in one place with mise | accepted |
 | [0004](0004-llm-provider-claude-api.md) | Use the Claude API for LLM features, Haiku for volume and Sonnet for curation | accepted |
-| [0005](0005-ci-runner-fleets-by-job-class.md) | Route CI jobs to a runner fleet by job class | accepted; the class `gate` added to `github_only` by 0043, and the cache rule made stricter by 0044 |
+| [0005](0005-ci-runner-fleets-by-job-class.md) | Route CI jobs to a runner fleet by job class | accepted; the class `gate` added to `github_only` by 0043, the cache rule made stricter by 0044, and the 10-minute queue rule of the runner policy check narrowed by 0067 |
 | [0006](0006-agent-permission-gate.md) | Gate aws and gh api calls with an allowlist hook, not ask rules | accepted |
 | [0007](0007-infra-changes-by-human-approval.md) | Infra-changing commands run with a human's approval of the exact command | accepted |
 | [0008](0008-hebrew-normalization-without-icu.md) | Normalize Hebrew with generated Unicode tables, not ICU | accepted |
@@ -70,3 +70,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0064](0064-native-code-built-on-linux-windows-and-macos.md) | CI builds and tests the C++ code on Linux, Windows and macOS, each with its own CMake preset | accepted |
 | [0065](0065-runner-measurements-from-the-actions-api.md) | The runner measurements run in their own workflow, and their timings come from the Actions API, not from the jobs | accepted |
 | [0066](0066-plat-cli-in-python-with-typer-and-uv.md) | `plat`, the platform's command line, is Python with Typer, its dependencies locked by uv with a rolling 7-day floor | accepted |
+| [0067](0067-runner-policy-check-accepts-a-dropped-probe-whose-label-is-proven.md) | The runner policy check accepts a probe GitHub dropped, when another probe proved its label | accepted |
