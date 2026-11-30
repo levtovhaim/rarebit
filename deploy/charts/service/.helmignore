@@ -1,0 +1,3 @@
+# Not part of what Helm and Argo CD render: the chart's unit tests and ct's sample values (make deploy).
+tests/
+ci/

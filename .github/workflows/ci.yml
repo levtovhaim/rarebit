@@ -137,7 +137,7 @@ jobs:
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       class: light
-      tools: helm kubeconform jq aqua:mikefarah/yq
+      tools: helm kubeconform jq aqua:mikefarah/yq helm-ct github:stackrox/kube-linter github:helm-unittest/helm-unittest
       targets: deploy
 
   # native and validator are the compile-bound checks, so heavy-build, until #67's measurements

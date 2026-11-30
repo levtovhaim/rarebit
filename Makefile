@@ -62,7 +62,7 @@ infra: ## Check infra/ with no AWS credentials: validate and test each module (A
 	fi; \
 	echo "$$(grep -c '^_global/' <<<"$$planned") _global units, none queued for destroy"
 
-deploy: ## Lint the shared Helm chart, render every service in deploy/apps, validate it with kubeconform, run the chart tests
+deploy: ## Lint and unit-test the shared Helm chart, render every service, validate it with kubeconform and kube-linter
 	bash deploy/test/render.sh
 
 # The CMake preset for this OS (native/CMakePresets.json): Windows sets OS=Windows_NT, macOS

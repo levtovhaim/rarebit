@@ -60,3 +60,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0054](0054-policies-as-code-with-kyverno-audit-first.md) | The golden path's rules run in the cluster as Kyverno ValidatingPolicies, in Audit mode first, with the resource webhooks failing open | accepted |
 | [0055](0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md) | Each service is scraped through a ServiceMonitor from the shared chart, and Grafana's dashboards are ConfigMaps in git | accepted |
 | [0056](0056-migrate-waits-for-its-database.md) | `validator migrate` waits for its database itself, and the Job's retries are for real failures | accepted |
+| [0057](0057-chart-unit-tests-ct-lint-and-kube-linter.md) | The shared chart has unit tests (helm-unittest), ct lint and kube-linter, and each rule has one owner | accepted |

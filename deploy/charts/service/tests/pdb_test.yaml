@@ -1,0 +1,38 @@
+# The PodDisruptionBudget: one pod at a time in a node drain, never a budget that blocks one (ADR 0057).
+suite: pdb
+templates:
+  - templates/pdb.yaml
+release:
+  name: example
+values:
+  - ../ci/deployment-values.yaml
+tests:
+  - it: lets a drain take one pod at a time, and always an unready one
+    asserts:
+      - isKind:
+          of: PodDisruptionBudget
+      - equal:
+          path: spec.maxUnavailable
+          value: 1
+      - equal:
+          path: spec.unhealthyPodEvictionPolicy
+          value: AlwaysAllow
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: example
+            app.kubernetes.io/instance: example
+
+  - it: gives a single replica no budget (it would block every drain)
+    set:
+      replicas: 1
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: gives a Job no budget
+    values:
+      - ../ci/job-values.yaml
+    asserts:
+      - hasDocuments:
+          count: 0

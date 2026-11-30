@@ -1,0 +1,16 @@
+# chart-testing's `ct lint` for the shared chart (make deploy, ADR 0057): helm lint --strict with each
+# sample values file in deploy/charts/service/ci/. The chart is deployed from git, never published to a
+# chart repository, so ct's checks for publishing are off, each covered elsewhere:
+chart-dirs:
+  - deploy/charts
+charts:
+  - deploy/charts/service
+# Argo CD renders the chart at a git commit, and nothing selects it by its version.
+check-version-increment: false
+# The maintainers list is for a published chart; the owner is each service's catalog entry.
+validate-maintainers: false
+# helm lint --strict checks Chart.yaml itself; ct's schema adds a published chart's fields (yamale).
+validate-chart-schema: false
+# make check's yamllint lints every YAML file in the repo, the chart's included, with the repo's rules.
+validate-yaml: false
+helm-lint-extra-args: --strict

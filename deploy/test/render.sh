@@ -6,6 +6,7 @@
 #   Part 2: what every rendered workload has (CLAUDE.md rule 7 and Conventions), and the one ALB.
 #   Part 3: each service's shutdown timing, against its README.
 #   Part 4: the values schema refuses what the golden path doesn't allow.
+#   Part 5: the chart's unit tests (helm-unittest), ct lint, and kube-linter on every render (ADR 0057).
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -31,7 +32,14 @@ assert() {
   if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); else bad "$name"; fi
 }
 
-for tool in helm kubeconform yq jq; do
+# assert_shown <name> <command...>: like assert, and on a failure shows the end of what the command said
+assert_shown() {
+  local name=$1 out
+  shift
+  if out="$("$@" 2>&1)"; then pass=$((pass + 1)); else bad "$name"; tail -n 40 <<<"$out" | sed 's/^/    /' >&2; fi
+}
+
+for tool in helm kubeconform yq jq ct kube-linter untt; do
   command -v "$tool" >/dev/null || { echo "render.sh: needs $tool (mise install)" >&2; exit 2; }
 done
 
@@ -458,6 +466,18 @@ refuse "a password inside a URL" game --set 'extraEnv[0].name=CACHE_URL' --set '
 refuse "a variable with both a value and a reference" game --set 'extraEnv[0].name=X' --set 'extraEnv[0].value=1' --set 'extraEnv[0].valueFrom.secretKeyRef.name=s' --set 'extraEnv[0].valueFrom.secretKeyRef.key=k'
 refuse "a privileged port" redis --set port=80
 refuse "root" redis --set securityContext.runAsUser=0
+
+# --- Part 5: the chart's own tests, ct lint and kube-linter (ADR 0057) --------------------------------
+# helm-unittest: every branch of each template, from the sample values in the chart's ci/ folder
+# (deploy/charts/service/tests). Parts 1 to 4 render only the branches the real services use.
+assert_shown "the chart's unit tests (helm-unittest)" untt --color=false "$chart"
+# ct lint: helm lint --strict with each sample values file (deploy/test/ct.yaml), from the repo root.
+ct_lint() { (cd "$root" && ct lint --config deploy/test/ct.yaml); }
+assert_shown "ct lint, with each sample values file" ct_lint
+# kube-linter: every built-in check except those deploy/test/kube-linter.yaml excludes, on every render.
+for id in "${renders[@]}"; do
+  assert_shown "$id passes kube-linter" kube-linter lint --config "$here/kube-linter.yaml" "$tmp/${id%%/*}_${id#*/}.yaml"
+done
 
 echo "deploy tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

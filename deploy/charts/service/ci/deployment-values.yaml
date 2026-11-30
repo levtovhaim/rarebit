@@ -1,0 +1,36 @@
+# A sample long-running service, for ct lint and the chart's unit tests (make deploy): what the schema
+# requires, plus an Ingress, a metrics port and a ServiceMonitor. Not a real service: those are in deploy/apps.
+owner: example
+tier: "2"
+image:
+  registry: 000000000000.dkr.ecr.eu-central-1.amazonaws.com
+  repository: rarebit/example
+  tag: main-0000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
+metricsPort: 9113
+serviceMonitor:
+  enabled: true
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 128Mi
+probes:
+  type: http
+  readiness:
+    path: /readyz
+    timeoutSeconds: 2
+    periodSeconds: 5
+    failureThreshold: 3
+  liveness:
+    path: /healthz
+    timeoutSeconds: 2
+    periodSeconds: 10
+    failureThreshold: 3
+terminationGracePeriodSeconds: 30
+ingress:
+  enabled: true
+  className: alb
+  paths:
+    - path: /
+      pathType: Prefix

@@ -1,0 +1,84 @@
+# The Ingress: it joins the one ALB through IngressGroup rarebit, with the group's settings from the
+# chart and only a service's order and target group attributes from it (CLAUDE.md rule 6, ADR 0057).
+suite: ingress
+templates:
+  - templates/ingress.yaml
+release:
+  name: example
+values:
+  - ../ci/deployment-values.yaml
+tests:
+  - it: joins IngressGroup rarebit, targets pod IPs and checks /readyz
+    asserts:
+      - isKind:
+          of: Ingress
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/group.name"]
+          value: rarebit
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/target-type"]
+          value: ip
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/healthcheck-path"]
+          value: /readyz
+
+  - it: times the health check out before its next interval (AWS refuses the target group otherwise)
+    asserts:
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/healthcheck-timeout-seconds"]
+          value: "2"
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/healthcheck-interval-seconds"]
+          value: "5"
+
+  - it: routes each path to the service's own port, by name
+    asserts:
+      - equal:
+          path: spec.ingressClassName
+          value: alb
+      - equal:
+          path: spec.rules[0].http.paths
+          value:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: example
+                  port:
+                    name: http
+
+  - it: adds a service's order in the group to the chart's settings
+    set:
+      ingress.annotations:
+        alb.ingress.kubernetes.io/group.order: "10"
+    asserts:
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/group.order"]
+          value: "10"
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/group.name"]
+          value: rarebit
+
+  - it: serves the same Ingress through Traefik on kind
+    set:
+      ingress.className: traefik
+    asserts:
+      - equal:
+          path: spec.ingressClassName
+          value: traefik
+
+  - it: isn't rendered when it's off
+    set:
+      ingress.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: isn't rendered for a Job
+    values:
+      - ../ci/job-values.yaml
+    set:
+      ingress.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0

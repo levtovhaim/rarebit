@@ -1,0 +1,16 @@
+# A sample task that runs to completion, for ct lint and the chart's unit tests (make deploy): what the
+# schema requires of a Job. Not a real job: validator-migrate's values are in deploy/apps.
+mode: job
+owner: example
+tier: "3"
+image:
+  registry: 000000000000.dkr.ecr.eu-central-1.amazonaws.com
+  repository: rarebit/example
+  tag: main-0000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
+args: [run]
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 128Mi

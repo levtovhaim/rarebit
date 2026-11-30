@@ -1,0 +1,66 @@
+# The ServiceMonitor: only where the cluster serves its kind, and never ahead of the workload (ADR 0055).
+suite: servicemonitor
+templates:
+  - templates/servicemonitor.yaml
+release:
+  name: example
+values:
+  - ../ci/deployment-values.yaml
+tests:
+  - it: isn't rendered where the cluster doesn't serve the kind (prod, or before the CRDs are in)
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: scrapes /metrics on the metrics port, after the workload, where the cluster serves the kind
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    asserts:
+      - isKind:
+          of: ServiceMonitor
+      - equal:
+          path: spec.endpoints
+          value:
+            - port: metrics
+              path: /metrics
+              interval: 30s
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
+          value: "1"
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-options"]
+          value: SkipDryRunOnMissingResource=true
+
+  - it: scrapes the service's own port when it has no metrics port
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    set:
+      metricsPort: null
+    asserts:
+      - equal:
+          path: spec.endpoints[0].port
+          value: http
+
+  - it: isn't rendered when it's off
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    set:
+      serviceMonitor.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: isn't rendered for a Job
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    values:
+      - ../ci/job-values.yaml
+    set:
+      serviceMonitor.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0

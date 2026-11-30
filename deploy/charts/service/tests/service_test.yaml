@@ -1,0 +1,53 @@
+# The Service and the ServiceAccount (ADR 0057).
+suite: service
+templates:
+  - templates/service.yaml
+  - templates/serviceaccount.yaml
+release:
+  name: example
+values:
+  - ../ci/deployment-values.yaml
+tests:
+  - it: exposes the service's port inside the cluster, and the metrics port for Prometheus
+    template: templates/service.yaml
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.ports
+          value:
+            - name: http
+              port: 8080
+              targetPort: http
+            - name: metrics
+              port: 9113
+              targetPort: metrics
+
+  - it: has no metrics port when the service has none
+    template: templates/service.yaml
+    set:
+      metricsPort: null
+    asserts:
+      - lengthEqual:
+          path: spec.ports
+          count: 1
+
+  - it: gives a Job no Service
+    template: templates/service.yaml
+    values:
+      - ../ci/job-values.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: gives every service and job its own ServiceAccount, whose token isn't mounted
+    template: templates/serviceaccount.yaml
+    values:
+      - ../ci/job-values.yaml
+    asserts:
+      - isKind:
+          of: ServiceAccount
+      - equal:
+          path: automountServiceAccountToken
+          value: false

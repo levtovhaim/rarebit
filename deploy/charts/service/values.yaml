@@ -79,7 +79,7 @@ ingress:
   paths: []
 
 job:
-  # migrate gives up on a database that isn't there yet within seconds; on a fresh cluster Postgres
-  # takes minutes, so the Job retries for up to 15 minutes.
+  # Retries for a task's real failures, and the most it may run, retries included. A task waits for what it
+  # needs itself, as validator migrate does for its database (ADR 0056), and sets its own values.
   backoffLimit: 6
   activeDeadlineSeconds: 900
