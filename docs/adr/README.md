@@ -67,3 +67,6 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0061](0061-ci-builds-scans-and-pushes-the-images.md) | CI builds, scans and pushes each changed service's image, taking its AWS role through OIDC with no third-party action | accepted |
 | [0062](0062-terraform-plans-and-infracost-on-pull-requests.md) | Pull requests that change infra/ get a Terraform plan and an Infracost estimate as one comment each, from a read-only role | accepted |
 | [0063](0063-dependency-updates-with-renovate.md) | Dependency updates come from Renovate, with a 7-day minimum release age | accepted |
+| [0064](0064-native-code-built-on-linux-windows-and-macos.md) | CI builds and tests the C++ code on Linux, Windows and macOS, each with its own CMake preset | accepted |
+| [0065](0065-runner-measurements-from-the-actions-api.md) | The runner measurements run in their own workflow, and their timings come from the Actions API, not from the jobs | accepted |
+| [0066](0066-plat-cli-in-python-with-typer-and-uv.md) | `plat`, the platform's command line, is Python with Typer, its dependencies locked by uv with a rolling 7-day floor | accepted |
