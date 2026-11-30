@@ -12,8 +12,8 @@ metadata:
   labels:
     {{- include "service.labels" . | nindent 4 }}
   annotations:
-    # After the workload (wave 1): a failure here never holds up the service itself
-    argocd.argoproj.io/sync-wave: "1"
+    # In the workload's sync wave (ADR 0059): a later wave would make every sync wait for the workload to be
+    # healthy, so a revert of a broken rollout would wait for that sync to fail first.
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   selector:

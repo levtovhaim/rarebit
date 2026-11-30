@@ -1,4 +1,4 @@
-# The ServiceMonitor: only where the cluster serves its kind, and never ahead of the workload (ADR 0055).
+# The ServiceMonitor: only where the cluster serves its kind (ADR 0055), in the workload's sync wave (ADR 0059).
 suite: servicemonitor
 templates:
   - templates/servicemonitor.yaml
@@ -12,7 +12,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: scrapes /metrics on the metrics port, after the workload, where the cluster serves the kind
+  - it: scrapes /metrics on the metrics port, in the workload's sync wave, where the cluster serves the kind
     capabilities:
       apiVersions:
         - monitoring.coreos.com/v1/ServiceMonitor
@@ -25,9 +25,8 @@ tests:
             - port: metrics
               path: /metrics
               interval: 30s
-      - equal:
+      - notExists:
           path: metadata.annotations["argocd.argoproj.io/sync-wave"]
-          value: "1"
       - equal:
           path: metadata.annotations["argocd.argoproj.io/sync-options"]
           value: SkipDryRunOnMissingResource=true

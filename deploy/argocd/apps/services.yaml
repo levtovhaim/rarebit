@@ -9,6 +9,10 @@ metadata:
 spec:
   goTemplate: true
   goTemplateOptions: ["missingkey=error"]
+  # An Application this set stops generating (a cluster that lost its label, a branch without the service's
+  # folder, this set renamed or removed) is deleted, but the workloads it deployed stay (ADR 0058).
+  syncPolicy:
+    preserveResourcesOnDeletion: true
   generators:
     - matrix:
         generators:
@@ -19,10 +23,12 @@ spec:
                 matchExpressions:
                   - key: rarebit/env
                     operator: Exists
-          # 2. What runs there: every service folder in deploy/apps, at that branch.
+          # 2. What runs there: every service folder in deploy/apps, at that branch. Every read of the branch
+          #    fails when the cluster has none: an annotation read with index is empty, not an error under
+          #    missingkey=error, and an empty revision would deploy the repository's default branch.
           - git:
               repoURL: https://github.com/levtovhaim/rarebit.git
-              revision: '{{ index .metadata.annotations "rarebit/revision" }}'
+              revision: '{{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") }}'
               directories:
                 - path: deploy/apps/*
               requeueAfterSeconds: 60
@@ -37,7 +43,7 @@ spec:
       sources:
         # The chart, rendered with this service's values
         - repoURL: https://github.com/levtovhaim/rarebit.git
-          targetRevision: '{{ index .metadata.annotations "rarebit/revision" }}'
+          targetRevision: '{{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") }}'
           path: deploy/charts/service
           helm:
             releaseName: '{{ .path.basename }}'
@@ -58,11 +64,11 @@ spec:
               {{- end }}
         # The same repo again, as the "$values" the value files above are read from
         - repoURL: https://github.com/levtovhaim/rarebit.git
-          targetRevision: '{{ index .metadata.annotations "rarebit/revision" }}'
+          targetRevision: '{{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") }}'
           ref: values
       syncPolicy:
         automated:
-          prune: true    # a service removed from git is removed from the cluster
+          prune: true    # what leaves a service's render leaves the cluster (a whole service: the runbook)
           selfHeal: true # a change made by hand is put back
         # The services start in any order and converge: the migrate Job waits for Postgres itself, the
         # validator isn't ready before the first migrate, and a sync before the namespace exists retries.

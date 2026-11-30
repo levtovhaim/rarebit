@@ -5,6 +5,8 @@
 #   1. clusters: every cluster Argo CD knows that has a rarebit/env label, with the settings the bootstrap
 #      wrote on it (deploy/kind/kind.sh): the environment, and the branch to deploy;
 #   2. git files: that environment's add-on files, read at that branch.
+# Every read of the branch fails when the cluster has none: an annotation read with index is empty, not an
+# error under missingkey=error, and an empty revision would deploy the repository's default branch.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -27,7 +29,7 @@ spec:
                     operator: Exists
           - git:
               repoURL: https://github.com/levtovhaim/rarebit.git
-              revision: '{{ index .metadata.annotations "rarebit/revision" }}'
+              revision: '{{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") }}'
               files:
                 - path: 'deploy/envs/{{ index .metadata.labels "rarebit/env" }}/platform/*.yaml'
                 # The promotion lane's file name (.github/CODEOWNERS) is never an add-on.
@@ -82,10 +84,10 @@ spec:
             valueFiles:
               - {{ printf "$values/deploy/platform/%s/values.yaml" .addon | toJson }}
         - repoURL: https://github.com/levtovhaim/rarebit.git
-          targetRevision: {{ index .metadata.annotations "rarebit/revision" | toJson }}
+          targetRevision: {{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") | toJson }}
           ref: values
       {{- else }}
         - repoURL: https://github.com/levtovhaim/rarebit.git
-          targetRevision: {{ index .metadata.annotations "rarebit/revision" | toJson }}
+          targetRevision: {{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") | toJson }}
           path: {{ .manifests | toJson }}
       {{- end }}
