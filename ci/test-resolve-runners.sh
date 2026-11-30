@@ -2,7 +2,7 @@
 # Tests for ci/resolve-runners.sh, run by make check (the ci-tests hook) and, on the runner
 # image itself, by the runner policy workflow.
 #   Part 1: the resolver's rules (precedence, fallbacks, refusals, outputs) on a fixture policy.
-#   Part 2: the workflows: no runs-on label outside the resolver.
+#   Part 2: the workflows: every runs-on reads the resolver's labels; runner-edge.yml holds no credentials.
 #   Part 3: the real ci/runner-policy.yaml against what ADR 0005 decided. These are the
 #           specification of the policy: change them only with the ADR.
 set -uo pipefail
@@ -42,6 +42,13 @@ assert() {
   local name=$1
   shift
   if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); else bad "$name"; fi
+}
+
+# refute <name> <command...>: passes when the command fails
+refute() {
+  local name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then bad "$name"; else pass=$((pass + 1)); fi
 }
 
 # --- Part 1: the rules ---------------------------------------------------------------------------
@@ -158,12 +165,23 @@ assert "the pairs output lists every class and OS" \
 assert "the job summary has the table" grep -q '| big | linux | incredibuild | incredibuild | `ib-linux` | policy |' "$tmp/summary"
 
 # --- Part 2: the workflows -----------------------------------------------------------------------
-# Every runs-on is an expression from the resolver's outputs, except the resolver's own job and the
-# runner measurements, which name labels on purpose (ADR 0005).
-literal="$(grep -nE '^[[:space:]]*runs-on:[[:space:]]*[^$[:space:]]' "$workflows"/*.yml |
-  grep -vE '/(_runners|spike-runner)\.yml:' || true)"
-assert "no workflow names a runner label outside _runners.yml and spike-runner.yml" test -z "$literal"
-[ -z "$literal" ] || echo "  literal runs-on: $literal" >&2
+# Every runs-on reads the resolver's labels (needs.runners.outputs.labels, or inputs.runner-labels in a
+# reusable workflow), on one line. The exceptions name labels on purpose (ADR 0005): the resolver's own
+# job, the spike, and runner-edge.yml's measured jobs, whose labels are the policy's `fleets` (ADR 0065).
+resolved='runs-on:[[:space:]]*\$\{\{[[:space:]]*fromJSON\((needs\.runners\.outputs\.labels|inputs\.runner-labels)\)'
+other="$(grep -nE '^[[:space:]]*runs-on:' "$workflows"/*.yml | grep -vE "$resolved" |
+  grep -vE '/(_runners|spike-runner)\.yml:' |
+  grep -vE '/runner-edge\.yml:[0-9]+:[[:space:]]*runs-on:[[:space:]]*\$\{\{[[:space:]]*matrix\.target\.label[[:space:]]*\}\}[[:space:]]*$' || true)"
+assert "every runs-on outside _runners.yml, spike-runner.yml and runner-edge.yml's measured jobs reads the resolver's labels" \
+  test -z "$other"
+[ -z "$other" ] || echo "  runs-on not from the resolver: $other" >&2
+
+# runner-edge.yml runs on the vendor's runners on purpose, so it holds nothing worth taking there.
+edge="$workflows/runner-edge.yml"
+refute "runner-edge.yml uses no secrets" grep -q 'secrets\.' "$edge"
+refute "runner-edge.yml asks for no OIDC token" grep -q 'id-token' "$edge"
+refute "runner-edge.yml grants no write permission" grep -qE ':[[:space:]]*write' "$edge"
+refute "runner-edge.yml never runs on a pull request" grep -qE '^[[:space:]]*pull_request' "$edge"
 
 # --- Part 3: the real policy (ADR 0005) ----------------------------------------------------------
 q() { yq -o=json "$1" "$real"; }

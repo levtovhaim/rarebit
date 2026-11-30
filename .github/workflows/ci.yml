@@ -160,18 +160,32 @@ jobs:
 
   # native and validator are the compile-bound checks, so heavy-build, until #67's measurements
   # settle whether they're past ADR 0005's break-even (docs/benchmarks/ci-runners.md).
-  native:
+  cli:
     needs: [runners, changes]
-    if: contains(fromJSON(needs.changes.outputs.checks), 'native')
+    if: contains(fromJSON(needs.changes.outputs.checks), 'cli')
     uses: ./.github/workflows/_make.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
-      class: heavy-build
-      tools: cmake ninja
-      targets: native
-      timeout-minutes: 30
+      class: light
+      tools: python uv
+      targets: cli
+
+  # The C++ code on every OS it ships for (ADR 0064): Linux, Windows and macOS.
+  native:
+    needs: [runners, changes]
+    if: contains(fromJSON(needs.changes.outputs.checks), 'native')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows, macos]
+    uses: ./.github/workflows/_build-native.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner-labels: ${{ needs.runners.outputs.labels }}
+      os: ${{ matrix.os }}
 
   validator:
     needs: [runners, changes]
@@ -261,7 +275,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, native, validator, game, web, bots, images]
+    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, validator, game, web, bots, images]
     # always(), not !cancelled(): GitHub counts a skipped required check as passed, so ci-ok must run,
     # and fail, when the run is cancelled or a job it waits for failed.
     if: always()

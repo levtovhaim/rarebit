@@ -1,0 +1,156 @@
+name: runner-edge
+
+# The runner measurements (ADR 0065): GitHub-hosted against Incredibuild runners, on each OS each fleet
+# has, with the policy's own labels (ci/runner-policy.yaml, `fleets`). The jobs time nothing themselves:
+# `plat bench ci` reads every job's and step's timestamps from the Actions API afterwards.
+#
+# - startup: empty jobs, a burst of them at once per runner: how long a job waits for a machine, alone
+#   and when many start together (the queue time the policy's heavy-build choice rests on, ADR 0005).
+# - compile: abseil-cpp, pinned by commit, built with every core: CPU and disk. A re-run of the same
+#   workflow run ("Re-run all jobs") repeats it warm, for whatever the vendor's own cache keeps.
+#
+# On demand and weekly only, never on a pull request: these jobs run on the vendor's runners, and a fork's
+# pull request runs the fork's own workflow files (the control is the repository's approval setting for
+# outside contributors, as for spike-runner.yml). No secrets, no OIDC token, no cache.
+
+on:
+  workflow_dispatch:
+    inputs:
+      burst:
+        description: Empty jobs started at once on each runner
+        type: choice
+        options: ["1", "10", "20"]
+        default: "10"
+  schedule:
+    - cron: "47 6 * * 1" # Mondays, after the runner policy's canary (runner-policy.yml)
+
+permissions: {}
+
+concurrency:
+  # One measurement at a time: two would share the fleets' capacity and skew each other.
+  group: runner-edge
+  cancel-in-progress: false
+
+env:
+  ABSEIL_REPO: https://github.com/abseil/abseil-cpp
+  ABSEIL_COMMIT: 2065f4ded0558c6f89fee67c8e5228feb4eb960e # tag 20260817.0, the LTS of 2026-08-18
+
+jobs:
+  runners:
+    uses: ./.github/workflows/_runners.yml # zizmor: ignore[self-repository] (#68)
+    permissions:
+      contents: read
+
+  targets:
+    name: the runners to measure
+    needs: runners
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.pick.outputs.targets }}
+      copies: ${{ steps.pick.outputs.copies }}
+    steps:
+      - name: Check out the runner policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/runner-policy.yaml
+          sparse-checkout-cone-mode: false
+      - name: Pick the runners and the burst
+        id: pick
+        env:
+          BURST_INPUT: ${{ inputs.burst }}
+          RUNNER_FLEET: ${{ vars.RUNNER_FLEET }}
+        run: |
+          # Every OS each fleet has, with the policy's own labels: one source for them (ci/runner-policy.yaml).
+          # shellcheck disable=SC2016 # $fleet is a yq variable, not a shell one
+          targets="$(yq -o=json -I0 '[.fleets | to_entries[] | .key as $fleet | .value | to_entries[] | {"fleet": $fleet, "os": .key, "label": .value}]' ci/runner-policy.yaml)"
+          # The kill switch (docs/runbooks/ci-runner-fallback.md): with RUNNER_FLEET=github, nothing runs on
+          # the vendor's runners, measurements included.
+          if [ "$RUNNER_FLEET" = github ]; then
+            targets="$(jq -c '[.[] | select(.fleet == "github")]' <<<"$targets")"
+            echo "::warning::RUNNER_FLEET=github: measuring the GitHub-hosted runners only"
+          fi
+          # A manual run starts the burst it was given; the weekly run has no input, so 1: each fleet's
+          # start-up alone, cheaply, as a trend.
+          burst="${BURST_INPUT:-1}"
+          [[ $burst =~ ^(1|10|20)$ ]] || { echo "::error::burst must be 1, 10 or 20, not '$burst'"; exit 1; }
+          echo "targets=$targets" >>"$GITHUB_OUTPUT"
+          echo "copies=$(jq -cn --argjson n "$burst" '[range(1; $n + 1)]')" >>"$GITHUB_OUTPUT"
+          echo "runners: $targets, $burst at once on each"
+
+  startup:
+    name: startup ${{ matrix.target.fleet }} ${{ matrix.target.os }} ${{ matrix.copy }}
+    needs: targets
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.targets) }}
+        copy: ${{ fromJSON(needs.targets.outputs.copies) }}
+    runs-on: ${{ matrix.target.label }}
+    timeout-minutes: 30
+    permissions: {}
+    steps:
+      - name: Start
+        shell: bash
+        run: echo "$RUNNER_NAME ($RUNNER_OS $RUNNER_ARCH)"
+
+  compile:
+    name: compile ${{ matrix.target.fleet }} ${{ matrix.target.os }}
+    needs: targets
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.targets) }}
+    runs-on: ${{ matrix.target.label }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # .mise.toml holds the CMake and Ninja pins that mise-tools installs.
+          sparse-checkout: |
+            .github/actions
+            .mise.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Install CMake and Ninja
+        if: matrix.target.os != 'windows'
+        uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository] (#68)
+        with:
+          tools: cmake ninja
+          github-token: ${{ github.token }}
+
+      - name: The machine
+        run: |
+          echo "cores: $(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+          cmake --version | head -n1
+
+      - name: Fetch abseil-cpp
+        run: |
+          git init -q abseil
+          git -C abseil fetch -q --depth 1 "$ABSEIL_REPO" "$ABSEIL_COMMIT"
+          git -C abseil checkout -q FETCH_HEAD
+          [ "$(git -C abseil rev-parse HEAD)" = "$ABSEIL_COMMIT" ] || { echo "::error::not the pinned commit"; exit 1; }
+
+      - name: Configure
+        env:
+          OS: ${{ matrix.target.os }}
+        run: |
+          if [ "$OS" = windows ]; then
+            cmake -S abseil -B build -DCMAKE_CXX_STANDARD=20 -DABSL_PROPAGATE_CXX_STD=ON
+          else
+            cmake -S abseil -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DABSL_PROPAGATE_CXX_STD=ON
+          fi
+
+      # plat bench ci reads this step's start and end from the API: keep its name.
+      - name: Compile
+        run: cmake --build build --config Release --parallel

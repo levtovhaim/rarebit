@@ -18,8 +18,9 @@ name: _runners
 #         runner-labels: ${{ needs.runners.outputs.labels }}   # inside: fromJSON(inputs.runner-labels)
 #
 # Every job's runs-on comes from here, except this file's own job (the resolver can't route itself)
-# and the runner measurements (spike-runner.yml), which name each fleet's labels on purpose.
-# ci/test-resolve-runners.sh fails on any other literal runs-on.
+# and the runner measurements (spike-runner.yml, and runner-edge.yml's measured jobs, which take the
+# policy's `fleets` labels), which name each fleet's labels on purpose. ci/test-resolve-runners.sh fails
+# on any other runs-on that doesn't read this workflow's labels.
 
 on:
   workflow_call:

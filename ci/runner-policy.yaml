@@ -1,6 +1,6 @@
 # Which runner each CI job class uses on each OS (ADR 0005). ci/resolve-runners.sh reads this file in
 # the reusable workflow _runners.yml, and every job takes its runs-on label from there. The one
-# exception is the runner measurements (spike-runner.yml, later runner-edge.yml), which name each
+# exception is the runner measurements (spike-runner.yml, runner-edge.yml), which name each
 # fleet's labels on purpose to compare them. Overrides (repository variables,
 # docs/runbooks/ci-runner-fallback.md):
 #   RUNNER_FLEET=policy (the default) uses `classes` below; github or incredibuild forces that fleet for

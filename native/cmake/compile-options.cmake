@@ -3,7 +3,9 @@ function(rarebit_compile_options target)
   if(MSVC)
     # /utf-8: the sources are UTF-8 (the tests contain Hebrew string literals).
     # /sdl: extra security checks; /guard:cf: Control Flow Guard.
-    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /sdl /guard:cf
+    # /Zc:preprocessor: the standard preprocessor; the traditional one misreads a raw string literal
+    # inside a macro's arguments (EXPECT_EQ(x, R"(...)")) as an illegal escape sequence (C2017).
+    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /sdl /guard:cf /Zc:preprocessor
                                              $<$<BOOL:${RAREBIT_WERROR}>:/WX>)
     get_target_property(type ${target} TYPE)
     if(type STREQUAL "EXECUTABLE")
