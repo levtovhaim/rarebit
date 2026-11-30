@@ -116,6 +116,9 @@ jobs:
             echo "::endgroup::"
           done < <(find infra/live -name terragrunt.hcl -not -path '*/.terragrunt-cache/*' -printf '%h\n' | sed 's|^infra/live/||' | sort)
           [ -s "$out/units" ] || { echo "::error::no units found under infra/live"; exit 1; }
+          # Terragrunt prefixes Terraform's lines with a time and a stream ("13:18:36.215 STDOUT terraform: ");
+          # without it the plan reads as Terraform wrote it, and its summary line starts the line.
+          sed -i -E 's/^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} +(STDOUT|STDERR) +terraform: //' "$out"/*.txt
           # Nothing that leaves the job may name the account.
           sed -i "s/$RAREBIT_AWS_ACCOUNT_ID/<account>/g" "$out"/*
           ! grep -rqF "$RAREBIT_AWS_ACCOUNT_ID" "$out" || { echo "::error::the account ID is still in the plans"; exit 1; }
