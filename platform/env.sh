@@ -267,6 +267,17 @@ backup_postgres() {
     echo "  this Postgres cluster has no backups set"
     return 0
   }
+  # CloudNativePG runs one backup at a time, and a backup that found the WAL archive failing stays in
+  # walArchivingFailing for good: it never started and holds nothing, but it blocks every later one
+  # (prod, 2026-11-30). It goes first.
+  local stuck
+  stuck="$(kc -n "$ns" get backups.postgresql.cnpg.io \
+    -o jsonpath='{range .items[?(@.status.phase=="walArchivingFailing")]}{.metadata.name}{" "}{end}')"
+  if [ -n "$stuck" ]; then
+    echo "  deleting backups stuck in walArchivingFailing (never started, nothing in S3): $stuck"
+    # shellcheck disable=SC2086 # one name per word
+    kc -n "$ns" delete backups.postgresql.cnpg.io $stuck
+  fi
   name="before-down-$(date -u +%Y%m%d%H%M%S)"
   kc apply -f - <<EOF
 apiVersion: postgresql.cnpg.io/v1
