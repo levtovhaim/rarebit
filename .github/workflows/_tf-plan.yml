@@ -1,0 +1,177 @@
+name: _tf-plan
+
+# Reusable: a Terraform plan of each unit that pull request plans may read, posted as one comment on
+# the pull request and updated on every push, with Infracost's estimate of the monthly cost change
+# (ADR 0062; rule 6).
+#
+# - It takes gha-tf-plan, which reads state and the account but writes nothing, so plans run with
+#   -lock=false (ADR 0038). The private state units (shared.hcl's private_state_units) are left out:
+#   the role is denied their state (ADR 0042).
+# - The comment replaces the account ID with <account>: comments aren't masked like logs.
+# - Infracost runs only when the secret INFRACOST_API_KEY exists, and never uploads to Infracost Cloud;
+#   it reads the plans with the account ID replaced too.
+# - A plan of the pull request's own code: like the checks, its author controls what runs here, under
+#   a role that can only read (ADR 0038). Fork pull requests get no token, so this job skips for them.
+
+on:
+  workflow_call:
+    inputs:
+      runner-labels:
+        description: The resolver's labels output (.github/workflows/_runners.yml)
+        type: string
+        required: true
+    secrets:
+      RAREBIT_AWS_ACCOUNT_ID:
+        required: false
+      INFRACOST_API_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  plan:
+    name: terraform plan
+    # tf-plan holds AWS credentials, so it never leaves GitHub-hosted runners (ci/runner-policy.yaml).
+    runs-on: ${{ fromJSON(inputs.runner-labels)['tf-plan'].linux }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_REGION: eu-central-1
+      RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
+      TF_IN_AUTOMATION: "1"
+      TG_NON_INTERACTIVE: "true"
+      TG_PROVIDER_CACHE: "1"
+    steps:
+      - name: Only for a pull request from this repository
+        id: when
+        env:
+          EVENT: ${{ github.event_name }}
+          FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ "$FORK" != true ]; then
+            echo "run=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "Plans are for pull requests from this repository (this run: $EVENT); main's state is what an apply leaves."
+            echo "run=false" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out
+        if: steps.when.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the tools
+        if: steps.when.outputs.run == 'true'
+        uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository] (#68)
+        with:
+          tools: terraform terragrunt infracost
+          github-token: ${{ github.token }}
+
+      - name: Take the plan role
+        if: steps.when.outputs.run == 'true'
+        uses: ./.github/actions/aws-role # zizmor: ignore[self-repository] (#68)
+        with:
+          role: gha-tf-plan
+          account: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
+          session: gha-${{ github.run_id }}-plan
+
+      - name: Plan each unit
+        id: plan
+        if: steps.when.outputs.run == 'true'
+        run: |
+          out="$RUNNER_TEMP/plans"
+          mkdir -p "$out"
+          private="$(sed -n 's/^ *private_state_units *= *\[\(.*\)\].*/\1/p' infra/live/_global/shared.hcl | tr -d '" ' | tr ',' '\n')"
+          [ -n "$private" ] || { echo "::error::no private_state_units in infra/live/_global/shared.hcl"; exit 1; }
+          failed=0
+          : >"$out/units"
+          while IFS= read -r unit; do
+            if grep -qxF "$unit" <<<"$private"; then
+              echo "$unit: private state, not planned here (ADR 0042)"
+              continue
+            fi
+            echo "$unit" >>"$out/units"
+            name="${unit//\//_}"
+            echo "::group::$unit"
+            if (cd "infra/live/$unit" && terragrunt plan -lock=false -input=false -no-color -out=tfplan) >"$out/$name.txt" 2>&1; then
+              (cd "infra/live/$unit" && terragrunt show -json tfplan) >"$out/$name.json"
+            else
+              failed=1
+              echo "::error::$unit: the plan failed"
+            fi
+            tail -n 40 "$out/$name.txt"
+            echo "::endgroup::"
+          done < <(find infra/live -name terragrunt.hcl -not -path '*/.terragrunt-cache/*' -printf '%h\n' | sed 's|^infra/live/||' | sort)
+          [ -s "$out/units" ] || { echo "::error::no units found under infra/live"; exit 1; }
+          # Nothing that leaves the job may name the account.
+          sed -i "s/$RAREBIT_AWS_ACCOUNT_ID/<account>/g" "$out"/*.txt "$out"/*.json 2>/dev/null || true
+          echo "dir=$out" >>"$GITHUB_OUTPUT"
+          echo "failed=$failed" >>"$GITHUB_OUTPUT"
+
+      - name: Comment the plans
+        if: steps.when.outputs.run == 'true' && steps.plan.outputs.dir != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT: ${{ steps.plan.outputs.dir }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker='<!-- terraform-plan -->'
+          {
+            echo "$marker"
+            echo "### Terraform plan, ${HEAD:0:7}"
+            echo
+            echo "Read-only, as \`gha-tf-plan\` with \`-lock=false\`. Private state units aren't planned here (ADR 0042)."
+            echo
+            while IFS= read -r unit; do
+              f="$OUT/${unit//\//_}.txt"
+              summary="$(grep -m1 -E '^(Plan:|No changes\.)' "$f" || echo 'the plan failed')"
+              echo "<details><summary><code>$unit</code>: $summary</summary>"
+              echo
+              echo '```'
+              # A comment holds 65,536 characters: each unit's tail is what changes are summed up in.
+              tail -c 12000 "$f"
+              echo '```'
+              echo "</details>"
+            done <"$OUT/units"
+          } >"$OUT/comment.md"
+          id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n1)"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$OUT/comment.md" >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$OUT/comment.md" >/dev/null
+          fi
+
+      - name: Comment the cost (Infracost)
+        if: steps.when.outputs.run == 'true' && steps.plan.outputs.dir != ''
+        env:
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+          INFRACOST_ENABLE_CLOUD: "false"
+          INFRACOST_SKIP_UPDATE_CHECK: "true"
+          GH_TOKEN: ${{ github.token }}
+          OUT: ${{ steps.plan.outputs.dir }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$INFRACOST_API_KEY" ]; then
+            echo "::notice::no INFRACOST_API_KEY secret: the cost estimate is skipped (#61)"
+            exit 0
+          fi
+          shopt -s nullglob
+          plans=("$OUT"/*.json)
+          [ "${#plans[@]}" -gt 0 ] || { echo "no plans to price"; exit 0; }
+          for p in "${plans[@]}"; do
+            infracost diff --path "$p" --format json --out-file "${p%.json}.cost.json"
+          done
+          infracost comment github --path "$OUT/*.cost.json" --repo "$GITHUB_REPOSITORY" --pull-request "$PR" \
+            --github-token "$GH_TOKEN" --behavior update
+
+      - name: Fail when a plan failed
+        if: steps.plan.outputs.failed == '1'
+        run: exit 1

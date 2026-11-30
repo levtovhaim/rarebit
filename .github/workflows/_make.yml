@@ -13,8 +13,8 @@ name: _make
 #         tools: cmake ninja
 #         targets: native
 #
-# mise itself is a release binary checked against the SHA-256 below. It installs only the tools named
-# in `tools`, into the job's temporary directory, and only their directories go on PATH: no mise shims,
+# The tools come from .github/actions/mise-tools: mise, checked against its release's SHA-256, installs
+# only the tools named in `tools`, into the job's temporary directory, and only their directories go on PATH: no mise shims,
 # and nothing from .mise.toml's [env] (AWS_PROFILE and the Terragrunt settings are for people's
 # machines; a shim would set them for every tool it runs). Nothing is restored from the Actions cache:
 # a job on a vendor runner can write cache entries whatever this file says, so no job reads one (ADR
@@ -68,11 +68,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # The newest mise release at least 7 days old on 2026-11-27 (.claude/skills/dependency-versioning).
-      # The hash is the release's SHASUMS256.txt entry for this file, checked against a download.
-      MISE_VERSION: 2026.11.10
-      MISE_SHA256_LINUX_X64: 70a3cf7776ea97cfdae0b4c49ef348782c454b43b0bb77823cf029840c332946
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,36 +75,11 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ inputs.fetch-depth }}
 
-      - name: Install mise ${{ env.MISE_VERSION }}
-        run: |
-          if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
-            echo "::error::_make.yml installs mise on Linux x64 only so far: add the release's SHA-256 for $RUNNER_OS $RUNNER_ARCH"
-            exit 1
-          fi
-          dir="$RUNNER_TEMP/mise/release"
-          mkdir -p "$dir"
-          curl -fsSL --retry 3 -o "$dir/mise.tar.gz" \
-            "https://github.com/jdx/mise/releases/download/v$MISE_VERSION/mise-v$MISE_VERSION-linux-x64.tar.gz"
-          echo "$MISE_SHA256_LINUX_X64  $dir/mise.tar.gz" | sha256sum --check --strict -
-          tar -xzf "$dir/mise.tar.gz" -C "$dir"
-          "$dir/mise/bin/mise" --version
-          echo "$dir/mise/bin" >>"$GITHUB_PATH"
-          # mise's files go in the job's own temporary directory, which the runner empties after the job.
-          printf 'MISE_%s_DIR=%s\n' DATA "$RUNNER_TEMP/mise/data" CACHE "$RUNNER_TEMP/mise/cache" \
-            STATE "$RUNNER_TEMP/mise/state" >>"$GITHUB_ENV"
-
       - name: Install the tools
-        env:
-          TOOLS: ${{ inputs.tools }}
-          # For GitHub's API while installing (release downloads), not passed to later steps
-          MISE_GITHUB_TOKEN: ${{ github.token }}
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-          MISE_YES: "1"
-        run: |
-          read -ra tools <<<"$TOOLS"
-          mise install "${tools[@]}"
-          mise bin-paths >>"$GITHUB_PATH"
-          mise ls --installed
+        uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository] (#68)
+        with:
+          tools: ${{ inputs.tools }}
+          github-token: ${{ github.token }}
 
       - name: make ${{ inputs.targets }}
         env:

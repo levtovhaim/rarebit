@@ -1,0 +1,45 @@
+name: aws role
+description: >-
+  Takes an AWS role through GitHub's OIDC token, with no stored key and no third-party action: the token
+  is read with curl, its claims are printed, and the AWS CLI assumes the role from it as a web identity
+  token file for the rest of the job (ADRs 0038, 0061). The job needs id-token: write.
+
+inputs:
+  role:
+    description: The role's name under the /ci/ path (infra/live/_global/shared.hcl, ci_roles)
+    required: true
+  account:
+    description: The account ID, from the secret RAREBIT_AWS_ACCOUNT_ID (ADR 0035), so logs mask it
+    required: true
+  session:
+    description: The role session's name, as CloudTrail shows it
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Take the role
+      shell: bash
+      env:
+        ROLE: ${{ inputs.role }}
+        ACCOUNT: ${{ inputs.account }}
+        SESSION: ${{ inputs.session }}
+      run: |
+        [[ $ACCOUNT =~ ^[0-9]{12}$ ]] || { echo "::error::the secret RAREBIT_AWS_ACCOUNT_ID isn't set to the account ID"; exit 1; }
+        [[ $ROLE =~ ^[a-z0-9-]+$ ]] || { echo "::error::'$ROLE' isn't a role name"; exit 1; }
+        [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || { echo "::error::no OIDC token for this job: it needs id-token: write"; exit 1; }
+        dir="$RUNNER_TEMP/aws"
+        mkdir -p "$dir" && chmod 700 "$dir"
+        curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value >"$dir/web-identity-token"
+        # The claims the role's trust policy checks (infra/modules/github-oidc), to compare when it refuses
+        payload="$(cut -d. -f2 "$dir/web-identity-token" | tr '_-' '/+')"
+        while [ $((${#payload} % 4)) -ne 0 ]; do payload="$payload="; done
+        base64 -d <<<"$payload" | jq '{sub, aud, job_workflow_ref, ref, event_name}'
+        {
+          echo "AWS_ROLE_ARN=arn:aws:iam::$ACCOUNT:role/ci/$ROLE"
+          echo "AWS_WEB_IDENTITY_TOKEN_FILE=$dir/web-identity-token"
+          echo "AWS_ROLE_SESSION_NAME=$SESSION"
+        } >>"$GITHUB_ENV"
+        AWS_ROLE_ARN="arn:aws:iam::$ACCOUNT:role/ci/$ROLE" AWS_WEB_IDENTITY_TOKEN_FILE="$dir/web-identity-token" \
+          AWS_ROLE_SESSION_NAME="$SESSION" aws sts get-caller-identity --query Arn --output text

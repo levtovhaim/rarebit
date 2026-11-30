@@ -1,0 +1,57 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Dependency updates with the 7-day floor (ADR 0063; .claude/skills/dependency-versioning). Every PR still runs the skill's cascade check and CI.",
+  "extends": ["config:recommended", ":dependencyDashboard", "helpers:pinGitHubActionDigestsToSemver", "docker:pinDigests"],
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "schedule": ["before 9am on monday"],
+  "semanticCommits": "enabled",
+  "labels": ["dependencies"],
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "GitHub Actions, pinned by full SHA with the version comment (rule 4), in one PR",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions",
+      "semanticCommitType": "ci"
+    },
+    {
+      "description": "npm minor and patch updates, one PR per app",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "npm minor and patch ({{packageFileDir}})",
+      "additionalBranchPrefix": "{{packageFileDir}}-"
+    },
+    {
+      "description": "Terraform providers and modules",
+      "matchManagers": ["terraform"],
+      "semanticCommitType": "infra"
+    },
+    {
+      "description": "helm-unittest's per-platform checksums in .mise.toml change with its version, and each is checked against its GPG-signed checksum file first: bumped by hand (ADR 0057)",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["github:helm-unittest/helm-unittest"],
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The add-on charts Argo CD installs (deploy/envs/<env>/platform/*.yaml)",
+      "managerFilePatterns": ["/^deploy/envs/[^/]+/platform/[^/]+\\.yaml$/"],
+      "matchStrings": ["chart:\\s*\\n\\s*repoURL:\\s*(?<registryUrl>\\S+)\\s*\\n\\s*name:\\s*(?<depName>\\S+)\\s*\\n\\s*version:\\s*(?<currentValue>[0-9][0-9.]*)"],
+      "datasourceTemplate": "helm"
+    },
+    {
+      "customType": "regex",
+      "description": "Argo CD's chart, which the bootstrap installs (deploy/kind/kind.sh)",
+      "managerFilePatterns": ["/^deploy/kind/kind\\.sh$/"],
+      "matchStrings": ["argocd_chart=(?<currentValue>[0-9][0-9.]*)"],
+      "depNameTemplate": "argo-cd",
+      "registryUrlTemplate": "https://argoproj.github.io/argo-helm",
+      "datasourceTemplate": "helm"
+    }
+  ]
+}

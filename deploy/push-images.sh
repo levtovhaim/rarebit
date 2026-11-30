@@ -5,7 +5,7 @@
 #   bash deploy/push-images.sh <env> [<commit on origin/main>]   (default: origin/main)
 #
 # It pushes to AWS, so a person runs it (CLAUDE.md rule 2): people may push main images by hand as
-# break-glass (ADR 0040), until CI builds and pushes them (#62). Main images come only from commits on
+# break-glass (ADR 0040): CI builds and pushes them on every merge that changes them (ADR 0061). Main images come only from commits on
 # origin/main, built in a clean checkout of that commit, so the tag always names what was built.
 # Needs: docker, git, make, aws (logged in: aws login --profile rarebit), and RAREBIT_AWS_ACCOUNT_ID
 # (.mise.local.toml).

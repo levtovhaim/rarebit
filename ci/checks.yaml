@@ -16,13 +16,19 @@ all:
   - .github/workflows/ci.yml
   - .github/workflows/_make.yml
   - .github/workflows/_runners.yml
+  - .github/workflows/_build-service.yml
+  - .github/workflows/_tf-plan.yml
+  - .github/actions/
   - ci/
   - .mise.toml
   - Makefile
+  - .dockerignore # every image's build context
 
 checks:
   infra:
     - infra/
+  plan:
+    - infra/ # the plan and its cost, as a pull request comment (ADR 0062)
   deploy:
     - deploy/
     - catalog/ # the chart's owner and tier labels come from the catalog

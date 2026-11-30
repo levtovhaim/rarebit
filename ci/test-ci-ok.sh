@@ -38,7 +38,7 @@ verdict() {
   local name=$1 want=$2 checks=$3 rc=0
   shift 3
   env -u GITHUB_STEP_SUMMARY CI_CHECKS="$tmp/checks.yaml" CHECKS="$checks" NEEDS="$(needs "$@")" \
-    EVENT="${EVENT-pull_request}" bash "$script" >"$tmp/out" 2>&1 || rc=$?
+    IMAGES="${IMAGES-[]}" EVENT="${EVENT-pull_request}" bash "$script" >"$tmp/out" 2>&1 || rc=$?
   if [ "$rc" = "$want" ]; then
     pass=$((pass + 1))
   else
@@ -67,6 +67,16 @@ verdict "no check was needed" 0 '[]' $ok game=skipped web=skipped
 verdict "a check that wasn't picked passed anyway" 0 '["web"]' $ok game=success web=success
 verdict "a check that wasn't picked failed" 1 '["web"]' $ok game=failure web=success
 verdict "a check that wasn't picked was cancelled" 1 '["web"]' $ok game=cancelled web=success
+
+# The images job: it may skip only when the changes job listed no image to build (ADR 0061).
+IMAGES='[]' verdict "no image to build, and the images job skipped" 0 '["web"]' $ok game=skipped web=success images=skipped
+IMAGES='["web"]' verdict "an image built" 0 '["web"]' $ok game=skipped web=success images=success
+IMAGES='["web"]' verdict "an image to build, and the images job skipped" 1 '["web"]' $ok game=skipped web=success images=skipped
+IMAGES='["web"]' verdict "an image build failed" 1 '["web"]' $ok game=skipped web=success images=failure
+IMAGES='["web"]' verdict "an image build was cancelled" 1 '["web"]' $ok game=skipped web=success images=cancelled
+IMAGES='' verdict "no image list (the changes job failed), and the images job skipped" 1 '["web"]' $ok game=skipped web=success images=skipped
+IMAGES='{"web":1}' verdict "an image list that isn't a list, and the images job skipped" 1 '["web"]' $ok game=skipped web=success images=skipped
+IMAGES='[]' verdict "no image to build, but the images job failed" 1 '["web"]' $ok game=skipped web=success images=failure
 
 # When the picked checks are unknown, every check must have passed.
 verdict "the changes job failed" 1 '' runners=success changes=failure lint=success game=skipped web=skipped

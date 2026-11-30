@@ -45,6 +45,7 @@ jobs:
       contents: read
     outputs:
       checks: ${{ steps.pick.outputs.checks }}
+      images: ${{ steps.images.outputs.images }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +78,23 @@ jobs:
               bash ci/changed-checks.sh --all
               ;;
           esac
+      # The service images to build (ADR 0061): a pull request's, for the services its checks cover; main's,
+      # only for what the merged commit changed, since each main build is a tag a promotion may pin and ECR
+      # keeps the newest 50 (ADR 0036). The merge queue and manual runs build what their checks cover.
+      - name: Pick the images
+        id: images
+        env:
+          EVENT: ${{ github.event_name }}
+          CHECKS: ${{ steps.pick.outputs.checks }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            picked="$(GITHUB_OUTPUT='' GITHUB_STEP_SUMMARY='' bash ci/changed-checks.sh 'HEAD^1' 2>/dev/null)"
+          else
+            picked="$CHECKS"
+          fi
+          images="$(jq -c '[.[] | select(IN("validator", "game", "web", "bots"))]' <<<"$picked")"
+          echo "images: $images"
+          echo "images=$images" >>"$GITHUB_OUTPUT"
 
   gate-tests:
     name: gate scripts on the runner image
@@ -205,9 +223,45 @@ jobs:
       # bots-integration plays against the real game servers, so the game is built first.
       targets: game bots bots-integration
 
+  # Each changed service's image: built, scanned, and pushed to ECR (ADR 0061). Not a check in
+  # checks.yaml: ci-ok knows from the changes job's images output whether it had to run.
+  images:
+    name: image
+    needs: [runners, changes]
+    if: needs.changes.outputs.images != '' && needs.changes.outputs.images != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.images) }}
+    uses: ./.github/workflows/_build-service.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      runner-labels: ${{ needs.runners.outputs.labels }}
+      service: ${{ matrix.service }}
+    secrets:
+      RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
+
+  # The Terraform plan and its cost, as a comment on the pull request (ADR 0062). On anything but a
+  # pull request, it passes without planning: main's state is what an apply leaves.
+  plan:
+    needs: [runners, changes]
+    if: contains(fromJSON(needs.changes.outputs.checks), 'plan')
+    uses: ./.github/workflows/_tf-plan.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      runner-labels: ${{ needs.runners.outputs.labels }}
+    secrets:
+      RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
+      INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
+
   ci-ok:
     name: ci-ok
-    needs: [runners, changes, gate-tests, lint, infra, deploy, native, validator, game, web, bots]
+    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, native, validator, game, web, bots, images]
     # always(), not !cancelled(): GitHub counts a skipped required check as passed, so ci-ok must run,
     # and fail, when the run is cancelled or a job it waits for failed.
     if: always()
@@ -226,5 +280,6 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           CHECKS: ${{ needs.changes.outputs.checks }}
+          IMAGES: ${{ needs.changes.outputs.images }}
           EVENT: ${{ github.event_name }}
         run: bash ci/ci-ok.sh

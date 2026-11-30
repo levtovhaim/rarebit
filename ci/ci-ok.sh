@@ -9,6 +9,8 @@
 #   NEEDS      the ci-ok job's toJSON(needs): {"<job>": {"result": "success", "outputs": {...}}, ...}
 #   CHECKS     the changes job's output: the checks it picked, as a JSON list. Anything else (the
 #              changes job failed, or its output went missing) counts as every check picked.
+#   IMAGES     the changes job's images output: the service images it listed to build, as a JSON list.
+#              The images job may skip only when that list is empty; anything else means it had to succeed.
 #   EVENT      the run's event. On anything but pull_request (the merge queue, main, a manual run),
 #              every check counts as picked, whatever CHECKS says: those runs run every check.
 #   CI_CHECKS  the checks file (default: checks.yaml next to this script)
@@ -60,7 +62,18 @@ done < <(printf '%s\n' "${checks[@]}" "${picked[@]}" | sed '/^$/d' | sort -u)
 while IFS=$'\t' read -r job result; do
   ok=no
   why=""
-  if ! is_check "$job"; then
+  if [ "$job" = images ]; then
+    # The image builds (ADR 0061), one per service the changes job listed.
+    if jq -e 'type == "array" and length == 0' <<<"${IMAGES:-}" >/dev/null 2>&1; then
+      case "$result" in
+        success | skipped) ok=yes ;;
+      esac
+      why="no image to build"
+    else
+      [ "$result" = success ] && ok=yes
+      why="images to build: ${IMAGES:-unknown}"
+    fi
+  elif ! is_check "$job"; then
     [ "$result" = success ] && ok=yes
     why="every run needs it"
   elif is_picked "$job"; then
