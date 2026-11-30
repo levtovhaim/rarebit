@@ -22,7 +22,7 @@
 - an Application the set stops generating takes only itself. Its workloads keep running, no longer managed, until the set generates the Application again, which adopts them;
 - pruning inside an Application doesn't change: an object that leaves a service's render is removed;
 - **so removing a service from git no longer takes it offline.** Removing one is a deliberate step: delete its folder, then the objects it deployed (`docs/runbooks/kind.md`). To take one offline in a hurry, turn its Ingress off in its values first (`ingress.enabled: false`), which its Application prunes;
-- **the `rarebit` project warns about orphaned resources** (`orphanedResources.warn`): what's left in the namespace without an Application shows on the project's Applications until it's deleted.
+- **the `rarebit` project warns about orphaned resources** (`orphanedResources.warn`). An object of a kind the project deploys, left in the namespace without an Application, shows as `OrphanedResourceWarning` on the project's Applications until it's deleted. Other kinds, such as the Secrets the bootstrap writes, aren't reported.
 
 The render test checks the setting on every ApplicationSet (ADR 0045).
 
@@ -51,4 +51,5 @@ The render test checks the setting on every ApplicationSet (ADR 0045).
 
 - **On kind, 2026-11-30, the same 60 s without the label:** every Application went, and every pod kept running. With the label back, the Applications returned Synced and Healthy within 10 s, over the same Deployments (the same UIDs).
 - **Applications generated before the change lost their finalizer** on the set's first reconcile with it.
+- **An orphaned Service planted on kind** showed as `OrphanedResourceWarning: Application has 1 orphaned resources` within 5 s.
 - A service removed on purpose leaves nothing behind once the runbook's step is done.

@@ -31,10 +31,12 @@ A fix pushed while a sync is retrying goes out on the next try. The render test 
 
 ## Consequences
 
-- **Good:** a fix to a commit that fails at apply time waits at most one backoff step, not all 10 tries.
+- **Good:** a fix to a commit that fails at apply time goes out on the next try, one backoff step away, not after all 10 tries.
 - **Bad / risks:** a retry can sync a commit newer than the one that started the operation. Its history shows each try's revision, so reading which commit failed means reading the try, not only the first.
 - **Follow-ups:** none.
 
 ## How we'll know it was right
 
-- On kind: a commit the API server refuses, then its revert, and the revert synced by a retry of the first commit's operation, not after it gave up.
+- **On kind, 2026-11-30, with a throwaway branch:**
+  - a commit set the game's memory request above its limit. The API server refused the Deployment, and the sync began to retry;
+  - the revert was pushed. The same operation's second try logged `Retrying operation with latest revisions` and succeeded on the revert, 43 s after the push.
