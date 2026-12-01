@@ -148,17 +148,21 @@ spec:
         server: '{{ .server }}'
         namespace: 'pr-{{ .number }}'
       syncPolicy:
+        # Synced for each new commit, but no self-heal: when the pull request closes, pr-<n>-base deletes the
+        # namespace, and a self-heal sync started over the missing objects would run its retries (Argo CD doesn't
+        # finalize an Application while an operation runs) and hold this one's deletion for 20 minutes (seen on
+        # kind). The base keeps self-heal: the guardrails are what must never drift.
         automated:
           prune: true
-          selfHeal: true
-        # The namespace comes from pr-<n>-base: until it exists, a sync fails and retries.
+        # The namespace comes from pr-<n>-base: until it exists, a sync fails and retries, for up to about 2.5
+        # minutes (5 + 10 + 20 + 40 + 60 s), which also bounds how long a closing pull request can wait on it.
         retry:
-          limit: 10
+          limit: 5
           refresh: true # each try takes the latest commit, so a fix pushed meanwhile goes out on the next (ADR 0060)
           backoff:
-            duration: 10s
+            duration: 5s
             factor: 2
-            maxDuration: 3m
+            maxDuration: 1m
   # The services, each a source rendering the shared chart at the commit CI built, with deploy/apps' values, the
   # preview layer (deploy/envs/preview) and what only this set knows: the PR images' registry and tag, and for the
   # game, the preview's origin. This text is parsed as YAML after it's filled in, so every value goes in as JSON
