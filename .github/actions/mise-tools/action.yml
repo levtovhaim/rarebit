@@ -49,8 +49,9 @@ runs:
         printf 'MISE_%s_DIR=%s\n' DATA "$RUNNER_TEMP/mise/data" CACHE "$RUNNER_TEMP/mise/cache" \
           STATE "$RUNNER_TEMP/mise/state" >>"$GITHUB_ENV"
 
-    # Fails closed for a tool .mise.toml doesn't pin, and tries a failed install again (up to 3 tries),
-    # since GitHub's downloads sometimes fail once: install-tools.sh says why that's safe.
+    # install-tools.sh fails closed for a tool .mise.toml doesn't pin, and tries a failed install again (up
+    # to 3 tries), since GitHub's downloads sometimes fail once; it says why that's safe. The tools'
+    # directories reach PATH only if it succeeds (bash -e).
     - name: Install the tools
       shell: bash
       env:
@@ -58,4 +59,7 @@ runs:
         MISE_GITHUB_TOKEN: ${{ inputs.github-token }}
         MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         MISE_YES: "1"
-      run: bash "$GITHUB_ACTION_PATH/install-tools.sh"
+      run: | # zizmor: ignore[github-env]
+        bash "$GITHUB_ACTION_PATH/install-tools.sh"
+        mise bin-paths >>"$GITHUB_PATH"
+        mise ls --installed
