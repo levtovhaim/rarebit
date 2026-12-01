@@ -10,16 +10,23 @@ uv run plat doctor                     # is this machine ready for plat env?
 uv run plat status                     # what's up, what bills, and tonight's teardown
 uv run plat env up                     # prod up: shows the cost per hour, asks, then platform/env.sh up
 uv run plat env down                   # prod down: platform/env.sh down, which asks once
+uv run plat agents run --count 5       # 5 headless agents at once, one agent-task issue each (asks first)
+uv run plat bench agents --from <run> --burst 5   # 5 of that run's commits as 5 pull requests at once
 ```
 
 | Command | What it does |
 |---|---|
 | `plat bench ci` | Reads every job's and step's timestamps of a workflow's last runs from the Actions API, with `gh`'s own login, and writes one CSV row per job (`docs/benchmarks/data/runner-edge.csv` in the checkout by default, from any directory in it) and a table of queue and compile times per fleet, OS and attempt (1 is cold, a re-run warm). |
-
 | `plat doctor` | Checks the tools against `.mise.toml`'s pins, that AWS knows you in the project account, that `RAREBIT_ADMIN_CIDR` is your address (the only one the cluster's API answers), and `gh`'s login. Exits 1 if one fails. It never prints the account ID or the address. |
 | `plat status` | Read-only: whether you're logged in to AWS, when the nightly teardown runs next and whether `KEEP_ALIVE_UNTIL` keeps prod up (ADR 0075), then `platform/env.sh status`: the cluster, its nodes, the game's link, Argo CD's Applications and everything that bills. |
 | `plat env up` | Shows prod's cost per hour (`docs/cost.md`), asks, then runs `platform/env.sh up`: network, cluster and Argo CD by Terraform, the rest from git (ADR 0070). `--yes` asks nothing. It changes AWS: a person runs it (CLAUDE.md rule 2). |
 | `plat env down` | Runs `platform/env.sh down`: Postgres's last backup, the services and their ALB, Karpenter's nodes, then Terraform and the leak check. It asks once; `--yes` asks nothing. |
+| `plat agents run` | Many headless Claude Code agents at once, one open `agent-task` issue each, each in its own worktree beside the checkout under a permission allowlist and Claude Code's OS sandbox (ADR 0091), with no GitHub credential. It pushes each agent's commit and opens the pull request as the `rarebit-agents` App, with a token scoped to this repository and to contents + pull requests (ADR 0090). Refused unless `LLM_ENABLED` is `true` and the worst case fits the monthly cap. `--dry-run` shows the issues and the cost. |
+| `plat agents clean` | Removes a run's worktrees and local branches; its pull requests stay. |
+| `plat agents settings` | Prints the permissions and sandbox settings an agent runs with. |
+| `plat bench agents` | Replays N of a run's commits as N pull requests at once on the current `RUNNER_FLEET`, waits for CI, records every job (`docs/benchmarks/data/parallel-agents.csv`) and prints the burst's queue and concurrency (ADR 0092); `--agent-prs` measures the run's own pull requests, `--report` prints every burst so far. |
+
+Agents: [docs/runbooks/agents.md](../../docs/runbooks/agents.md) has the setup (the App, its key, the sandbox's packages), the caps and the negative controls.
 
 `plat env` wraps `platform/env.sh` rather than redo it (ADR 0049): the steps stay in one place, which the runbook and the nightly teardown use too ([docs/runbooks/eks.md](../../docs/runbooks/eks.md)). Run it in WSL from the repo, with mise's tools, after `aws login --profile rarebit`.
 

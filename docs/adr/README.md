@@ -75,3 +75,6 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0072](0072-karpenter-nodes-spot-first.md) | Karpenter starts the nodes, spot first, on the instance types the account's plan allows; one managed node holds the system pods | accepted |
 | [0073](0073-postgres-backups-by-cluster-generation.md) | Postgres backs up to S3 continuously, each cluster to its own generation's folder, and a new cluster restores from the last one | accepted |
 | [0075](0075-nightly-teardown-from-ci.md) | A nightly CI job takes prod down unless KEEP_ALIVE_UNTIL says otherwise, with a role that may remove only what's tagged prod | accepted |
+| [0090](0090-agents-hold-no-github-credential.md) | Agents hold no GitHub credential: `plat` publishes their work as a GitHub App limited to contents and pull requests | accepted |
+| [0091](0091-agents-run-under-an-allowlist-and-an-os-sandbox.md) | Agents run under a permission allowlist and an OS sandbox, in worktrees beside the checkout | accepted |
+| [0092](0092-agent-load-on-ci-measured-by-replaying-their-commits.md) | What many agents do to CI is measured by replaying their commits as bursts of pull requests, the same commits on every fleet | accepted |
