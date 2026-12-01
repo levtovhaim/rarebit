@@ -86,6 +86,11 @@ module "eks" {
         role_arn        = module.ebs_csi_pod_identity.iam_role_arn
         service_account = "ebs-csi-controller-sa"
       }]
+      # The module's default, preserve = true, keeps the driver and its Pod Identity association when the
+      # add-on is deleted: EKS then updates the association with the caller's rights, which needs
+      # eks:UpdatePodIdentityAssociation and iam:PassRole, and the teardown role has neither (ADR 0075).
+      # Without preserve, EKS deletes the association with the add-on. The cluster goes right after anyway.
+      preserve = false
     }
   }
 

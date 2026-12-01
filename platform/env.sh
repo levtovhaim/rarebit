@@ -49,10 +49,12 @@ tg() {
   if [ -n "${CI:-}" ]; then
     [ "$2" != destroy ] || flags+=(-refresh=false)
     log="${RUNNER_TEMP:-/tmp}/terragrunt-$1-$2.log"
+    # Terragrunt prefixes Terraform's lines ("18:20:10.211 STDERR terraform: Error: ..."), so neither
+    # match is anchored to the line's start.
     if (cd "infra/live/prod/$1" && terragrunt "$2" "${flags[@]}" -no-color) >"$log" 2>&1; then
-      grep -E '^(Apply|Destroy) complete' "$log" || true
+      grep -E '(^|terraform: )(Apply|Destroy) complete' "$log" || true
     else
-      grep -E '^│? ?Error' "$log" | head -n 20 >&2 || true
+      grep -E -A4 '(^|terraform: )(│ )?Error: ' "$log" | head -n 20 >&2 || true
       die "terragrunt $2 failed in $1 (the error's first lines are above)"
     fi
   else
@@ -73,10 +75,20 @@ cluster_status() {
   fi
 }
 
+cluster_answers() {
+  aws eks update-kubeconfig --name "$cluster" --alias "$ctx" >/dev/null && kc get namespace kube-system >/dev/null
+}
 use_cluster() {
-  aws eks update-kubeconfig --name "$cluster" --alias "$ctx" >/dev/null
-  kc get namespace kube-system >/dev/null ||
-    die "the cluster doesn't answer: is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)"
+  cluster_answers || die "the cluster doesn't answer: is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)"
+}
+
+# The gitops unit is destroyed right after the in-cluster cleanup, so a gitops state that reads without
+# error and lists nothing means that cleanup already ran. Anything else (no state, an error, a resource
+# still listed) is not proof. Only the exit status and whether it printed anything are used.
+gitops_gone() {
+  local out
+  out="$(cd infra/live/prod/gitops && terragrunt state list -no-color 2>/dev/null)" || return 1
+  [ -z "$out" ]
 }
 
 # What the LB controller made outside Terraform that still exists: the ALB, its target groups and its
@@ -354,11 +366,21 @@ down() {
   # What the controllers made (the ALB, Postgres's volume, Karpenter's nodes) is deleted by the same
   # controllers, so it goes while they still run, and before the cluster. Without a cluster, there's
   # nothing of theirs left to delete this way.
-  local state kept_volume=""
+  local state incluster=0 kept_volume=""
   state="$(cluster_status)"
   if [ "$state" != NONE ]; then
     step "kubectl"
-    use_cluster
+    # The cluster's destroy deletes the access entries before the cluster: when it stopped part way, kubectl
+    # no longer gets in, and the rerun goes straight to Terraform (postmortem 2026-12-01).
+    if cluster_answers; then
+      incluster=1
+    elif gitops_gone; then
+      echo "  kubectl can't get in, and the gitops unit is already destroyed, so the in-cluster cleanup ran: on to the cluster" >&2
+    else
+      die "the cluster doesn't answer: is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)"
+    fi
+  fi
+  if [ "$incluster" = 1 ]; then
     # Since ADR 0058 a deleted Application leaves its workloads, and Argo CD would put back what's deleted
     # below: its controllers stop first.
     step "Argo CD stops syncing"
@@ -431,10 +453,10 @@ down() {
   left="$({ controller_leftovers && karpenter_instances; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
   [ -z "$left" ] || die "still there: $left. Delete them by hand (runbook: Tear down, leak check), then run again"
 
-  if [ "$state" != NONE ]; then
+  if [ "$incluster" = 1 ]; then
     step "Argo CD and the bootstrap"
     tg gitops destroy
-  else
+  elif [ "$state" = NONE ]; then
     echo "no cluster: skipping the gitops unit (runbook: the cluster went before the gitops unit)" >&2
   fi
   step "Cluster (about 10 min)"
