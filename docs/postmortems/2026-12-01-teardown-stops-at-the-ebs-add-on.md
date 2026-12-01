@@ -1,6 +1,6 @@
 # Postmortem: the teardown workflow stops at the EBS CSI add-on
 
-- **Date and duration:** 2026-12-01, 15:59–RERUN_END UTC
+- **Date and duration:** 2026-12-01, 15:59–16:45 UTC
 - **Type:** incident
 - **Authors:** platform
 - **Status:** draft
@@ -14,7 +14,7 @@ The first run of `teardown.yml` from `main` (ADR 0075) stopped while Terraform d
 ## Impact
 
 - No players: prod had no traffic at the time.
-- Cost: about RERUN_MINUTES more minutes of the control plane, one node and the NAT instance, under $0.25.
+- Cost: about 40 more minutes (16:05–16:45) of the control plane, one node and the NAT instance, about $0.15 by `docs/cost.md`'s rates.
 - The teardown isn't proven yet: the role took down the services, the ALB, Postgres (after its last backup), Karpenter's nodes, Argo CD and four of the five add-ons, and a person did the rest. The next up and teardown, with these fixes, is the proof.
 
 ## Timeline (UTC)
@@ -30,8 +30,9 @@ The first run of `teardown.yml` from `main` (ADR 0075) stopped while Terraform d
 | about 16:23 | The add-on deleted by hand, without `preserve`: its Pod Identity association went with it. |
 | 16:24:15 | `teardown.yml` again. |
 | 16:25:27 | It stopped at its first step: `kubectl` was refused credentials (the access entries were gone). |
-| HAND_DESTROY | The eks and network units destroyed by hand (`terragrunt destroy`, administrator's rights). |
-| RERUN_END | RERUN_RESULT |
+| 16:39:09 | The eks unit destroyed by hand (`terragrunt destroy`, administrator's rights): the cluster is deleted. |
+| 16:44:54 | The network unit destroyed by hand: the VPC is deleted. |
+| 16:45 | `platform/env.sh status`: nothing that bills by the hour is left; read back by hand too. |
 
 ## Root cause and trigger
 
