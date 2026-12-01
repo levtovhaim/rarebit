@@ -34,6 +34,7 @@ from plat import bench as bench_lib
 
 CI_WORKFLOW = "ci.yml"
 CI_OK = "ci-ok"
+NO_MACHINE = "none"  # the fleet of a job that was cancelled or timed out before any runner took it
 
 
 @dataclass(frozen=True)
@@ -58,18 +59,27 @@ class JobRow:
 
 def rows_from_run(bench_id: str, runner_fleet: str, burst: int, pr: int, pr_created_at: str, run_id: int,
                   jobs: list[dict]) -> list[JobRow]:
-    """Every job that got a machine (a skipped job never does)."""
+    """Every job that queued: the ones a runner took, and the ones cancelled or timed out before any did
+    (fleet "none", their whole life counted as queue, no start). A skipped job never queues."""
     rows = []
     for job in jobs:
-        queue = bench_lib._seconds(job.get("created_at"), job.get("started_at"))
-        run = bench_lib._seconds(job.get("started_at"), job.get("completed_at"))
-        if queue is None or run is None or not job.get("runner_name"):
+        if job.get("conclusion") == "skipped":
+            continue
+        if job.get("runner_name"):
+            started = job.get("started_at") or ""
+            queue = bench_lib._seconds(job.get("created_at"), started)
+            run = bench_lib._seconds(started, job.get("completed_at"))
+            fleet = bench_lib._fleet(job)
+        else:
+            started, run, fleet = "", 0.0, NO_MACHINE
+            queue = bench_lib._seconds(job.get("created_at"), job.get("completed_at"))
+        if queue is None or run is None:
             continue
         label = (job.get("labels") or ["?"])[0]
         rows.append(JobRow(
             bench_id=bench_id, runner_fleet=runner_fleet, burst=burst, pr=pr, pr_created_at=pr_created_at,
-            run_id=run_id, job=job.get("name", ""), fleet=bench_lib._fleet(job), os=bench_lib._os(label),
-            label=label, created_at=job.get("created_at", ""), started_at=job.get("started_at", ""),
+            run_id=run_id, job=job.get("name", ""), fleet=fleet, os=bench_lib._os(label),
+            label=label, created_at=job.get("created_at", ""), started_at=started,
             completed_at=job.get("completed_at", ""), queue_s=queue, run_s=run,
             conclusion=job.get("conclusion") or "",
         ))
@@ -107,6 +117,9 @@ class BurstSummary:
     max_running: int
     max_queued: int
     max_running_incredibuild: int
+    max_running_github: int
+    jobs_failed: int  # every job but ci-ok that ended in failure
+    jobs_without_machine: int  # cancelled or timed out before any runner took them
 
 
 def summarize(rows: list[JobRow]) -> list[BurstSummary]:
@@ -119,6 +132,7 @@ def summarize(rows: list[JobRow]) -> list[BurstSummary]:
         to_ok = [(bench_lib._ts(ci_ok[p].completed_at) - opened[p]).total_seconds() for p in prs if p in ci_ok]
         last_ok = max((bench_lib._ts(r.completed_at) for r in ci_ok.values()), default=None)
         queues = [r.queue_s for r in mine]
+        ran = [r for r in mine if r.fleet != NO_MACHINE]
         out.append(BurstSummary(
             bench_id=bench_id,
             runner_fleet=mine[0].runner_fleet,
@@ -132,10 +146,14 @@ def summarize(rows: list[JobRow]) -> list[BurstSummary]:
             queue_median_s=round(statistics.median(queues), 1),
             queue_p95_s=bench_lib.percentile(queues, 95),
             queue_max_s=max(queues),
-            max_running=max_overlap([(r.started_at, r.completed_at) for r in mine]),
-            max_queued=max_overlap([(r.created_at, r.started_at) for r in mine if r.queue_s > 0]),
+            max_running=max_overlap([(r.started_at, r.completed_at) for r in ran]),
+            max_queued=max_overlap([(r.created_at, r.started_at or r.completed_at) for r in mine if r.queue_s > 0]),
             max_running_incredibuild=max_overlap(
-                [(r.started_at, r.completed_at) for r in mine if r.fleet == "incredibuild"]),
+                [(r.started_at, r.completed_at) for r in ran if r.fleet == "incredibuild"]),
+            max_running_github=max_overlap(
+                [(r.started_at, r.completed_at) for r in ran if r.fleet != "incredibuild"]),
+            jobs_failed=sum(1 for r in mine if r.job != CI_OK and r.conclusion == "failure"),
+            jobs_without_machine=len(mine) - len(ran),
         ))
     return out
 
@@ -143,8 +161,9 @@ def summarize(rows: list[JobRow]) -> list[BurstSummary]:
 def markdown(summaries: list[BurstSummary]) -> str:
     lines = [
         "| fleet | burst | jobs | ci-ok passed | all ci-ok in (min) | PR to ci-ok median / max (min) "
-        "| queue median / p95 / max (s) | most running at once (Incredibuild) | most waiting at once |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| queue median / p95 / max (s) | most running at once (GitHub / Incredibuild) | most waiting at once "
+        "| failed jobs | never got a machine |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for s in summaries:
         source = " (stand-ins)" if s.bench_id.startswith("si-") else ""
@@ -152,7 +171,7 @@ def markdown(summaries: list[BurstSummary]) -> str:
             f"| {s.runner_fleet}{source} | {s.burst} | {s.jobs} | {s.ci_ok_passed}/{s.prs} | {s.makespan_s / 60:.1f} "
             f"| {s.pr_to_ci_ok_median_s / 60:.1f} / {s.pr_to_ci_ok_max_s / 60:.1f} "
             f"| {s.queue_median_s:.0f} / {s.queue_p95_s:.0f} / {s.queue_max_s:.0f} "
-            f"| {s.max_running} ({s.max_running_incredibuild}) | {s.max_queued} |"
+            f"| {s.max_running} ({s.max_running_github} / {s.max_running_incredibuild}) | {s.max_queued} | {s.jobs_failed} | {s.jobs_without_machine} |"
         )
     return "\n".join(lines)
 
@@ -166,6 +185,14 @@ def append_csv(rows: list[JobRow], path: Path) -> None:
             writer.writeheader()
         for row in rows:
             writer.writerow(asdict(row))
+
+
+def write_csv(rows: list[JobRow], path: Path) -> None:
+    """The whole file anew (for --remeasure), written beside it first so a failure leaves the old one."""
+    tmp = path.with_suffix(".csv.tmp")
+    tmp.unlink(missing_ok=True)
+    append_csv(rows, tmp)
+    tmp.replace(path)
 
 
 def read_csv(path: Path) -> list[JobRow]:
@@ -321,6 +348,18 @@ def measure(repo: str, bench_id: str, runner_fleet: str, burst: int, runs: dict[
         jobs = bench_lib._gh_all(f"repos/{repo}/actions/runs/{run['id']}/attempts/{run.get('run_attempt', 1)}/jobs?per_page=100", "jobs")
         rows += rows_from_run(bench_id, runner_fleet, burst, pr, created, int(run["id"]), jobs)
     return rows
+
+
+def remeasure(repo: str, rows: list[JobRow]) -> list[JobRow]:
+    """Every recorded run's jobs read again from the Actions API with the current rules, so every burst is
+    measured the same way. The runs stay readable as long as the repository keeps their logs."""
+    keys = sorted({(r.bench_id, r.runner_fleet, r.burst, r.pr, r.pr_created_at, r.run_id) for r in rows})
+    out: list[JobRow] = []
+    for bench_id, runner_fleet, burst, pr, created, run_id in keys:
+        attempt = gh_api(f"repos/{repo}/actions/runs/{run_id}").get("run_attempt", 1)
+        jobs = bench_lib._gh_all(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs")
+        out += rows_from_run(bench_id, runner_fleet, burst, pr, created, run_id, jobs)
+    return out
 
 
 def now() -> datetime:

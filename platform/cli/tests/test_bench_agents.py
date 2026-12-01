@@ -25,10 +25,10 @@ def burst_rows():
         job("lint", T(0, 10), T(0, 15), T(3, 0)),
         job("validator", T(0, 10), T(2, 40), T(6, 0), label="incredibuild-ubuntu-2404", group="incredibuild", runner="Incredibuild-run-1"),
         job("ci-ok", T(6, 5), T(6, 8), T(6, 20)),
-        job("skipped", T(0, 10), None, None, runner=""),
+        job("skipped", T(0, 10), T(0, 10), T(0, 10), runner="", conclusion="skipped"),
     ]
     pr2 = [
-        job("lint", T(0, 12), T(1, 0), T(4, 0)),
+        job("lint", T(0, 12), T(1, 0), T(4, 0), conclusion="failure"),
         job("ci-ok", T(4, 5), T(4, 6), T(4, 30), conclusion="failure"),
     ]
     rows = bench_agents.rows_from_run("github-b2-x", "github", 2, 101, T(0, 0), 9001, pr1)
@@ -63,6 +63,9 @@ def test_summary_of_a_burst():
     assert s.pr_to_ci_ok_max_s == 380 and s.pr_to_ci_ok_median_s == (380 + 268) / 2
     assert s.queue_max_s == 150 and s.max_running_incredibuild == 1
     assert s.max_running == 3  # lint 1, lint 2 and the validator, 10:02:40 - 10:03:00
+    assert s.max_running_github == 2  # the two lint jobs
+    assert s.jobs_failed == 1  # the second lint; a failed ci-ok is not counted again
+    assert bench_agents.markdown([s]).endswith("| 3 (2 / 1) | 3 | 1 | 0 |")
     assert "| github | 2 | 5 | 1/2 |" in bench_agents.markdown([s])
 
 
@@ -161,3 +164,33 @@ def test_stand_ins_are_commits_on_main_that_change_one_file(tmp_path):
     assert _git(mirror, "rev-parse", "main") == main  # main itself is untouched
     with pytest.raises(agents.AgentError):
         bench_agents.stand_ins(mirror, 3, "si-x", bot, table)
+
+
+def test_a_job_no_runner_took_is_recorded_as_one_long_wait():
+    macos = job("native (macos)", T(0, 30), T(0, 30), T(15, 31), label="macos-26", runner="", conclusion="cancelled")
+    rows = burst_rows() + bench_agents.rows_from_run("github-b2-x", "github", 2, 102, T(0, 2), 9002, [macos])
+    m = next(r for r in rows if r.job == "native (macos)")
+    assert (m.fleet, m.queue_s, m.run_s, m.started_at) == ("none", 901.0, 0.0, "")
+    (s,) = bench_agents.summarize(rows)
+    assert s.jobs_without_machine == 1 and s.queue_max_s == 901.0
+    assert s.max_running == 3  # it never ran
+
+
+def test_remeasure_reads_every_run_again(monkeypatch, tmp_path):
+    old = bench_agents.rows_from_run("x", "github", 1, 7, T(0, 0), 55, [job("lint", T(0, 1), T(0, 2), T(1, 0))])
+    monkeypatch.setattr(bench_agents, "gh_api", lambda path: {"run_attempt": 2})
+    seen = []
+
+    def jobs(path, key):
+        seen.append(path)
+        return [job("lint", T(0, 1), T(0, 2), T(1, 0)),
+                job("native (macos)", T(0, 1), T(0, 1), T(15, 1), label="macos-26", runner="", conclusion="cancelled")]
+
+    monkeypatch.setattr(bench_agents.bench_lib, "_gh_all", jobs)
+    new = bench_agents.remeasure("o/r", old + old)  # the same run twice is read once
+    assert seen == ["repos/o/r/actions/runs/55/attempts/2/jobs?per_page=100"]
+    assert [r.fleet for r in new] == ["github", "none"]
+    path = tmp_path / "rows.csv"
+    bench_agents.append_csv(old, path)
+    bench_agents.write_csv(new, path)
+    assert bench_agents.read_csv(path) == new

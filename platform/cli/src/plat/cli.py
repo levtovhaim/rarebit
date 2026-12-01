@@ -164,6 +164,9 @@ def bench_agents(
     burst: int = typer.Option(1, min=1, max=20, help="How many pull requests to open at once"),
     agent_prs: bool = typer.Option(False, "--agent-prs", help="Measure the run's own pull requests instead"),
     report: bool = typer.Option(False, "--report", help="Only print the table of every burst in the CSV"),
+    remeasure: bool = typer.Option(
+        False, "--remeasure", help="Read every recorded run's jobs again from the Actions API and rewrite the CSV"
+    ),
     timeout_min: int = typer.Option(120, min=5, max=360, help="Give up waiting for CI after this long"),
     keep: bool = typer.Option(False, "--keep", help="Leave the replay pull requests open"),
     repo: str = typer.Option(agents_lib.REPO, help="owner/name"),
@@ -176,7 +179,11 @@ def bench_agents(
     at the end."""
     if out is None:
         out = bench_lib.repo_root() / "docs" / "benchmarks" / "data" / "parallel-agents.csv"
-    if report:
+    if remeasure:
+        rows = bench_agents_lib.remeasure(repo, bench_agents_lib.read_csv(out))
+        bench_agents_lib.write_csv(rows, out)
+        typer.echo(f"{len(rows)} jobs -> {out}")
+    if report or remeasure:
         typer.echo(bench_agents_lib.markdown(bench_agents_lib.summarize(bench_agents_lib.read_csv(out))))
         return
     if bool(from_run) == stand_in:
