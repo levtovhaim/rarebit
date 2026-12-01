@@ -63,7 +63,7 @@ amtool --alertmanager.url=http://127.0.0.1:9093 silence add alertname=GameNotRea
 | `GameNotReady` | Pause Redis's writes for 3 minutes: `redis-cli CLIENT PAUSE 180000 WRITE` in the Redis pod. Every game pod's `/readyz` write times out. |
 | `GameConnectionsRefused` | A `bots load` run with more connections than `MAX_CONNECTIONS_PER_IP` allows, against a game pod through `kubectl port-forward` (one address), for 15 minutes. |
 | `GameRedisErrors` | `redis-cli CLIENT KILL TYPE normal` in a loop, every 20 s for 7 minutes, during a `bots load` run. |
-| `GameAnswerAckSlow`, `GameAnswerAckBudgetBurn` | `redis-cli DEBUG SLEEP 0.4` in a loop during a `bots load` run (every answer's write waits). |
+| `GameAnswerAckSlow`, `GameAnswerAckBudgetBurn` | `redis-cli CLIENT PAUSE 400 WRITE` every half second for 15 minutes during a `bots load` run: every answer's write waits. (`DEBUG SLEEP` would do it too, but Redis turns the `DEBUG` command off by default.) |
 | `ValidatorNotReady`, `ValidatorErrors` | Hibernate Postgres: annotate its Cluster `cnpg.io/hibernation=on` for 12 minutes with a `bots load` run, then remove the annotation. |
 | `ValidatorMigrateFailed` | A test branch whose migrate Job gets a wrong `DATABASE_URL`, on a kind cluster pointed at it. |
 | `ValidatorNormalizerMismatch` | A test branch with a changed normalizer version, and its migrate Job removed. |

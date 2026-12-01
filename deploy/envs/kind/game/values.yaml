@@ -15,7 +15,8 @@ serviceMonitor:
   enabled: true
 
 # KEDA scales the game on its players (ADR 0101): the average of game_players_connected per pod, with the
-# target from a load test (docs/benchmarks/game-load.md). At least 2, so a pod lost still leaves one serving.
+# target from a load run (docs/benchmarks/game-load.md: a pod uses its 0.1 CPU request at about 120 players,
+# and acknowledges well inside the SLO up to 480). At least 2, so a pod lost still leaves one serving.
 autoscaling:
   enabled: true
   minReplicas: 2
