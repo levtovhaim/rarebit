@@ -140,21 +140,19 @@ def agents_run(
 
 @agents.command("clean")
 def agents_clean(run_id: str = typer.Argument(..., help="The run whose worktrees and local branches go")) -> None:
-    """Removes a run's worktrees and local branches. Its pushed branches and pull requests stay."""
-    main = agents_lib.main_checkout(Path.cwd())
+    """Removes a run's clones and caches. Its pull requests, and the mirror's copy of its commits, stay."""
     try:
-        done = agents_lib.clean_run(agents_lib.agents_root(main) / "runs" / run_id)
+        done = agents_lib.clean_run(agents_lib.agents_home(dict(os.environ)), run_id)
     except agents_lib.AgentError as exc:
         raise _refused(exc) from exc
-    typer.echo(f"removed {len(done)} worktrees: {', '.join(done)}")
+    typer.echo(f"removed the clones and caches of {len(done)} agents: {', '.join(done)}")
 
 
 @agents.command("settings")
 def agents_settings() -> None:
-    """Prints the settings an agent runs with (permissions and sandbox), for a worktree named issue-0."""
-    main = agents_lib.main_checkout(Path.cwd())
-    root = agents_lib.agents_root(main)
-    typer.echo(json.dumps(agents_lib.agent_settings(root / "agent" / "issue-0", main, root / "runs", Path.home()), indent=2))
+    """Prints the settings an agent runs with (permissions and sandbox), for issue 0 of a run named example."""
+    layout = agents_lib.Layout(agents_lib.agents_home(dict(os.environ)), "example")
+    typer.echo(json.dumps(agents_lib.agent_settings(layout, 0, Path.home()), indent=2))
 
 
 @bench.command("agents")
@@ -179,9 +177,9 @@ def bench_agents(
         return
     if not from_run:
         raise _refused(ValueError("--from RUN_ID is required"))
-    main = agents_lib.main_checkout(Path.cwd())
+    layout = agents_lib.Layout(agents_lib.agents_home(dict(os.environ)), from_run)
     try:
-        manifest = agents_lib.load_manifest(agents_lib.agents_root(main) / "runs" / from_run)
+        manifest = agents_lib.load_manifest(layout.run_dir)
         fleet = agents_lib.gh_variable("RUNNER_FLEET", repo) or "policy"
         if agent_prs:
             picked = [a for a in manifest["agents"] if a.get("pr")]
@@ -193,14 +191,21 @@ def bench_agents(
             picked = bench_agents_lib.pick_commits(manifest, burst)
             bench_id = bench_agents_lib.bench_id_for(fleet, burst, bench_agents_lib.now())
             token = _mint(repo)
-            opened = bench_agents_lib.replay(main, repo, bench_id, picked, token)
+            try:
+                opened = bench_agents_lib.replay(layout.mirror, repo, bench_id, picked, token)
+            finally:
+                agents_lib.revoke(token)
             typer.echo(f"burst {bench_id}: opened {sorted(opened)}")
             prs = {pr: bench_agents_lib.replay_branch(bench_id, issue) for pr, issue in opened.items()}
             try:
                 runs = bench_agents_lib.wait_for_runs(repo, prs, timeout_min * 60, typer.echo)
             finally:
                 if not keep:
-                    bench_agents_lib.close(repo, sorted(prs), _mint(repo))
+                    closer = _mint(repo)
+                    try:
+                        bench_agents_lib.close(repo, sorted(prs), closer)
+                    finally:
+                        agents_lib.revoke(closer)
     except agents_lib.AgentError as exc:
         raise _refused(exc) from exc
     rows = bench_agents_lib.measure(repo, bench_id, fleet, burst, runs)

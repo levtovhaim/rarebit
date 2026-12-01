@@ -187,12 +187,11 @@ def pick_commits(manifest: dict, burst: int) -> list[dict]:
 # ---------------------------------------------------------------- calls out
 
 
-def replay(main: Path, repo: str, bench_id: str, picked: list[dict], token: agents_lib.Token) -> dict[int, int]:
-    """Pushes every branch in one push, then opens the N pull requests at once. Returns PR -> issue."""
+def replay(mirror: Path, repo: str, bench_id: str, picked: list[dict], token: agents_lib.Token) -> dict[int, int]:
+    """Pushes every branch in one push from plat's mirror (which holds the agents' checked commits), then
+    opens the N pull requests at once. Returns PR -> issue."""
     refspecs = [f"{a['sha']}:refs/heads/{replay_branch(bench_id, a['issue'])}" for a in picked]
-    env = {**os.environ, "AGENT_GIT_TOKEN": token.token, "GIT_TERMINAL_PROMPT": "0"}
-    subprocess.run(["git", *agents_lib.credential_args(), "push", f"https://github.com/{repo}.git", *refspecs],
-                   cwd=main, env=env, check=True, capture_output=True, text=True)
+    agents_lib.push(mirror, repo, refspecs, token)
     gh_env = {**os.environ, "GH_TOKEN": token.token, "GH_PROMPT_DISABLED": "1"}
 
     def open_pr(a: dict) -> tuple[int, int]:
