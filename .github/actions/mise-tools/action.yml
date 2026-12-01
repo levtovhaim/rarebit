@@ -49,6 +49,8 @@ runs:
         printf 'MISE_%s_DIR=%s\n' DATA "$RUNNER_TEMP/mise/data" CACHE "$RUNNER_TEMP/mise/cache" \
           STATE "$RUNNER_TEMP/mise/state" >>"$GITHUB_ENV"
 
+    # Fails closed for a tool .mise.toml doesn't pin, and tries a failed install again (up to 3 tries),
+    # since GitHub's downloads sometimes fail once: install-tools.sh says why that's safe.
     - name: Install the tools
       shell: bash
       env:
@@ -56,14 +58,4 @@ runs:
         MISE_GITHUB_TOKEN: ${{ inputs.github-token }}
         MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         MISE_YES: "1"
-      run: | # zizmor: ignore[github-env]
-        read -ra tools <<<"$TOOLS"
-        # Fail closed: without .mise.toml, or for a tool it doesn't pin, `mise install` would take the
-        # newest release instead of the pin.
-        [ -f .mise.toml ] || { echo "::error::no .mise.toml in $PWD: check it out (a sparse checkout must list it)"; exit 1; }
-        for tool in "${tools[@]}"; do
-          [ -n "$(mise current "$tool" 2>/dev/null)" ] || { echo "::error::.mise.toml pins no version of '$tool'"; exit 1; }
-        done
-        mise install "${tools[@]}"
-        mise bin-paths >>"$GITHUB_PATH"
-        mise ls --installed
+      run: bash "$GITHUB_ACTION_PATH/install-tools.sh"
