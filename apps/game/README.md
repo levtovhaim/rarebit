@@ -203,3 +203,4 @@ Settings the deployment must get right:
 - **Command health checks** (docker compose): `["/nodejs/bin/node", "/app/dist/check-ready.js"]`, which exits 0 when `/readyz` answers 200 within 2 s.
 - **`terminationGracePeriodSeconds`:** more than `DRAIN_DELAY_SECONDS + 1 + SHUTDOWN_TIMEOUT_SECONDS` (Shutdown, above).
 - **Stack traces in source:** the logs carry error messages, not stacks. To map Node's own stack traces back to the TypeScript, set `NODE_OPTIONS=--enable-source-maps`; the source maps are in the image.
+<!-- stand-in commit of plat bench agents, si-policy-b10-1201T105842 -->
