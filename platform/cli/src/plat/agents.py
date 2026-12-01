@@ -244,12 +244,27 @@ def agent_settings(worktree: Path, main: Path, runs: Path, home: Path) -> dict:
     denied: dontAsk, no prompts), and the OS sandbox (bubblewrap) confines what those commands can read,
     write and reach, because `make check` runs code from the worktree that the agent may have edited."""
     common = main / ".git"
-    # TODO(human): the agent's permissions. What an agent may run, and what it must never touch.
+    # What an agent may run, and what it must never touch.
     permissions: dict = {
-        "defaultMode": "dontAsk",
-        "disableBypassPermissionsMode": "disable",
-        "allow": [],
-        "deny": [],
+        "defaultMode": "dontAsk",  # headless: anything not allowed below is denied, with no prompt
+        "disableBypassPermissionsMode": "disable",  # nothing can switch the checks off mid-run
+        "allow": [
+            "Read", "Glob", "Grep",  # read the code (the denies below keep it to the worktree)
+            "Edit", "Write",  # change it (same limits)
+            "Bash(make check)",  # the lint every commit needs (CLAUDE.md)
+            "Bash(make cli)", "Bash(make game)", "Bash(make web)", "Bash(make bots)",  # each area's unit tests,
+            "Bash(make validator)", "Bash(make native)", "Bash(make deploy)",  # none of them needs Docker
+            "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)",  # see its own work
+            "Bash(git add *)", "Bash(git commit *)",  # record it locally: plat pushes, never the agent
+        ],
+        "deny": [
+            "Bash(git push *)", "Bash(git remote *)", "Bash(git config *)", "Bash(git worktree *)",  # git stays local
+            "Bash(gh *)",  # no GitHub (it holds no credential anyway)
+            "Bash(aws *)", "Bash(kubectl *)", "Bash(terraform *)", "Bash(terragrunt *)", "Bash(helm *)",  # no infra (rule 2)
+            "Bash(docker *)",  # the Docker socket is root on this machine
+            "Bash(curl *)", "Bash(wget *)", "WebFetch", "WebSearch",  # no code or instructions pulled from the web
+            "Bash(claude *)",  # a nested session could start with --bare, without the hooks
+        ],
     }
     # The file tools aren't in the OS sandbox: they get the same main-checkout and credential limits.
     permissions["deny"] += [f"Read(/{main}/**)", f"Edit(/{main}/**)", f"Read(/{runs}/**)"]
