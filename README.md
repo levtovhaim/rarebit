@@ -1,0 +1,1 @@
+The previews' state (ADR 0082): one file per pull request, written by CI. Not code: never merge it.
