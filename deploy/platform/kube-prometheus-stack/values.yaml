@@ -38,7 +38,7 @@ crds:
 prometheusOperator:
   # After the CRDs: the operator decides at start which controllers to run, by the CRDs it finds. Started
   # in the same wave as them (prod's first sync, 2026-11-30), it logged "prometheuses not installed" and
-  # never ran Prometheus. Wave 1 waits until the CRDs of wave 0 are established.
+  # never ran Prometheus. Wave 1 waits until the CRDs of wave 0 are established; Prometheus itself is wave 2.
   annotations:
     argocd.argoproj.io/sync-wave: "1"
   admissionWebhooks:
@@ -68,6 +68,11 @@ prometheusOperator:
       memory: 256Mi
 
 prometheus:
+  # After the operator (wave 1), which is what makes it healthy: in wave 0, Argo CD waited for its health
+  # before starting wave 1, and the operator never came (prod, 2026-12-01). So: CRDs, then the operator,
+  # then the Prometheus it runs.
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
   prometheusSpec:
     image:
       sha: 9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba
