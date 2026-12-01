@@ -34,7 +34,7 @@
   - **What credentialed CI runs:** `.github/`, `ci/`, `infra/`, `.mise.toml`, `.mise/`, the Makefile, the pre-commit config.
   - **The rules:** `.claude/`, `CLAUDE.md`, the scanner and Renovate configs.
   - **`plat` itself:** `platform/`.
-  - **What GitOps deploys from:** `deploy/argocd/`, `deploy/envs/`.
+  - **What GitOps deploys from:** `deploy/argocd/`, `deploy/envs/`, and the preview environments' guardrails (`deploy/preview/`: namespace, quota, network policies, Ingress).
 - **The App's key** lives in the operator's Linux home (`~/.config/rarebit/`, mode 600; `plat` refuses a key others can read), named by `RAREBIT_AGENT_APP_ID` and `RAREBIT_AGENT_APP_KEY` in `.mise.local.toml`. It's never in git or in an agent's reach.
 
 ## Alternatives considered
@@ -56,7 +56,7 @@
   - Every agent pull request shows `rarebit-agents[bot]`, so it's obvious which work came from agents.
 - **Bad / risks:**
   - **The App's token could merge** a green pull request (`contents: write`; the ruleset requires no approval yet). It's short-lived and revoked after use, and never in an agent's reach. Requiring one approval, with the admin as the bypass actor, closes it (the next step in CLAUDE.md → Review).
-  - **The App can still push to any branch except `main`.** `plat` pushes only `agent/issue-<n>` and `agent/bench-*`. A ruleset that limits the App to `agent/**` makes that server-side (#106).
+  - **The App can still push to any branch except `main`,** the promotion branches (`promote/**`) included. `plat` pushes only `agent/issue-<n>` and `agent/bench-*`, and the promotion job (#107) accepts only the promoter App's pull requests. A ruleset that limits the App to `agent/**` makes that server-side (#106).
   - **The key is long-lived until rotated.** If it leaks: suspend the installation, delete the key, generate a new one (runbook).
   - **Agent pull requests run CI with the pull-request roles** (ADR 0061), like any contributor's, on code a person hasn't read yet. The protected paths keep the credentialed jobs' own files out of the agents' reach.
   - **The protected list is a denylist:** a new credentialed path has to be added to it.

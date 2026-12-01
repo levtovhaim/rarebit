@@ -286,9 +286,11 @@ BOT = ("rarebit-agents[bot]", "1+rarebit-agents[bot]@users.noreply.github.com")
 def test_protected_paths():
     for p in (".github/workflows/ci.yml", ".github/actions/aws-role/action.yml", "ci/ci-ok.sh", "infra/live/x.hcl",
               ".mise.toml", "Makefile", ".pre-commit-config.yaml", "platform/cli/src/plat/agents.py", "CLAUDE.md",
-              "deploy/argocd/root.yaml", "deploy/envs/prod/image-tags.yaml", ".claude/settings.json"):
+              "deploy/argocd/root.yaml", "deploy/envs/prod/image-tags.yaml", ".claude/settings.json",
+              "deploy/preview/templates/networkpolicy.yaml"):
         assert agents.protected(p), p
     for p in ("apps/game/src/metrics.ts", "data/categories/fruit.json", "deploy/platform/dashboards/game-overview.yaml",
+              "deploy/previews.md",
               "docs/runbooks/validator.md", "native/hebrew-normalize/tests/normalize_test.cpp", "apps/game/README.md"):
         assert not agents.protected(p), p
 

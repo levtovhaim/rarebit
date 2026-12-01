@@ -64,6 +64,7 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 
 - **Caps:** each agent's `--budget-usd` (default $3, at list price) and `--max-turns` (80); each is stopped after `--timeout-min` (45). A run is refused when its worst case plus this month's spend passes `RAREBIT_AGENTS_MONTHLY_USD` (default $30). The ledger is `~/.local/state/rarebit/agents-ledger.jsonl`.
 - **What's picked:** open `agent-task` issues opened by an owner, member or collaborator, without an `agent/issue-<n>` branch yet.
+- **Previews:** once preview environments are in (#107), an agent's pull request that changes an app or `deploy/` also builds all three images and gets a preview, like any contributor's: 10 agents at once is about 30 more image jobs and up to 10 previews of about 1 GiB each on the cluster. Run them with the local cluster down unless the previews are wanted. Burst replays (`agent/bench-*`) get no preview, so the bursts measure CI alone.
 - **Fleets:** a burst runs on whatever `RUNNER_FLEET` says when it starts. A person sets it, then puts it back to `policy`. It routes everyone's pull requests while it's set ([ci-runner-fallback.md](ci-runner-fallback.md)).
 - **Reviewing agent work:** read it in the pull request, not by `cd` into its clone. The clone's `.mise.toml` and `.claude/` are the agent's, and a shell with mise active, or a Claude session, would apply them.
 
@@ -79,7 +80,7 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 | `refused: … opened by someone without write access` | The issue's author isn't a collaborator. A maintainer opens it again in their own words |
 | A session ends at once with a sandbox error | bubblewrap or socat is missing, and `failIfUnavailable` stops it on purpose. Install them (Setup 4) |
 | An agent's result is `error_max_budget_usd` or `error_max_turns` | It hit its cap. Its partial work is in its clone; the issue may be too big for one agent |
-| `not published: protected paths …` | The agent changed what a person must change: CI, tool pins, the Makefile, `infra/`, `platform/`, `CLAUDE.md`, GitOps (ADR 0090). A person takes it from the clone, or splits the issue |
+| `not published: protected paths …` | The agent changed what a person must change: CI, tool pins, the Makefile, `infra/`, `platform/`, `CLAUDE.md`, GitOps, the previews' guardrails (ADR 0090). A person takes it from the clone, or splits the issue |
 | `not published: a commit not made by the agent` / `not based on main` / `merge commit` | The branch holds work that isn't the agent's own commits on `main`. Read its log before anything else |
 | `not published: gitleaks found …` | A secret-looking string in the agent's commits. Read it (redacted in the message) in the clone; never push it |
 | `not published: no branch agent/issue-<n>` | The agent didn't commit on its branch. Its log's last message says why |

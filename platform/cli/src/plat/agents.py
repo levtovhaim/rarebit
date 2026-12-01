@@ -52,8 +52,10 @@ TOKEN_PERMISSIONS = {"contents": "write", "pull_requests": "write"}
 PROMPT_FILE = "platform/agents/prompt.md"
 # Paths an agent commit may not touch: what credentialed CI jobs run (workflows, composite actions, the
 # check scripts, the tool pins, the Makefile, infra/ for the plan), the rules for contributors, plat itself,
-# and what GitOps deploys from. A person makes those changes (ADR 0090).
-PROTECTED_DIRS = (".github/", "ci/", "infra/", ".claude/", ".mise/", "platform/", "deploy/argocd/", "deploy/envs/")
+# what GitOps deploys from, and the preview environments' guardrails. A person makes those changes (ADR 0090).
+PROTECTED_DIRS = (
+    ".github/", "ci/", "infra/", ".claude/", ".mise/", "platform/", "deploy/argocd/", "deploy/envs/", "deploy/preview/",
+)
 PROTECTED_FILES = (
     ".mise.toml", "mise.toml", "Makefile", ".pre-commit-config.yaml", "renovate.json", "CLAUDE.md",
     ".gitattributes", ".gitignore", ".gitleaks.toml", ".gitleaksignore", ".trivyignore", "zizmor.yml",
