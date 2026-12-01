@@ -24,4 +24,7 @@ module "eks" {
   vpc_id             = var.vpc_id
   subnet_ids         = var.subnet_ids
   admin_cidrs        = var.admin_cidrs
+  backup_bucket_arn  = var.backup_bucket_arn
+  backup_prefix      = "example"
+  parameter_path     = "/rarebit/example"
 }

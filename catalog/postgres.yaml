@@ -3,7 +3,7 @@ apiVersion: backstage.io/v1alpha1
 kind: Resource
 metadata:
   name: postgres
-  description: The validator's word lists, the answer history and the rarity table. In the cluster, one CloudNativePG instance (deploy/platform/postgres/cluster.yaml).
+  description: The validator's word lists, the answer history and the rarity table. In the cluster, one CloudNativePG instance (deploy/platform/postgres/templates/cluster.yaml).
   labels:
     tier: "1" # without it every answer goes to a room vote
   links:

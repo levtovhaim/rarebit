@@ -1,6 +1,10 @@
-# An environment's EKS cluster (ADR 0047): terraform-aws-modules/eks with a small managed node group,
-# the add-ons every workload needs, and Pod Identity roles for the controllers that call AWS. What runs
-# in the cluster is installed by hand for now (docs/runbooks/eks.md), and by Argo CD later.
+# An environment's EKS cluster (ADR 0047): terraform-aws-modules/eks with one small managed node for
+# the system pods, the add-ons every workload needs, Karpenter's AWS side for every other node (ADR
+# 0072), and Pod Identity roles for what calls AWS from the cluster. What runs in the cluster comes from
+# git through Argo CD (infra/modules/gitops, ADR 0070).
+#
+# Every IAM role and policy here is named <name>-..., and everything carries the provider's tags: the
+# nightly teardown's role may delete only what's tagged with this environment (ADR 0075).
 
 # The provider's default_tags (root.hcl) don't reach launch templates' tag specifications or the
 # volumes the EBS CSI driver makes, so those take them explicitly (CLAUDE.md rule 6).
@@ -24,6 +28,22 @@ module "eks" {
   # no person's IAM name is written in git.
   authentication_mode                      = "API"
   enable_cluster_creator_admin_permissions = true
+  # And the nightly teardown's CI role (ADR 0075): it deletes the services and the nodes Karpenter made
+  # before the cluster goes, which takes the cluster's own API.
+  access_entries = var.teardown_role_arn == null ? {} : {
+    teardown = {
+      principal_arn = var.teardown_role_arn
+      policy_associations = {
+        admin = {
+          policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+          access_scope = { type = "cluster" }
+        }
+      }
+    }
+  }
+
+  # Karpenter finds the security group for its nodes by this tag (deploy/platform/karpenter-nodes).
+  node_security_group_tags = { "karpenter.sh/discovery" = var.name }
 
   # Cost: no control-plane logs and no customer-managed KMS key (EKS already encrypts secrets with a key
   # AWS owns). No IRSA OIDC provider either: the controllers use Pod Identity.
@@ -73,9 +93,12 @@ module "eks" {
     default = {
       ami_type       = "AL2023_x86_64_STANDARD"
       instance_types = var.node_instance_types
-      # On-demand: a spot interruption during a game is what this environment exists to avoid tonight.
-      # Karpenter, with spot first, replaces this node group later.
+      # On-demand: Karpenter runs here, and it can't start the node it runs on. The services' nodes come
+      # from Karpenter, spot first (ADR 0072).
       capacity_type = "ON_DEMAND"
+      # Named after the cluster, like every role here (ADR 0075), not the module's default-eks-node-group-.
+      iam_role_name            = "${var.name}-node"
+      iam_role_use_name_prefix = false
       # The nodes, their volumes and network interfaces carry the project's tags.
       launch_template_tags = data.aws_default_tags.current.tags
       # IMDSv2 only, and one network hop: a pod (not on the host network) can't reach the node's
@@ -92,6 +115,114 @@ module "eks" {
   }
 }
 
+# Karpenter's AWS side (ADR 0072): its controller's role, through Pod Identity in the karpenter
+# namespace; the role its nodes run with, and their access entry; the SQS queue EventBridge sends spot
+# interruptions, rebalance hints and instance state changes to, so Karpenter drains a node before AWS
+# takes it. Karpenter itself, its NodePool and its EC2NodeClass come from git (deploy/platform/karpenter*).
+module "karpenter" {
+  source  = "terraform-aws-modules/eks/aws//modules/karpenter"
+  version = "21.30.2"
+
+  cluster_name = module.eks.cluster_name
+
+  iam_role_name              = "${var.name}-karpenter"
+  iam_role_use_name_prefix   = false
+  iam_policy_name            = "${var.name}-karpenter"
+  iam_policy_use_name_prefix = false
+  # An inline policy on the role: the controller's policy is longer than the 6,144 characters a managed policy
+  # may hold (IAM refused it, LimitExceeded); an inline one may hold 10,240. It goes with the role.
+  enable_inline_policy = true
+
+  namespace       = "karpenter"
+  service_account = "karpenter"
+
+  # The role in EC2NodeClass.spec.role (deploy/platform/karpenter-nodes): Karpenter makes the instance
+  # profile from it.
+  node_iam_role_name            = "${var.name}-karpenter-node"
+  node_iam_role_use_name_prefix = false
+
+  queue_name       = "${var.name}-karpenter"
+  rule_name_prefix = "${var.name}-"
+}
+
+# Pod Identity roles for what reads or writes AWS from inside the cluster. Each module names its policy
+# <name>-..., not the module's default AmazonEKS_ (ADR 0075).
+
+# External Secrets reads this environment's parameters from SSM Parameter Store (ADR 0071). No KMS
+# permission: the parameters are encrypted with AWS's own key for SSM, whose key policy lets any role
+# allowed to read them decrypt through SSM.
+module "external_secrets_pod_identity" {
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
+  version = "2.11.0"
+
+  name               = "${var.name}-external-secrets"
+  use_name_prefix    = false
+  policy_name_prefix = "${var.name}-"
+
+  attach_custom_policy = true
+  policy_statements = [
+    {
+      sid       = "ReadThisEnvironmentsParameters"
+      actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+      resources = ["arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${var.parameter_path}/*"]
+    },
+  ]
+
+  associations = {
+    controller = {
+      cluster_name    = module.eks.cluster_name
+      namespace       = "external-secrets"
+      service_account = "external-secrets"
+    }
+  }
+}
+
+# Postgres's backups (ADR 0073): CloudNativePG runs barman-cloud in the database's own pod, under the
+# service account it names after the cluster. It writes this environment's folder of the backup
+# bucket, and reads it to restore.
+module "postgres_pod_identity" {
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
+  version = "2.11.0"
+
+  name               = "${var.name}-postgres-backups"
+  use_name_prefix    = false
+  policy_name_prefix = "${var.name}-"
+
+  attach_custom_policy = true
+  policy_statements = [
+    {
+      # IfExists: barman-cloud first checks the bucket with HeadBucket, which IAM authorizes as ListBucket with
+      # no prefix at all; a plain StringLike refused it (prod, 2026-11-30). A listing with any other prefix is
+      # still refused; one with none shows object names, never contents.
+      sid       = "ListThisEnvironmentsBackups"
+      actions   = ["s3:ListBucket"]
+      resources = [var.backup_bucket_arn]
+      condition = [{ test = "StringLikeIfExists", variable = "s3:prefix", values = ["${var.backup_prefix}/*", var.backup_prefix] }]
+    },
+    {
+      sid       = "FindTheBucketsRegion"
+      actions   = ["s3:GetBucketLocation"]
+      resources = [var.backup_bucket_arn]
+    },
+    {
+      sid       = "ReadAndWriteThisEnvironmentsBackups"
+      actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+      resources = ["${var.backup_bucket_arn}/${var.backup_prefix}/*"]
+    },
+  ]
+
+  associations = {
+    postgres = {
+      cluster_name    = module.eks.cluster_name
+      namespace       = var.postgres_namespace
+      service_account = var.postgres_cluster
+    }
+  }
+}
+
+data "aws_region" "current" {}
+data "aws_caller_identity" "current" {}
+
 # Pod Identity: an IAM role a Kubernetes service account assumes through the EKS Pod Identity agent,
 # with no OIDC provider and no annotation on the service account.
 module "ebs_csi_pod_identity" {
@@ -99,21 +230,26 @@ module "ebs_csi_pod_identity" {
   version = "2.11.0"
 
   name                      = "${var.name}-ebs-csi"
+  use_name_prefix           = false
+  policy_name_prefix        = "${var.name}-"
   attach_aws_ebs_csi_policy = true
 }
 
-# The AWS Load Balancer Controller turns the Ingresses into the one ALB (IngressGroup rarebit).
+# The AWS Load Balancer Controller turns the Ingresses into the one ALB (IngressGroup rarebit). It runs
+# in its own namespace, as every add-on Argo CD deploys (deploy/argocd/apps/projects.yaml).
 module "lb_controller_pod_identity" {
   source  = "terraform-aws-modules/eks-pod-identity/aws"
   version = "2.11.0"
 
   name                            = "${var.name}-aws-lb-controller"
+  use_name_prefix                 = false
+  policy_name_prefix              = "${var.name}-"
   attach_aws_lb_controller_policy = true
 
   associations = {
     controller = {
       cluster_name    = module.eks.cluster_name
-      namespace       = "kube-system"
+      namespace       = "aws-load-balancer-controller"
       service_account = "aws-load-balancer-controller"
     }
   }

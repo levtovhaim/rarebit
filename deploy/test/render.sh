@@ -53,6 +53,8 @@ fake_tag="main-0000000@sha256:$zeros"
 main_tag='^main-[0-9a-f]{7}@sha256:[0-9a-f]{64}$'
 
 ours() { [ -z "$(yq '.image.registry // ""' "$apps/$1/values.yaml")" ]; }
+# has_prometheus <env>: the environment runs kube-prometheus-stack (an add-on file of that chart)
+has_prometheus() { grep -lqx 'addon: kube-prometheus-stack' "$envs/$1"/platform/*.yaml 2>/dev/null; }
 
 # render <service> <environment or "-"> [helm args...]: the manifests on stdout
 render() {
@@ -70,12 +72,29 @@ render() {
     if ours "$svc" && [ ! -f "$envs/$env/$svc/image-tags.yaml" ]; then
       sets+=(--set-string "image.tag=$fake_tag")
     fi
-    # kind runs the Prometheus Operator, so its cluster serves ServiceMonitors, as Argo CD tells Helm there.
-    [ "$env" = kind ] && sets+=(--api-versions monitoring.coreos.com/v1/ServiceMonitor)
+    # Where the environment runs the Prometheus Operator, its cluster serves ServiceMonitors, as Argo CD
+    # tells Helm there.
+    has_prometheus "$env" && sets+=(--api-versions monitoring.coreos.com/v1/ServiceMonitor)
   fi
-  ours "$svc" && sets+=(--set "image.registry=$fake_registry")
+  # Our images' registry, as the services ApplicationSet passes it (global.registry, ADR 0070)
+  ours "$svc" && sets+=(--set "global.registry=$fake_registry")
   # The cluster's Kubernetes version (deploy/kind/cluster.yaml, ADR 0047), for templates that check it
   helm template "$svc" "$chart" --kube-version 1.37.0 "${files[@]}" "${sets[@]}" "$@"
+}
+
+# render_folder <env> <add-on file>: a folder add-on's manifests, as Argo CD applies them. A folder with a
+# Chart.yaml is a chart; outside kind, the cluster's bootstrap writes its values (infra/modules/gitops), so it
+# renders with a sample of them, deploy/test/values-<add-on>.yaml, where that exists.
+render_folder() {
+  local env=$1 dir args=()
+  dir="$root/$(yq '.manifests' "$2")"
+  if [ -f "$dir/Chart.yaml" ]; then
+    [ "$env" != kind ] && [ -f "$here/values-$(yq '.addon' "$2").yaml" ] && args+=(-f "$here/values-$(yq '.addon' "$2").yaml")
+    helm template "$(yq '.addon' "$2")" "$dir" --kube-version 1.37.0 -n "$(yq '.namespace' "$2")" "${args[@]}"
+  else
+    local m
+    for m in "$dir"/*.yaml; do printf -- '---\n'; cat "$m"; done
+  fi
 }
 
 # The catalog entry a service's labels come from: validator-migrate is the validator's.
@@ -92,7 +111,7 @@ mapfile -t environments < <([ -d "$envs" ] && find "$envs" -mindepth 1 -maxdepth
 
 # --- Part 1: lint, render, schemas, image tags --------------------------------------------------------
 assert "helm lint --strict (with the game's values)" \
-  helm lint --strict "$chart" -f "$apps/game/values.yaml" --set "image.registry=$fake_registry" --set-string "image.tag=$fake_tag"
+  helm lint --strict "$chart" -f "$apps/game/values.yaml" --set "global.registry=$fake_registry" --set-string "image.tag=$fake_tag"
 
 # Every render: "-/<service>" for deploy/apps alone, "<env>/<service>" for an environment's stack.
 renders=()
@@ -143,7 +162,7 @@ for env in "${environments[@]}"; do
     assert "$id: the add-on and namespace are Kubernetes names" \
       yq -e '(.addon | test("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")) and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))' "$f"
     assert "$id: no service has the add-on's name" test ! -d "$apps/$addon"
-    assert "$id: project $project is platform, rarebit-platform or policies" bash -c "[[ '$project' =~ ^(platform|rarebit-platform|policies)\$ ]]"
+    assert "$id: project $project is platform, karpenter, rarebit-platform or policies" bash -c "[[ '$project' =~ ^(platform|karpenter|rarebit-platform|policies)\$ ]]"
     assert "$id: project $project allows namespace $(yq '.namespace' "$f")" bash -c \
       "yq 'select(.metadata.name == \"$project\") | .spec.destinations[].namespace' '$projects' | grep -qx \"\$(yq '.namespace' '$f')\""
     assert "$id: a chart or a folder of manifests, not both" \
@@ -157,11 +176,18 @@ for env in "${environments[@]}"; do
     else
       assert "$id: its manifests are a folder in deploy/platform/" bash -c \
         "m=\"\$(yq '.manifests' '$f')\"; [[ \$m =~ ^(deploy/platform/[a-z0-9-]+|platform/policies)\$ ]] && [ -d '$root'/\"\$m\" ]"
-      # Valid against their schemas, the custom ones in deploy/test/schemas. CloudNativePG's Cluster is
-      # the one kind skipped: its schema is 420 KB, and prod applies the same file as it is (ADR 0048).
-      assert "$id: its manifests pass kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
-        -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
-        -skip postgresql.cnpg.io/v1/Cluster "$root/$(yq '.manifests' "$f")"
+      # Valid against their schemas, the custom ones in deploy/test/schemas. CloudNativePG's Cluster and
+      # External Secrets' ClusterSecretStore are skipped: their schemas are 420 and 455 KB (the second lists
+      # every secret provider). A folder that is a chart (deploy/platform/postgres) is
+      # rendered first, as Argo CD renders it, with the values a bootstrap writes for it (render_folder).
+      out="$tmp/folder_${env}_$addon.yaml"
+      if render_folder "$env" "$f" >"$out" 2>"$out.err"; then
+        assert "$id: its manifests pass kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
+          -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+          -skip postgresql.cnpg.io/v1/Cluster,external-secrets.io/v1/ClusterSecretStore "$out"
+      else
+        bad "$id renders: $(grep -m1 -v '^$' "$out.err")"
+      fi
     fi
   done
   for svc in "${services[@]}"; do
@@ -207,19 +233,38 @@ done < <(find "$envs" -name image-tags.yaml | sort)
 # kind's registry is for kind only.
 assert "localhost:5001 appears only under deploy/envs/kind" \
   test -z "$(grep -rlF 'localhost:5001' "$apps" "$envs" | grep -v "^$envs/kind/")"
-# What holds state is never deleted by Argo CD (ADR 0051): not by a prune, not with its Application.
-for f in "$root/deploy/platform/namespace/namespace.yaml" "$root/deploy/platform/postgres/cluster.yaml"; do
-  assert "${f#"$root"/}: Argo CD never deletes it (Delete=false, Prune=false)" bash -c \
-    "yq '.metadata.annotations[\"argocd.argoproj.io/sync-options\"]' '$f' | tr ',' '\n' | grep -qx Delete=false &&
-     yq '.metadata.annotations[\"argocd.argoproj.io/sync-options\"]' '$f' | tr ',' '\n' | grep -qx Prune=false"
+# What holds state is never deleted by Argo CD (ADR 0051): not by a prune, not with its Application. The
+# Postgres cluster as each environment renders it (render_folder).
+guarded() { # guarded <manifests file> <kind>: every object of the kind carries Delete=false and Prune=false
+  yq ea -e "[select(.kind == \"$2\") | .metadata.annotations[\"argocd.argoproj.io/sync-options\"] // \"\" | split(\",\") |
+    (contains([\"Delete=false\"]) and contains([\"Prune=false\"]))] | [length > 0, all] | all" "$1"
+}
+assert "deploy/platform/namespace/namespace.yaml: Argo CD never deletes it (Delete=false, Prune=false)" \
+  guarded "$root/deploy/platform/namespace/namespace.yaml" Namespace
+postgres_renders=0
+for out in "$tmp"/folder_*_postgres.yaml; do
+  [ -e "$out" ] || continue
+  postgres_renders=$((postgres_renders + 1))
+  id="$(basename "$out" .yaml)"
+  assert "${id#folder_}: Argo CD never deletes the Postgres cluster (Delete=false, Prune=false)" guarded "$out" Cluster
 done
-# A ServiceMonitor's kind comes from the Prometheus Operator's CRDs (ADR 0053): only kind runs Prometheus.
-# The chart renders one only where the cluster serves the kind, so elsewhere the check renders as if it did:
-# what it tests is that no other environment's values ask for one.
+assert "the Postgres cluster's delete guard was checked in each environment ($postgres_renders)" test "$postgres_renders" -ge 2
+# Outside kind, the Postgres cluster backs up to and restores from S3 with the bootstrap's values (ADR 0073):
+# its own generation, never the one it restores from.
 for env in "${environments[@]}"; do
-  if [ "$env" = kind ]; then
+  out="$tmp/folder_${env}_postgres.yaml"
+  [ "$env" != kind ] && [ -e "$out" ] || continue
+  assert "$env/postgres: backs up to its own generation, restores from the previous one, takes a base backup at once" \
+    yq ea -e '[select(.kind == "Cluster") | ((.spec.backup.barmanObjectStore.serverName != .spec.externalClusters[0].barmanObjectStore.serverName)
+      and (.spec.bootstrap.recovery.source == .spec.externalClusters[0].name))] + [select(.kind == "ScheduledBackup") | .spec.immediate] | [length == 2, all] | all' "$out"
+done
+# A ServiceMonitor's kind comes from the Prometheus Operator's CRDs (ADR 0053): only an environment that runs
+# kube-prometheus-stack has one. The chart renders one only where the cluster serves the kind, so elsewhere
+# the check renders as if it did: what it tests is that no other environment's values ask for one.
+for env in "${environments[@]}"; do
+  if has_prometheus "$env"; then
     monitors="$(cat "$tmp/${env}"_*.yaml 2>/dev/null | yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
-    assert "kind: game, validator and web have a ServiceMonitor" test "$monitors" = game,validator,web
+    assert "$env: game, validator and web have a ServiceMonitor" test "$monitors" = game,validator,web
   else
     monitors="$(for svc in "${services[@]}"; do render "$svc" "$env" --api-versions monitoring.coreos.com/v1/ServiceMonitor 2>/dev/null; done |
       yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
@@ -234,10 +279,13 @@ done
 #     the add-on's own by default.
 # helm template fetches the chart, at its pinned version, from its repository: up to three tries, since a
 # chart repository is a web page that can blink.
+# A repository without a scheme is an OCI registry, as Argo CD writes it (deploy/envs/prod/platform/karpenter.yaml):
+# helm template takes the chart's name after --repo, or the chart's whole oci:// reference.
 helm_fetch() { # helm_fetch <out> <release> <chart> <repository> <version> <namespace> <values file>
-  local try
+  local try from=("$3" --repo "$4")
+  [[ $4 == https://* ]] || from=("oci://$4/$3")
   for try in 1 2 3; do
-    helm template "$2" "$3" --repo "$4" --version "$5" --kube-version 1.37.0 -n "$6" -f "$7" >"$1" 2>"$1.err" && return 0
+    helm template "$2" "${from[@]}" --version "$5" --kube-version 1.37.0 -n "$6" -f "$7" >"$1" 2>"$1.err" && return 0
     [ "$try" = 3 ] || sleep $((try * 5))
   done
   return 1
@@ -327,16 +375,17 @@ assert "platform/policies: the call-out check read the expressions of every poli
   test "$read_exprs" -gt 0 -a "$read_exprs" = "$(find "$policies" -maxdepth 1 -name '*.yaml' | wc -l)"
 assert "platform/policies: no call out of the object (http, resource, globalContext, imagedata)${calls:+ (in: $calls)}" test -z "$calls"
 
-# Argo CD's own chart and manifests (deploy/argocd, ADR 0051). The bootstrap installs the chart at the version and
-# from the repository deploy/kind/kind.sh pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.
+# Argo CD's own chart and manifests (deploy/argocd, ADR 0051). Each bootstrap (kind's, infra/modules/gitops) installs the
+# chart deploy/argocd/chart.yaml pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.
 #   - The chart, like an add-on's: every image by digest, everything in argocd.
 #   - The manifests against the schemas of Argo CD's CRDs in that chart, made strict (deploy/test/schemas/README.md).
 #     They're taken from the chart on each run: ApplicationSet's alone is 2 MB.
 #   - The guards a typo would drop silently (ADRs 0051, 0058): what an ApplicationSet deletes, missingkey=error, the
 #     reads of the cluster's branch and environment that fail when it has none, the text Argo CD parses after
 #     filling it in, and a root that deploys nothing but projects and sets.
-argocd_version="$(sed -n 's/^argocd_chart=\([0-9][0-9.]*\)$/\1/p' "$root/deploy/kind/kind.sh")"
-argocd_repo="$(sed -n 's/.* argo-cd --repo \(https:[^ ]*\) .*/\1/p' "$root/deploy/kind/kind.sh")"
+argocd_version="$(yq '.version' "$root/deploy/argocd/chart.yaml")"
+argocd_repo="$(yq '.repository' "$root/deploy/argocd/chart.yaml")"
+assert "deploy/argocd/chart.yaml: the argo-cd chart, which every bootstrap installs" test "$(yq '.name' "$root/deploy/argocd/chart.yaml")" = argo-cd
 argocd_out="$tmp/argocd.yaml"
 if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
   helm_fetch "$argocd_out" argocd argo-cd "$argocd_repo" "$argocd_version" argocd "$root/deploy/argocd/values.yaml"; then
@@ -357,7 +406,7 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
     -schema-location "$tmp/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     "$root/deploy/argocd/root.yaml" "$root"/deploy/argocd/apps/*.yaml
 else
-  bad "argo-cd ${argocd_version:-(no version in deploy/kind/kind.sh)} from ${argocd_repo:-(no repository in deploy/kind/kind.sh)} renders: $(grep -m1 -v '^$' "$argocd_out.err" 2>/dev/null)"
+  bad "argo-cd ${argocd_version:-(no version in deploy/argocd/chart.yaml)} from ${argocd_repo:-(no repository in deploy/argocd/chart.yaml)} renders: $(grep -m1 -v '^$' "$argocd_out.err" 2>/dev/null)"
 fi
 apps_dir="$root/deploy/argocd/apps"
 # The root applies every .yml, .json and .jsonnet file in the folder too, which these checks wouldn't read.
@@ -381,9 +430,11 @@ for f in "$apps_dir"/*.yaml; do
   assert "$id: a field its template misses fails the render (missingkey=error)" \
     all_sets "$f" '.spec.goTemplate == true and (.spec.goTemplateOptions // [] | any_c(. == "missingkey=error"))'
   assert "$id: a retried sync takes the latest commit (retry.refresh)" all_sets "$f" '.spec.template.spec.syncPolicy.retry.refresh == true'
-  for read in 'annotations "rarebit/revision"' 'labels "rarebit/env"'; do
+  for read in 'annotations "rarebit/revision"' 'labels "rarebit/env"' 'annotations "rarebit/registry"'; do
     reads="$(count "${read#* }" "$f")"
     guarded="$(count "or (index .metadata.$read) (fail " "$f")"
+    # The platform set never reads the registry: nothing to guard there.
+    [ "$reads" = 0 ] && [ "${read#* }" = '"rarebit/registry"' ] && continue
     assert "$id: every read of the cluster's ${read#* } fails when it has none ($guarded of $reads)" test "$reads" -gt 0 -a "$guarded" = "$reads"
   done
   assert "$id: no key built in a raw string, out of the guards' sight" test "$(count '`rarebit/' "$f")" = 0
@@ -391,11 +442,11 @@ for f in "$apps_dir"/*.yaml; do
   # key would vanish without an error. Only the keys the template is known to need.
   keys() { grep -oE '^[[:space:]]*(- )?[A-Za-z][A-Za-z0-9]*:' | sed -E 's/^[[:space:]]*(- )?//; s/:$//' | sort -u; }
   extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.templatePatch // ""' "$f" | keys |
-    grep -vxE 'spec|sources|repoURL|chart|targetRevision|helm|releaseName|valueFiles|ref|path')"
+    grep -vxE 'spec|sources|repoURL|chart|targetRevision|helm|releaseName|valueFiles|ref|path|values')"
   assert "$id: its templatePatch holds only the keys it's known to need${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
   extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.template.spec.sources[]?.helm.values // ""' "$f" | keys |
-    grep -vxE 'image|registry|tag')"
-  assert "$id: its Helm values text holds only image.registry and image.tag${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
+    grep -vxE 'global|image|registry|tag')"
+  assert "$id: its Helm values text holds only global.registry and image.tag${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
 done
 assert "deploy/argocd/apps: the platform and services ApplicationSets were checked ($appsets)" test "$appsets" -ge 2
 assert "deploy/argocd/root.yaml: the root project deploys only AppProjects and ApplicationSets, into argocd here" \
@@ -411,6 +462,10 @@ assert "deploy/argocd/apps: no AppProject named root" test "$(yq ea '[select(.ki
 want="$(yq 'select(.metadata.name == "rarebit") | .spec.namespaceResourceWhitelist[].kind | downcase' "$projects" | sort | tr '\n' ,)"
 have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/name=' "$root/docs/runbooks/kind.md" | head -1 | cut -d' ' -f2 | tr ',' '\n' | sort | tr '\n' ,)"
 assert "docs/runbooks/kind.md: removing a service deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
+# So does prod's teardown, which deletes the services itself before the cluster goes (ADR 0058, 0075): a kind
+# it missed (an Ingress) would keep its ALB, and the network's destroy would hang on it.
+have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/part-of=rarebit' "$root/platform/env.sh" | head -1 | cut -d' ' -f2 | tr ',' '\n' | sort | tr '\n' ,)"
+assert "platform/env.sh: down deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'
@@ -440,6 +495,8 @@ for id in "${renders[@]}"; do
     [ "$(q "[select(.kind == \"$kind\")] | length")" = 0 ] && continue
     labels="$(q "select(.kind == \"$kind\") | .metadata.labels")"
     assert "$id $kind: part-of rarebit" test "$(yq '.["app.kubernetes.io/part-of"]' <<<"$labels")" = rarebit
+    # prod's teardown deletes the services by these two labels (platform/env.sh down)
+    assert "$id $kind: managed-by Helm" test "$(yq '.["app.kubernetes.io/managed-by"]' <<<"$labels")" = Helm
     assert "$id $kind: name label" test "$(yq '.["app.kubernetes.io/name"]' <<<"$labels")" = "$svc"
     assert "$id $kind: owner $want_owner (catalog)" test "$(yq '.owner' <<<"$labels")" = "$want_owner"
     assert "$id $kind: tier $want_tier (catalog)" test "$(yq '.tier' <<<"$labels")" = "$want_tier"
@@ -608,6 +665,8 @@ refuse "a CPU limit (it only throttles)" redis --set resources.limits.cpu=1
 refuse "Recreate with more than one replica (every pod stops at once)" game --set rollout.strategy=Recreate
 refuse "an ingress class other than alb or traefik" redis --set ingress.className=nginx
 refuse "a local registry other than kind's" game --set image.registry=localhost:5000
+refuse "our image with no registry from the environment" game --set global.registry=
+refuse "another registry from the environment" game --set global.registry=ghcr.io
 refuse "another IngressGroup" game --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/group\.name=other'
 refuse "an annotation the chart doesn't allow" game --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/actions\.redirect=x'
 refuse "a volume from the node (hostPath)" redis --set 'volumes[0].name=host' --set 'volumes[0].hostPath.path=/'

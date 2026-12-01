@@ -1,0 +1,10 @@
+# The AWS Load Balancer Controller: the Ingresses become the one ALB of IngressGroup rarebit
+# (deploy/platform/aws-load-balancer-controller, ADR 0048).
+addon: aws-load-balancer-controller
+namespace: aws-load-balancer-controller
+appProject: platform
+createNamespace: true
+chart:
+  repoURL: https://aws.github.io/eks-charts
+  name: aws-load-balancer-controller
+  version: 3.6.3 # app v3.6.3, 2026-11-13

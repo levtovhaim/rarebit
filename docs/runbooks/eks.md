@@ -1,37 +1,32 @@
-# Runbook: bring prod's EKS environment up, deploy the game, and tear it all down
+# Runbook: bring prod's EKS environment up, and tear it all down
 
 - **Alert(s):** none yet. Monitoring comes with the observability stack. Until then, this runbook is the procedure, and its "What it means" table covers what goes wrong in it.
-- **Service:** prod (ADRs 0046–0048):
-  - `infra/live/prod/network` and `infra/live/prod/eks`;
-  - the add-ons in `deploy/platform`;
-  - the services in `deploy/apps` with `deploy/envs/prod`.
+- **Service:** prod (ADRs 0046, 0047, 0070–0075):
+  - `infra/live/prod/network`, `infra/live/prod/eks` and `infra/live/prod/gitops` (Argo CD and the root);
+  - from git, through Argo CD: the add-ons in `deploy/envs/prod/platform` and the services in `deploy/apps` with `deploy/envs/prod`;
+  - `infra/live/_global/backups`, where Postgres waits while prod is down (ADR 0073).
 - **Severity:** page while players are on it, ticket otherwise
-- **Last fired on purpose:** 2026-11-27.
-  - Brought up by hand with the steps below.
-  - The game was played on a phone and by the bots: 10 rounds, answers in 78 ms at the 95th percentile.
-  - Torn down with `bash platform/env.sh down`: the leak check found nothing.
+- **Last fired on purpose:** 2026-11-27, by hand with Helm (before Argo CD): the game played on a phone and by the bots, and torn down with a clean leak check. On Argo CD: see the sprint's pull request.
 
-Everything here changes AWS or the cluster, so a person runs it (CLAUDE.md rule 2), in WSL, from the repo root (mise sets `AWS_PROFILE=rarebit` there), with `aws login --profile rarebit` done. Two values come from `.mise.local.toml`, which git ignores:
+Everything here changes AWS or the cluster, so a person runs it (CLAUDE.md rule 2), in WSL, from the repo root (mise sets `AWS_PROFILE=rarebit` there), with `aws login --profile rarebit` done; or the nightly teardown runs `down` (ADR 0075). Two values come from `.mise.local.toml`, which git ignores:
 - `RAREBIT_AWS_ACCOUNT_ID`;
 - `RAREBIT_ADMIN_CIDR`, your own address as a `/32` (`curl -s https://checkip.amazonaws.com`). It's the only address the cluster's API answers.
 
-**One command each way** (`platform/env.sh`, ADR 0049). It runs this runbook's steps in order, with the waits and the leak check:
+**One command each way** (`platform/env.sh`, ADR 0049; `plat env up` and `plat env down` call it):
 
 ```bash
-bash platform/env.sh up       # Bring up, steps 2 to 10, then the page check (about 25 minutes)
-bash platform/env.sh down     # Tear down, steps 1 to 6 (about 15 minutes)
-bash platform/env.sh status   # read-only: the cluster, the game's link, and what exists that bills
+bash platform/env.sh up       # network, cluster, Argo CD; then Argo CD deploys the rest from git (about 25 minutes)
+bash platform/env.sh down     # Postgres's backup, the services and the ALB, Karpenter's nodes, then Terraform (about 20 minutes)
+bash platform/env.sh status   # read-only: the cluster, its nodes, the game's link, Argo CD's Applications, what bills
 ```
 
 - **Before anything else,** it checks the tools, that you're logged in to the project account, and that `RAREBIT_ADMIN_CIDR` is your current address.
 - **Run `aws login --profile rarebit` right before,** so the login lasts the whole run.
 - **Without `--yes`,** Terraform shows each plan and asks. **With `--yes`,** nothing asks.
 - **When it stops,** it names the step. Fix the cause with the table below, then run the same command again. Every step can run again.
-- **It doesn't do Bring up steps 0 and 1.** `up` checks that the images exist and stops if they don't.
+- **Argo CD deploys main.** To try a branch first, push it and set `RAREBIT_PROD_REVISION=<branch>` for `up` (and back to main after it merges).
 
-The steps below are what the script does. Use them to understand a failure, or to run one step by hand.
-
-**Cost while it's up:** about $0.36/h (`docs/cost.md`). That's the control plane, two c7i-flex.large nodes, the NAT instance and the public addresses, the ALB and the volumes. Tear it down when the session ends.
+**Cost while it's up:** about $0.37/h with Karpenter's nodes on spot, about $0.56 on-demand (`docs/cost.md`): the control plane, one on-demand node, Karpenter's nodes, the NAT instance and the public addresses, the ALB and the volumes. The nightly teardown takes it down at 21:17 UTC unless `KEEP_ALIVE_UNTIL` is later (Prevention).
 
 ## What it means
 
@@ -39,115 +34,73 @@ The steps below are what the script does. Use them to understand a failure, or t
 |---|---|
 | `env.sh` stops: `RAREBIT_ADMIN_CIDR is …, but your address is now …` | Your public address changed. Set the new `/32` in `.mise.local.toml`, then run again. `down` needs it too: without `kubectl`, nothing would delete the ALB |
 | `env.sh` stops: `logged in to another AWS account` | `AWS_PROFILE` or your login points elsewhere. Run `aws login --profile rarebit` |
-| `env.sh` stops at `still there` (the ALB, target groups, security groups or a volume) | The controller didn't delete them in time. Check its logs, then delete them by hand (Tear down, step 6) and run again |
-| `terragrunt apply` in `eks` fails with `RAREBIT_ADMIN_CIDR` | The variable isn't set, or isn't a `/32` |
-| `terragrunt` in `eks` fails with `prod/eks is not in private_state_units` | Someone took it out of `infra/live/_global/shared.hcl`: its state would become readable by pull request plans (ADR 0042) |
-| The `eks` apply fails with an error about the account's plan | The account's plan doesn't allow it. Destroy the network at once (Tear down, step 5), so nothing bills |
-| `kubectl` times out | Your address changed since the apply: set `RAREBIT_ADMIN_CIDR` again and apply `eks` (a few seconds) |
-| Postgres's claim stays `Pending` | No default StorageClass: `kubectl get storageclass` must show `ebs-csi-default-sc (default)`, from the EBS CSI add-on's configuration |
-| No ALB appears (`kubectl get ingress` shows no address) | Read the LB controller's logs: `kubectl -n kube-system logs deploy/aws-load-balancer-controller`. Usually a missing subnet tag, or its Pod Identity role |
-| An Auto Scaling group or node group fails with `not eligible for Free Tier` | The account is on the AWS Free plan, which launches only some instance types (`aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true`): use one of those. The real error is in `aws autoscaling describe-scaling-activities`; the apply shows only "Authentication Failure" |
-| Pods stuck `Pending` | `kubectl describe pod`: two c7i-flex.large nodes are full, or a volume can't attach (the EBS CSI driver) |
-| `validator-migrate` Job fails | Postgres isn't ready yet, or the Secret `rarebit-pg-app` doesn't exist: wait for the cluster, then run step 9's `deploy validator-migrate` again |
-| The page loads but the game says it can't connect | `ALLOWED_ORIGINS` doesn't match the page's origin (step 10) |
+| `env.sh up` stops: `origin has no branch …` | `RAREBIT_PROD_REVISION` names a branch GitHub doesn't have: push it, or unset the variable |
+| The `eks` apply fails creating the teardown's access entry | `gha-teardown` doesn't exist yet: apply `_global/github-oidc` first (Bring up, step 0) |
+| `terragrunt` in `eks` or `gitops` fails with `… is not in private_state_units` | Someone took it out of `infra/live/_global/shared.hcl`: its state would become readable by pull request plans (ADR 0042) |
+| `env.sh up` waits at `The ALB` | The controller isn't up, or can't make the ALB. `kubectl -n argocd get application aws-load-balancer-controller` (Synced/Healthy?), then `kubectl -n aws-load-balancer-controller logs deploy/aws-load-balancer-controller`: a missing subnet tag, its Pod Identity role, or no VPC named `rarebit-prod` |
+| Every Application in `rarebit` fails: `namespaces "rarebit" not found` | The app namespace wasn't made before Argo CD's first sync (Bring up, step 2): Argo CD's `namespace` Application shows its own destination namespace as Synced while it's missing, and never makes it. Apply it, then push any commit or sync the Applications again |
+| `kube-prometheus-stack` stays `Progressing`, with no Prometheus pod | The operator started before its CRDs and logged `prometheuses … not installed`: it never runs that controller. `kubectl -n monitoring rollout restart deployment kube-prometheus-stack-operator`. A new cluster syncs CRDs in wave 0, the operator in wave 1 and Prometheus in wave 2, so it doesn't happen there |
+| `kube-prometheus-stack`'s sync stays Running: `waiting for healthy state of …/Prometheus` | A wave order that waits for Prometheus before its operator (fixed in git): end the sync with `kubectl -n argocd patch application kube-prometheus-stack --type merge -p '{"status":{"operationState":{"phase":"Terminating"}}}'`, and Argo CD syncs again from the latest commit |
+| An Application stays `Progressing` or `Degraded` | `kubectl -n argocd get application <name> -o yaml` → `status.conditions` and `status.operationState.message`. A sync that waits on a CRD (`postgres`, `karpenter-nodes`, the ExternalSecrets) retries for about 20 minutes, then stops: `kubectl -n argocd patch application <name> --type merge -p '{"operation":{"sync":{}}}'` starts it again |
+| Pods stuck `Pending`, and no new node | Karpenter: `kubectl -n karpenter logs deploy/karpenter`. The NodePool's limits, an instance type the account's plan refuses (`not eligible for Free Tier`), or no spot capacity |
+| A node from Karpenter never becomes Ready | Its role's access entry or its security group: `kubectl get nodeclaims`, then the instance's console output in the EC2 console |
+| `redis` or `grafana-admin` Secret missing | External Secrets: `kubectl get externalsecret -A` (the `READY` column and its message). `AccessDenied` means the Pod Identity association or the parameter's path |
+| Postgres stays `Setting up primary` after `up` | Its restore: `kubectl -n rarebit logs -l cnpg.io/jobRole=full-recovery`. A generation with no good base backup: set `RAREBIT_PG_RESTORE_FROM` to an older one (`aws s3 ls s3://rarebit-backups-<account>-eu-central-1/prod/`), or `none` to start empty, then tear down and bring up again |
+| A backup stays `pending`; the operator logs `A backup is already in progress or waiting to be started` | An earlier backup is stuck in `walArchivingFailing` (it ran while the WAL archive was failing): it never started, holds nothing, and blocks every later one. `env.sh down` deletes such backups before its own; by hand: `kubectl -n rarebit delete backup <name>` |
+| `env.sh down` stops at `Postgres's last backup` | `kubectl -n rarebit describe backup <name>`. Fix it and run again, or run `down --yes`: it goes on when this generation has an earlier base backup (the WAL archive holds all but the last few minutes), and keeps the volume when it has none |
+| `down --yes` fails at the leak check: `Postgres's volume … is kept on purpose` | The last backup failed and this generation had none: its data is only on that EBS volume (2 GiB, cents a month). Don't delete it. On the next `up`, before Argo CD's first sync of `postgres`, make a PersistentVolume for it and a claim `rarebit-pg-1` bound to it, and bootstrap the cluster from that volume, or start a throwaway Postgres on it and `pg_dump` the data. Ask for help: there's no script for it yet |
+| `plat doctor`: `teardown env` fails | GitHub's environment `teardown` is missing, or admits other branches than main: any branch's workflow could then take the teardown role. Bring up, step 0 |
+| `env.sh down` stops at `still there` (the ALB, target groups, security groups, a volume, an instance) | The controllers didn't delete them in time. Check their logs, then delete them by hand (Tear down, step 3) and run again |
+| `terragrunt destroy` in `eks` fails: `DeleteConflict` on the Karpenter node role | Karpenter's instance profile is still attached: `kubectl delete ec2nodeclasses --all` didn't finish before the cluster went. `aws iam list-instance-profiles-for-role --role-name rarebit-prod-karpenter-node`, then remove the role from it and delete it (rule 2) |
+| `terragrunt destroy` in `network` hangs on the VPC | Something a controller created is still there: an ALB, a target group, a security group, a Karpenter instance's network interface (Tear down, step 3) |
+| The page loads but the game says it can't connect | `ALLOWED_ORIGINS` doesn't match the page's origin: the ConfigMap `game-origin` (Bring up, step 4) |
 | `push-images.sh` fails part way | Run it again: images already pushed for that commit are kept, the rest are built |
-| `terragrunt destroy` in `network` hangs on the VPC | Something the LB controller created is still there: an ALB, a target group, a security group (Tear down, step 2) |
 
 ## Impact on players
 
-When it's down, there's no game at the link. A Redis restart ends the games in play; players start new ones.
+When it's down, there's no game at the link. A Redis restart ends the games in play; players start new ones. A spot node taken by AWS moves its game pods: their players reconnect.
 
 ## Bring up
 
-0. **Once, before prod/eks's first apply,** and only if `_global/github-oidc` wasn't applied since `prod/eks` joined `private_state_units` (`infra/live/_global/shared.hcl`): apply it, so pull request plans can't read the cluster's state, or describe the cluster and its access entries (they hold your home address and IAM user, ADR 0042):
+0. **Once, before this version's first `up`:**
+   - the GitHub environment `teardown`, with its deployment rule set to the `main` branch only (Settings → Environments → New environment → Deployment branches and tags → Selected branches → `main`): without that rule, any branch's workflow could take the teardown role (ADR 0075);
+   - then `_global/github-oidc` (the teardown role, and `prod/gitops` among the private units) and `_global/backups` (the bucket):
 
    ```bash
    cd infra/live/_global/github-oidc && terragrunt apply && cd -
+   cd infra/live/_global/backups && terragrunt apply && cd -
    ```
 
    And every time, check who you are: `aws sts get-caller-identity` must show your user in the project account.
 
-1. **The images first:** they need no cluster, so the cluster doesn't bill while they build. Built from a `main` commit and pushed as `main-<sha7>`. The script writes `deploy/envs/prod/*/image-tags.yaml`; commit those files on the pull request's branch:
+1. **The images first:** they need no cluster, so the cluster doesn't bill while they build. CI pushes `main-<sha7>` on every merge (ADR 0061); `deploy/envs/prod/*/image-tags.yaml` pin them by digest. `env.sh up` checks each is in ECR before anything bills.
 
-   ```bash
-   bash deploy/push-images.sh prod
-   ```
-
-2. **The network, then the cluster** (about 3 and 15 minutes). Read each plan before you answer `yes`:
+2. **The network, the cluster, then Argo CD** (about 3, 15 and 3 minutes). Read each plan before you answer `yes`:
 
    ```bash
    cd infra/live/prod/network && terragrunt apply && cd -
    cd infra/live/prod/eks && terragrunt apply && cd -
-   ```
-
-3. **kubectl:**
-
-   ```bash
    aws eks update-kubeconfig --profile rarebit --region eu-central-1 --name rarebit-prod --alias rarebit-prod
-   kubectl config use-context rarebit-prod
-   kubectl get nodes          # two nodes, Ready
-   kubectl get storageclass   # ebs-csi-default-sc (default)
+   kubectl --context rarebit-prod apply -f deploy/platform/namespace/namespace.yaml   # once, before Argo CD (ADR 0051)
+   cd infra/live/prod/gitops && terragrunt apply && cd -
    ```
 
-4. **The app namespace, before anything runs in it** (its labels only apply to pods created after them):
+   The gitops unit installs Argo CD, writes the cluster Secret (`kubectl -n argocd get secret in-cluster -o yaml`: the environment, the branch, the registry, Postgres's generation and the one it restores from) and the root, makes the passwords in SSM, and stops (ADR 0070).
+
+3. **Argo CD deploys the rest from git,** retrying what waits on another add-on's CRDs:
 
    ```bash
-   kubectl apply -f deploy/platform/namespace/namespace.yaml
+   kubectl -n argocd get applications -w     # every one Synced and Healthy, after 10 to 15 minutes
+   kubectl get nodes -L karpenter.sh/capacity-type,node.kubernetes.io/instance-type
    ```
 
-5. **The AWS Load Balancer Controller** (its role comes through Pod Identity):
+4. **The game's origin.** Once the ALB exists, the game's pods (which wait for this ConfigMap) start:
 
    ```bash
-   helm repo add eks https://aws.github.io/eks-charts && helm repo update eks
-   helm install aws-load-balancer-controller eks/aws-load-balancer-controller --version 3.6.3 \
-     --namespace kube-system -f deploy/platform/aws-load-balancer-controller/values.yaml \
-     --set vpcId="$(cd infra/live/prod/network && terragrunt output -raw vpc_id)" --wait
+   alb="$(kubectl -n rarebit get ingress web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
+   kubectl -n rarebit create configmap game-origin --from-literal=origins="http://$alb"
+   echo "http://$alb"
    ```
-
-6. **Postgres:** the operator, then the cluster. Wait until it's healthy:
-
-   ```bash
-   helm repo add cnpg https://cloudnative-pg.github.io/charts && helm repo update cnpg
-   helm install cnpg cnpg/cloudnative-pg --version 0.29.2 --namespace cnpg-system --create-namespace \
-     -f deploy/platform/cloudnative-pg/values.yaml --wait
-   kubectl apply -f deploy/platform/postgres/cluster.yaml
-   kubectl -n rarebit wait cluster/rarebit-pg --for=condition=Ready --timeout=10m
-   ```
-
-7. **Redis's password, and a placeholder for the game's origin.** The real origin comes in step 10:
-
-   ```bash
-   kubectl -n rarebit create secret generic redis --from-literal=password="$(openssl rand -hex 24)"
-   kubectl -n rarebit create configmap game-origin --from-literal=origins=http://placeholder.invalid
-   ```
-
-8. **A helper for the services:**
-
-   ```bash
-   reg="$RAREBIT_AWS_ACCOUNT_ID.dkr.ecr.eu-central-1.amazonaws.com"
-   deploy() {  # deploy <service>: deploy/apps, then deploy/envs/prod where it has values for it
-     local files=(-f "deploy/apps/$1/values.yaml") f
-     for f in values.yaml image-tags.yaml; do [ -f "deploy/envs/prod/$1/$f" ] && files+=(-f "deploy/envs/prod/$1/$f"); done
-     local sets=()
-     [ "$1" = redis ] || sets+=(--set image.registry="$reg")
-     helm upgrade --install "$1" deploy/charts/service -n rarebit "${files[@]}" "${sets[@]}" --wait --wait-for-jobs --timeout 15m
-   }
-   ```
-
-9. **The services**, in this order: Redis, the migration (it waits for its Job), then the rest:
-
-   ```bash
-   deploy redis && deploy validator-migrate && deploy validator && deploy game && deploy web
-   ```
-
-10. **The game's origin.** The ALB exists now. Point the game at its hostname, then restart it:
-
-    ```bash
-    alb="$(kubectl -n rarebit get ingress web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
-    kubectl -n rarebit create configmap game-origin --from-literal=origins="http://$alb" --dry-run=client -o yaml | kubectl apply -f -
-    kubectl -n rarebit rollout restart deploy/game && kubectl -n rarebit rollout status deploy/game
-    echo "http://$alb"
-    ```
 
 ## Verify
 
@@ -156,77 +109,81 @@ curl -fsS "http://$alb/" | grep -q 'id="root"' && echo "web UI: ok"
 make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb" --origin "http://$alb" --timeout 300
 ```
 
-- The bots' verdict is `ok`.
-- Open `http://$alb` on a phone and play a round.
-- The web UI drains on SIGQUIT: `kubectl -n rarebit delete pod -l app.kubernetes.io/name=web --wait=false`, then `kubectl -n rarebit logs -l app.kubernetes.io/name=web -f`. After the 15 s pause, nginx logs a graceful shutdown.
+- The bots' verdict is `ok`. Open `http://$alb` on a phone and play a round.
+- **Postgres restored:** `kubectl -n rarebit exec rarebit-pg-1 -c postgres -- psql -d app -c 'select count(*) from <table>'` matches what it was before the last `down`.
+- **Its backups:** `kubectl -n rarebit get backups` shows the first one `completed` within minutes of `up`.
+- **Grafana:** `kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80`, then http://127.0.0.1:8092 as `admin`, with `aws ssm get-parameter --name /rarebit/prod/grafana-admin-password --with-decryption --query Parameter.Value --output text`.
+- **Argo CD:** `kubectl -n argocd port-forward svc/argocd-server 8091:80`, then http://127.0.0.1:8091 as `admin` (`argocd-initial-admin-secret`).
 - **The link is plain HTTP for now** (no domain or TLS yet, #45). Resume tokens and answers travel unencrypted, so share it only for testing.
 
 ## Tear down
 
-The order matters. The LB controller created the ALB, its target groups and security groups, and the EBS CSI driver Postgres's volume, all outside Terraform. They have to go while the controllers still run, before the cluster and the VPC.
+The order matters. The LB controller made the ALB, its target groups and security groups; the EBS CSI driver made Postgres's volume; Karpenter made its nodes and their instance profile. All of them are outside Terraform, so they go while their controllers still run, before the cluster and the VPC. Since ADR 0058, deleting Argo CD's Applications leaves the workloads running, so the teardown deletes them itself.
 
-1. **The services.** The Ingresses go with them, and the controller deletes the ALB:
+1. **Argo CD stops, then the services go by label** (the shared chart's objects, of every kind the `rarebit` project allows), and with their Ingresses the ALB. CloudNativePG's own objects stay, so its backup still has its role:
 
    ```bash
-   helm -n rarebit uninstall web game validator validator-migrate redis
+   kubectl -n argocd scale statefulset argocd-application-controller --replicas=0
+   kubectl -n argocd scale deployment argocd-applicationset-controller --replicas=0
+   kubectl -n rarebit delete deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm --wait
    ```
 
-2. **Wait until the ALB, its target groups and its security groups are gone.** Each must print nothing; run them again until they do:
+2. **Postgres's last backup** (ADR 0073), now that nothing writes, and wait for `completed`:
+
+   ```bash
+   kubectl -n rarebit apply -f - <<'EOF'
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Backup
+   metadata:
+     name: before-down
+     namespace: rarebit
+   spec:
+     method: barmanObjectStore
+     cluster:
+       name: rarebit-pg
+   EOF
+   kubectl -n rarebit get backup before-down -w
+   ```
+
+3. **Wait until the ALB, its target groups and security groups, Postgres's volume and Karpenter's nodes are gone.** Each command must print nothing; run them again until they do:
 
    ```bash
    aws elbv2 describe-load-balancers --region eu-central-1 --query "LoadBalancers[?starts_with(LoadBalancerName, 'k8s-rarebit')].LoadBalancerName" --output text
    aws elbv2 describe-target-groups --region eu-central-1 --query "TargetGroups[?starts_with(TargetGroupName, 'k8s-')].TargetGroupName" --output text
    aws ec2 describe-security-groups --region eu-central-1 --filters Name=tag:elbv2.k8s.aws/cluster,Values=rarebit-prod --query 'SecurityGroups[].GroupId' --output text
+   kubectl -n rarebit delete cluster.postgresql.cnpg.io rarebit-pg --wait && kubectl get pv -o name
+   kubectl delete nodepools --all --wait && kubectl get nodeclaims -o name
+   kubectl delete ec2nodeclasses --all --wait
    ```
 
-3. **Postgres and its volume.** The volume is deleted with its claim, asynchronously: wait until no PersistentVolume is left. Then the controllers:
+   By hand, only if one is stuck: `aws elbv2 delete-load-balancer --load-balancer-arn <arn>`, then the target groups, then the security groups; `aws ec2 terminate-instances --instance-ids <id>` for a Karpenter instance. Each deletes something: a person runs it (rule 2).
+
+4. **Terraform, in reverse:**
 
    ```bash
-   kubectl delete -f deploy/platform/postgres/cluster.yaml --wait
-   until [ -z "$(kubectl get pv -o name)" ]; do sleep 5; done
-   helm -n cnpg-system uninstall cnpg
-   helm -n kube-system uninstall aws-load-balancer-controller
-   ```
-
-4. **The cluster:**
-
-   ```bash
+   cd infra/live/prod/gitops && terragrunt destroy && cd -
    cd infra/live/prod/eks && terragrunt destroy && cd -
-   ```
-
-5. **The network:**
-
-   ```bash
    cd infra/live/prod/network && terragrunt destroy && cd -
    ```
 
-6. **Leak check.** Each must print nothing; the first must print the project account:
-
-   ```bash
-   aws sts get-caller-identity --query Account --output text
-   aws eks list-clusters --region eu-central-1 --query 'clusters' --output text
-   aws elbv2 describe-load-balancers --region eu-central-1 --query 'LoadBalancers[].LoadBalancerName' --output text
-   aws ec2 describe-volumes --region eu-central-1 --filters Name=status,Values=available --query 'Volumes[].VolumeId' --output text
-   aws ec2 describe-addresses --region eu-central-1 --query 'Addresses[].[PublicIp,AllocationId]' --output text
-   aws ec2 describe-vpcs --region eu-central-1 --filters Name=tag:Project,Values=rarebit --query 'Vpcs[].VpcId' --output text
-   ```
-
-   If one prints something:
+5. **Leak check.** `bash platform/env.sh status` lists everything that bills by the hour: every line must be `none`. If one isn't:
    - **a cluster or a VPC:** run its `destroy` again; Terraform still knows it;
-   - **a load balancer** (and its target groups and security groups): `aws elbv2 delete-load-balancer --load-balancer-arn <arn>`, then the target groups, then the security groups;
-   - **a volume:** `aws ec2 delete-volume --volume-id <id>`, once you're sure it's the cluster's (`kubernetes.io/created-for/pvc/name` tag);
-   - **an address:** `aws ec2 release-address --allocation-id <id>`.
-
-   Each of these deletes something: a person runs it (rule 2).
+   - **a load balancer, target group, instance, volume or address:** step 3's commands by hand, or `aws ec2 release-address --allocation-id <id>`.
 
 ## Roll back or escalate
 
-- **A release that breaks:** `helm -n rarebit rollback <service>`, or run step 9 again with the previous `image-tags.yaml` from git.
-- **A destroy stuck on the VPC:** find what's left with `aws ec2 describe-network-interfaces --filters Name=vpc-id,Values=<vpc>`. It's usually an ALB's or the NAT instance's interface. Delete its owner, not the interface, then destroy again.
+- **A release that breaks:** revert its commit on main (or the promotion's `image-tags.yaml` change); Argo CD rolls back within a minute or two.
+- **A destroy stuck on the VPC:** find what's left with `aws ec2 describe-network-interfaces --filters Name=vpc-id,Values=<vpc>`. It's usually an ALB's, a Karpenter instance's or the NAT instance's interface. Delete its owner, not the interface, then destroy again.
+- **The nightly teardown failed half way:** its run's log names the step; prod is partly down and may still bill. Run `bash platform/env.sh down` from your machine, which picks up where it stopped.
 
 ## Prevention
 
-- `platform/env.sh` runs these steps in this order, with the waits and the leak check (ADR 0049).
-- `plat env up` and `plat env down` will call it, and the nightly teardown will run `down --yes`.
-- Argo CD replaces steps 4 to 10 (ADR 0048): it deploys kind from git already (ADR 0051), and prod follows in #78.
-- Until the nightly teardown exists, run `down` at the end of every session, and set no `KEEP_ALIVE_UNTIL`: nothing tears this down for you.
+- `platform/env.sh` runs these steps in this order, with the waits and the leak check (ADR 0049); `plat env up` and `plat env down` call it.
+- **The nightly teardown** (`.github/workflows/teardown.yml`, ADR 0075) runs `down --yes` at 21:17 UTC. To keep prod up past that, set the repository variable before then, with a time it may go after:
+
+  ```bash
+  gh variable set KEEP_ALIVE_UNTIL --body 2026-12-01T18:00Z
+  gh variable delete KEEP_ALIVE_UNTIL     # when you're done
+  ```
+
+  To take it down now from CI: `gh workflow run teardown.yml -f force=true` (rule 2: a person runs it).

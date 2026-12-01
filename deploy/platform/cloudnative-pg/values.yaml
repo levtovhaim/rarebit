@@ -1,6 +1,6 @@
-# The CloudNativePG operator (chart cnpg/cloudnative-pg 0.29.2, operator 1.30.2, released 2026-11-17),
-# installed into cnpg-system by hand for now (docs/runbooks/eks.md, ADR 0048). It runs the Postgres
-# cluster in deploy/platform/postgres/cluster.yaml.
+# The CloudNativePG operator (chart cnpg/cloudnative-pg 0.29.2, operator 1.30.2, released 2026-11-17), deployed by
+# Argo CD into cnpg-system on every cluster (deploy/envs/<env>/platform). It runs the Postgres cluster in
+# deploy/platform/postgres, and its in-tree Barman Cloud backups in prod (ADR 0073).
 # The operator's image by digest (the chart's 1.30.2).
 image:
   repository: ghcr.io/cloudnative-pg/cloudnative-pg

@@ -1,0 +1,41 @@
+# External Secrets (chart external-secrets 2.15.0, app v2.15.0, 2026-11-10), which copies this
+# environment's parameters from SSM Parameter Store into Kubernetes Secrets (ADR 0071). Its IAM role comes
+# through Pod Identity (infra/modules/eks): the association names this namespace and service account,
+# and allows only the parameters under /rarebit/prod. What it copies, and where, is
+# deploy/platform/external-secrets-config and deploy/platform/rarebit-secrets.
+installCRDs: true
+
+# The operator, its webhook and its certificate controller run the same image, by digest (rule 4).
+image:
+  repository: ghcr.io/external-secrets/external-secrets
+  tag: v2.15.0@sha256:6888f243e5f8f7592c6d7fae2a5547c9e33531441b47b53807b9093b25a00e31
+webhook:
+  image:
+    repository: ghcr.io/external-secrets/external-secrets
+    tag: v2.15.0@sha256:6888f243e5f8f7592c6d7fae2a5547c9e33531441b47b53807b9093b25a00e31
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+certController:
+  image:
+    repository: ghcr.io/external-secrets/external-secrets
+    tag: v2.15.0@sha256:6888f243e5f8f7592c6d7fae2a5547c9e33531441b47b53807b9093b25a00e31
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+serviceAccount:
+  name: external-secrets
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

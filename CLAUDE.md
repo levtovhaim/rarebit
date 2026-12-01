@@ -52,7 +52,7 @@
 - `make deploy`: `helm lint` the shared chart, render every service in `deploy/apps` with it, validate the manifests with kubeconform, and check them against the golden path and each service's shutdown timing (`deploy/test/render.sh`, ADR 0045). It also checks each environment's add-ons: every add-on chart renders at its pinned version with every image by digest and nothing outside its project's namespaces, and the Kyverno policies and ServiceMonitors validate against the CRD schemas in `deploy/test/schemas/`. Argo CD's chart is checked the same way, and `deploy/argocd` validates against Argo CD's own CRD schemas, taken from that chart, with its guards checked (ADRs 0058, 0060). Then the chart's own tests (ADR 0057): its unit tests (helm-unittest, `deploy/charts/service/tests/`), `ct lint` with each sample values file in the chart's `ci/`, and kube-linter on every rendered service, with every built-in check except those `deploy/test/kube-linter.yaml` excludes, each with its reason. Run it whenever `deploy/`, `catalog/` or `platform/policies/` changes.
 - `make kind-up` / `make kind-smoke` / `make kind-down`: local Kubernetes (kind, `deploy/kind/kind.sh`, ADRs 0051, 0052): a local registry with the images built from your checkout, Argo CD, then everything else from your branch as pushed to GitHub (push first); `kind-smoke` = bots play a full game through it. It changes Docker on this machine only, never AWS. Run it whenever `deploy/argocd/`, `deploy/kind/`, `deploy/envs/kind/`, `deploy/platform/` or `platform/policies/` changes. Runbook `docs/runbooks/kind.md`.
 - `plat doctor`: verify tools, versions, AWS identity and kube context.
-- `plat env up` / `plat env down`: create or destroy the AWS platform. **A human runs it or approves the exact command** (rule 2). Until `plat` exists, `bash platform/env.sh up` / `down` does it (ADR 0049), and `bash platform/env.sh status` shows what exists (read-only); runbook `docs/runbooks/eks.md`.
+- `plat env up` / `plat env down`: create or destroy the AWS platform. **A human runs it or approves the exact command** (rule 2). It runs `bash platform/env.sh up` / `down` (ADR 0049), which you can also run yourself; `plat status` (or `bash platform/env.sh status`) shows what exists (read-only), and `plat doctor` checks this machine; runbook `docs/runbooks/eks.md`. `up` applies `network`, `eks` and `gitops`, which installs Argo CD and stops; Argo CD deploys the rest from git (ADR 0070). A nightly workflow (`teardown.yml`) runs `down --yes` unless the repo variable `KEEP_ALIVE_UNTIL` is later (ADR 0075).
 - PR labels: `preview` creates the PR's preview environment and runs the test arena; `arena:full` adds the full persona tournament.
 
 ## Rules for every contributor (humans and agents)
@@ -60,6 +60,7 @@
 2. **Infra-changing commands need a human's decision.** Never run these on your own:
    - `terraform` or `terragrunt` `apply`/`destroy`/`import`/`state`/`force-unlock`/`refresh`/`taint`/`untaint`, and `init -migrate-state`
    - `plat env up` / `plat env down`, and `bash platform/env.sh up` / `down`
+   - `gh workflow run teardown.yml` (it takes prod down from CI, ADR 0075)
    - `kubectl apply`/`delete` outside your own preview namespace
    - `helm install`/`upgrade`/`uninstall`/`rollback`
    - any `aws` command that creates, changes or deletes something

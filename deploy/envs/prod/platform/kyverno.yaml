@@ -1,0 +1,9 @@
+# Policies as code, in Audit mode (deploy/platform/kyverno, ADR 0054).
+addon: kyverno
+namespace: kyverno
+appProject: platform
+createNamespace: true
+chart:
+  repoURL: https://kyverno.github.io/kyverno
+  name: kyverno
+  version: 3.10.0 # Kyverno v1.20.0, 2026-11-12

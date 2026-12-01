@@ -1,0 +1,15 @@
+# kind's values: an empty database, no backups (it has no S3). prod's backup and restore come from the
+# cluster's annotation rarebit/values-postgres (infra/modules/gitops, ADR 0073):
+#   backup:  {destinationPath: s3://<bucket>/prod, serverName: pg-<14 digits>}   this cluster's generation
+#   restore: {destinationPath: s3://<bucket>/prod, serverName: pg-<14 digits>}   the one it starts from
+
+# CloudNativePG's system image: Postgres with the barman-cloud tools its built-in backups run (the minimal
+# and standard images leave them out). The newest 18.7 build at least 7 days old on 2026-11-30, the same
+# build as the minimal image used before (2026-11-16), by digest.
+image: ghcr.io/cloudnative-pg/postgresql:18.7-202611160820-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453
+
+backup: null
+restore: null
+
+# How long base backups are kept while a cluster runs (CloudNativePG's retentionPolicy)
+retention: 7d

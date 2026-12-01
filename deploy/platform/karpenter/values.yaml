@@ -1,0 +1,31 @@
+# Karpenter (chart oci://public.ecr.aws/karpenter/karpenter 1.15.3, 2026-11-20), the nodes for everything
+# but the system pods (ADR 0072). Its AWS side (IAM, the interruption queue) is infra/modules/eks; its
+# NodePool and EC2NodeClass are deploy/platform/karpenter-nodes. It runs on the managed node group, never
+# on a node it made (the chart's default affinity), since it can't start the node it would run on.
+settings:
+  clusterName: rarebit-prod
+  # Spot interruptions, rebalance hints and instance state changes, from EventBridge (infra/modules/eks)
+  interruptionQueue: rarebit-prod-karpenter
+
+# One replica: the managed node group has one node (infra/modules/eks), and the chart's two would need a
+# zone each. While it restarts, nothing new is scheduled onto a new node; what runs keeps running.
+replicas: 1
+
+controller:
+  # The chart's own image, by digest (rule 4)
+  image:
+    repository: public.ecr.aws/karpenter/controller
+    tag: 1.15.3
+    digest: sha256:37ae6d1349563d71c2fae7de721dece50b5cf9701e48aa4646f95be7297b4814
+  # Below the chart's 1 CPU / 1 GiB, which is sized for clusters of hundreds of nodes; this one has a few.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+# Its own namespace, like every add-on (deploy/argocd/apps/projects.yaml), with the Pod Identity
+# association for this service account (infra/modules/eks).
+serviceAccount:
+  name: karpenter

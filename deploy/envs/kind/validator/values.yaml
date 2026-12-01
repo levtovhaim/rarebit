@@ -1,4 +1,4 @@
-# The database: the CloudNativePG cluster rarebit-pg, the same as in prod (deploy/platform/postgres/cluster.yaml). Its
+# The database: the CloudNativePG cluster rarebit-pg, the same as in prod (deploy/platform/postgres/templates/cluster.yaml). Its
 # operator writes the connection URL, password included, into the Secret rarebit-pg-app.
 extraEnv:
   - name: DATABASE_URL

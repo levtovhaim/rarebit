@@ -114,6 +114,18 @@
     }
   },
   "properties": {
+    "global": {
+      "description": "What the environment gives every service (deploy/argocd/apps/services.yaml, ADR 0070)",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "description": "Our images' registry: the environment's ECR, or kind's local one",
+          "type": "string",
+          "pattern": "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001)?$"
+        }
+      }
+    },
     "nameOverride": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?)?$" },
     "mode": { "enum": ["deployment", "job"] },
     "image": {
@@ -122,9 +134,9 @@
       "required": ["registry", "repository", "tag"],
       "properties": {
         "registry": {
-          "description": "Our ECR registry, or kind's local one (set at install time), or Docker Hub for an upstream image",
+          "description": "Docker Hub for an upstream image; empty for ours, which take global.registry (the environment's ECR, or kind's local registry)",
           "type": "string",
-          "pattern": "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001|docker\\.io)$"
+          "pattern": "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001|docker\\.io)?$"
         },
         "repository": {
           "description": "One of our repositories (main or PR), or an upstream image we run",

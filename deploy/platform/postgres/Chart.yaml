@@ -1,0 +1,9 @@
+# The validator's Postgres as a CloudNativePG cluster, with backups and restore where the environment
+# asks for them (ADR 0073). A chart in this repo, not a published one: Argo CD renders it from the folder
+# (deploy/envs/<env>/platform/postgres.yaml), with the values the cluster's bootstrap wrote for it
+# (infra/modules/gitops).
+apiVersion: v2
+name: postgres
+description: The validator's Postgres (CloudNativePG), with backups to S3 and restore on a new cluster
+type: application
+version: 1.0.0

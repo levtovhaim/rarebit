@@ -18,6 +18,9 @@ locals {
 
   # Bucket names are global across AWS: the account ID and region make this one ours (ADR 0032).
   state_bucket = "rarebit-tfstate-${local.account_id}-${local.region}"
+  # Postgres's backups (_global/backups, ADR 0073). Named here so the units that write to it (prod's
+  # cluster and its bootstrap) build the name the same way, without reading that unit's state.
+  backup_bucket = "rarebit-backups-${local.account_id}-${local.region}"
 
   # Who owns the infrastructure, in the service catalog's owner format (catalog/README.md).
   owner = "user:haimlevtov"

@@ -38,6 +38,8 @@ spec:
     - https://cloudnative-pg.github.io/charts
     - https://prometheus-community.github.io/helm-charts
     - https://kyverno.github.io/kyverno
+    - https://aws.github.io/eks-charts # the AWS Load Balancer Controller (prod)
+    - https://charts.external-secrets.io # External Secrets (prod)
   # Their own namespaces only: deploy/test/render.sh checks that no add-on renders into any other.
   destinations:
     - server: https://kubernetes.default.svc
@@ -48,6 +50,10 @@ spec:
       namespace: monitoring
     - server: https://kubernetes.default.svc
       namespace: kyverno
+    - server: https://kubernetes.default.svc
+      namespace: aws-load-balancer-controller
+    - server: https://kubernetes.default.svc
+      namespace: external-secrets
   clusterResourceWhitelist:
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition
@@ -61,10 +67,63 @@ spec:
       kind: ClusterRoleBinding
     - group: networking.k8s.io
       kind: IngressClass
+    - group: elbv2.k8s.aws
+      kind: IngressClassParams # the ALB's IngressClass settings (prod)
+    - group: external-secrets.io
+      kind: ClusterSecretStore # where External Secrets reads (prod, ADR 0071)
     - group: ""
       kind: Namespace # their own, which Argo CD creates (CreateNamespace)
 ---
-# What the platform puts into the app namespace: the namespace itself and the Postgres cluster, nothing else.
+# Karpenter and its NodePool (prod, ADR 0072), apart from the other operators because its chart puts one Role
+# and its RoleBinding into kube-system, to read the cluster's DNS Service. kube-system is no add-on's own
+# namespace: only this project may deploy there, and only the kinds below.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: karpenter
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: Karpenter, its NodePool and EC2NodeClass (deploy/platform/karpenter, karpenter-nodes)
+  sourceRepos:
+    - https://github.com/levtovhaim/rarebit.git # its values (the "$values" source) and its NodePool
+    - public.ecr.aws/karpenter # an OCI Helm repository (deploy/argocd/values.yaml)
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: karpenter
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+  clusterResourceWhitelist:
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    - group: karpenter.sh
+      kind: NodePool
+    - group: karpenter.k8s.aws
+      kind: EC2NodeClass
+    - group: ""
+      kind: Namespace # its own, which Argo CD creates (CreateNamespace)
+  # Only what its chart renders (deploy/test/render.sh checks the namespaces)
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: Deployment
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ServiceAccount
+    - group: policy
+      kind: PodDisruptionBudget
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+---
+# What the platform puts into the app namespace: the namespace itself, the Postgres cluster and its scheduled
+# backup, and the Secrets External Secrets copies from SSM (prod), nothing else.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -73,7 +132,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  description: The app namespace and its Postgres cluster (deploy/platform/namespace, deploy/platform/postgres)
+  description: The app namespace, its Postgres cluster and its secrets (deploy/platform/namespace, postgres, rarebit-secrets)
   sourceRepos:
     - https://github.com/levtovhaim/rarebit.git
   destinations:
@@ -85,6 +144,10 @@ spec:
   namespaceResourceWhitelist:
     - group: postgresql.cnpg.io
       kind: Cluster
+    - group: postgresql.cnpg.io
+      kind: ScheduledBackup # prod (ADR 0073)
+    - group: external-secrets.io
+      kind: ExternalSecret # prod (ADR 0071)
 ---
 # The golden path's rules (platform/policies): Kyverno ValidatingPolicies, nothing else. The destination is
 # Kyverno's namespace only because an Application needs one; a ValidatingPolicy belongs to no namespace.

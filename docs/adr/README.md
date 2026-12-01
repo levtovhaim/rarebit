@@ -50,8 +50,8 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0044](0044-ci-tools-from-mise-without-its-env.md) | CI installs the tools pinned in .mise.toml with a hash-checked mise, puts them on PATH without mise's [env], and restores no cache | accepted |
 | [0045](0045-one-helm-chart-for-every-service.md) | Every service deploys with one Helm chart, its values layered by service, environment and image tag | accepted |
 | [0046](0046-vpc-with-a-nat-instance.md) | Each environment's VPC: two zones, public and private subnets, a NAT instance instead of a NAT Gateway | accepted |
-| [0047](0047-eks-cluster-shape.md) | An environment's EKS cluster: a private-node cluster with an API restricted to the operator, a small on-demand node group, and Pod Identity | accepted |
-| [0048](0048-platform-add-ons-by-hand-until-argo-cd.md) | Until Argo CD, the in-cluster add-ons and the services are installed by a person with Helm, from pinned versions and values in git | accepted |
+| [0047](0047-eks-cluster-shape.md) | An environment's EKS cluster: a private-node cluster with an API restricted to the operator, a small on-demand node group, and Pod Identity | accepted; the node group's size superseded by 0072 |
+| [0048](0048-platform-add-ons-by-hand-until-argo-cd.md) | Until Argo CD, the in-cluster add-ons and the services are installed by a person with Helm, from pinned versions and values in git | superseded by 0070 |
 | [0049](0049-prod-up-and-down-as-one-script.md) | Prod's bring-up and teardown are one bash script, which `plat env` will call | accepted |
 | [0050](0050-did-you-mean-on-submit.md) | "Did you mean …?" right after an answer is sent: the closest list word, within two edits | accepted |
 | [0051](0051-argo-cd-deploys-each-environment-from-git.md) | Argo CD deploys each environment from git: an app-of-apps with two ApplicationSets, which read each cluster's own settings from its Argo CD cluster Secret | accepted; the migrate Job retrying until Postgres answers superseded by 0056, and prune removing a whole service by 0058 |
@@ -71,3 +71,8 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0065](0065-runner-measurements-from-the-actions-api.md) | The runner measurements run in their own workflow, and their timings come from the Actions API, not from the jobs | accepted |
 | [0066](0066-plat-cli-in-python-with-typer-and-uv.md) | `plat`, the platform's command line, is Python with Typer, its dependencies locked by uv with a rolling 7-day floor | accepted |
 | [0067](0067-runner-policy-check-accepts-a-dropped-probe-whose-label-is-proven.md) | The runner policy check accepts a probe GitHub dropped, when another probe proved its label | accepted |
+| [0070](0070-terraform-bootstraps-argo-cd-then-stops.md) | In AWS, Terraform installs Argo CD and the root Application, then stops; Argo CD deploys everything else from git | accepted |
+| [0071](0071-secrets-from-ssm-through-external-secrets.md) | The cluster's secrets come from SSM Parameter Store through External Secrets; Terraform makes them write-only | accepted |
+| [0072](0072-karpenter-nodes-spot-first.md) | Karpenter starts the nodes, spot first, on the instance types the account's plan allows; one managed node holds the system pods | accepted |
+| [0073](0073-postgres-backups-by-cluster-generation.md) | Postgres backs up to S3 continuously, each cluster to its own generation's folder, and a new cluster restores from the last one | accepted |
+| [0075](0075-nightly-teardown-from-ci.md) | A nightly CI job takes prod down unless KEEP_ALIVE_UNTIL says otherwise, with a role that may remove only what's tagged prod | accepted |

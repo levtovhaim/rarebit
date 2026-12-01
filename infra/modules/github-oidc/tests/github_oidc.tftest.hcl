@@ -18,7 +18,7 @@ variables {
   github_repository_id = "2002"
   account_id           = "000000000000"
   region               = "eu-central-1"
-  roles                = { pr = "gha-ci-pr", main = "gha-ci-main", tf_plan = "gha-tf-plan" }
+  roles                = { pr = "gha-ci-pr", main = "gha-ci-main", tf_plan = "gha-tf-plan", teardown = "gha-teardown" }
   main_repositories    = ["rarebit/game"]
   pr_repositories      = ["rarebit/pr/game"]
   state_bucket         = "test-tfstate"
@@ -84,6 +84,11 @@ run "each_role_trusts_exactly_one_kind_of_run" {
     condition     = try(jsondecode(aws_iam_role.this["tf_plan"].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"], "") == "repo:example-org@1001/example-repo@2002:pull_request"
     error_message = "The tf_plan role: only pull_request runs of this repository (sub = repo:<owner>@<owner-id>/<name>@<repository-id>:pull_request)."
   }
+
+  assert {
+    condition     = try(jsondecode(aws_iam_role.this["teardown"].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"], "") == "repo:example-org@1001/example-repo@2002:environment:teardown"
+    error_message = "The teardown role: only jobs in this repository's GitHub environment teardown (sub = repo:<owner>@<owner-id>/<name>@<repository-id>:environment:teardown)."
+  }
 }
 
 run "each_role_may_do_only_its_job" {
@@ -117,12 +122,12 @@ run "each_role_may_do_only_its_job" {
     condition = !anytrue(flatten([
       for k, p in aws_iam_role_policy.this : [
         for s in jsondecode(p.policy).Statement :
-        s.Effect == "Allow" && anytrue([
+        k != "teardown" && s.Effect == "Allow" && anytrue([
           for a in flatten([s.Action]) : can(regex("^(iam:|ecr:(Set|Delete|Put(Lifecycle|ImageTagMutability|Registry|ImageScanning|Replication))|ecr:\\*$|\\*$)", a))
         ])
       ]
     ]))
-    error_message = "No CI role's inline policy may change IAM, repository policies, lifecycle rules, tag mutability, scanning or replication, or allow a * action."
+    error_message = "No CI role's inline policy may change IAM, repository policies, lifecycle rules, tag mutability, scanning or replication, or allow a * action (the teardown's removals are checked on their own)."
   }
 
   assert {
@@ -209,6 +214,103 @@ run "the_plan_role_reads_configuration_and_writes_nothing" {
   }
 }
 
+run "the_teardown_role_only_removes_what_its_environment_tags_as_its_own" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.teardown_read_only.policy_arn == "arn:aws:iam::aws:policy/ReadOnlyAccess"
+    error_message = "The teardown role reads through ReadOnlyAccess."
+  }
+
+  # Every allowed action removes something: no create, attach, put (but its own state), run or pass role.
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : [
+        for a in flatten([s.Action]) :
+        s.Effect == "Deny" || try(s.Sid, "") == "ItsEnvironmentsState" ||
+        can(regex("^[a-z0-9-]+:(Delete|Detach|Disassociate|Remove|Revoke|Release)[A-Za-z]+$|^eks:UpdateClusterConfig$|^autoscaling:UpdateAutoScalingGroup$|^sqs:SetQueueAttributes$", a))
+      ]
+    ]))
+    error_message = "The teardown role's allowed actions only remove things (plus the API's allowed addresses, a group's size and a queue's policy)."
+  }
+
+  # Everything but IAM, which is global, only in the environment's region
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Effect == "Deny" || try(s.Sid, "") == "ItsEnvironmentsState" || alltrue([for a in flatten([s.Action]) : startswith(a, "iam:")]) ||
+      try(s.Condition.StringEquals["aws:RequestedRegion"], "") == "eu-central-1"
+    ])
+    error_message = "Every removal outside IAM is limited to the environment's region."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Condition.NumericEquals["autoscaling:MaxSize"], "") == "0" if s.Effect == "Allow" && contains(flatten([s.Action]), "autoscaling:UpdateAutoScalingGroup")
+    ])
+    error_message = "An Auto Scaling group may only be emptied (MaxSize 0), never grown."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Effect == "Deny" && s.Action == "s3:GetObject*" && try(s.NotResource, "") == "arn:aws:s3:::test-tfstate/prod/*"
+    ])
+    error_message = "The teardown role reads no object but its environment's state (not the cost alerts' state, not a backup)."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Effect == "Deny" || try(s.Sid, "") == "ItsEnvironmentsState" || try(s.Condition.StringEqualsIfExists["aws:ResourceTag/Env"], "") == "prod"
+    ])
+    error_message = "Every removal is limited to resources tagged Env=prod (or untagged ones inside them)."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Sid, "") == "ItsEnvironmentsState" && s.Effect == "Allow" && s.Resource == "arn:aws:s3:::test-tfstate/prod/*"
+    ])
+    error_message = "The teardown role writes only its environment's state (infra/live/prod)."
+  }
+
+  assert {
+    condition = !anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Effect == "Allow" && anytrue([for a in flatten([s.Action]) : can(regex("^(s3:Delete(Bucket|ObjectVersion)|ecr:|iam:(Create|Put|Attach|PassRole|Update)|.*\\*$)", a))])
+    ])
+    error_message = "The teardown role never deletes a bucket or an old version, touches a registry, grants IAM, or allows a wildcard action."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Effect == "Deny" && s.Resource == "*" && length(setsubtract(["budgets:*", "ce:*", "account:*"], flatten([s.Action]))) == 0
+    ])
+    error_message = "The teardown role can't read the account owner's details, the budgets' subscribers or Cost Explorer."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Effect == "Deny" && s.Resource == "*" && contains(flatten([s.Action]), "kms:Decrypt")
+    ])
+    error_message = "The teardown role can't read secret values."
+  }
+}
+
+run "the_teardown_role_never_takes_down_global" {
+  command = plan
+
+  variables {
+    teardown_env = "global"
+  }
+
+  expect_failures = [var.teardown_env]
+}
+
 run "the_plan_role_cant_read_private_state" {
   command = plan
 
@@ -258,10 +360,11 @@ run "each_role_has_exactly_its_policies" {
   assert {
     condition = (
       aws_iam_role_policy_attachments_exclusive.this["tf_plan"].policy_arns == toset(["arn:aws:iam::aws:policy/ReadOnlyAccess"]) &&
+      aws_iam_role_policy_attachments_exclusive.this["teardown"].policy_arns == toset(["arn:aws:iam::aws:policy/ReadOnlyAccess"]) &&
       length(aws_iam_role_policy_attachments_exclusive.this["pr"].policy_arns) == 0 &&
       length(aws_iam_role_policy_attachments_exclusive.this["main"].policy_arns) == 0
     )
-    error_message = "Only the tf_plan role has a managed policy (ReadOnlyAccess); a managed policy attached outside Terraform shows up in the plan."
+    error_message = "Only the tf_plan and teardown roles have a managed policy (ReadOnlyAccess); a managed policy attached outside Terraform shows up in the plan."
   }
 }
 
@@ -269,7 +372,7 @@ run "rejects_a_missing_role" {
   command = plan
 
   variables {
-    roles = { pr = "gha-ci-pr", main = "gha-ci-main" }
+    roles = { pr = "gha-ci-pr", main = "gha-ci-main", tf_plan = "gha-tf-plan" }
   }
 
   expect_failures = [var.roles]
@@ -279,7 +382,7 @@ run "rejects_an_extra_role" {
   command = plan
 
   variables {
-    roles = { pr = "gha-ci-pr", main = "gha-ci-main", tf_plan = "gha-tf-plan", apply = "gha-tf-apply" }
+    roles = { pr = "gha-ci-pr", main = "gha-ci-main", tf_plan = "gha-tf-plan", teardown = "gha-teardown", apply = "gha-tf-apply" }
   }
 
   expect_failures = [var.roles]

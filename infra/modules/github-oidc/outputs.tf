@@ -1,5 +1,5 @@
 output "role_arns" {
-  description = "Role ARN by key (pr, main, tf_plan): the role-to-assume of each workflow job."
+  description = "Role ARN by key (pr, main, tf_plan, teardown): the role-to-assume of each workflow job."
   value       = { for key, role in aws_iam_role.this : key => role.arn }
 }
 

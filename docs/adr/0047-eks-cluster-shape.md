@@ -1,6 +1,6 @@
 # 0047. An environment's EKS cluster: a private-node cluster with an API restricted to the operator, a small on-demand node group, and Pod Identity
 
-- **Status:** accepted
+- **Status:** accepted; the two on-demand managed nodes for everything superseded by ADR 0072 (one managed node, Karpenter for the rest)
 - **Date:** 2026-11-27
 - **Deciders:** platform owner
 

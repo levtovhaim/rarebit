@@ -1,0 +1,83 @@
+# The validator's Postgres: one CloudNativePG instance on an EBS volume (catalog/postgres.yaml). The
+# operator creates the Secret rarebit-pg-app, whose `uri` key is the validator's DATABASE_URL
+# (deploy/envs/<env>/validator).
+#
+# With backup set (prod, ADR 0073), it archives its WAL continuously and takes base backups
+# (scheduledbackup.yaml) to its own generation's folder in S3, with the Pod Identity role CloudNativePG's
+# pods get by its service account, named after the cluster (infra/modules/eks). With restore set, a new
+# cluster starts from the previous generation's latest base backup and replays its WAL to the end, then
+# writes to its own folder: two clusters never write to one archive. kind sets neither: an empty
+# database, which the migrate Job fills from git.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: rarebit-pg
+  namespace: rarebit
+  # Under Argo CD (ADR 0051): a sync waits for CloudNativePG's CRD instead of failing its dry run, and the
+  # cluster, with its volume and data, is never deleted by Argo CD, not even when its Application goes.
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true,Delete=false,Prune=false
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: rarebit
+    owner: haimlevtov # catalog/postgres.yaml
+    tier: "1"
+spec:
+  instances: 1
+  # One instance: a disruption budget would block every node drain (a node group update) instead of
+  # protecting anything. Back on with a second instance.
+  enablePDB: false
+  imageName: {{ required "image is required" .Values.image | quote }}
+  inheritedMetadata:
+    labels:
+      app.kubernetes.io/part-of: rarebit
+      owner: haimlevtov
+      tier: "1"
+  bootstrap:
+  {{- if .Values.restore }}
+    # The database and its owner as the backup holds them; the operator sets the owner a new password
+    # and writes it into rarebit-pg-app, as initdb would.
+    recovery:
+      source: previous-generation
+      database: app
+      owner: app
+  {{- else }}
+    initdb:
+      database: app
+      owner: app
+  {{- end }}
+  {{- with .Values.restore }}
+  externalClusters:
+    - name: previous-generation
+      barmanObjectStore:
+        destinationPath: {{ required "restore.destinationPath is required" .destinationPath | quote }}
+        serverName: {{ required "restore.serverName is required" .serverName | quote }}
+        s3Credentials:
+          inheritFromIAMRole: true # Pod Identity, through the AWS SDK's default chain
+        wal:
+          maxParallel: 4
+  {{- end }}
+  {{- with .Values.backup }}
+  backup:
+    # Old base backups, and the WAL only they need, go after this long. The generation's newest backup
+    # always stays, whatever its age.
+    retentionPolicy: {{ $.Values.retention | quote }}
+    barmanObjectStore:
+      destinationPath: {{ required "backup.destinationPath is required" .destinationPath | quote }}
+      serverName: {{ required "backup.serverName is required" .serverName | quote }}
+      s3Credentials:
+        inheritFromIAMRole: true # Pod Identity, through the AWS SDK's default chain
+      wal:
+        compression: gzip
+        maxParallel: 2
+      data:
+        compression: gzip
+  {{- end }}
+  storage:
+    size: 2Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi

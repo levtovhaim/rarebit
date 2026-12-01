@@ -27,12 +27,33 @@ override_module {
   outputs = { iam_role_arn = "arn:aws:iam::000000000000:role/rarebit-test-aws-lb-controller" }
 }
 
+override_module {
+  target = module.karpenter
+  outputs = {
+    queue_name         = "rarebit-test-karpenter"
+    node_iam_role_name = "rarebit-test-karpenter-node"
+  }
+}
+
+override_module {
+  target  = module.external_secrets_pod_identity
+  outputs = { iam_role_arn = "arn:aws:iam::000000000000:role/rarebit-test-external-secrets" }
+}
+
+override_module {
+  target  = module.postgres_pod_identity
+  outputs = { iam_role_arn = "arn:aws:iam::000000000000:role/rarebit-test-postgres-backups" }
+}
+
 variables {
   name               = "rarebit-test"
   kubernetes_version = "1.37"
   vpc_id             = "vpc-00000000000000000"
   subnet_ids         = ["subnet-00000000000000001", "subnet-00000000000000002"]
   admin_cidrs        = ["192.0.2.10/32"]
+  backup_bucket_arn  = "arn:aws:s3:::test-backups-000000000000-eu-central-1"
+  backup_prefix      = "test"
+  parameter_path     = "/rarebit/test"
 }
 
 run "plans" {
@@ -84,14 +105,57 @@ run "refuses_one_subnet" {
   expect_failures = [var.subnet_ids]
 }
 
-run "refuses_one_node" {
+run "refuses_no_node" {
   command = plan
 
   variables {
-    node_count = 1
+    node_count = 0
   }
 
   expect_failures = [var.node_count]
+}
+
+run "takes_the_teardown_role_from_the_ci_path" {
+  command = plan
+
+  variables {
+    teardown_role_arn = "arn:aws:iam::000000000000:role/ci/gha-teardown"
+  }
+
+  assert {
+    condition     = output.karpenter_queue_name == "rarebit-test-karpenter"
+    error_message = "Karpenter's queue name comes through."
+  }
+}
+
+run "refuses_a_teardown_role_outside_the_ci_path" {
+  command = plan
+
+  variables {
+    teardown_role_arn = "arn:aws:iam::000000000000:role/Admin"
+  }
+
+  expect_failures = [var.teardown_role_arn]
+}
+
+run "refuses_a_backup_prefix_with_a_slash" {
+  command = plan
+
+  variables {
+    backup_prefix = "prod/other"
+  }
+
+  expect_failures = [var.backup_prefix]
+}
+
+run "refuses_a_parameter_path_with_a_trailing_slash" {
+  command = plan
+
+  variables {
+    parameter_path = "/rarebit/prod/"
+  }
+
+  expect_failures = [var.parameter_path]
 }
 
 run "refuses_a_patch_version" {

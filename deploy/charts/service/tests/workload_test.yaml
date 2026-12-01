@@ -63,6 +63,33 @@ tests:
           path: spec.template.metadata.labels["app.kubernetes.io/version"]
           value: main-0000000
 
+  - it: takes our registry from the environment (global.registry) when the service names none
+    set:
+      image.registry: ""
+      global.registry: 111111111111.dkr.ecr.eu-central-1.amazonaws.com
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: 111111111111.dkr.ecr.eu-central-1.amazonaws.com/rarebit/example:main-0000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+  - it: keeps an upstream image's own registry, whatever the environment's is
+    set:
+      image.registry: docker.io
+      image.repository: library/redis
+      global.registry: 111111111111.dkr.ecr.eu-central-1.amazonaws.com
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^docker\.io/library/redis:'
+
+  - it: fails without any registry
+    set:
+      image.registry: ""
+      global.registry: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: the image needs a registry
+
   - it: never restarts a pod for a chart release alone (no chart version in the pod's labels)
     asserts:
       - notExists:

@@ -1,0 +1,22 @@
+# Redis's password (deploy/apps/redis and the game read the Secret redis), from the password
+# infra/modules/gitops made in SSM (ADR 0071). kind's bootstrap makes the same Secret itself.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: redis
+  namespace: rarebit
+  annotations:
+    # Its kind comes from External Secrets' CRDs: the first syncs wait for that add-on, then retry.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: ssm
+  target:
+    name: redis
+    creationPolicy: Owner
+  data:
+    - secretKey: password
+      remoteRef:
+        key: /rarebit/prod/redis-password

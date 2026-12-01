@@ -49,6 +49,14 @@ locals {
         "token.actions.githubusercontent.com:sub" = "repo:${local.github_subject}:pull_request"
       }
     }
+    # Only a job that runs in the GitHub environment named here, whose deployment rule admits main only
+    # (a repository setting, docs/runbooks/eks.md): a pull request's code can't reach it (ADR 0075).
+    teardown = {
+      StringEquals = {
+        "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+        "token.actions.githubusercontent.com:sub" = "repo:${local.github_subject}:environment:${var.teardown_github_environment}"
+      }
+    }
   }
 
   ecr_pull = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:DescribeImages", "ecr:GetDownloadUrlForLayer"]
@@ -63,8 +71,148 @@ locals {
     Resource = "*"
   }
 
-  # What each role may do. No CI role gets rights on lifecycle rules, repository policies, tag
-  # mutability, registry scanning or IAM.
+  # What ReadOnlyAccess would give away, denied to both roles built on it (tf_plan and teardown): their
+  # code runs from this repository's branches, and its logs are public. read_denies(eks) leaves out the
+  # cluster reads when eks is false: the teardown needs them to reach the cluster it takes down.
+  secret_denies = [
+    {
+      Sid      = "NoSecretValues"
+      Effect   = "Deny"
+      Action   = ["kms:Decrypt", "secretsmanager:GetSecretValue"]
+      Resource = "*"
+    },
+    {
+      # This account's parameters only: AWS's public ones (EKS AMI IDs, say) stay readable.
+      Sid      = "NoParameterValues"
+      Effect   = "Deny"
+      Action   = ["ssm:GetParameter", "ssm:GetParameterHistory", "ssm:GetParameters", "ssm:GetParametersByPath"]
+      Resource = "arn:aws:ssm:*:${var.account_id}:parameter/*"
+    },
+    {
+      # The account owner's contact, payment and tax details, the budgets' and anomaly alerts'
+      # subscribers, and Cost Explorer, which bills every request.
+      Sid    = "NoAccountOrBillingData"
+      Effect = "Deny"
+      Action = [
+        "account:*",
+        "aws-portal:*",
+        "billing:*",
+        "budgets:*",
+        "ce:*",
+        "cur:*",
+        "freetier:*",
+        "invoicing:*",
+        "payments:*",
+        "support:*",
+        "tax:*",
+      ]
+      Resource = "*"
+    },
+  ]
+  # Data, not configuration: a plan or a destroy never needs it. Some of these bill per request
+  # (GetMetricData, StartQuery) or change state (ReceiveMessage hides a message from its consumer).
+  # CloudTrail's event history holds the parameters of every management call, an alert subscription's
+  # address among them, and the callers' source addresses (ADR 0042).
+  data_reads = [
+    "cloudtrail:GetQueryResults",
+    "cloudtrail:LookupEvents",
+    "cloudwatch:GetMetricData",
+    "cloudwatch:GetMetricWidgetImage",
+    "dynamodb:BatchGetItem",
+    "dynamodb:GetItem",
+    "dynamodb:GetRecords",
+    "dynamodb:PartiQLSelect",
+    "dynamodb:Query",
+    "dynamodb:Scan",
+    "ec2:GetConsoleOutput",
+    "ec2:GetConsoleScreenshot",
+    "ec2:GetPasswordData",
+    "kinesis:GetRecords",
+    "kinesis:GetShardIterator",
+    "logs:FilterLogEvents",
+    "logs:GetLogEvents",
+    "logs:GetLogRecord",
+    "logs:GetQueryResults",
+    "logs:StartLiveTail",
+    "logs:StartQuery",
+    "sqs:ReceiveMessage",
+  ]
+  # A cluster's description holds its API's allowed addresses (an operator's home address), and its
+  # access entries name people's IAM users (ADR 0047)
+  cluster_reads = ["eks:DescribeAccessEntry", "eks:DescribeCluster", "eks:ListAccessEntries"]
+  bucket_denies = [
+    {
+      # Objects in any bucket but the state bucket: backups and data stay out of reach.
+      Sid         = "NoObjectsButState"
+      Effect      = "Deny"
+      Action      = "s3:GetObject*"
+      NotResource = "arn:aws:s3:::${var.state_bucket}/*"
+    },
+    {
+      Sid       = "OnlyThisAccountsBuckets"
+      Effect    = "Deny"
+      Action    = "s3:*"
+      Resource  = "*"
+      Condition = { StringNotEquals = { "s3:ResourceAccount" = var.account_id } }
+    },
+  ]
+
+  # What the teardown takes down: every resource of the environment, as Terraform's destroy and the
+  # controllers' cleanup need, and nothing tagged as anything else (ADR 0075). The verbs only remove;
+  # none creates, attaches, passes a role or writes data. IfExists: a resource with no Env tag at all
+  # (a route table association, a rule inside a tagged security group) passes, so the destroy doesn't
+  # stop half way, while everything tagged for _global (the CI roles, the registries) or another
+  # environment is refused.
+  teardown_verbs = [
+    "autoscaling:DeleteAutoScalingGroup",
+    "autoscaling:DeleteLifecycleHook",
+    "autoscaling:DeleteTags",
+    "ec2:DeleteInternetGateway",
+    "ec2:DeleteLaunchTemplate",
+    "ec2:DeleteNetworkInterface",
+    "ec2:DeleteRoute",
+    "ec2:DeleteRouteTable",
+    "ec2:DeleteSecurityGroup",
+    "ec2:DeleteSubnet",
+    "ec2:DeleteTags",
+    "ec2:DeleteVpc",
+    "ec2:DeleteVpcEndpoints",
+    "ec2:DetachInternetGateway",
+    "ec2:DetachNetworkInterface",
+    "ec2:DisassociateAddress",
+    "ec2:DisassociateRouteTable",
+    "ec2:ReleaseAddress",
+    "ec2:RevokeSecurityGroupEgress",
+    "ec2:RevokeSecurityGroupIngress",
+    "eks:DeleteAccessEntry",
+    "eks:DeleteAddon",
+    "eks:DeleteCluster",
+    "eks:DeleteNodegroup",
+    "eks:DeletePodIdentityAssociation",
+    "eks:DisassociateAccessPolicy",
+    "eks:UpdateClusterConfig", # adds the runner's own address to the API's allowed ones, for kubectl
+    "events:DeleteRule",
+    "events:RemoveTargets",
+    "sqs:DeleteQueue",
+    "sqs:SetQueueAttributes", # deleting a queue policy (Karpenter's) sets the queue's Policy to empty
+    "ssm:DeleteParameter",
+    "ssm:DeleteParameters",
+  ]
+
+  # IAM's part of the teardown, apart: IAM is global, so its calls carry no region to check.
+  teardown_iam_verbs = [
+    "iam:DeleteInstanceProfile",
+    "iam:DeletePolicy",
+    "iam:DeletePolicyVersion",
+    "iam:DeleteRole",
+    "iam:DeleteRolePolicy",
+    "iam:DetachRolePolicy",
+    "iam:RemoveRoleFromInstanceProfile",
+  ]
+
+  # What each role may do. No CI role but the teardown gets rights on IAM, and the teardown's only
+  # remove what's tagged as its environment's. None gets rights on lifecycle rules, repository
+  # policies, tag mutability or registry scanning.
   permissions = {
     # Pull request builds push and read PR images, and delete a PR's images when it closes.
     pr = jsonencode({
@@ -100,93 +248,15 @@ locals {
     # otherwise give away.
     tf_plan = jsonencode({
       Version = "2012-10-17"
-      Statement = concat([
-        {
-          Sid      = "NoSecretValues"
+      Statement = concat(
+        local.secret_denies,
+        [{
+          Sid      = "NoDataReads"
           Effect   = "Deny"
-          Action   = ["kms:Decrypt", "secretsmanager:GetSecretValue"]
+          Action   = concat(local.data_reads, local.cluster_reads)
           Resource = "*"
-        },
-        {
-          # This account's parameters only: AWS's public ones (EKS AMI IDs, say) stay readable.
-          Sid      = "NoParameterValues"
-          Effect   = "Deny"
-          Action   = ["ssm:GetParameter", "ssm:GetParameterHistory", "ssm:GetParameters", "ssm:GetParametersByPath"]
-          Resource = "arn:aws:ssm:*:${var.account_id}:parameter/*"
-        },
-        {
-          # The account owner's contact, payment and tax details, the budgets' and anomaly alerts'
-          # subscribers, and Cost Explorer, which bills every request.
-          Sid    = "NoAccountOrBillingData"
-          Effect = "Deny"
-          Action = [
-            "account:*",
-            "aws-portal:*",
-            "billing:*",
-            "budgets:*",
-            "ce:*",
-            "cur:*",
-            "freetier:*",
-            "invoicing:*",
-            "payments:*",
-            "support:*",
-            "tax:*",
-          ]
-          Resource = "*"
-        },
-        {
-          # Data, not configuration: a plan never needs it. Some of these bill per request
-          # (GetMetricData, StartQuery) or change state (ReceiveMessage hides a message from its consumer).
-          # CloudTrail's event history holds the parameters of every management call, an alert
-          # subscription's address among them, and the callers' source addresses (ADR 0042).
-          Sid    = "NoDataReads"
-          Effect = "Deny"
-          Action = [
-            "cloudtrail:GetQueryResults",
-            "cloudtrail:LookupEvents",
-            "cloudwatch:GetMetricData",
-            "cloudwatch:GetMetricWidgetImage",
-            "dynamodb:BatchGetItem",
-            "dynamodb:GetItem",
-            "dynamodb:GetRecords",
-            "dynamodb:PartiQLSelect",
-            "dynamodb:Query",
-            "dynamodb:Scan",
-            "ec2:GetConsoleOutput",
-            "ec2:GetConsoleScreenshot",
-            "ec2:GetPasswordData",
-            # A cluster's description holds its API's allowed addresses (an operator's home address),
-            # and its access entries name people's IAM users (ADR 0047)
-            "eks:DescribeAccessEntry",
-            "eks:DescribeCluster",
-            "eks:ListAccessEntries",
-            "kinesis:GetRecords",
-            "kinesis:GetShardIterator",
-            "logs:FilterLogEvents",
-            "logs:GetLogEvents",
-            "logs:GetLogRecord",
-            "logs:GetQueryResults",
-            "logs:StartLiveTail",
-            "logs:StartQuery",
-            "sqs:ReceiveMessage",
-          ]
-          Resource = "*"
-        },
-        {
-          # Objects in any bucket but the state bucket: backups and data stay out of reach.
-          Sid         = "NoObjectsButState"
-          Effect      = "Deny"
-          Action      = "s3:GetObject*"
-          NotResource = "arn:aws:s3:::${var.state_bucket}/*"
-        },
-        {
-          Sid       = "OnlyThisAccountsBuckets"
-          Effect    = "Deny"
-          Action    = "s3:*"
-          Resource  = "*"
-          Condition = { StringNotEquals = { "s3:ResourceAccount" = var.account_id } }
-        },
-        ],
+        }],
+        local.bucket_denies,
         # State that holds personal data (the alert address): pull request plans can't read it, in the
         # default workspace or any other (env:/<workspace>/<key>), and the plan workflow must skip
         # those units (ADR 0042, #62).
@@ -200,13 +270,83 @@ locals {
           ]])
       }])
     })
+
+    # The nightly teardown (ADR 0075) reads through ReadOnlyAccess too, with the same denies but the
+    # cluster's description and access entries: it masks the addresses and names they hold in its log
+    # before anything else runs (.github/workflows/teardown.yml). It writes only its environment's
+    # state, and removes only what that environment's tags mark as its own.
+    teardown = jsonencode({
+      Version = "2012-10-17"
+      Statement = concat(
+        local.secret_denies,
+        [{
+          Sid      = "NoDataReads"
+          Effect   = "Deny"
+          Action   = local.data_reads
+          Resource = "*"
+        }],
+        [
+          {
+            # Its environment's state only: not another unit's (the cost alerts' address), not a backup.
+            Sid         = "NoObjectsButItsEnvironmentsState"
+            Effect      = "Deny"
+            Action      = "s3:GetObject*"
+            NotResource = "arn:aws:s3:::${var.state_bucket}/${var.teardown_env}/*"
+          },
+          local.bucket_denies[1],
+          {
+            Sid    = "ItsEnvironmentsState"
+            Effect = "Allow"
+            Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+            # The units' state and their lockfiles (<key>.tflock), in the default workspace
+            Resource = "arn:aws:s3:::${var.state_bucket}/${var.teardown_env}/*"
+          },
+          {
+            Sid      = "RemoveWhatItsEnvironmentTagsAsItsOwn"
+            Effect   = "Allow"
+            Action   = local.teardown_verbs
+            Resource = "*"
+            Condition = {
+              StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env }
+              # The environment's region only: an untagged resource elsewhere (another region's default
+              # VPC) is out of reach.
+              StringEquals = { "aws:RequestedRegion" = var.region }
+            }
+          },
+          {
+            Sid       = "RemoveItsEnvironmentsRoles"
+            Effect    = "Allow"
+            Action    = local.teardown_iam_verbs
+            Resource  = "*"
+            Condition = { StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env } }
+          },
+          {
+            # Terraform empties an Auto Scaling group (the NAT instance's) before it deletes it: only ever to
+            # zero, so the role can't use the call to start instances.
+            Sid      = "EmptyItsEnvironmentsGroups"
+            Effect   = "Allow"
+            Action   = "autoscaling:UpdateAutoScalingGroup"
+            Resource = "*"
+            Condition = {
+              StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env }
+              StringEquals         = { "aws:RequestedRegion" = var.region }
+              NumericEquals        = { "autoscaling:MaxSize" = "0" }
+            }
+          },
+        ],
+      )
+    })
   }
 
   descriptions = {
-    pr      = "GitHub Actions, pull requests: push PR images (ADR 0038)"
-    main    = "GitHub Actions, main: push main images (ADR 0038)"
-    tf_plan = "GitHub Actions, pull requests: terraform plan, read-only (ADR 0038)"
+    pr       = "GitHub Actions, pull requests: push PR images (ADR 0038)"
+    main     = "GitHub Actions, main: push main images (ADR 0038)"
+    tf_plan  = "GitHub Actions, pull requests: terraform plan, read-only (ADR 0038)"
+    teardown = "GitHub Actions, environment teardown: take the environment down (ADR 0075)"
   }
+
+  # The roles that read through AWS's ReadOnlyAccess
+  read_only_roles = ["tf_plan", "teardown"]
 }
 
 resource "aws_iam_role" "this" {
@@ -250,6 +390,11 @@ resource "aws_iam_role_policy_attachment" "tf_plan_read_only" {
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
+resource "aws_iam_role_policy_attachment" "teardown_read_only" {
+  role       = aws_iam_role.this["teardown"].id
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
 # Each role has exactly these policies. An inline or managed policy added outside Terraform (in the
 # console, say) shows up in the next plan, and the next apply removes it.
 resource "aws_iam_role_policies_exclusive" "this" {
@@ -263,5 +408,5 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
   for_each = aws_iam_role.this
 
   role_name   = each.value.name
-  policy_arns = each.key == "tf_plan" ? [aws_iam_role_policy_attachment.tf_plan_read_only.policy_arn] : []
+  policy_arns = contains(local.read_only_roles, each.key) ? ["arn:aws:iam::aws:policy/ReadOnlyAccess"] : []
 }

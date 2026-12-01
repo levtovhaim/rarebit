@@ -1,9 +1,10 @@
 # The add-ons under the services, per environment (ADR 0051): one Application for each file in
-# deploy/envs/<env>/platform/, a chart from its Helm repository or a folder of manifests from this repo.
+# deploy/envs/<env>/platform/, a chart from its Helm repository (an OCI one named without oci://, as Argo
+# CD writes it, deploy/argocd/values.yaml) or a folder of manifests from this repo, which may be a chart.
 #
 # The matrix multiplies two generators:
 #   1. clusters: every cluster Argo CD knows that has a rarebit/env label, with the settings the bootstrap
-#      wrote on it (deploy/kind/kind.sh): the environment, and the branch to deploy;
+#      wrote on it (deploy/kind/kind.sh, infra/modules/gitops): the environment, and the branch to deploy;
 #   2. git files: that environment's add-on files, read at that branch.
 # Every read of the branch, and of the environment, fails when the cluster has none: a label or annotation
 # read with index is empty, not an error under missingkey=error, and an empty revision would deploy the
@@ -41,8 +42,9 @@ spec:
     metadata:
       name: '{{ .addon }}'
     spec:
-      # platform for the operators in their own namespaces; rarebit-platform for what goes into the app
-      # namespace (deploy/argocd/apps/projects.yaml). deploy/test/render.sh checks the file's choice.
+      # platform for the operators in their own namespaces; karpenter for Karpenter (it also needs
+      # kube-system); rarebit-platform for what goes into the app namespace; policies for Kyverno's rules
+      # (deploy/argocd/apps/projects.yaml). deploy/test/render.sh checks the file's choice.
       project: '{{ .appProject }}'
       destination:
         server: '{{ .server }}'
@@ -92,4 +94,10 @@ spec:
         - repoURL: https://github.com/levtovhaim/rarebit.git
           targetRevision: {{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") | toJson }}
           path: {{ .manifests | toJson }}
+          {{- /* A folder that is a Helm chart (deploy/platform/postgres) takes the values the bootstrap wrote
+          for it on the cluster, if any: rarebit/values-<addon>, JSON (infra/modules/gitops, ADR 0073). */}}
+          {{- with index .metadata.annotations (printf "rarebit/values-%s" .addon) }}
+          helm:
+            values: {{ . | toJson }}
+          {{- end }}
       {{- end }}

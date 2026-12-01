@@ -1,0 +1,3 @@
+# Prometheus scrapes /metrics here (kube-prometheus-stack in prod too, ADR 0053).
+serviceMonitor:
+  enabled: true

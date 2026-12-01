@@ -8,9 +8,14 @@ nameOverride: ""
 # deployment: a long-running service. job: a task that runs to completion (validator migrate).
 mode: deployment
 
+# What the environment gives every service: our images' registry, which Argo CD reads from the cluster
+# (deploy/argocd/apps/services.yaml, ADR 0070). Our ECR registry's host holds the account ID, which stays
+# out of git (ADR 0035).
+global:
+  registry: ""
+
 image:
-  # The registry's host, set at install time. Our ECR registry's host holds the account ID, which
-  # stays out of git (ADR 0035).
+  # Set only for an upstream image (docker.io); ours take global.registry.
   registry: ""
   repository: ""
   # <tag>@sha256:<digest>. The digest is required, so a tag can never point at another image; our

@@ -1,0 +1,7 @@
+# The golden path's rules as Kyverno ValidatingPolicies, Audit only (platform/policies, ADR 0054). They're
+# custom resources from Kyverno's CRDs, so their first syncs fail until kyverno is in, then retry.
+addon: policies
+namespace: kyverno
+appProject: policies
+createNamespace: false
+manifests: platform/policies

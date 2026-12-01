@@ -50,25 +50,36 @@ module "eks" {
 | ---- | ------ | ------- |
 | ebs\_csi\_pod\_identity | terraform-aws-modules/eks-pod-identity/aws | 2.11.0 |
 | eks | terraform-aws-modules/eks/aws | 21.30.2 |
+| external\_secrets\_pod\_identity | terraform-aws-modules/eks-pod-identity/aws | 2.11.0 |
+| karpenter | terraform-aws-modules/eks/aws//modules/karpenter | 21.30.2 |
 | lb\_controller\_pod\_identity | terraform-aws-modules/eks-pod-identity/aws | 2.11.0 |
+| postgres\_pod\_identity | terraform-aws-modules/eks-pod-identity/aws | 2.11.0 |
 
 ## Resources
 
 | Name | Type |
 | ---- | ---- |
+| [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/caller_identity) | data source |
 | [aws_default_tags.current](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/default_tags) | data source |
+| [aws_region.current](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/region) | data source |
 
 ## Inputs
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | admin\_cidrs | The addresses allowed to reach the cluster's public API endpoint: the operators' own IPs (/32). CI never talks to the cluster. Personal data: the unit that sets it is a private state unit (ADR 0042). | `list(string)` | n/a | yes |
+| backup\_bucket\_arn | The bucket Postgres's backups go to (infra/modules/backup-bucket, ADR 0073). | `string` | n/a | yes |
+| backup\_prefix | This environment's folder in the backup bucket, e.g. prod: the Postgres role reads and writes only under it. | `string` | n/a | yes |
 | kubernetes\_version | The EKS Kubernetes version: the newest in standard support (CLAUDE.md rule 6: never one in extended support). | `string` | n/a | yes |
 | name | The cluster's name, e.g. rarebit-prod. It also prefixes its IAM roles. | `string` | n/a | yes |
+| parameter\_path | This environment's path in SSM Parameter Store, e.g. /rarebit/prod: External Secrets reads only the parameters under it (ADR 0071). | `string` | n/a | yes |
 | subnet\_ids | The private subnets for the nodes, the pods and the control plane's network interfaces, in at least two zones. | `list(string)` | n/a | yes |
 | vpc\_id | The VPC (infra/modules/network). | `string` | n/a | yes |
-| node\_count | How many nodes the managed node group runs (it can grow by one during a rolling update). | `number` | `2` | no |
+| node\_count | How many nodes the managed node group runs (it can grow by one during a rolling update). They hold Karpenter and the system pods; Karpenter adds the nodes everything else needs (ADR 0072). | `number` | `1` | no |
 | node\_instance\_types | The managed node group's instance types, on-demand. c7i-flex.large (2 vCPU, 4 GiB): the smallest the AWS Free plan launches with a t3.medium's memory (the plan refuses t3.medium). | `list(string)` | ```[ "c7i-flex.large" ]``` | no |
+| postgres\_cluster | The CloudNativePG cluster's name: CloudNativePG names its pods' service account after it (deploy/platform/postgres). | `string` | `"rarebit-pg"` | no |
+| postgres\_namespace | The namespace of the CloudNativePG cluster whose pods write the backups. | `string` | `"rarebit"` | no |
+| teardown\_role\_arn | The nightly teardown's CI role (infra/modules/github-oidc, ADR 0075), given cluster admin through an access entry, or null for none. | `string` | `null` | no |
 
 ## Outputs
 
@@ -76,6 +87,8 @@ module "eks" {
 | ---- | ----------- |
 | cluster\_endpoint | The Kubernetes API's URL. |
 | cluster\_name | The cluster's name, for `aws eks update-kubeconfig --name`. |
-| lb\_controller\_role\_arn | The AWS Load Balancer Controller's IAM role, assumed through Pod Identity by kube-system/aws-load-balancer-controller. |
+| karpenter\_node\_role\_name | The IAM role Karpenter's nodes run with (spec.role in deploy/platform/karpenter-nodes). |
+| karpenter\_queue\_name | The SQS queue Karpenter reads interruptions from (settings.interruptionQueue in deploy/platform/karpenter). |
+| lb\_controller\_role\_arn | The AWS Load Balancer Controller's IAM role, assumed through Pod Identity by aws-load-balancer-controller/aws-load-balancer-controller. |
 | node\_security\_group\_id | The nodes' security group. |
 <!-- END_TF_DOCS -->

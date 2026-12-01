@@ -17,17 +17,22 @@ Resources managed in `infra/live` that exist whether or not the platform is up. 
 
 ## The platform (hourly, only while up)
 
-Prod (`infra/live/prod`, ADRs 0046–0048) exists only while a session runs: it's created and destroyed by hand (`docs/runbooks/eks.md`). Rates for eu-central-1, on-demand, from the AWS Price List API (2026-11-23 and 2026-11-27):
+Prod (`infra/live/prod`, ADRs 0046, 0047, 0070–0073) exists only while a session runs: it's created and destroyed with `platform/env.sh` (`docs/runbooks/eks.md`), and the nightly teardown takes it down if nobody did (ADR 0075). Rates for eu-central-1, on-demand, from the AWS Price List API (2026-11-23 and 2026-11-27); spot from `describe-spot-price-history` (2026-11-30):
 
 | Resource | $/h |
 |---|---|
 | EKS control plane (standard support) | 0.100 |
-| 2 × c7i-flex.large nodes, on-demand (the AWS Free plan refuses t3.medium) | 0.194 |
+| 1 × c7i-flex.large managed node, on-demand, for Karpenter and the system pods (the AWS Free plan refuses t3.medium) | 0.097 |
+| Karpenter's nodes for everything else, about 2 × m7i-flex.large on spot at 0.051 (ADR 0072); on-demand c7i-flex.large instead, about 3 × 0.097, when the account gets no spot | 0.102 |
 | ALB (hourly, plus about 0.004 of capacity units at this traffic) | 0.031 |
 | 4 public IPv4 addresses (the NAT instance's Elastic IP and the public address its launch template also gives it, the ALB's two) | 0.020 |
 | NAT instance (t4g.micro, fck-nat; the Free plan refuses t4g.nano) | 0.010 |
-| EBS: the nodes' and the NAT instance's root volumes and Postgres's 2 GiB, about 50 GB | 0.007 |
-| **Total** | **≈ 0.36** |
+| EBS: the nodes' and the NAT instance's root volumes and Postgres's 2 GiB, about 70 GB | 0.009 |
+| **Total** | **≈ 0.37 (≈ 0.56 with on-demand nodes)** |
+
+Since ADR 0070 the platform also runs Argo CD, kube-prometheus-stack, Kyverno and External Secrets: they're why Karpenter's nodes add up to about two. The count is an estimate until the first `up` on Argo CD measures it (`kubectl get nodes`).
+
+**Always on, for the platform:** the Postgres backup bucket (ADR 0073), a few MB per generation, under $0.01 a month; the SSM parameters, standard tier, free.
 
 No NAT Gateway ($0.052/h and $0.052/GB, ADR 0046), no interface endpoints ($0.012/h per zone each), no control-plane logs. Infracost isn't wired into pull requests yet (#61), so this table is the estimate; the next day's Cost Explorer actuals are compared with it.
 

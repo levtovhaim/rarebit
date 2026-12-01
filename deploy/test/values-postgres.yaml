@@ -1,0 +1,8 @@
+# A sample of what an AWS environment's bootstrap writes for the Postgres add-on (the cluster annotation
+# rarebit/values-postgres, infra/modules/gitops, ADR 0073), for deploy/test/render.sh to render it with.
+backup:
+  destinationPath: s3://rarebit-backups-000000000000-eu-central-1/prod
+  serverName: pg-20261130150405
+restore:
+  destinationPath: s3://rarebit-backups-000000000000-eu-central-1/prod
+  serverName: pg-20261129080000

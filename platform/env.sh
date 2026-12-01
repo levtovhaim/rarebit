@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Brings prod's EKS environment up, or tears it down, in the order docs/runbooks/eks.md explains.
 #
-#   bash platform/env.sh up     [--yes]   network, cluster, add-ons, Postgres, the services (about 25 min)
-#   bash platform/env.sh down   [--yes]   the services and their ALB, Postgres, the controllers, the cluster,
-#                                         the network, then the leak check (about 15 min)
+#   bash platform/env.sh up     [--yes]   network, cluster, Argo CD and the root; then Argo CD deploys
+#                                         everything else from git (ADR 0070); the game's origin (about 25 min)
+#   bash platform/env.sh down   [--yes]   Postgres's last backup, then the services and their ALB, Postgres's
+#                                         volume and Karpenter's nodes, then Argo CD, the cluster and the
+#                                         network, and the leak check (about 20 min)
 #   bash platform/env.sh status           what exists now and the game's link (read-only)
 #
-# up and down change AWS, so a person runs them (CLAUDE.md rule 2): in WSL, from the repo root (mise's
-# tools and .mise.local.toml), right after `aws login --profile rarebit`, so the login lasts the run.
-# Without --yes, Terraform shows each plan and asks, and down asks once before it starts. --yes asks
-# nothing, for unattended runs. Every step can run again: when a run stops part way, fix the cause and
-# run the same command again. `plat env up` and `plat env down` will call this script (ADR 0049).
+# up and down change AWS, so a person runs them (CLAUDE.md rule 2), or the nightly teardown does down
+# (.github/workflows/teardown.yml, ADR 0075): in WSL, from the repo root (mise's tools and
+# .mise.local.toml), right after `aws login --profile rarebit`, so the login lasts the run. Without --yes,
+# Terraform shows each plan and asks, and down asks once before it starts. --yes asks nothing, for
+# unattended runs. Every step can run again: when a run stops part way, fix the cause and run the same
+# command again. `plat env up` and `plat env down` call this script (ADR 0049).
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -18,7 +21,9 @@ region=eu-central-1
 cluster=rarebit-prod
 ctx=rarebit-prod
 ns=rarebit
-export AWS_PROFILE=rarebit AWS_REGION="$region" AWS_PAGER=""
+# AWS_PROFILE only where one is set up (a person's machine): CI takes its role from the environment.
+export AWS_REGION="$region" AWS_PAGER=""
+[ -n "${CI:-}" ] || export AWS_PROFILE=rarebit
 
 die() {
   printf 'env: %s\n' "$*" >&2
@@ -33,12 +38,26 @@ step() {
 }
 
 kc() { kubectl --context "$ctx" "$@"; }
-hm() { helm --kube-context "$ctx" "$@"; }
 
-tg() { # tg <unit> <apply|destroy>: one Terragrunt unit under infra/live/prod
-  local flags=()
+# tg <unit> <apply|destroy>: one Terragrunt unit under infra/live/prod. In CI its output goes to a file
+# only, since public logs would show what the plan prints: IAM user names, addresses (ADR 0075). A destroy
+# in CI doesn't refresh first: the teardown's role can't read the SSM parameters' values, which a refresh
+# reads, and what it destroys is what the state says.
+tg() {
+  local flags=() log
   [ "$yes" = 0 ] || flags=(-auto-approve)
-  (cd "infra/live/prod/$1" && terragrunt "$2" "${flags[@]}")
+  if [ -n "${CI:-}" ]; then
+    [ "$2" != destroy ] || flags+=(-refresh=false)
+    log="${RUNNER_TEMP:-/tmp}/terragrunt-$1-$2.log"
+    if (cd "infra/live/prod/$1" && terragrunt "$2" "${flags[@]}" -no-color) >"$log" 2>&1; then
+      grep -E '^(Apply|Destroy) complete' "$log" || true
+    else
+      grep -E '^│? ?Error' "$log" | head -n 20 >&2 || true
+      die "terragrunt $2 failed in $1 (the error's first lines are above)"
+    fi
+  else
+    (cd "infra/live/prod/$1" && terragrunt "$2" "${flags[@]}")
+  fi
 }
 
 # The cluster's status (ACTIVE, CREATING, DELETING...), or NONE when there's no cluster. Any other
@@ -72,6 +91,14 @@ controller_leftovers() {
     --query 'SecurityGroups[].GroupId' || return 1
 }
 
+# The instances Karpenter started for this cluster (ADR 0072): outside Terraform, like the ALB. Karpenter
+# tags each with the cluster's ownership tag and its NodePool.
+karpenter_instances() {
+  aws ec2 describe-instances --output text --query 'Reservations[].Instances[].InstanceId' \
+    --filters "Name=tag:kubernetes.io/cluster/$cluster,Values=owned" "Name=tag-key,Values=karpenter.sh/nodepool" \
+    Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down
+}
+
 wait_gone() { # wait_gone <what> <seconds> <command...>: until the command prints nothing
   local what="$1" limit="$2" left
   local end=$((SECONDS + limit))
@@ -83,6 +110,24 @@ wait_gone() { # wait_gone <what> <seconds> <command...>: until the command print
     [ "$SECONDS" -lt "$end" ] || die "$what still there after ${limit}s: $left"
     printf '  waiting for %s: %s\n' "$what" "$left"
     sleep 10
+  done
+}
+
+# wait_synced <minutes> <application...>: until each Argo CD Application is Synced and Healthy. A cold
+# start pulls every add-on's image, starts Karpenter's nodes, and retries syncs that wait on a CRD.
+wait_synced() {
+  local end=$((SECONDS + $1 * 60)) app state waiting
+  shift
+  while :; do
+    waiting=()
+    for app in "$@"; do
+      state="$(kc -n argocd get application "$app" -o jsonpath='{.status.sync.status}/{.status.health.status}' 2>/dev/null || true)"
+      [ "$state" = Synced/Healthy ] || waiting+=("$app=${state:-not created yet}")
+    done
+    [ "${#waiting[@]}" -eq 0 ] && return 0
+    [ "$SECONDS" -lt "$end" ] || die "not Synced and Healthy after $1 min: ${waiting[*]} (runbook: An Application stays Progressing)"
+    printf '  waiting: %s\n' "${waiting[*]}"
+    sleep 20
   done
 }
 
@@ -103,17 +148,20 @@ leftovers() {
   }
   check "EKS clusters" eks list-clusters --query clusters
   check "load balancers" elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName'
+  check "target groups" elbv2 describe-target-groups --query 'TargetGroups[].TargetGroupName'
   check "instances" ec2 describe-instances --query 'Reservations[].Instances[].InstanceId' \
     --filters Name=instance-state-name,Values=pending,running,stopping,stopped
   check "unattached volumes" ec2 describe-volumes --filters Name=status,Values=available --query 'Volumes[].VolumeId'
   check "public addresses" ec2 describe-addresses --query 'Addresses[].AllocationId'
   check "the VPC" ec2 describe-vpcs --filters Name=tag:Project,Values=rarebit --query 'Vpcs[].VpcId'
+  check "NAT gateways" ec2 describe-nat-gateways --filter Name=state,Values=pending,available,deleting --query 'NatGateways[].NatGatewayId'
+  check "interface endpoints" ec2 describe-vpc-endpoints --filters Name=vpc-endpoint-type,Values=Interface --query 'VpcEndpoints[].VpcEndpointId'
   return "$found"
 }
 
 preflight() {
   local tool account mine
-  for tool in aws terragrunt terraform kubectl helm curl openssl; do
+  for tool in aws terragrunt terraform kubectl curl; do
     command -v "$tool" >/dev/null || die "$tool isn't on PATH: run this in WSL from the repo root, after mise install"
   done
   [[ ${RAREBIT_AWS_ACCOUNT_ID:-} =~ ^[0-9]{12}$ ]] || die "RAREBIT_AWS_ACCOUNT_ID isn't set (.mise.local.toml)"
@@ -125,18 +173,15 @@ preflight() {
     die "RAREBIT_ADMIN_CIDR is ${RAREBIT_ADMIN_CIDR:-not set}, but your address is now $mine: set it in .mise.local.toml, then run again"
 }
 
-deploy() { # deploy <service>: deploy/apps, then deploy/envs/prod where it has values for it
-  local files=(-f "deploy/apps/$1/values.yaml") sets=() f
-  for f in values.yaml image-tags.yaml; do
-    [ ! -f "deploy/envs/prod/$1/$f" ] || files+=(-f "deploy/envs/prod/$1/$f")
-  done
-  [ "$1" = redis ] || sets+=(--set image.registry="$RAREBIT_AWS_ACCOUNT_ID.dkr.ecr.$region.amazonaws.com")
-  hm upgrade --install "$1" deploy/charts/service -n "$ns" "${files[@]}" "${sets[@]}" \
-    --wait --wait-for-jobs --timeout 15m
+# The Argo CD Applications prod has: one per add-on file, one per service (deploy/argocd/apps)
+applications() {
+  local f
+  for f in deploy/envs/prod/platform/*.yaml; do sed -n 's/^addon: *//p' "$f"; done
+  for f in deploy/apps/*/; do basename "$f"; done
 }
 
 up() {
-  # Before anything bills: every image prod pins must be in ECR, or the rollouts wait 15 minutes for nothing.
+  # Before anything bills: every image prod pins must be in ECR, or the rollouts wait for nothing.
   step "Images"
   local svc tag repo
   for svc in validator-migrate validator game web; do
@@ -148,6 +193,10 @@ up() {
       die "$repo@${BASH_REMATCH[1]} isn't in ECR: run bash deploy/push-images.sh prod"
     echo "  $repo:$tag"
   done
+  # Argo CD reads git from GitHub: the branch it deploys must be there.
+  local revision="${RAREBIT_PROD_REVISION:-main}"
+  [ -n "$(git ls-remote origin "refs/heads/$revision")" ] || die "origin has no branch $revision: push it first"
+  echo "  Argo CD deploys: $revision"
 
   step "Network (about 3 min)"
   tg network apply
@@ -156,99 +205,214 @@ up() {
   step "kubectl"
   use_cluster
   kc wait node --all --for=condition=Ready --timeout=10m
-  step "Namespace"
-  kc apply -f deploy/platform/namespace/namespace.yaml
+  # The app namespace, once, before Argo CD's first sync, as kind's bootstrap does (ADR 0051): with its
+  # labels before any pod runs in it. Argo CD's namespace Application owns it after, but reports its own
+  # destination namespace as Synced while it's missing, so it never creates it (prod, 2026-11-30).
+  step "The app namespace"
+  kc get namespace "$ns" >/dev/null 2>&1 || kc apply -f deploy/platform/namespace/namespace.yaml
+  # From here on, Terraform installs Argo CD and the root, and stops (ADR 0070). Argo CD deploys the rest
+  # from git: the operators, Karpenter's nodes, Postgres (restored from its last backup, ADR 0073), the
+  # secrets from SSM (ADR 0071) and the services.
+  step "Argo CD and the root (about 3 min)"
+  tg gitops apply
 
-  step "AWS Load Balancer Controller"
-  helm repo add eks https://aws.github.io/eks-charts --force-update >/dev/null
-  helm repo add cnpg https://cloudnative-pg.github.io/charts --force-update >/dev/null
-  local vpc
-  vpc="$(cd infra/live/prod/network && terragrunt output -raw vpc_id)"
-  [[ $vpc =~ ^vpc-[0-9a-f]+$ ]] || die "the network unit has no vpc_id output"
-  hm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller --version 3.6.3 \
-    -n kube-system -f deploy/platform/aws-load-balancer-controller/values.yaml --set vpcId="$vpc" --wait
-
-  step "Postgres"
-  hm upgrade --install cnpg cnpg/cloudnative-pg --version 0.29.2 -n cnpg-system --create-namespace \
-    -f deploy/platform/cloudnative-pg/values.yaml --wait
-  kc apply -f deploy/platform/postgres/cluster.yaml
-  kc -n "$ns" wait cluster/rarebit-pg --for=condition=Ready --timeout=10m
-
-  # Created once: a run again keeps Redis's password, and the game's real origin comes after the ALB.
-  step "Redis's password, the game's origin"
-  kc -n "$ns" get secret redis >/dev/null 2>&1 ||
-    kc -n "$ns" create secret generic redis --from-literal=password="$(openssl rand -hex 24)"
-  kc -n "$ns" get configmap game-origin >/dev/null 2>&1 ||
-    kc -n "$ns" create configmap game-origin --from-literal=origins=http://placeholder.invalid
-
-  for svc in redis validator-migrate validator game web; do
-    step "Service: $svc"
-    deploy "$svc"
+  # The game refuses WebSockets from any other origin, and only reads it at start: its pods wait for this
+  # ConfigMap, which can name the ALB only once the ALB exists (the web UI's Ingress has its address).
+  step "The ALB (5 to 15 min: the controller, then the ALB)"
+  local alb=""
+  local end=$((SECONDS + 1200))
+  while [ -z "$alb" ]; do
+    alb="$(kc -n "$ns" get ingress web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
+    [ -n "$alb" ] && break
+    [ "$SECONDS" -lt "$end" ] || die "the ALB has no address after 20 min (runbook: No ALB appears)"
+    printf '  waiting for the ALB: %s\n' "$(kc -n argocd get application aws-load-balancer-controller web \
+      -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status} {end}' 2>/dev/null || true)"
+    sleep 20
   done
-
-  # The game refuses WebSockets from any other origin, and only reads it at start: set it, then restart.
   step "The game's origin"
-  local alb="" _
-  for _ in $(seq 60); do
-    alb="$(kc -n "$ns" get ingress web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
-    [ -z "$alb" ] || break
-    sleep 5
-  done
-  [ -n "$alb" ] || die "the ALB has no address after 5 min (runbook: No ALB appears)"
   local origin="http://$alb"
-  if [ "$(kc -n "$ns" get configmap game-origin -o jsonpath='{.data.origins}')" != "$origin" ]; then
+  if ! kc -n "$ns" get configmap game-origin >/dev/null 2>&1; then
+    kc -n "$ns" create configmap game-origin --from-literal=origins="$origin"
+  elif [ "$(kc -n "$ns" get configmap game-origin -o jsonpath='{.data.origins}')" != "$origin" ]; then
     kc -n "$ns" patch configmap game-origin --type merge -p "{\"data\":{\"origins\":\"$origin\"}}"
     kc -n "$ns" rollout restart deploy/game
   fi
-  kc -n "$ns" rollout status deploy/game --timeout=10m
+
+  step "Argo CD syncs everything from git"
+  mapfile -t apps < <(applications)
+  wait_synced 25 root "${apps[@]}"
 
   # A new ALB's name takes a minute or two to resolve.
   step "Check"
   curl -fsS --retry 30 --retry-delay 10 --retry-all-errors --max-time 10 "$origin/" | grep -q 'id="root"' ||
     die "the page at $origin doesn't answer"
-  printf '\nRarebit is up: %s\nIt costs about %s/h until: bash platform/env.sh down\n' "$origin" "\$0.36"
+  printf '\nRarebit is up: %s\n' "$origin"
+  printf 'It costs about %s/h until: bash platform/env.sh down, or the nightly teardown (docs/cost.md)\n' "\$0.37"
+  printf 'Argo CD: kubectl --context %s -n argocd port-forward svc/argocd-server 8091:80, then http://127.0.0.1:8091 as admin\n' "$ctx"
+  printf '         (password: kubectl --context %s -n argocd get secret argocd-initial-admin-secret -o jsonpath={.data.password} | base64 -d)\n' "$ctx"
+  printf 'Grafana: kubectl --context %s -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80, then http://127.0.0.1:8092 as admin\n' "$ctx"
+  printf '         (password: aws ssm get-parameter --name /rarebit/prod/grafana-admin-password --with-decryption --query Parameter.Value --output text)\n'
+}
+
+# A base backup of Postgres right before the cluster goes (ADR 0073): the WAL archive already holds every
+# change but the last few minutes, and this ends with a switch to a new WAL file, so the next cluster
+# restores up to now. Returns 1 when it didn't finish.
+backup_postgres() {
+  local name phase end
+  kc -n "$ns" get cluster.postgresql.cnpg.io rarebit-pg >/dev/null 2>&1 || {
+    echo "  no Postgres cluster: nothing to back up"
+    return 0
+  }
+  [ -n "$(kc -n "$ns" get cluster.postgresql.cnpg.io rarebit-pg -o jsonpath='{.spec.backup.barmanObjectStore.destinationPath}')" ] || {
+    echo "  this Postgres cluster has no backups set"
+    return 0
+  }
+  # CloudNativePG runs one backup at a time, and a backup that found the WAL archive failing stays in
+  # walArchivingFailing for good: it never started and holds nothing, but it blocks every later one
+  # (prod, 2026-11-30). It goes first.
+  local stuck
+  stuck="$(kc -n "$ns" get backups.postgresql.cnpg.io \
+    -o jsonpath='{range .items[?(@.status.phase=="walArchivingFailing")]}{.metadata.name}{" "}{end}')"
+  if [ -n "$stuck" ]; then
+    echo "  deleting backups stuck in walArchivingFailing (never started, nothing in S3): $stuck"
+    # shellcheck disable=SC2086 # one name per word
+    kc -n "$ns" delete backups.postgresql.cnpg.io $stuck
+  fi
+  name="before-down-$(date -u +%Y%m%d%H%M%S)"
+  kc apply -f - <<EOF
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: $name
+  namespace: $ns
+spec:
+  method: barmanObjectStore
+  cluster:
+    name: rarebit-pg
+EOF
+  end=$((SECONDS + 900))
+  while :; do
+    phase="$(kc -n "$ns" get backup.postgresql.cnpg.io "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    case "$phase" in
+      completed)
+        echo "  $name: completed"
+        return 0
+        ;;
+      failed)
+        echo "  $name: failed: $(kc -n "$ns" get backup.postgresql.cnpg.io "$name" -o jsonpath='{.status.error}')" >&2
+        return 1
+        ;;
+    esac
+    [ "$SECONDS" -lt "$end" ] || {
+      echo "  $name: not completed after 15 min (phase ${phase:-none})" >&2
+      return 1
+    }
+    printf '  %s: %s\n' "$name" "${phase:-pending}"
+    sleep 10
+  done
+}
+
+# Whether this cluster's generation already has a finished base backup: then its WAL archive holds every
+# change but the last few minutes, even without the last backup (ADR 0073).
+postgres_has_a_backup() {
+  [ -n "$(kc -n "$ns" get cluster.postgresql.cnpg.io rarebit-pg -o jsonpath='{.status.firstRecoverabilityPoint}' 2>/dev/null)" ]
+}
+
+# Keeps Postgres's volume when its data is nowhere else: its PersistentVolume is set to Retain, so deleting
+# the cluster leaves the EBS volume (2 GiB, cents a month). Prints the volume's ID.
+keep_postgres_volume() {
+  local pv volume
+  pv="$(kc -n "$ns" get pvc -l cnpg.io/cluster=rarebit-pg -o jsonpath='{.items[0].spec.volumeName}')" || return 1
+  [ -n "$pv" ] || return 1
+  kc patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}' >/dev/null || return 1
+  volume="$(kc get pv "$pv" -o jsonpath='{.spec.csi.volumeHandle}')" || return 1
+  echo "$volume"
 }
 
 down() {
   if [ "$yes" = 0 ]; then
     local answer
-    read -r -p "Tear prod down? The game goes offline and its data is deleted. Type down to continue: " answer
+    read -r -p "Tear prod down? The game goes offline; Postgres is backed up first, the rest is deleted. Type down to continue: " answer
     [ "$answer" = down ] || die "stopped; nothing changed"
   fi
 
-  # The controllers delete what they made (the ALB, Postgres's volume), so they go after it and before
-  # the cluster. Without a cluster, there's nothing of theirs left to delete this way.
-  local state
+  # What the controllers made (the ALB, Postgres's volume, Karpenter's nodes) is deleted by the same
+  # controllers, so it goes while they still run, and before the cluster. Without a cluster, there's
+  # nothing of theirs left to delete this way.
+  local state kept_volume=""
   state="$(cluster_status)"
   if [ "$state" != NONE ]; then
     step "kubectl"
     use_cluster
+    # Since ADR 0058 a deleted Application leaves its workloads, and Argo CD would put back what's deleted
+    # below: its controllers stop first.
+    step "Argo CD stops syncing"
+    if kc get namespace argocd >/dev/null 2>&1; then
+      kc -n argocd scale statefulset argocd-application-controller --replicas=0
+      kc -n argocd scale deployment argocd-applicationset-controller --replicas=0
+      # Gone already counts: wait fails when no pod matches.
+      kc -n argocd wait pod -l 'app.kubernetes.io/name in (argocd-application-controller,argocd-applicationset-controller)' \
+        --for=delete --timeout=2m 2>/dev/null || [ -z "$(kc -n argocd get pod -o name \
+        -l 'app.kubernetes.io/name in (argocd-application-controller,argocd-applicationset-controller)')" ] ||
+        die "Argo CD's controllers still run: what's deleted next would come back"
+    fi
+    # The kinds the rarebit project allows (deploy/argocd/apps/projects.yaml; deploy/test/render.sh
+    # checks this list against it), so nothing of a service is left: its Ingress takes the ALB with it.
+    # Only the shared chart's objects (managed-by Helm): CloudNativePG's own Services and service account,
+    # which carry part-of too, stay until the cluster goes, so its last backup still has its role.
     step "Services, and the ALB with their Ingresses"
-    hm -n "$ns" uninstall web game validator validator-migrate redis --ignore-not-found --wait
+    kc -n "$ns" delete deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm \
+      --ignore-not-found --wait --timeout=5m
     wait_gone "the ALB, its target groups and security groups" 600 controller_leftovers
+    # The services are gone, so nothing writes any more: the last backup holds everything (ADR 0073).
+    step "Postgres's last backup"
+    if ! backup_postgres; then
+      [ "$yes" = 1 ] || die "the backup didn't finish (runbook: Postgres's backup fails). Fix it and run again, or run with --yes to go on without it"
+      if postgres_has_a_backup; then
+        echo "  going on without it (--yes): this generation's earlier backup and its WAL archive hold all but the last few minutes" >&2
+      else
+        # Nothing of this generation is in S3: its data is only on the volume, which stays.
+        kept_volume="$(keep_postgres_volume)" || die "the backup failed, this generation has none, and Postgres's volume couldn't be kept: stopping before anything is deleted"
+        echo "  kept Postgres's volume $kept_volume: this generation has no backup (runbook: Postgres's volume was kept)" >&2
+      fi
+    fi
     step "Postgres and its volume"
     if kc get crd clusters.postgresql.cnpg.io >/dev/null 2>&1; then
-      kc delete -f deploy/platform/postgres/cluster.yaml --ignore-not-found --wait --timeout=5m
+      kc -n "$ns" delete cluster.postgresql.cnpg.io rarebit-pg --ignore-not-found --wait --timeout=5m
     fi
-    wait_gone "Postgres's volume" 600 kc get pv -o name
-    step "Controllers"
-    hm -n cnpg-system uninstall cnpg --ignore-not-found --wait
-    hm -n kube-system uninstall aws-load-balancer-controller --ignore-not-found --wait
+    [ -n "$kept_volume" ] || wait_gone "Postgres's volume" 600 kc get pv -o name
+    # Karpenter drains and terminates its nodes, then removes the instance profile it made for them,
+    # which would otherwise stop the node role's deletion (ADR 0072).
+    step "Karpenter's nodes"
+    if kc get crd nodepools.karpenter.sh >/dev/null 2>&1; then
+      kc delete nodepools.karpenter.sh --all --wait --timeout=10m
+      wait_gone "Karpenter's node claims" 600 kc get nodeclaims.karpenter.sh -o name
+      kc delete ec2nodeclasses.karpenter.k8s.aws --all --wait --timeout=5m
+    fi
+    wait_gone "Karpenter's instances" 600 karpenter_instances
   fi
 
-  # An ALB left in the VPC makes the network's destroy hang, and nothing would delete it any more.
+  # An ALB or instance left in the VPC makes the network's destroy hang, and nothing would delete it any more.
   step "Nothing the controllers made is left"
   local left
-  left="$(controller_leftovers | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+  left="$({ controller_leftovers && karpenter_instances; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
   [ -z "$left" ] || die "still there: $left. Delete them by hand (runbook: Tear down, leak check), then run again"
 
+  if [ "$state" != NONE ]; then
+    step "Argo CD and the bootstrap"
+    tg gitops destroy
+  else
+    echo "no cluster: skipping the gitops unit (runbook: the cluster went before the gitops unit)" >&2
+  fi
   step "Cluster (about 10 min)"
   tg eks destroy
   step "Network (about 3 min)"
   tg network destroy
   step "Leak check"
-  leftovers || die "something is left, and it may bill (runbook: Tear down, leak check)"
-  printf '\nprod is down. Nothing that bills by the hour is left.\n'
+  local kept=""
+  [ -z "$kept_volume" ] || kept=". The Postgres volume $kept_volume is kept on purpose: its data has no backup (runbook: Postgres's volume was kept)"
+  leftovers || die "something is left, and it may bill (runbook: Tear down, leak check)$kept"
+  printf '\nprod is down. Nothing that bills by the hour is left; Postgres waits in S3 for the next up.\n'
 }
 
 status() {
@@ -257,13 +421,16 @@ status() {
   echo "cluster $cluster: $state"
   if [ "$state" = ACTIVE ]; then
     use_cluster
-    kc get nodes --no-headers
+    kc get nodes --no-headers -L karpenter.sh/capacity-type,node.kubernetes.io/instance-type
     local alb
     alb="$(kc -n "$ns" get ingress web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
     if [ -n "$alb" ]; then echo "link: http://$alb"; else echo "link: none (no Ingress yet)"; fi
+    echo "Argo CD:"
+    kc -n argocd get applications -o custom-columns=NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status --no-headers 2>/dev/null ||
+      echo "  no Argo CD yet"
   fi
   echo "what exists:"
-  leftovers || echo "(it bills while it's up: about \$0.36/h with the cluster, docs/cost.md)"
+  leftovers || echo "(it bills while it's up: about \$0.37/h, docs/cost.md)"
 }
 
 cmd="${1:-}"

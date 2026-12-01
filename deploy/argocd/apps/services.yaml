@@ -1,6 +1,6 @@
 # The services, per environment (ADR 0051): one Application for each folder in deploy/apps/, from the
-# shared chart (deploy/charts/service, ADR 0045) with the same three layers of values that
-# platform/env.sh passes to helm: the service's, the environment's, and the environment's image tag.
+# shared chart (deploy/charts/service, ADR 0045) with three layers of values: the service's, the
+# environment's, and the environment's image tag; then what the cluster's bootstrap wrote on it.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -17,7 +17,8 @@ spec:
     - matrix:
         generators:
           # 1. The environment: each cluster with a rarebit/env label, and the settings the bootstrap
-          #    wrote on it (deploy/kind/kind.sh): the branch, the registry, the images it built.
+          #    wrote on it (deploy/kind/kind.sh, infra/modules/gitops): the branch, the registry, and on
+          #    kind the images it built.
           - clusters:
               selector:
                 matchExpressions:
@@ -54,13 +55,16 @@ spec:
               - '$values/deploy/envs/{{ or (index .metadata.labels "rarebit/env") (fail "the cluster Secret has no rarebit/env label value") }}/{{ .path.basename }}/image-tags.yaml'
             # An environment has layers only for some services (redis has none on kind).
             ignoreMissingValueFiles: true
-            # Last and strongest: what git can't hold, from the cluster's own settings. Only for a
-            # service whose image the bootstrap built; redis keeps its upstream image. Each value goes in
-            # as a JSON string, so nothing in an annotation can add a Helm value of its own.
+            # Last and strongest: what git can't hold, from the cluster's own settings. Every service
+            # gets our registry (it holds the account ID, ADR 0035), which the chart uses for our images
+            # only: redis names its own (ADR 0070). A tag only where the bootstrap built the image (kind);
+            # elsewhere it comes from git (image-tags.yaml). Each value goes in as a JSON string, so
+            # nothing in an annotation can add a Helm value of its own.
             values: |
+              global:
+                registry: {{ or (index .metadata.annotations "rarebit/registry") (fail "the cluster Secret has no rarebit/registry annotation") | toJson }}
               {{- with index .metadata.annotations (printf "rarebit/image-%s" .path.basename) }}
               image:
-                registry: {{ index $.metadata.annotations "rarebit/registry" | toJson }}
                 tag: {{ . | toJson }}
               {{- end }}
         # The same repo again, as the "$values" the value files above are read from
