@@ -9,10 +9,13 @@ set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 # MSVC: link the same C runtime as our targets.
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 
+set(_googletest_url https://github.com/google/googletest/releases/download/v1.18.0/googletest-1.18.0.tar.gz)
 FetchContent_Declare(
   googletest
-  # v1.18.0, published 2026-08-10
-  URL https://github.com/google/googletest/releases/download/v1.18.0/googletest-1.18.0.tar.gz
+  # v1.18.0, published 2026-08-10. The same URL three times: CMake tries each URL of the list in turn
+  # until one downloads and matches the hash, so a download from GitHub's release storage that fails
+  # once (seen in CI under load) is tried twice more. Every try is checked against the same SHA-256.
+  URL ${_googletest_url} ${_googletest_url} ${_googletest_url}
   URL_HASH SHA256=6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   # Its headers count as system headers, so our -Werror doesn't fail on warnings inside them.
