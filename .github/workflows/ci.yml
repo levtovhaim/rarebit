@@ -79,11 +79,6 @@ jobs:
               bash ci/changed-checks.sh --all
               ;;
           esac
-      # A promotion pull request (ADR 0084) merges by itself once ci-ok passes: its branch may change image
-      # tags and nothing else, or ci-ok fails with this job.
-      - name: Check a promotion changes image tags only
-        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'promote/')
-        run: bash ci/promotion-guard.sh 'HEAD^1'
       # Whether this pull request gets a preview (ADRs 0081, 0082): one from this repository (a fork's gets no
       # AWS token, so no images) that changes what a preview runs, or that has one already (its label).
       # Promotions don't (they change only what an environment pins), nor the agent benchmark's replays
@@ -389,11 +384,26 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out ci/
+      # GitHub's merge commit and its base (HEAD^1), with deploy/ for the promotion check below.
+      - name: Check out ci/ and deploy/
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: ci
+          fetch-depth: 2
+          sparse-checkout: |
+            ci
+            deploy
+      # A promotion (ADR 0084) merges by itself once ci-ok passes, with no approval: a pull request from a promote/
+      # branch, or any the promoter App opened, may change image tags only, each a main build by digest. The check
+      # is the base commit's copy, run from this file: the App can write any file but a workflow, so a branch that
+      # also rewrote ci/ (this guard, ci-ok.sh) still fails ci-ok here.
+      - name: Check a promotion changes image tags only (the base's own check)
+        if: >-
+          github.event_name == 'pull_request' && (startsWith(github.head_ref, 'promote/') ||
+          (github.event.pull_request.user.type == 'Bot' && startsWith(github.event.pull_request.user.login, 'rarebit-promoter')))
+        run: |
+          git show 'HEAD^1:ci/promotion-guard.sh' >"$RUNNER_TEMP/promotion-guard.sh"
+          bash "$RUNNER_TEMP/promotion-guard.sh" 'HEAD^1'
       - name: Decide
         env:
           NEEDS: ${{ toJSON(needs) }}

@@ -36,8 +36,8 @@ sha7=${MAIN_SHA:0:7}
 branch="promote/main-$sha7"
 
 # lane_ok <commit>: every file main...<commit> adds, changes, deletes or renames is an image-tags file for a service
-# in deploy/apps, as ci/promotion-guard.sh checks, but from here: the pull request's own checks run its own copy of
-# that script, which a commit on the branch could change. Nothing outside the lane gets auto-merge or a successor.
+# in deploy/apps (ci/promotion-guard.sh --stdin, main's copy, from this checkout). Nothing outside the lane gets
+# auto-merge or a successor; what each file holds is this script's own writing, and ci-ok checks it again.
 lane_ok() {
   local files
   # Fails closed: a compare GitHub can't answer, or one that changes nothing, isn't a promotion.
