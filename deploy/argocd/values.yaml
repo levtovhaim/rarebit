@@ -79,7 +79,9 @@ notifications:
       privateKey: $previews-app-private-key
   # The commit is the preview's own (its rarebit/sha annotation, from CI's file), so the comment lands on its pull
   # request, and the tag makes each one replace the last instead of adding another. An error message can quote a
-  # rendered image, whose registry host holds the account ID (ADR 0035): the comment masks any 12 digits.
+  # rendered image, whose registry host holds the account ID (ADR 0035): the comment masks any 12 digits. GitHub lists
+  # every pull request that contains the commit, so a pull request stacked on another one gets the other's comment
+  # first: it names its own pull request, and the stacked one's own preview replaces it (same tag) when ready.
   templates:
     template.preview-ready: |
       github:
@@ -88,7 +90,7 @@ notifications:
         pullRequestComment:
           commentTag: preview
           content: |
-            **Preview ready:** {{ index .app.metadata.annotations "rarebit/url" }}
+            **Preview of #{{ index .app.metadata.labels "rarebit/preview" }} ready:** {{ index .app.metadata.annotations "rarebit/url" }}
 
             Commit `{{ index .app.metadata.annotations "rarebit/sha" | trunc 7 }}`: sync {{ .app.status.sync.status }}, health {{ .app.status.health.status }}. Each push that builds updates it; closing this pull request or removing its `preview` label deletes it.
     template.preview-failed: |
@@ -98,7 +100,7 @@ notifications:
         pullRequestComment:
           commentTag: preview
           content: |
-            **Preview failed:** {{ index .app.metadata.annotations "rarebit/url" }}
+            **Preview of #{{ index .app.metadata.labels "rarebit/preview" }} failed:** {{ index .app.metadata.annotations "rarebit/url" }}
 
             Commit `{{ index .app.metadata.annotations "rarebit/sha" | trunc 7 }}`: sync {{ .app.status.sync.status }}, health {{ .app.status.health.status }}{{ with .app.status.operationState }}{{ with .message }}: {{ regexReplaceAll "[0-9]{12}" (. | trunc 300) "<account>" }}{{ end }}{{ end }}. See docs/runbooks/previews.md.
   # Once per commit each: ready when its sync succeeded and everything is healthy (the migrate Job done, every

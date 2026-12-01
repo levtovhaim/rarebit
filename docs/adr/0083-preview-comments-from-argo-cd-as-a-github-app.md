@@ -37,6 +37,7 @@
 - **Bad / risks:**
   - Argo CD's notifications controller runs in every cluster; prod's has no key and only logs that it can't comment.
   - The comment shows the preview's address; on kind that's `localhost`, useful only on the machine running kind.
+  - **A stacked pull request gets its base's comment first.** The commit is found by GitHub's list of pull requests containing it, and a pull request branched from another one contains the other's head. Seen on kind: #158, branched from #107's branch, got "#107's preview ready" a minute after its push; its own replaced it (same tag) three minutes later. The comment names its own pull request, so the stray one is clearly not the stacked pull request's.
 - **Follow-ups:** the key from SSM through External Secrets when AWS takes previews (ADR 0080).
 
 ## How we'll know it was right
