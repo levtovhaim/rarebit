@@ -48,7 +48,10 @@ spec:
                     repoURL: https://github.com/levtovhaim/rarebit.git
                     revision: previews
                     files:
-                      - path: 'pr-{{ .number }}.yaml'
+                      # Filled in twice: the outer matrix fills in this whole generator with each cluster's settings
+                      # first, which have no number, so the braces are escaped once and come through as
+                      # pr-{{ .number }}.yaml for the inner matrix, which has the pull request's.
+                      - path: 'pr-{{ "{{" }} .number {{ "}}" }}.yaml'
                     requeueAfterSeconds: 60
   template:
     metadata:
@@ -122,7 +125,10 @@ spec:
                     repoURL: https://github.com/levtovhaim/rarebit.git
                     revision: previews
                     files:
-                      - path: 'pr-{{ .number }}.yaml'
+                      # Filled in twice: the outer matrix fills in this whole generator with each cluster's settings
+                      # first, which have no number, so the braces are escaped once and come through as
+                      # pr-{{ .number }}.yaml for the inner matrix, which has the pull request's.
+                      - path: 'pr-{{ "{{" }} .number {{ "}}" }}.yaml'
                     requeueAfterSeconds: 60
   template:
     metadata:

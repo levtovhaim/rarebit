@@ -494,7 +494,7 @@ assert "previews.yaml: clusters labeled for previews, open pull requests labeled
     (($g[0].clusters.selector.matchLabels["rarebit/previews"] == "enabled") and
     (($g[1].matrix.generators[0].pullRequest.github.labels | join(",")) == "preview") and
     ($g[1].matrix.generators[1].git.revision == "previews") and
-    ($g[1].matrix.generators[1].git.files[0].path == "pr-{{ .number }}.yaml")))'
+    ($g[1].matrix.generators[1].git.files[0].path == "pr-{{ \"{{\" }} .number {{ \"}}\" }}.yaml")))'
 assert "previews.yaml: the base is deploy/preview from the cluster's own branch, in project previews-base" \
   yq ea -e '[select(.metadata.name == "previews-base") | .spec.template.spec | ((.project == "previews-base") and
     (.source.path == "deploy/preview") and (.source.targetRevision | test("rarebit/revision")))] | [length == 1, all] | all' "$previews_file"
