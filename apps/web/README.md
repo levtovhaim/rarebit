@@ -106,3 +106,5 @@ The unit tests cover the logic the screens rely on:
 The build is about 93 KB of JavaScript and 4 KB of CSS, gzipped, plus the font files a phone needs (each one a file, never inlined: ADRs 0028 and 0029).
 
 Not covered yet: browser tests (Playwright, across OSes and browsers, come with the test arena).
+
+<!-- A throwaway change for the preview cleanup proof (#107): this pull request is closed, never merged. -->
