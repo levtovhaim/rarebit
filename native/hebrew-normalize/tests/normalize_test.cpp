@@ -83,3 +83,5 @@ TEST(SpellingKey, KeepsTheFirstAndLastLetter) {
   EXPECT_EQ(spelling_key("ויו"), "וו");
   EXPECT_EQ(spelling_key("ים"), "ימ");  // two letters: unchanged
 }
+
+// stand-in commit of plat bench agents, si-incredibuild-b10-1201T131154
