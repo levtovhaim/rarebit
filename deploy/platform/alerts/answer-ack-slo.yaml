@@ -1,0 +1,75 @@
+# The game's SLO (catalog/game.yaml, docs/runbooks/answer-ack-slo.md, ADR 0100): 99% of answers acknowledged
+# within 250 ms, so the error budget is 1% of answers. The SLI is the share of answers slower than that, read
+# from the histogram's 250 ms bucket (game_answer_ack_seconds, apps/game/src/metrics.ts), per namespace.
+#
+# The budget burns at 1 when 1% of answers are slow: it would last exactly the SLO's 30 days. The alerts fire
+# when it burns faster, over a long window (enough of the budget gone to matter) and a short one (still
+# burning now, so the alert resolves soon after the cause goes). Prometheus keeps 24 h
+# (deploy/platform/kube-prometheus-stack), so no window is longer than that.
+# Tested in deploy/test/alerts/answer-ack-slo.test.yaml.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: answer-ack-slo
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: rarebit
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    # The share of answers slower than 250 ms, over each window the alerts read. Recorded once, so each
+    # alert evaluation reads one series per namespace instead of re-reading the histogram.
+    - name: answer-ack-slo.rules
+      rules:
+        - record: game:answer_ack_slow:ratio_rate5m
+          expr: |
+            1 - sum by (namespace) (rate(game_answer_ack_seconds_bucket{le="0.25"}[5m]))
+                / sum by (namespace) (rate(game_answer_ack_seconds_count[5m]))
+        - record: game:answer_ack_slow:ratio_rate30m
+          expr: |
+            1 - sum by (namespace) (rate(game_answer_ack_seconds_bucket{le="0.25"}[30m]))
+                / sum by (namespace) (rate(game_answer_ack_seconds_count[30m]))
+        - record: game:answer_ack_slow:ratio_rate1h
+          expr: |
+            1 - sum by (namespace) (rate(game_answer_ack_seconds_bucket{le="0.25"}[1h]))
+                / sum by (namespace) (rate(game_answer_ack_seconds_count[1h]))
+        - record: game:answer_ack_slow:ratio_rate2h
+          expr: |
+            1 - sum by (namespace) (rate(game_answer_ack_seconds_bucket{le="0.25"}[2h]))
+                / sum by (namespace) (rate(game_answer_ack_seconds_count[2h]))
+        - record: game:answer_ack_slow:ratio_rate6h
+          expr: |
+            1 - sum by (namespace) (rate(game_answer_ack_seconds_bucket{le="0.25"}[6h]))
+                / sum by (namespace) (rate(game_answer_ack_seconds_count[6h]))
+        - record: game:answer_ack_slow:ratio_rate24h
+          expr: |
+            1 - sum by (namespace) (rate(game_answer_ack_seconds_bucket{le="0.25"}[24h]))
+                / sum by (namespace) (rate(game_answer_ack_seconds_count[24h]))
+    - name: answer-ack-slo
+      rules:
+        # Page: a fast burn, over two pairs of windows. 14.4 over 1 h spends 2% of the 30-day budget in that
+        # hour; 6 over 6 h spends 5% in those 6 hours. Each long window has a short one, 1/12 of it, so the
+        # page resolves minutes after the cause, not an hour.
+        - alert: GameAnswerAckBudgetBurn
+          expr: |
+            (game:answer_ack_slow:ratio_rate1h > (14.4 * 0.01) and game:answer_ack_slow:ratio_rate5m > (14.4 * 0.01))
+            or
+            (game:answer_ack_slow:ratio_rate6h > (6 * 0.01) and game:answer_ack_slow:ratio_rate30m > (6 * 0.01))
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Answers in {{ $labels.namespace }} burn the acknowledgement SLO's error budget fast: {{ $value | humanizePercentage }} are slower than 250 ms."
+            description: "More than 99% of answers must be acknowledged within 250 ms. At this rate the 30-day budget is gone within days."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/answer-ack-slo.md#gameanswerackbudgetburn
+        # Ticket: a slow burn. 3 over 24 h (as long as Prometheus keeps) spends 10% of the budget in a day.
+        - alert: GameAnswerAckBudgetBurn
+          expr: game:answer_ack_slow:ratio_rate24h > (3 * 0.01) and game:answer_ack_slow:ratio_rate2h > (3 * 0.01)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Answers in {{ $labels.namespace }} burn the acknowledgement SLO's error budget: {{ $value | humanizePercentage }} are slower than 250 ms."
+            description: "More than 99% of answers must be acknowledged within 250 ms. At this rate the 30-day budget runs out early."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/answer-ack-slo.md#gameanswerackbudgetburn

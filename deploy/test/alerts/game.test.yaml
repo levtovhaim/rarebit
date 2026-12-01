@@ -1,0 +1,125 @@
+# Unit tests for deploy/platform/alerts/game.yaml (promtool test rules, run by deploy/test/alerts.sh): each alert
+# fires on the failure it's for, and stays quiet on what's normal around it.
+rule_files:
+  - game.yaml
+evaluation_interval: 1m
+tests:
+  # GameNotReady: no game pod ready for 2 minutes. One ready pod out of two is fine.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="game"}'
+        values: "0x10"
+      - series: 'kube_deployment_status_replicas_available{namespace="pr-7", deployment="game"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GameNotReady
+        exp_alerts: [] # pending: under 2 minutes
+      - eval_time: 3m
+        alertname: GameNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: rarebit
+            exp_annotations:
+              summary: "No game pod in rarebit is ready: nobody can play."
+              description: "Every game pod fails /readyz: draining, or without Redis. Players can't join, and connected players' actions fail."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamenotready
+
+  # GameConnectionsRefused: 6 a minute (0.1/s) turned away for an origin; a trickle of not_ready (a rollout) is fine.
+  - interval: 1m
+    input_series:
+      - series: 'game_connections_refused_total{namespace="rarebit", pod="game-a", reason="origin"}'
+        values: "0+6x30"
+      - series: 'game_connections_refused_total{namespace="rarebit", pod="game-a", reason="not_ready"}'
+        values: "0+1x30"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GameConnectionsRefused
+        exp_alerts: [] # pending: under 10 minutes
+      - eval_time: 15m
+        alertname: GameConnectionsRefused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+              reason: origin
+            exp_annotations:
+              summary: "The game in rarebit refuses 0.10 connections a second (origin)."
+              description: "WebSocket connections refused for 10 minutes, reason origin. Players who hit it see a connection error and retry."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameconnectionsrefused
+  - interval: 1m
+    input_series:
+      - series: 'game_connections_refused_total{namespace="rarebit", pod="game-a", reason="not_ready"}'
+        values: "0+2x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GameConnectionsRefused
+        exp_alerts: [] # 2 a minute: under the threshold
+
+  # GameRedisErrors: errors for 5 minutes; none at all is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'game_redis_errors_total{namespace="rarebit", pod="game-a"}'
+        values: "0+1x20"
+      - series: 'game_redis_errors_total{namespace="pr-7", pod="game-b"}'
+        values: "3x20"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GameRedisErrors
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GameRedisErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "The game in rarebit keeps getting Redis errors."
+              description: "game_redis_errors_total has risen for 5 minutes. Rounds may stall and broadcasts may miss the other pods."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamerediserrors
+
+  # GameAnswerAckSlow: every answer between 250 and 500 ms, so the p95 is 487.5 ms; under 100 ms is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'game_answer_ack_seconds_bucket{namespace="rarebit", pod="game-a", le="0.1"}'
+        values: "0x30"
+      - series: 'game_answer_ack_seconds_bucket{namespace="rarebit", pod="game-a", le="0.25"}'
+        values: "0x30"
+      - series: 'game_answer_ack_seconds_bucket{namespace="rarebit", pod="game-a", le="0.5"}'
+        values: "0+10x30"
+      - series: 'game_answer_ack_seconds_bucket{namespace="rarebit", pod="game-a", le="+Inf"}'
+        values: "0+10x30"
+      - series: 'game_answer_ack_seconds_bucket{namespace="pr-7", pod="game-b", le="0.1"}'
+        values: "0+10x30"
+      - series: 'game_answer_ack_seconds_bucket{namespace="pr-7", pod="game-b", le="0.25"}'
+        values: "0+10x30"
+      - series: 'game_answer_ack_seconds_bucket{namespace="pr-7", pod="game-b", le="0.5"}'
+        values: "0+10x30"
+      - series: 'game_answer_ack_seconds_bucket{namespace="pr-7", pod="game-b", le="+Inf"}'
+        values: "0+10x30"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GameAnswerAckSlow
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GameAnswerAckSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "Answers in rarebit take 487.5ms to acknowledge (p95)."
+              description: "The 95th percentile of game_answer_ack_seconds has been over 250 ms for 10 minutes."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameanswerackslow
+  # No answers at all (a quiet hour) is no p95, not a slow one.
+  - interval: 1m
+    input_series:
+      - series: 'game_answer_ack_seconds_bucket{namespace="rarebit", pod="game-a", le="0.25"}'
+        values: "5x30"
+      - series: 'game_answer_ack_seconds_bucket{namespace="rarebit", pod="game-a", le="+Inf"}'
+        values: "5x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GameAnswerAckSlow
+        exp_alerts: []

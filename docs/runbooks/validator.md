@@ -1,6 +1,6 @@
 # Runbook: validator not ready, or `validator migrate` fails
 
-- **Alert(s):** none yet; they're [issue 23](https://github.com/levtovhaim/rarebit/issues/23): no ready validator pod, the 5xx rate of `/v1/validate` and `/v1/categories`, a failed migrate Job, a lasting normalizer mismatch.
+- **Alert(s):** [`ValidatorNotReady`](#validatornotready) and [`ValidatorMigrateFailed`](#validatormigratefailed) (pages), [`ValidatorErrors`](#validatorerrors) and [`ValidatorNormalizerMismatch`](#validatornormalizermismatch) (tickets), from [`deploy/platform/alerts/validator.yaml`](../../deploy/platform/alerts/validator.yaml).
 - **Service:** [`catalog/validator.yaml`](../../catalog/validator.yaml)
 - **Severity:** page (players' answers can't be checked)
 - **Last fired on purpose:** 2026-11-24, locally:
@@ -49,6 +49,26 @@ A ready pod whose `/v1/suggest` answers 503 `busy` or `timeout` (`validator_sugg
 
 A ready pod that logs `the word lists were keyed by another normalizer version` is in a rollout with mixed images. That's expected for its duration; if it lasts, finish or roll back the rollout ([issue 24](https://github.com/levtovhaim/rarebit/issues/24)).
 
+## Alerts
+
+Each alert links to its section here (ADR 0100). A page is `severity: critical`, a ticket `severity: warning`; [alerts.md](alerts.md) says where they go and how to silence one.
+
+### ValidatorNotReady
+
+No validator pod in the namespace has been ready for 5 minutes. Every answer goes to the room vote (Impact on players). Diagnose step 1 tells Postgres, schema and content load apart; then Fix by the error in the log. On a new environment, the first migrate waits up to 10 minutes for Postgres (ADR 0056): check the migrate Job before anything else.
+
+### ValidatorErrors
+
+More than 5% of `/v1/validate` requests have answered with a 5xx for 10 minutes. A 503 `unavailable` is Postgres not answering within its timeout; a 500 is a bug, with the request's log line. `sum by (code) (rate(validator_http_requests_total{route="/v1/validate"}[5m]))` splits them. Those answers count as unknown and go to the vote, so rounds go on.
+
+### ValidatorMigrateFailed
+
+The migrate Job's Failed condition: it ran out of retries (`backoffLimit`) or time (`activeDeadlineSeconds`). New pods of a new image stay unready on the old schema; on a new environment, no validator is ever ready. Read the Job's log (`"msg":"migrate failed"` and its `err`), then Fix below. The Job's name is a hash of its pod template, so a fix that changes the image or its values makes a new Job; to rerun the same one, delete the failed Job and let Argo CD create it again (state-changing: a human runs it in a shared environment, rule 2).
+
+### ValidatorNormalizerMismatch
+
+The word lists' keys were made by another version of `native/hebrew-normalize` than this image has, for 15 minutes: a new image whose migrate hasn't run, or an older image's migrate ran last. Answers may match wrongly until the keys are rebuilt. Run this image's migrate (the Job of the current render), and check that the validator and validator-migrate run the same image (`deploy/envs/<env>/*/image-tags.yaml`).
+
 ## Fix
 
 Match the error in the log:
@@ -94,4 +114,4 @@ In a shared environment a human runs them or approves the exact command (CLAUDE.
 
 - `make check` runs the word-list check on every data change, before the loader ever sees it.
 - The migrate Job will run before each rollout (ADR 0014, a follow-up with the chart), so new pods never start against an unmigrated schema; readiness also refuses a schema older than the image.
-- Alerts with this runbook linked: [issue 23](https://github.com/levtovhaim/rarebit/issues/23).
+- The alerts above, each linked to its section (ADR 0100).

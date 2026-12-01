@@ -1,0 +1,57 @@
+{{- /*
+KEDA scales the Deployment on a gauge the service exports (ADR 0101): it keeps the sum over the service's pods
+at targetPerPod times the replica count (an AverageValue trigger: the HPA divides the sum by the pods). The
+Deployment has no spec.replicas then (templates/workload.yaml), so Argo CD and KEDA's HPA never fight. Its kind
+comes from KEDA's CRDs, so it's rendered only where the cluster serves that kind: while they're still being
+installed the Deployment starts at one pod, and Argo CD adds this once the kind exists.
+*/}}
+{{- if and (eq .Values.mode "deployment") .Values.autoscaling.enabled (.Capabilities.APIVersions.Has "keda.sh/v1alpha1/ScaledObject") }}
+{{- $name := include "service.name" . }}
+{{- if lt (int .Values.autoscaling.maxReplicas) (int .Values.autoscaling.minReplicas) }}
+{{- fail (printf "autoscaling.maxReplicas (%v) is below autoscaling.minReplicas (%v)" .Values.autoscaling.maxReplicas .Values.autoscaling.minReplicas) }}
+{{- end }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  scaleTargetRef:
+    name: {{ $name }}
+  minReplicaCount: {{ .Values.autoscaling.minReplicas }}
+  maxReplicaCount: {{ .Values.autoscaling.maxReplicas }}
+  pollingInterval: 15
+  # When Prometheus can't be read 3 times in a row, the replicas stay where they are, or go up to the minimum:
+  # never down while nobody can see the load.
+  fallback:
+    failureThreshold: 3
+    replicas: {{ .Values.autoscaling.minReplicas }}
+    behavior: currentReplicasIfHigher
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        # Up at once: players are waiting.
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 30
+        # Down slowly, one pod at a time: each pod removed drains, and its players reconnect to another.
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 120
+  triggers:
+    - type: prometheus
+      metricType: AverageValue
+      metadata:
+        serverAddress: {{ .Values.autoscaling.prometheus | quote }}
+        query: {{ printf "sum(%s{namespace=%q, service=%q})" .Values.autoscaling.metric .Release.Namespace $name | quote }}
+        threshold: {{ .Values.autoscaling.targetPerPod | toString | quote }}
+{{- end }}

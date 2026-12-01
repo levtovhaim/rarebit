@@ -1,0 +1,60 @@
+# The validator's alerts (docs/runbooks/validator.md, #23, ADR 0100). Tested in deploy/test/alerts/validator.test.yaml.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: validator
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: rarebit
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    - name: validator
+      rules:
+        # Every answer goes to a room vote, and new rounds start only from a cached category list. 5 minutes:
+        # a new environment's validator waits for its first migrate, which waits for Postgres (ADR 0056).
+        - alert: ValidatorNotReady
+          expr: sum by (namespace) (kube_deployment_status_replicas_available{deployment="validator"}) == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No validator pod in {{ $labels.namespace }} is ready: every answer goes to a vote."
+            description: "Every validator pod fails /readyz: Postgres unreachable, the schema behind, or draining."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornotready
+        # Answers it can't judge count as unknown and go to the vote. 5% for 10 minutes is more than a pod
+        # restart or a short database blip.
+        - alert: ValidatorErrors
+          expr: |
+            sum by (namespace) (rate(validator_http_requests_total{route="/v1/validate", code=~"5.."}[5m]))
+              / sum by (namespace) (rate(validator_http_requests_total{route="/v1/validate"}[5m]))
+              > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value | humanizePercentage }} of /v1/validate requests in {{ $labels.namespace }} fail with a 5xx."
+            description: "The validator answers /v1/validate with 5xx for more than 5% of requests, for 10 minutes. Those answers go to the room vote."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatorerrors
+        # A failed migrate blocks the deploy: the validator stays on the old schema, or never gets ready.
+        # kube_job_failed is the Job's Failed condition, after all its retries, not one failed pod.
+        - alert: ValidatorMigrateFailed
+          expr: max by (namespace, job_name) (kube_job_failed{job_name=~"validator-migrate-.+", condition="true"}) == 1
+          labels:
+            severity: critical
+          annotations:
+            summary: "validator migrate failed in {{ $labels.namespace }} ({{ $labels.job_name }})."
+            description: "The migrate Job ran out of retries or time. The validator keeps the old schema, or isn't ready on a new environment."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatormigratefailed
+        # The word lists' keys came from another normalizer than this binary's: answers may match wrongly. Not
+        # during a rollout, which runs old and new side by side for a while: 15 minutes.
+        - alert: ValidatorNormalizerMismatch
+          expr: max by (namespace) (validator_content_normalizer_mismatch) == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The validator in {{ $labels.namespace }} runs another normalizer than its word lists were loaded with."
+            description: "validator_content_normalizer_mismatch has been 1 for 15 minutes: a new image without its migrate, or a migrate from an older image."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornormalizermismatch

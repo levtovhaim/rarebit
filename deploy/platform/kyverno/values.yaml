@@ -36,6 +36,13 @@ webhooksCleanup:
 # Every image by digest (CLAUDE.md rule 4)
 admissionController:
   replicas: 1
+  # Its results, for the PolicyViolation alert (deploy/platform/alerts/policies.yaml, ADR 0100)
+  serviceMonitor:
+    enabled: true
+    # Its kind comes from the Prometheus Operator CRDs (kube-prometheus-stack): a first sync before they exist
+    # skips it, and a retry adds it.
+    additionalAnnotations:
+      argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
   initContainer:
     image:
       tag: v1.20.0@sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
@@ -70,6 +77,11 @@ cleanupController:
       memory: 256Mi
 reportsController:
   replicas: 1
+  # The background scans' results (execution_cause="background_scan"), for the runbook's queries
+  serviceMonitor:
+    enabled: true
+    additionalAnnotations:
+      argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
   image:
     tag: v1.20.0@sha256:f54e3cc106fadb1a615d0ec11c42f741f51d3580a5f70dfbe7bd7ec58864ef03
   resources:

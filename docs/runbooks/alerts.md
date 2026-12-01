@@ -1,0 +1,80 @@
+# Runbook: Alertmanager, where alerts go, and firing one on purpose
+
+- **Alert(s):** the chart's own, about the alerting path itself: `AlertmanagerFailedToSendAlerts`, `AlertmanagerConfigInconsistent`, `PrometheusNotConnectedToAlertmanagers`, `PrometheusRuleFailures` (kube-prometheus-stack's default rules, with their upstream runbook links)
+- **Service:** the platform: kube-prometheus-stack in `monitoring` ([`deploy/platform/kube-prometheus-stack`](../../deploy/platform/kube-prometheus-stack/values.yaml), ADRs 0053, 0100)
+- **Severity:** ticket: alerts still show in Alertmanager and Grafana while delivery is broken
+- **Last fired on purpose:** not yet on a cluster
+
+## What it means
+
+Prometheus evaluates the rules (ours in [`deploy/platform/alerts`](../../deploy/platform/alerts), the chart's own) and sends what fires to Alertmanager, which routes it:
+
+| Alert | Goes to | Repeats |
+|---|---|---|
+| `severity: critical` (a page) | the Slack channel | every hour until resolved or silenced |
+| `severity: warning` (a ticket), or no severity | the Slack channel | every 12 hours |
+| `severity: info`, `Watchdog`, `InfoInhibitor` | nowhere (Alertmanager and Grafana only) | |
+
+A critical alert hides the warning one of the same name and namespace (inhibit rules), so the SLO's page and ticket don't both post.
+
+The Slack webhook's URL is a secret. Alertmanager reads it from the file `url` in the Secret `alertmanager-slack` (namespace `monitoring`), which is optional: without it, Alertmanager runs, holds every alert, and each notification fails. That's what `AlertmanagerFailedToSendAlerts` reports, so on a cluster without the Secret it fires by design.
+
+## Impact on players
+
+None directly: the alerting path is how anyone hears about the game's problems. While it's broken, Grafana and Alertmanager still show every alert; nobody is pushed.
+
+## Diagnose (first 5 minutes)
+
+1. What's firing, from Alertmanager itself (read-only; both are ClusterIP only, like Grafana):
+   ```bash
+   kubectl -n monitoring port-forward svc/kube-prometheus-stack-alertmanager 9093 &
+   amtool --alertmanager.url=http://127.0.0.1:9093 alert query
+   amtool --alertmanager.url=http://127.0.0.1:9093 silence query
+   ```
+   Or Grafana → Alerting → choose the data source "Alertmanager".
+2. Why a notification failed: `kubectl -n monitoring logs alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager | grep -i 'notify'`. "no such file or directory" for `/etc/alertmanager/slack/url` means no Secret; a 404 or `invalid_token` from Slack means a revoked or wrong webhook.
+3. Is Prometheus sending at all: `prometheus_notifications_alertmanagers_discovered` is 1, and `rate(prometheus_notifications_errors_total[5m])` is 0.
+4. A rule that doesn't load: `PrometheusRuleFailures`, and the operator's log (`kubectl -n monitoring logs deploy/kube-prometheus-stack-operator | grep -i rule`). The rules pass `promtool check rules` in `make deploy`, so this points at a CRD or operator problem.
+
+## Fix
+
+**Turn delivery on, or replace the webhook.** In Slack, create an incoming webhook for the channel (Slack's free plan allows it). Then make the Secret; it's state-changing, so a human runs it:
+
+- **kind:**
+  ```bash
+  kubectl --context kind-rarebit -n monitoring create secret generic alertmanager-slack --from-literal=url='<webhook URL>'
+  ```
+  A deleted kind cluster loses it: run it again after `make kind-up`.
+- **prod:** the cluster is rebuilt by `plat env up`, so a Secret made by hand dies with it. Until the URL lives in SSM with an ExternalSecret (a follow-up), make it the same way after each `plat env up`, with `--context rarebit-prod`.
+
+Alertmanager reads the file at each notification: no restart. The kubelet refreshes a mounted Secret within about a minute.
+
+**Silence an alert** while you work on it (expires by itself; Alertmanager keeps silences in its pod's emptyDir, so a restart forgets them):
+```bash
+amtool --alertmanager.url=http://127.0.0.1:9093 silence add alertname=GameNotReady namespace=rarebit --duration=2h --comment="<why>"
+```
+
+## Verify
+
+**Fire one on purpose** (each alert, once, before it counts): make the failure its rule describes, then watch it go pending, firing, and resolved after the fix. Argo CD self-heals what it manages, so a `kubectl scale` or `patch` of ours is undone within seconds: each way below breaks something Argo CD doesn't own. On kind only (state-changing on the local cluster); the date of each goes on the runbook's "Last fired on purpose" line.
+
+| Alert | How |
+|---|---|
+| `GameNotReady` | Pause Redis's writes for 3 minutes: `redis-cli CLIENT PAUSE 180000 WRITE` in the Redis pod. Every game pod's `/readyz` write times out. |
+| `GameConnectionsRefused` | A `bots load` run with more connections than `MAX_CONNECTIONS_PER_IP` allows, against a game pod through `kubectl port-forward` (one address), for 15 minutes. |
+| `GameRedisErrors` | `redis-cli CLIENT KILL TYPE normal` in a loop, every 20 s for 7 minutes, during a `bots load` run. |
+| `GameAnswerAckSlow`, `GameAnswerAckBudgetBurn` | `redis-cli DEBUG SLEEP 0.4` in a loop during a `bots load` run (every answer's write waits). |
+| `ValidatorNotReady`, `ValidatorErrors` | Hibernate Postgres: annotate its Cluster `cnpg.io/hibernation=on` for 12 minutes with a `bots load` run, then remove the annotation. |
+| `ValidatorMigrateFailed` | A test branch whose migrate Job gets a wrong `DATABASE_URL`, on a kind cluster pointed at it. |
+| `ValidatorNormalizerMismatch` | A test branch with a changed normalizer version, and its migrate Job removed. |
+| `PolicyViolation` | `kubectl -n rarebit run tagged --image=redis:8 --restart=Never` (an image by tag), then delete the pod. |
+| `KedaScalerErrors` | A NetworkPolicy made by hand in `monitoring` that denies ingress from the `keda` namespace, for 15 minutes; then delete it. |
+
+## Roll back or escalate
+
+A bad Alertmanager config never reaches a cluster: `make deploy` runs `amtool check-config` and the route tests (`deploy/test/alerts.sh`). If one does, the operator keeps the last good config and reports it; revert the PR.
+
+## Prevention
+
+- `deploy/test/alerts.sh` (in `make deploy`): every rule loads and has a unit test where it fires and one where it stays quiet, every alert links its runbook section, and each kind of alert routes where this page says.
+- The heartbeat (`Watchdog`) goes nowhere: nothing outside the cluster notices if the whole alerting path is down. A dead man's switch service would; there's none on a free plan yet.

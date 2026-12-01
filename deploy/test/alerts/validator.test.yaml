@@ -1,0 +1,104 @@
+# Unit tests for deploy/platform/alerts/validator.yaml (promtool test rules, run by deploy/test/alerts.sh).
+rule_files:
+  - validator.yaml
+evaluation_interval: 1m
+tests:
+  # ValidatorNotReady: none ready for 5 minutes; one ready is fine.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="validator"}'
+        values: "0x10"
+      - series: 'kube_deployment_status_replicas_available{namespace="pr-7", deployment="validator"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ValidatorNotReady
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ValidatorNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: rarebit
+            exp_annotations:
+              summary: "No validator pod in rarebit is ready: every answer goes to a vote."
+              description: "Every validator pod fails /readyz: Postgres unreachable, the schema behind, or draining."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornotready
+
+  # ValidatorErrors: 10% of /v1/validate fail with a 503; 2% doesn't, and nor do 5xx on another route.
+  - interval: 1m
+    input_series:
+      - series: 'validator_http_requests_total{namespace="rarebit", route="/v1/validate", method="POST", code="200"}'
+        values: "0+90x30"
+      - series: 'validator_http_requests_total{namespace="rarebit", route="/v1/validate", method="POST", code="503"}'
+        values: "0+10x30"
+      - series: 'validator_http_requests_total{namespace="pr-7", route="/v1/validate", method="POST", code="200"}'
+        values: "0+98x30"
+      - series: 'validator_http_requests_total{namespace="pr-7", route="/v1/validate", method="POST", code="503"}'
+        values: "0+2x30"
+      - series: 'validator_http_requests_total{namespace="pr-7", route="/v1/suggest", method="POST", code="503"}'
+        values: "0+50x30"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ValidatorErrors
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ValidatorErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "10% of /v1/validate requests in rarebit fail with a 5xx."
+              description: "The validator answers /v1/validate with 5xx for more than 5% of requests, for 10 minutes. Those answers go to the room vote."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatorerrors
+
+  # ValidatorMigrateFailed: the Job's Failed condition, at once. A Job that's still trying, or another Job that
+  # failed, is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'kube_job_failed{namespace="rarebit", job_name="validator-migrate-1a2b3c4d", condition="true"}'
+        values: "0 1x10"
+      - series: 'kube_job_failed{namespace="pr-7", job_name="validator-migrate-5e6f7a8b", condition="true"}'
+        values: "0x10"
+      - series: 'kube_job_failed{namespace="pr-7", job_name="validator-migrate-5e6f7a8b", condition="false"}'
+        values: "1x10"
+      - series: 'kube_job_failed{namespace="rarebit", job_name="something-else", condition="true"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ValidatorMigrateFailed
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ValidatorMigrateFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: rarebit
+              job_name: validator-migrate-1a2b3c4d
+            exp_annotations:
+              summary: "validator migrate failed in rarebit (validator-migrate-1a2b3c4d)."
+              description: "The migrate Job ran out of retries or time. The validator keeps the old schema, or isn't ready on a new environment."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatormigratefailed
+
+  # ValidatorNormalizerMismatch: for 15 minutes; 10 minutes (a rollout) then gone is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'validator_content_normalizer_mismatch{namespace="rarebit", pod="validator-a"}'
+        values: "1x30"
+      - series: 'validator_content_normalizer_mismatch{namespace="pr-7", pod="validator-b"}'
+        values: "1x10 0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ValidatorNormalizerMismatch
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ValidatorNormalizerMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "The validator in rarebit runs another normalizer than its word lists were loaded with."
+              description: "validator_content_normalizer_mismatch has been 1 for 15 minutes: a new image without its migrate, or a migrate from an older image."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornormalizermismatch

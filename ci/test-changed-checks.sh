@@ -207,6 +207,8 @@ deploy platform/policies/x.yaml the render test validates the Kyverno policies A
 deploy apps/validator/internal/config/config.go the render test reads the migrate wait's default
 deploy apps/validator/cmd/validator/main.go the render test reads migrate's timeout
 deploy docs/runbooks/kind.md the render test checks the kinds its removal step deletes
+deploy docs/runbooks/game.md the alerts test checks each alert's runbook section
+deploy platform/env.sh the render test checks the kinds prod's teardown deletes
 EOF
 
 # Every workflow ci.yml runs, directly or through another one, and every local action a step of one

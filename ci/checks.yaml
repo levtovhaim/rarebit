@@ -37,7 +37,10 @@ checks:
     # The render test reads the migrate Job's database wait and timeout from the validator's code
     - apps/validator/internal/config/config.go
     - apps/validator/cmd/validator/main.go
-    - docs/runbooks/kind.md # the render test checks the kinds its removal step deletes
+    # The render test checks the kinds kind.md's removal step deletes, and the alerts test that each alert's
+    # runbook has its section and names it (deploy/test/alerts.sh, ADR 0100)
+    - docs/runbooks/
+    - platform/env.sh # the render test checks the kinds prod's teardown deletes
   cli:
     - platform/cli/ # plat, the platform's command line (ADR 0066)
   native:

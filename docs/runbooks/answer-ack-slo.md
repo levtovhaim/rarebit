@@ -1,0 +1,55 @@
+# Runbook: the answer acknowledgement SLO burns its budget
+
+- **Alert(s):** [`GameAnswerAckBudgetBurn`](#gameanswerackbudgetburn), from [`deploy/platform/alerts/answer-ack-slo.yaml`](../../deploy/platform/alerts/answer-ack-slo.yaml)
+- **Service:** [`catalog/game.yaml`](../../catalog/game.yaml)
+- **Severity:** page (`critical`, a fast burn) or ticket (`warning`, a slow one): the same alert name at two severities
+- **Last fired on purpose:** not yet on a cluster; its unit tests fire both severities (`deploy/test/alerts/answer-ack-slo.test.yaml`)
+
+## What it means
+
+The SLO (ADR 0100): **99% of answers are acknowledged within 250 ms**, over 30 days. So the error budget is 1% of answers: in a month with 100,000 answers, 1,000 may be slower.
+
+### GameAnswerAckBudgetBurn
+
+The alert doesn't wait for the month. It measures how fast the budget goes, the **burn rate**: the share of slow answers divided by the 1% allowed. At a burn rate of 1 the budget lasts exactly 30 days; at 14.4 it's gone in about 2 days.
+
+| Severity | Fires when | Means |
+|---|---|---|
+| `critical` | burn > 14.4 over 1 h and over 5 min, or > 6 over 6 h and over 30 min | 2% of the month's budget gone in an hour, or 5% in 6 hours |
+| `warning` | burn > 3 over 24 h and over 2 h | 10% of the month's budget gone in a day |
+
+Each rule has a long window (enough budget spent to matter) and a short one (still burning now), so it fires only while the problem lasts and resolves minutes after it ends. Prometheus keeps 24 h (ADR 0053), so no window is longer.
+
+The recording rules `game:answer_ack_slow:ratio_rate<window>` hold the share of slow answers per namespace.
+
+## Impact on players
+
+A slow acknowledgement is an answer that hangs after "send": the player waits, then sees it count. At 250 ms most players don't notice; at a second or more they do, and they resend.
+
+## Diagnose (first 5 minutes)
+
+1. How bad, and since when (Grafana → Explore, or Prometheus):
+   ```promql
+   game:answer_ack_slow:ratio_rate5m          # the share of slow answers now
+   game:answer_ack_slow:ratio_rate1h / 0.01   # the burn rate over the last hour
+   histogram_quantile(0.95, sum by (namespace, le) (rate(game_answer_ack_seconds_bucket[5m])))
+   ```
+2. The cause is almost always one of the game's: follow [`GameAnswerAckSlow`](game.md#gameanswerackslow) in the game runbook (Redis first, then the game pods' CPU and players per pod).
+3. Few answers make a noisy ratio: with 20 answers an hour, two slow ones are 10%. Check the traffic: `sum by (namespace) (rate(game_answer_ack_seconds_count[1h])) * 3600`.
+
+## Fix
+
+The game runbook's Fix, by cause. If the pods are saturated and the autoscaler is behind or at its maximum, see [autoscaling.md](autoscaling.md).
+
+## Verify
+
+`game:answer_ack_slow:ratio_rate5m` under 0.01, and the alert resolves: the `critical` one within minutes (its short windows), the `warning` one within about 2 hours.
+
+## Roll back or escalate
+
+A release that made acknowledgements slow: roll the game image back (the game runbook's Roll back).
+
+## Prevention
+
+- The load test on EKS (`docs/benchmarks/`) measures the acknowledgement time against players per pod; the autoscaling target stays below where it degrades.
+- A minimum-traffic condition on the page would stop a handful of slow answers in a quiet hour from paging; add one if that happens (none yet).

@@ -1,15 +1,113 @@
-# kube-prometheus-stack (chart 93.7.0, Prometheus Operator v0.95.2): metrics on kind
-# (deploy/envs/kind/platform/kube-prometheus-stack.yaml, ADR 0053). Slim on purpose:
+# kube-prometheus-stack (chart 93.7.0, Prometheus Operator v0.95.2): metrics and alerts on kind and in prod
+# (deploy/envs/<env>/platform/kube-prometheus-stack.yaml, ADRs 0053, 0100). Slim on purpose:
 #   - Prometheus keeps 24 h in its pod's emptyDir, lost with the pod: enough for a session and a drill;
-#   - Grafana shows the dashboards in deploy/platform/dashboards (the "Game overview") and the chart's own;
-#   - no Alertmanager yet (alerts come with #85), no node exporter (kind's nodes are containers), and
-#     none of the control plane's own scrapers, which kind doesn't expose.
+#   - Grafana shows the dashboards in deploy/platform/dashboards (the "Game overview") and the chart's own,
+#     and Alertmanager's alerts and silences (its data source, which the chart adds);
+#   - Alertmanager routes the rules in deploy/platform/alerts and the chart's own (ADR 0100);
+#   - no node exporter (kind's nodes are containers), and none of the control plane's own scrapers, which
+#     kind doesn't expose and EKS doesn't serve.
 # Every image is pinned by digest, as everywhere (CLAUDE.md rule 4): the charts add "@sha256:" to each sha
 # (kube-state-metrics only "@"), and deploy/test/render.sh checks every rendered image.
 
-# Not on kind
+# Alertmanager (ADR 0100). Every alert goes to one Slack channel through an incoming webhook (Slack's free
+# plan), except the chart's Watchdog and InfoInhibitor, which exist to always fire and go nowhere. The
+# webhook's URL is a secret: it's read from the Secret alertmanager-slack (key url), never from git, and the
+# Secret is optional. Without it Alertmanager still holds and shows every alert (its UI, Grafana), and each
+# notification fails, which the chart's AlertmanagerFailedToSendAlerts reports (docs/runbooks/alerts.md).
+# deploy/test/alerts.sh checks this config with amtool and tests its routes.
 alertmanager:
-  enabled: false
+  enabled: true
+  # After the operator (wave 1) that runs it, like Prometheus
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: slack
+      # One message per alert and namespace: a page for the game and one for the validator don't merge
+      group_by: [alertname, namespace]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 12h
+      routes:
+        # Always firing, on purpose: the chart's dead man's switch and its info inhibitor. Nothing receives
+        # the heartbeat yet, so it goes nowhere instead of to the channel every 12 h.
+        - receiver: "null"
+          matchers:
+            - alertname =~ "Watchdog|InfoInhibitor"
+        # The chart's informational alerts (CPU throttling and the like): in Alertmanager and Grafana only
+        - receiver: "null"
+          matchers:
+            - severity = "info"
+        # A page is repeated every hour until it's resolved or silenced; a ticket (warning) every 12 h
+        - receiver: slack
+          matchers:
+            - severity = "critical"
+          repeat_interval: 1h
+    # The chart's defaults: a critical alert hides the warning and info ones of the same name and namespace,
+    # a warning hides the info ones, and InfoInhibitor hides info alerts while nothing else fires there.
+    inhibit_rules:
+      - source_matchers: ['severity = critical']
+        target_matchers: ['severity =~ warning|info']
+        equal: [namespace, alertname]
+      - source_matchers: ['severity = warning']
+        target_matchers: ['severity = info']
+        equal: [namespace, alertname]
+      - source_matchers: ['alertname = InfoInhibitor']
+        target_matchers: ['severity = info']
+        equal: [namespace]
+      - target_matchers: ['alertname = InfoInhibitor']
+    receivers:
+      - name: "null"
+      - name: slack
+        slack_configs:
+          - api_url_file: /etc/alertmanager/slack/url
+            send_resolved: true
+            title: '{{ template "rarebit.title" . }}'
+            text: '{{ template "rarebit.text" . }}'
+    templates:
+      - /etc/alertmanager/config/*.tmpl
+  # Each message: the status and alert name, then per alert its summary and its runbook (every rule of ours
+  # has a runbook_url; the chart's link to the upstream runbooks).
+  templateFiles:
+    rarebit.tmpl: |-
+      {{ define "rarebit.title" }}[{{ .Status | toUpper }}{{ if eq .Status "firing" }} {{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }}{{ with .CommonLabels.namespace }} ({{ . }}){{ end }}{{ end }}
+      {{ define "rarebit.text" }}{{ range .Alerts }}• {{ .Annotations.summary }}{{ if .Annotations.runbook_url }}
+        Runbook: {{ .Annotations.runbook_url }}{{ end }}
+      {{ end }}{{ end }}
+  alertmanagerSpec:
+    image:
+      sha: 5f6e66c01bd610aef6dd671642a52eee775fd3a89bd8788ebada33efaf373d10 # v0.35.0, pushed 2026-11-09
+    # It never calls the Kubernetes API, so it gets no token
+    automountServiceAccountToken: false
+    # The routes are this file's only. The chart's default would merge in every AlertmanagerConfig in every
+    # namespace, so a team could add a receiver that sends alerts anywhere: only the monitoring namespace's
+    # count, and none exists.
+    alertmanagerConfigNamespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: monitoring
+    # Silences and the notification log, in the pod's emptyDir like Prometheus's data: a restart forgets
+    # silences, which the runbook says.
+    retention: 120h
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+    # The webhook's URL, from the Secret alertmanager-slack if it exists (optional: the pod starts without it)
+    volumes:
+      - name: slack
+        secret:
+          secretName: alertmanager-slack
+          optional: true
+    volumeMounts:
+      - name: slack
+        mountPath: /etc/alertmanager/slack
+        readOnly: true
+
+# Not on kind
 nodeExporter:
   enabled: false
 kubeEtcd:
@@ -25,10 +123,6 @@ windowsMonitoring:
 # CoreDNS's scrape needs a Service in kube-system, a namespace only Karpenter's project may use (deploy/argocd/apps/projects.yaml)
 coreDns:
   enabled: false
-# An alert that fires all the time without an Alertmanager, until alerts arrive (#85)
-defaultRules:
-  disabled:
-    PrometheusNotConnectedToAlertmanagers: true
 # The CRDs come with the chart, and the render test refuses turning them off: Argo CD would prune them,
 # and every ServiceMonitor, rule and the Prometheus itself would go with them (deploy/test/render.sh).
 crds:

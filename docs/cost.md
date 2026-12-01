@@ -30,7 +30,7 @@ Prod (`infra/live/prod`, ADRs 0046, 0047, 0070–0073) exists only while a sessi
 | EBS: the nodes' and the NAT instance's root volumes and Postgres's 2 GiB, about 70 GB | 0.009 |
 | **Total** | **≈ 0.37 (≈ 0.56 with on-demand nodes)** |
 
-Since ADR 0070 the platform also runs Argo CD, kube-prometheus-stack, Kyverno and External Secrets: they're why Karpenter's nodes add up to about two. The count is an estimate until the first `up` on Argo CD measures it (`kubectl get nodes`).
+Since ADR 0070 the platform also runs Argo CD, kube-prometheus-stack, Kyverno and External Secrets: they're why Karpenter's nodes add up to about two. The count is an estimate until the first `up` on Argo CD measures it (`kubectl get nodes`). Alertmanager (ADR 0100) and KEDA's three pods (ADR 0101) add about 0.08 vCPU and 0.25 GiB of requests, which should fit in those nodes' headroom, so no node and no cost of their own (an estimate: the next `up` measures it). The game's autoscaling can add up to 4 game pods (0.1 vCPU, 128 MiB each) under load, which Karpenter may place on one more spot node for the duration (about $0.05/h).
 
 **Always on, for the platform:** the Postgres backup bucket (ADR 0073), a few MB per generation, under $0.01 a month; the SSM parameters, standard tier, free.
 

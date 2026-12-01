@@ -122,6 +122,55 @@ spec:
     - group: rbac.authorization.k8s.io
       kind: RoleBinding
 ---
+# KEDA (ADR 0101), apart from the other operators for the same reason as Karpenter: its metrics server serves
+# the external metrics API to the API server, which takes an APIService (cluster-wide) and a RoleBinding in
+# kube-system, to read the API server's own client CA (extension-apiserver-authentication-reader).
+# deploy/test/render.sh checks that kube-system gets that one RoleBinding and nothing else.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: keda
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: KEDA, which scales the services on their own metrics (deploy/platform/keda)
+  sourceRepos:
+    - https://github.com/levtovhaim/rarebit.git # its values (the "$values" source)
+    - https://kedacore.github.io/charts
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: keda
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+  clusterResourceWhitelist:
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+    - group: apiregistration.k8s.io
+      kind: APIService # external.metrics.k8s.io, served by its metrics server
+    - group: ""
+      kind: Namespace # its own, which Argo CD creates (CreateNamespace)
+  # Only what its chart renders (deploy/test/render.sh checks the namespaces)
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: Deployment
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ServiceAccount
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: monitoring.coreos.com
+      kind: ServiceMonitor # its operator's metrics, for the KedaScalerErrors alert
+---
 # What the platform puts into the app namespace: the namespace itself, the Postgres cluster and its scheduled
 # backup, and the Secrets External Secrets copies from SSM (prod), nothing else.
 apiVersion: argoproj.io/v1alpha1
@@ -209,6 +258,8 @@ spec:
       kind: PodDisruptionBudget
     - group: monitoring.coreos.com
       kind: ServiceMonitor # where Prometheus runs (serviceMonitor in the chart, ADR 0053)
+    - group: keda.sh
+      kind: ScaledObject # where KEDA runs (autoscaling in the chart, ADR 0101)
   # A service removed from git keeps running (ADR 0058): what's left in the namespace without an Application
   # shows as a warning on the project's Applications, until it's deleted (docs/runbooks/kind.md).
   orphanedResources:

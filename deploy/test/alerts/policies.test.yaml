@@ -1,0 +1,34 @@
+# Unit tests for deploy/platform/alerts/policies.yaml (promtool test rules, run by deploy/test/alerts.sh).
+rule_files:
+  - policies.yaml
+evaluation_interval: 1m
+tests:
+  # PolicyViolation: one admission request fails a policy at minute 2. It fires at once, and resolves 10 minutes
+  # later. Background scans re-counting old failures, and passes, are quiet.
+  - interval: 1m
+    input_series:
+      - series: 'kyverno_validating_policy_results_total{namespace="kyverno", execution_cause="admission_request", policy_name="require-probes", resource_kind="Deployment", resource_namespace="rarebit", result="fail"}'
+        values: "0 0 1x20"
+      - series: 'kyverno_validating_policy_results_total{namespace="kyverno", execution_cause="background_scan", policy_name="require-resources", resource_kind="Pod", resource_namespace="rarebit", result="fail"}'
+        values: "0+5x20"
+      - series: 'kyverno_validating_policy_results_total{namespace="kyverno", execution_cause="admission_request", policy_name="require-image-digest", resource_kind="Pod", resource_namespace="rarebit", result="pass"}'
+        values: "0+5x20"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PolicyViolation
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PolicyViolation
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              policy_name: require-probes
+              resource_kind: Deployment
+              resource_namespace: rarebit
+            exp_annotations:
+              summary: "A Deployment in rarebit breaks policy require-probes."
+              description: "Kyverno admitted it (the policies audit, ADR 0054); the PolicyReport in rarebit names the resource and the message."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/policy-violations.md#policyviolation
+      - eval_time: 15m
+        alertname: PolicyViolation
+        exp_alerts: [] # no new violation for 10 minutes

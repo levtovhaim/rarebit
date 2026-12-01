@@ -1,0 +1,30 @@
+# Kyverno's new violations (docs/runbooks/policy-violations.md, ADRs 0054, 0100). The policies audit, they don't
+# block (ADR 0054): a resource that breaks one is admitted, and this alert is how anyone hears of it. Tested in
+# deploy/test/alerts/policies.test.yaml.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: policies
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: rarebit
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    - name: policies
+      rules:
+        # A new violation: Kyverno's admission controller saw a create or update that fails a policy. The
+        # background scans re-count every old violation on each pass, so only admission results are new ones.
+        # It fires for 10 minutes after each, then resolves: the PolicyReport keeps the record.
+        - alert: PolicyViolation
+          expr: |
+            sum by (policy_name, resource_namespace, resource_kind) (
+              increase(kyverno_validating_policy_results_total{result="fail", execution_cause="admission_request"}[10m])
+            ) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "A {{ $labels.resource_kind }} in {{ $labels.resource_namespace }} breaks policy {{ $labels.policy_name }}."
+            description: "Kyverno admitted it (the policies audit, ADR 0054); the PolicyReport in {{ $labels.resource_namespace }} names the resource and the message."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/policy-violations.md#policyviolation

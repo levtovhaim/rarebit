@@ -1,0 +1,55 @@
+# Runbook: the game doesn't scale with its players
+
+- **Alert(s):** [`KedaScalerErrors`](#kedascalererrors), from [`deploy/platform/alerts/autoscaling.yaml`](../../deploy/platform/alerts/autoscaling.yaml); the chart's own `KubeHpaMaxedOut` (at its maximum) and `KubeHpaReplicasMismatch` (can't reach what it wants)
+- **Service:** [`catalog/game.yaml`](../../catalog/game.yaml), and KEDA in `keda` ([`deploy/platform/keda`](../../deploy/platform/keda/values.yaml), ADR 0101)
+- **Severity:** ticket: the game keeps serving on the pods it has
+- **Last fired on purpose:** not yet on a cluster; its unit tests fire it (`deploy/test/alerts/autoscaling.test.yaml`)
+
+## What it means
+
+KEDA scales the game on its players (ADR 0101). The shared chart renders a ScaledObject for it (`autoscaling` in `deploy/envs/<env>/game/values.yaml`): every 15 s KEDA's operator asks Prometheus for `sum(game_players_connected{namespace, service="game"})`, and the HPA it owns keeps that at `targetPerPod` per pod, between `minReplicas` and `maxReplicas`. Up at once, 2 pods every 30 s; down after 5 minutes of fewer players, one pod every 2 minutes, since each pod removed drains and its players reconnect to another.
+
+The Deployment has no `replicas` of its own: the HPA sets it, and Argo CD never puts a number back.
+
+### KedaScalerErrors
+
+KEDA has failed to read a ScaledObject's metric for 10 minutes: Prometheus is down or slow, the query is wrong, or KEDA can't reach it. After 3 failed reads in a row the ScaledObject's fallback holds the replicas where they are (or raises them to the minimum), so the game keeps its pods and doesn't follow its players.
+
+## Impact on players
+
+None while the players fit the pods there are. When more come, each pod takes more than its target: answers get slower (`GameAnswerAckSlow`, the SLO's budget burn), and at worst a pod runs out of memory.
+
+## Diagnose (first 5 minutes)
+
+1. What KEDA and the HPA see (read-only):
+   ```bash
+   kubectl -n rarebit get scaledobject game          # READY, ACTIVE, FALLBACK
+   kubectl -n rarebit describe scaledobject game     # Conditions and Events: the scaler's error
+   kubectl -n rarebit get hpa keda-hpa-game          # TARGETS: players per pod / target; REPLICAS
+   kubectl -n rarebit describe hpa keda-hpa-game     # ScalingActive, AbleToScale, ScalingLimited
+   ```
+2. KEDA's own log: `kubectl -n keda logs deploy/keda-operator | grep -i -E 'error|prometheus'`.
+3. Is Prometheus up and answering the query (Grafana → Explore): `sum(game_players_connected{namespace="rarebit", service="game"})`. No result means the game's ServiceMonitor isn't scraped (Prometheus → Status → Targets).
+4. The external metrics API, as the HPA reads it: `kubectl get apiservice v1beta1.external.metrics.k8s.io` is `Available=True`. If not, the API server can't reach KEDA's metrics server (in EKS, the control plane reaches it on port 6443 of the pod: the node security group must allow it).
+
+## Fix
+
+| Cause | Fix |
+|---|---|
+| Prometheus down | Its own recovery (the operator restarts it); the fallback holds the game meanwhile. |
+| The query returns nothing | The game's ServiceMonitor, or the metric's name in the values: a PR. |
+| APIService unavailable | KEDA's metrics server: its pod and its certificate (the operator writes it into `kedaorg-certs` and the APIService's CA bundle). Restarting the operator (`kubectl -n keda rollout restart deploy/keda-operator`, state-changing) regenerates them. |
+| At `maxReplicas` (`KubeHpaMaxedOut`) | More pods need room: raise `maxReplicas` in the environment's values (a PR), within what the NodePool allows. |
+| The target is wrong | A new load test (`docs/benchmarks/game-load.md`), then `targetPerPod` in a PR. |
+
+## Verify
+
+`kubectl -n rarebit get scaledobject game` shows `READY True`, `FALLBACK False`; the HPA's TARGETS shows a number, not `<unknown>`; under a `bots load` run, the replicas follow the players.
+
+## Roll back or escalate
+
+To pin the game at a fixed size, turn `autoscaling.enabled` off in the environment's values (a PR): the chart renders `replicas` again and Argo CD removes the ScaledObject and its HPA.
+
+## Prevention
+
+`make deploy` checks that the game's Deployment has no `replicas` wherever its ScaledObject is, and that the ScaledObject reads Prometheus with a fallback that never scales down.

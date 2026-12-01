@@ -14,7 +14,7 @@ One file per service, `catalog/<service>.yaml`: who owns it, how critical it is,
 | `spec.system` | always `rarebit`, the same as `app.kubernetes.io/part-of` |
 | `spec.dependsOn` | what it needs at runtime |
 
-SLOs are added when the monitoring stack records them: each one's indicator, target and window, in a place in the file chosen then. Until a service has SLOs, its file says so in a comment.
+SLOs go in `metadata.annotations` (Backstage's format has no field for them), one annotation each, `rarebit/slo-<name>`: the indicator, the target and the window in one sentence, and where its rules and runbook are (ADR 0100). A link in `metadata.links` points at the SLO's runbook. Until a service has SLOs, its file says so in a comment.
 
 Tiers:
 

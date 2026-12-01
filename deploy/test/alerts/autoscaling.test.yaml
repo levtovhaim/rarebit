@@ -1,0 +1,31 @@
+# Unit tests for deploy/platform/alerts/autoscaling.yaml (promtool test rules, run by deploy/test/alerts.sh).
+rule_files:
+  - autoscaling.yaml
+evaluation_interval: 1m
+tests:
+  # KedaScalerErrors: errors for 10 minutes. One blip (a Prometheus restart) is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'keda_scaled_object_errors_total{namespace="keda", scaledObject="game"}'
+        values: "0+2x30"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: KedaScalerErrors
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KedaScalerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "KEDA can't read a ScaledObject's metric: the game doesn't scale with its players."
+              description: "keda_scaled_object_errors_total has risen for 10 minutes. The ScaledObject's fallback holds its replicas until the metric is back."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/autoscaling.md#kedascalererrors
+  - interval: 1m
+    input_series:
+      - series: 'keda_scaled_object_errors_total{namespace="keda", scaledObject="game"}'
+        values: "0 0 0 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: KedaScalerErrors
+        exp_alerts: []

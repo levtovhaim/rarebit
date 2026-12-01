@@ -1,0 +1,63 @@
+# The game's alerts (docs/runbooks/game.md, ADR 0100). Each alert's runbook_url names its section of the
+# runbook, and deploy/test/alerts.sh checks that the section exists and that each alert both fires and stays
+# quiet in a unit test (deploy/test/alerts/game.test.yaml).
+# Every expression is per namespace, so a preview's game alerts on its own and never hides prod's.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: game
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: rarebit
+  annotations:
+    # Its kind comes from kube-prometheus-stack's CRDs: a first sync before they exist skips it, then retries.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    - name: game
+      rules:
+        # Nobody can join, and connected players' actions fail. 2 minutes: a rollout keeps pods ready
+        # (maxUnavailable 0), so only a real outage lasts that long.
+        - alert: GameNotReady
+          expr: sum by (namespace) (kube_deployment_status_replicas_available{deployment="game"}) == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No game pod in {{ $labels.namespace }} is ready: nobody can play."
+            description: "Every game pod fails /readyz: draining, or without Redis. Players can't join, and connected players' actions fail."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamenotready
+        # Players turned away, by reason: not_ready (pods starting, draining or without Redis), origin (the
+        # page's origin isn't allowed) or per_ip (over MAX_CONNECTIONS_PER_IP). A rollout refuses a few for a
+        # moment; 3 a minute for 10 minutes is no rollout.
+        - alert: GameConnectionsRefused
+          expr: sum by (namespace, reason) (rate(game_connections_refused_total[5m])) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The game in {{ $labels.namespace }} refuses {{ printf "%.2f" $value }} connections a second ({{ $labels.reason }}).'
+            description: "WebSocket connections refused for 10 minutes, reason {{ $labels.reason }}. Players who hit it see a connection error and retry."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameconnectionsrefused
+        # Redis failing under a pod that's still ready: rounds may stall, broadcasts may not reach the other
+        # pods. A Redis that's down makes the pods unready instead (GameNotReady).
+        - alert: GameRedisErrors
+          expr: sum by (namespace) (rate(game_redis_errors_total[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The game in {{ $labels.namespace }} keeps getting Redis errors."
+            description: "game_redis_errors_total has risen for 5 minutes. Rounds may stall and broadcasts may miss the other pods."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamerediserrors
+        # Players wait for their answers. The threshold is the SLO's (docs/runbooks/answer-ack-slo.md): this is
+        # the symptom now, the budget burn is how fast the month's allowance goes.
+        - alert: GameAnswerAckSlow
+          expr: histogram_quantile(0.95, sum by (namespace, le) (rate(game_answer_ack_seconds_bucket[5m]))) > 0.25
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Answers in {{ $labels.namespace }} take {{ $value | humanizeDuration }} to acknowledge (p95)."
+            description: "The 95th percentile of game_answer_ack_seconds has been over 250 ms for 10 minutes."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameanswerackslow

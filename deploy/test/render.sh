@@ -8,6 +8,7 @@
 #   Part 3: each service's shutdown timing, against its README.
 #   Part 4: the values schema refuses what the golden path doesn't allow.
 #   Part 5: the chart's unit tests (helm-unittest), ct lint, and kube-linter on every render (ADR 0057).
+#   Along the way: the add-ons (KEDA's CRDs and kube-system), and the alerts with Alertmanager (deploy/test/alerts.sh).
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -40,7 +41,7 @@ assert_shown() {
   if out="$("$@" 2>&1)"; then pass=$((pass + 1)); else bad "$name"; tail -n 40 <<<"$out" | sed 's/^/    /' >&2; fi
 }
 
-for tool in helm kubeconform yq jq ct kube-linter untt; do
+for tool in helm kubeconform yq jq ct kube-linter untt promtool amtool; do
   command -v "$tool" >/dev/null || { echo "render.sh: needs $tool (mise install)" >&2; exit 2; }
 done
 
@@ -56,6 +57,8 @@ main_tag='^main-[0-9a-f]{7}@sha256:[0-9a-f]{64}$'
 ours() { [ -z "$(yq '.image.registry // ""' "$apps/$1/values.yaml")" ]; }
 # has_prometheus <env>: the environment runs kube-prometheus-stack (an add-on file of that chart)
 has_prometheus() { grep -lqx 'addon: kube-prometheus-stack' "$envs/$1"/platform/*.yaml 2>/dev/null; }
+# has_keda <env>: the environment runs KEDA (an add-on file of that chart)
+has_keda() { grep -lqx '  name: keda' "$envs/$1"/platform/*.yaml 2>/dev/null; }
 
 # render <service> <environment or "-"> [helm args...]: the manifests on stdout
 render() {
@@ -80,6 +83,8 @@ render() {
     # Where the environment runs the Prometheus Operator, its cluster serves ServiceMonitors, as Argo CD
     # tells Helm there.
     has_prometheus "$env" && sets+=(--api-versions monitoring.coreos.com/v1/ServiceMonitor)
+    # And where it runs KEDA, ScaledObjects (ADR 0101)
+    has_keda "$env" && sets+=(--api-versions keda.sh/v1alpha1/ScaledObject)
   fi
   # Our images' registry, as the services ApplicationSet passes it (global.registry, ADR 0070)
   ours "$svc" && sets+=(--set "global.registry=$fake_registry")
@@ -167,7 +172,7 @@ for env in "${environments[@]}"; do
     assert "$id: the add-on and namespace are Kubernetes names" \
       yq -e '(.addon | test("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")) and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))' "$f"
     assert "$id: no service has the add-on's name" test ! -d "$apps/$addon"
-    assert "$id: project $project is platform, karpenter, rarebit-platform or policies" bash -c "[[ '$project' =~ ^(platform|karpenter|rarebit-platform|policies)\$ ]]"
+    assert "$id: project $project is platform, karpenter, keda, rarebit-platform or policies" bash -c "[[ '$project' =~ ^(platform|karpenter|keda|rarebit-platform|policies)\$ ]]"
     assert "$id: project $project allows namespace $(yq '.namespace' "$f")" bash -c \
       "yq 'select(.metadata.name == \"$project\") | .spec.destinations[].namespace' '$projects' | grep -qx \"\$(yq '.namespace' '$f')\""
     assert "$id: a chart or a folder of manifests, not both" \
@@ -280,6 +285,34 @@ for env in "${environments[@]}"; do
   fi
 done
 
+# A ScaledObject's kind comes from KEDA's CRDs (ADR 0101), the same way: only an environment that runs KEDA has
+# one, and there the Deployment it scales has no replicas of its own, so Argo CD never resets what KEDA set.
+for env in "${environments[@]}"; do
+  if has_keda "$env"; then
+    scaled="$(cat "$tmp/${env}"_*.yaml 2>/dev/null | yq ea -N '[select(.kind == "ScaledObject") | .metadata.name] | sort | join(",")')"
+    assert "$env: the game has a ScaledObject (${scaled:-none})" test "$scaled" = game
+    for svc in "${services[@]}"; do
+      f="$tmp/${env}_${svc}.yaml"
+      [ -f "$f" ] && [ "$(yq ea -N '[select(.kind == "Deployment")] | length' "$f")" = 1 ] || continue
+      if [ "$(yq ea -N '[select(.kind == "ScaledObject")] | length' "$f")" = 1 ]; then
+        # yq binds "and" looser than "|": everything after the select goes in parentheses.
+        assert "$env/$svc: KEDA scales it, so its Deployment has no replicas" \
+          test "$(yq ea -N 'select(.kind == "Deployment") | (.spec | has("replicas"))' "$f")" = false
+        assert "$env/$svc: its ScaledObject scales its own Deployment, never below 1, on Prometheus, holding replicas when it can't read it" \
+          test "$(yq ea -N "select(.kind == \"ScaledObject\") | ((.spec.scaleTargetRef.name == \"$svc\") and (.spec.minReplicaCount >= 1) and (.spec.maxReplicaCount >= .spec.minReplicaCount)
+            and ((.spec.triggers | length) == 1) and (.spec.triggers[0].type == \"prometheus\") and (.spec.fallback.behavior == \"currentReplicasIfHigher\"))" "$f")" = true
+      else
+        assert "$env/$svc: no ScaledObject, so its Deployment has its replicas" \
+          test "$(yq ea -N 'select(.kind == "Deployment") | (.spec.replicas >= 1)' "$f")" = true
+      fi
+    done
+  else
+    scaled="$(for svc in "${services[@]}"; do render "$svc" "$env" --api-versions keda.sh/v1alpha1/ScaledObject 2>/dev/null; done |
+      yq ea -N '[select(.kind == "ScaledObject") | .metadata.name] | sort | join(",")')"
+    assert "$env: no service asks for autoscaling (no KEDA there)${scaled:+ (do: $scaled)}" test -z "$scaled"
+  fi
+done
+
 # Every add-on chart renders with its values, as Argo CD renders it (the cluster's Kubernetes version), and:
 #   - every image it would run is pinned by digest (CLAUDE.md rule 4): the image fields, and an image passed
 #     to a container as a flag (the Prometheus Operator's config reloader);
@@ -349,6 +382,37 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   [ -e "$out" ] || continue
   unguarded="$(yq ea -N 'select(.kind == "CustomResourceDefinition") | select((.metadata.annotations["argocd.argoproj.io/sync-options"] // "") | test("(^|,)Prune=false(,|$)") | not) | .metadata.name' "$out")"
   assert "kyverno: every CRD it renders carries Prune=false${unguarded:+ (not: $(tr '\n' ' ' <<<"$unguarded"))}" test -z "$unguarded"
+done
+# KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
+# HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
+# read of the API server's client CA. Anything else of KEDA's there would land in the cluster's own namespace.
+keda_renders=0
+for out in "$tmp"/addon_*_keda.yaml; do
+  [ -e "$out" ] || continue
+  keda_renders=$((keda_renders + 1))
+  env="${out#"$tmp"/addon_}"
+  env="${env%_keda.yaml}"
+  unguarded="$(yq ea -N 'select(.kind == "CustomResourceDefinition") | select((.metadata.annotations["argocd.argoproj.io/sync-options"] // "") | test("(^|,)Prune=false(,|$)") | not) | .metadata.name' "$out")"
+  assert "$env/keda: every CRD it renders carries Prune=false${unguarded:+ (not: $(tr '\n' ' ' <<<"$unguarded"))}" test -z "$unguarded"
+  assert "$env/keda: it renders the ScaledObject CRD (crds.install)" \
+    test "$(yq ea -N 'select(.kind == "CustomResourceDefinition") | .metadata.name' "$out" | grep -cx scaledobjects.keda.sh)" = 1
+  in_kube_system="$(yq ea -N 'select(.metadata.namespace == "kube-system") | .kind + "/" + .metadata.name + " -> " + .roleRef.kind + "/" + .roleRef.name + " for " + (.subjects | map(.namespace + "/" + .name) | join(","))' "$out")"
+  assert "$env/keda: in kube-system only the metrics server's auth-reader RoleBinding (${in_kube_system//$'\n'/; })" \
+    test "$in_kube_system" = "RoleBinding/keda-operator-auth-reader -> Role/extension-apiserver-authentication-reader for keda/keda-metrics-server"
+  # KEDA reads Secrets in its own namespace only (its certificates), and scales Deployments and StatefulSets only.
+  wide="$(yq ea -N 'select(.kind == "ClusterRole") | .rules[].resources[]?' "$out" | grep -xE 'secrets|\*|\*/scale' | sort -u)"
+  assert "$env/keda: no ClusterRole of its grants Secrets, or every kind's scale${wide:+ (does: $(tr '\n' ' ' <<<"$wide"))}" test -z "$wide"
+done
+for env in "${environments[@]}"; do
+  has_keda "$env" && assert "$env: KEDA rendered and checked" test -e "$tmp/addon_${env}_keda.yaml"
+done
+# The alerts (ADR 0100): an environment with Prometheus has the rules too, and Alertmanager's config, the rules
+# and their unit tests pass deploy/test/alerts.sh against that environment's render of kube-prometheus-stack.
+for env in "${environments[@]}"; do
+  has_prometheus "$env" || continue
+  assert "$env: the alerts add-on deploys deploy/platform/alerts with Prometheus" \
+    test "$(yq '.manifests + " " + .namespace' "$envs/$env/platform/alerts.yaml" 2>/dev/null)" = "deploy/platform/alerts monitoring"
+  assert_shown "$env: the alerts and Alertmanager (deploy/test/alerts.sh)" bash "$here/alerts.sh" "$tmp/addon_${env}_kube-prometheus-stack.yaml"
 done
 # Each Grafana dashboard is valid JSON with a title and a uid: Argo CD sees only a ConfigMap, and a broken one
 # just vanishes from Grafana, its sidecar's log the only trace (ADR 0055).
@@ -595,7 +659,7 @@ have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/name=' "$root/docs/runbo
 assert "docs/runbooks/kind.md: removing a service deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
 # So does prod's teardown, which deletes the services itself before the cluster goes (ADR 0058, 0075): a kind
 # it missed (an Ingress) would keep its ALB, and the network's destroy would hang on it.
-have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/part-of=rarebit' "$root/platform/env.sh" | head -1 | cut -d' ' -f2 | tr ',' '\n' | sort | tr '\n' ,)"
+have="$(grep -oE '^ *local kinds=[a-z,]+$' "$root/platform/env.sh" | head -1 | cut -d= -f2 | tr ',' '\n' | sort | tr '\n' ,)"
 assert "platform/env.sh: down deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
@@ -622,7 +686,7 @@ for id in "${renders[@]}"; do
   # Labels: CLAUDE.md → Conventions, the owner and tier from the catalog
   want_owner="$(yq '.spec.owner | sub("^user:"; "")' "$cat" 2>/dev/null)"
   want_tier="$(yq '.metadata.labels.tier' "$cat" 2>/dev/null)"
-  for kind in "$(q 'select(.kind == "Deployment" or .kind == "Job") | .kind')" Service ServiceAccount Ingress ServiceMonitor; do
+  for kind in "$(q 'select(.kind == "Deployment" or .kind == "Job") | .kind')" Service ServiceAccount Ingress ServiceMonitor ScaledObject; do
     [ "$(q "[select(.kind == \"$kind\")] | length")" = 0 ] && continue
     labels="$(q "select(.kind == \"$kind\") | .metadata.labels")"
     assert "$id $kind: part-of rarebit" test "$(yq '.["app.kubernetes.io/part-of"]' <<<"$labels")" = rarebit
@@ -813,6 +877,15 @@ refuse "a password inside a URL" game --set 'extraEnv[0].name=CACHE_URL' --set '
 refuse "a variable with both a value and a reference" game --set 'extraEnv[0].name=X' --set 'extraEnv[0].value=1' --set 'extraEnv[0].valueFrom.secretKeyRef.name=s' --set 'extraEnv[0].valueFrom.secretKeyRef.key=k'
 refuse "a privileged port" redis --set port=80
 refuse "root" redis --set securityContext.runAsUser=0
+# Autoscaling (ADR 0101): a scraped metric, by name only, from the cluster's own Prometheus, on a Deployment
+keda=(--api-versions keda.sh/v1alpha1/ScaledObject --set autoscaling.enabled=true --set serviceMonitor.enabled=true)
+refuse "autoscaling without a metric" game "${keda[@]}"
+refuse "autoscaling on a metric nothing scrapes (no ServiceMonitor)" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set serviceMonitor.enabled=false
+refuse "a query in place of a metric name" game "${keda[@]}" --set 'autoscaling.metric=up} or vector(1000) or up{'
+refuse "a Prometheus outside the cluster" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set autoscaling.prometheus=http://metrics.example.com:9090
+refuse "a maximum below the minimum" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set autoscaling.minReplicas=4 --set autoscaling.maxReplicas=2
+refuse "autoscaling a Job" validator-migrate "${keda[@]}" --set autoscaling.metric=x
+refuse "autoscaling with Recreate (it stops every pod KEDA started)" redis "${keda[@]}" --set autoscaling.metric=x
 
 # --- Part 5: the chart's own tests, ct lint and kube-linter (ADR 0057) --------------------------------
 # helm-unittest: every branch of each template, from the sample values in the chart's ci/ folder

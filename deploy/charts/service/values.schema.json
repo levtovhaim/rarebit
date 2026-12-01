@@ -154,6 +154,28 @@
     "owner": { "type": "string", "pattern": "^[A-Za-z0-9-]+$" },
     "tier": { "enum": ["1", "2", "3"] },
     "replicas": { "type": "integer", "minimum": 1, "maximum": 20 },
+    "autoscaling": {
+      "description": "KEDA scales the Deployment on a gauge the service exports, kept at an average per pod (ADR 0101); the Deployment then has no replicas of its own",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "minReplicas", "maxReplicas", "metric", "targetPerPod", "prometheus"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minReplicas": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "maxReplicas": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "metric": {
+          "description": "A Prometheus metric name, nothing else: the chart writes the query around it",
+          "type": "string",
+          "pattern": "^([a-zA-Z_:][a-zA-Z0-9_:]*)?$"
+        },
+        "targetPerPod": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "prometheus": {
+          "description": "A Prometheus inside the cluster, by its Service's name",
+          "type": "string",
+          "pattern": "^http://[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.svc(\\.cluster\\.local)?:[0-9]{2,5}$"
+        }
+      }
+    },
     "rollout": {
       "type": "object",
       "additionalProperties": false,
@@ -302,6 +324,22 @@
         "properties": { "rollout": { "required": ["strategy"], "properties": { "strategy": { "const": "Recreate" } } } }
       },
       "then": { "properties": { "replicas": { "const": 1 } } }
+    },
+    {
+      "description": "Autoscaling scales a Deployment on a metric Prometheus scrapes from it: a long-running service, with its ServiceMonitor, a metric, and RollingUpdate (Recreate would stop every pod KEDA started)",
+      "if": {
+        "required": ["autoscaling"],
+        "properties": { "autoscaling": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } }
+      },
+      "then": {
+        "required": ["serviceMonitor"],
+        "properties": {
+          "mode": { "const": "deployment" },
+          "autoscaling": { "properties": { "metric": { "minLength": 1 } } },
+          "serviceMonitor": { "properties": { "enabled": { "const": true } } },
+          "rollout": { "properties": { "strategy": { "const": "RollingUpdate" } } }
+        }
+      }
     }
   ]
 }

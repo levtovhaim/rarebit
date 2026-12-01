@@ -22,6 +22,17 @@ tests:
               maxUnavailable: 0
               maxSurge: 1
 
+  - it: leaves replicas out when KEDA scales it, so Argo CD never resets what the HPA set
+    set:
+      autoscaling.enabled: true
+      autoscaling.metric: example_players_connected
+    asserts:
+      - notExists:
+          path: spec.replicas
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 0
+
   - it: Recreate stops the old pod before the new one starts (a single-replica store)
     set:
       replicas: 1

@@ -30,6 +30,25 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: with autoscaling, budgets by the fewest pods it may run
+    set:
+      replicas: 1
+      autoscaling.enabled: true
+      autoscaling.metric: example_players_connected
+      autoscaling.minReplicas: 2
+    asserts:
+      - isKind:
+          of: PodDisruptionBudget
+
+  - it: with autoscaling down to one pod, gives no budget
+    set:
+      autoscaling.enabled: true
+      autoscaling.metric: example_players_connected
+      autoscaling.minReplicas: 1
+    asserts:
+      - hasDocuments:
+          count: 0
+
   - it: gives a Job no budget
     values:
       - ../ci/job-values.yaml

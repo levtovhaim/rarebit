@@ -1,6 +1,6 @@
 # Runbook: game not ready, or rounds stall
 
-- **Alert(s):** none yet; they come with the monitoring stack (no ready game pod, `game_redis_errors_total` rising, rooms past their deadline).
+- **Alert(s):** [`GameNotReady`](#gamenotready) (page), [`GameConnectionsRefused`](#gameconnectionsrefused), [`GameRedisErrors`](#gamerediserrors) and [`GameAnswerAckSlow`](#gameanswerackslow) (tickets), from [`deploy/platform/alerts/game.yaml`](../../deploy/platform/alerts/game.yaml). The answer SLO has [its own runbook](answer-ack-slo.md), and so does [scaling](autoscaling.md).
 - **Service:** [`catalog/game.yaml`](../../catalog/game.yaml)
 - **Severity:** page (nobody can play)
 - **Last fired on purpose:** 2026-11-25, in the integration tests:
@@ -59,6 +59,29 @@
    - `sum(rate(game_answers_total{result=~"accepted|rejected"}[5m]))` spiking: the validator is out and everything goes to the vote.
    - `sum by (reason) (rate(game_connections_refused_total[5m]))`: players turned away. `not_ready`: pods starting, draining or without Redis. `origin`: the page's origin isn't in `ALLOWED_ORIGINS`. `per_ip`: over `MAX_CONNECTIONS_PER_IP`; if many players hit it at once, check `TRUSTED_PROXY_HOPS` is 1 behind the ALB (with 0, every player counts as the load balancer's address).
 
+## Alerts
+
+Each alert links to its section here (ADR 0100). A page is `severity: critical`, a ticket `severity: warning`; [alerts.md](alerts.md) says where they go and how to silence one.
+
+### GameNotReady
+
+No game pod in the namespace has been ready for 2 minutes: nobody can join. Start with Diagnose step 1 (which pods, and their log lines), then Fix. A rollout never causes it: `maxUnavailable: 0` keeps the old pods until the new ones are ready.
+
+### GameConnectionsRefused
+
+More than 3 connections a minute refused for 10 minutes, labeled with the `reason` (Diagnose step 5):
+- `origin`: the page the players opened isn't in `ALLOWED_ORIGINS` (in prod, the ConfigMap `game-origin` from [eks.md](eks.md); on kind, `deploy/envs/kind/game/values.yaml`).
+- `per_ip`: over `MAX_CONNECTIONS_PER_IP`. Many players at once behind the ALB: check that `TRUSTED_PROXY_HOPS` is 1. A load test from one address: raise the cap on the target for the test.
+- `not_ready`: some pod is unready while clients reach it, for longer than a rollout. Usually one pod without Redis (Diagnose step 1).
+
+### GameRedisErrors
+
+`game_redis_errors_total` has risen for 5 minutes while the pods stay ready: Redis answers some commands and fails others, or one connection flaps. Diagnose steps 1 and 3 (the log lines `redis error`, `sweep failed`, `couldn't publish to other pods`; which pod holds which connection), then Fix by cause. A Redis that's down makes the pods unready instead, and `GameNotReady` fires.
+
+### GameAnswerAckSlow
+
+The p95 of answer acknowledgement has been over 250 ms for 10 minutes. The acknowledgement waits for the answer's write to Redis, not for the validator (answers are validated when the round ends), so look at Redis first: `GameRedisErrors`, Redis's own latency, the node it runs on. Then the game pods' CPU (Node.js runs on one thread, so a pod at a full core queues every event) and `game_players_connected` per pod: more players per pod than the autoscaling target means scaling lags ([autoscaling.md](autoscaling.md)). The SLO's budget-burn alert says what it costs ([answer-ack-slo.md](answer-ack-slo.md)).
+
 ## Fix
 
 | Cause | Fix |
@@ -94,6 +117,6 @@ That ends the game for its players, so it's state-changing: in a shared environm
 
 ## Prevention
 
-- Alerts on readiness, Redis errors and stuck deadlines, linked to this runbook, with the monitoring stack.
+- The alerts above (ADR 0100). Rooms past their deadline have no metric yet, so no alert: that needs a gauge from the sweep first.
 - The test arena kills game pods during play on every preview.
 - Redis with `maxmemory-policy noeviction`, persistence and a replica (ADR 0019, follow-ups).

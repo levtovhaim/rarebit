@@ -6,9 +6,14 @@ metadata:
   description: The game server. Rooms, rounds, the vote and scoring over Socket.IO, with all state in Redis.
   labels:
     tier: "1" # without it nobody can play
+  annotations:
+    # ADR 0100: the alert GameAnswerAckBudgetBurn in deploy/platform/alerts/answer-ack-slo.yaml
+    rarebit/slo-answer-ack: "99% of answers acknowledged within 250 ms (game_answer_ack_seconds), over 30 days"
   links:
     - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md
       title: Runbook
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/answer-ack-slo.md
+      title: SLO runbook
     - url: https://github.com/levtovhaim/rarebit/blob/main/apps/game/README.md
       title: README
 spec:
@@ -19,5 +24,4 @@ spec:
   dependsOn:
     - resource:redis
     - component:validator
-# SLOs: none yet. They come with the monitoring stack; the indicators will be answer
-# acknowledgement latency (game_answer_ack_seconds) and games that finish (the bots' synthetic game).
+# SLOs: answer acknowledgement (above). Games that finish (the bots' synthetic game) is the next indicator.

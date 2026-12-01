@@ -1,0 +1,101 @@
+# The ScaledObject: KEDA scales the Deployment on a gauge it exports, only where the cluster serves the kind (ADR 0101).
+suite: scaledobject
+templates:
+  - templates/scaledobject.yaml
+release:
+  name: example
+  namespace: rarebit
+values:
+  - ../ci/deployment-values.yaml
+set:
+  autoscaling.enabled: true
+  autoscaling.metric: example_players_connected
+  autoscaling.targetPerPod: 80
+tests:
+  - it: isn't rendered where the cluster doesn't serve the kind (no KEDA, or before its CRDs are in)
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: keeps the sum of the gauge over the service's pods at the target per pod, between the bounds
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1/ScaledObject
+    asserts:
+      - isKind:
+          of: ScaledObject
+      - equal:
+          path: spec.scaleTargetRef
+          value:
+            name: example
+      - equal:
+          path: spec.minReplicaCount
+          value: 2
+      - equal:
+          path: spec.maxReplicaCount
+          value: 4
+      - equal:
+          path: spec.triggers
+          value:
+            - type: prometheus
+              metricType: AverageValue
+              metadata:
+                serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+                query: sum(example_players_connected{namespace="rarebit", service="example"})
+                threshold: "80"
+      - equal:
+          path: metadata.annotations["argocd.argoproj.io/sync-options"]
+          value: SkipDryRunOnMissingResource=true
+      - equal:
+          path: metadata.labels["app.kubernetes.io/part-of"]
+          value: rarebit
+
+  - it: holds the replicas, never lowers them, while it can't read the metric
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1/ScaledObject
+    asserts:
+      - equal:
+          path: spec.fallback
+          value:
+            failureThreshold: 3
+            replicas: 2
+            behavior: currentReplicasIfHigher
+
+  - it: scales up at once, and down one pod at a time after 5 minutes
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1/ScaledObject
+    asserts:
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.stabilizationWindowSeconds
+          value: 0
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleDown
+          value:
+            stabilizationWindowSeconds: 300
+            policies:
+              - type: Pods
+                value: 1
+                periodSeconds: 120
+
+  - it: refuses a maximum below the minimum
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1/ScaledObject
+    set:
+      autoscaling.minReplicas: 4
+      autoscaling.maxReplicas: 3
+    asserts:
+      - failedTemplate:
+          errorMessage: autoscaling.maxReplicas (3) is below autoscaling.minReplicas (4)
+
+  - it: isn't rendered when it's off
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1/ScaledObject
+    set:
+      autoscaling.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -56,7 +56,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0050](0050-did-you-mean-on-submit.md) | "Did you mean …?" right after an answer is sent: the closest list word, within two edits | accepted |
 | [0051](0051-argo-cd-deploys-each-environment-from-git.md) | Argo CD deploys each environment from git: an app-of-apps with two ApplicationSets, which read each cluster's own settings from its Argo CD cluster Secret | accepted; the migrate Job retrying until Postgres answers superseded by 0056, and prune removing a whole service by 0058 |
 | [0052](0052-local-kubernetes-on-kind.md) | The local Kubernetes environment is a kind cluster with Traefik and a local registry, running images built from the checkout | accepted |
-| [0053](0053-metrics-with-kube-prometheus-stack.md) | Metrics come from kube-prometheus-stack, slimmed down to Prometheus, Grafana and kube-state-metrics | accepted |
+| [0053](0053-metrics-with-kube-prometheus-stack.md) | Metrics come from kube-prometheus-stack, slimmed down to Prometheus, Grafana and kube-state-metrics | accepted; Alertmanager off superseded by 0100 |
 | [0054](0054-policies-as-code-with-kyverno-audit-first.md) | The golden path's rules run in the cluster as Kyverno ValidatingPolicies, in Audit mode first, with the resource webhooks failing open | accepted |
 | [0055](0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md) | Each service is scraped through a ServiceMonitor from the shared chart, and Grafana's dashboards are ConfigMaps in git | accepted; the ServiceMonitor's sync wave 1 superseded by 0059 |
 | [0056](0056-migrate-waits-for-its-database.md) | `validator migrate` waits for its database itself, and the Job's retries are for real failures | accepted |
@@ -86,3 +86,5 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0090](0090-agents-hold-no-github-credential.md) | Agents hold no GitHub credential: `plat` checks their commits and publishes them as a GitHub App limited to contents and pull requests | accepted |
 | [0091](0091-agents-run-under-an-allowlist-and-an-os-sandbox.md) | Agents run in their own clones in the Linux home, under a permission allowlist and an OS sandbox | accepted |
 | [0092](0092-agent-load-on-ci-measured-by-replaying-their-commits.md) | What many agents do to CI is measured by replaying their commits as bursts of pull requests, the same commits on every fleet | accepted |
+| [0100](0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) | Alerts come from git as PrometheusRules, are unit-tested offline, and go through Alertmanager to one Slack channel; the game's first SLO alerts on its budget burn | accepted |
+| [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted |

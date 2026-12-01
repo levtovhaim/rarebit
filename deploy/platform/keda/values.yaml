@@ -1,0 +1,83 @@
+# KEDA (chart 2.21.1, KEDA v2.21.1): scales a service on its own metric (deploy/envs/<env>/platform/keda.yaml,
+# ADR 0101). The game scales on its players per pod: the shared chart renders its ScaledObject
+# (deploy/charts/service, autoscaling), with a Prometheus trigger that reads kube-prometheus-stack. KEDA
+# turns that into an HPA it owns, and serves the metric to the HPA through the external metrics API.
+#
+# Three pods: the operator (reads the trigger, owns the HPA), the metrics server (the APIService the HPA
+# asks), and the admission webhooks (refuse a broken ScaledObject, or a second one for the same Deployment).
+# Every image is pinned by digest (CLAUDE.md rule 4): the chart writes "<repository>:<tag>", and the tag
+# carries the digest.
+
+image:
+  keda:
+    tag: 2.21.1@sha256:d09d92c0a310e3057a3c54df387b99abf2bf31352218dbe1adcb00e807886488 # built 2026-11-16
+  metricsApiServer:
+    tag: 2.21.1@sha256:747e376b3e80dc4f72bf4f7043f47cc4cdb56f34b1aed9531789f474996e1c84
+  webhooks:
+    tag: 2.21.1@sha256:5f4b0b0f7831b9f53738be85e99449a1747a5effa970305fe602455ab0f4fcd3
+  # By digest, the image never changes under a tag: no need to ask the registry on every start
+  pullPolicy: IfNotPresent
+
+crds:
+  install: true
+  # Argo CD never prunes them: deleting the ScaledObject CRD deletes every ScaledObject, and with them the
+  # HPAs, so the services would stop scaling at whatever replica count they had (deploy/test/render.sh).
+  additionalAnnotations:
+    argocd.argoproj.io/sync-options: Prune=false
+
+# Scale only Deployments and StatefulSets, which KEDA supports out of the box. The chart's default grants the
+# scale subresource of every kind in the cluster ("*").
+rbac:
+  enabledCustomScaledRefKinds: false
+
+# The Prometheus trigger needs no credentials, so KEDA reads Secrets in its own namespace only (its TLS
+# certificates), not in every namespace, which is the chart's default.
+permissions:
+  operator:
+    restrict:
+      secret: true
+  metricServer:
+    restrict:
+      secret: true
+
+# JSON logs, like everything else (CLAUDE.md rule 7)
+logging:
+  operator:
+    format: json
+  metricServer:
+    zapEncoder: json
+  webhooks:
+    format: json
+
+# The operator's metrics, for the KedaScalerErrors alert (deploy/platform/alerts/autoscaling.yaml). Prometheus
+# reads ServiceMonitors in every namespace (deploy/platform/kube-prometheus-stack).
+prometheus:
+  operator:
+    enabled: true
+    serviceMonitor:
+      enabled: true
+
+# A memory limit and no CPU limit, as for every pod of ours (CPU limits only throttle). The chart's defaults
+# (100m and 100Mi requested, 1 CPU and 1000Mi limits) are for a cluster with many ScaledObjects; here there's one.
+resources:
+  operator:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      cpu: null
+      memory: 256Mi
+  metricServer:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      cpu: null
+      memory: 256Mi
+  webhooks:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: null
+      memory: 128Mi

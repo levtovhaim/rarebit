@@ -360,8 +360,22 @@ down() {
     # checks this list against it), so nothing of a service is left: its Ingress takes the ALB with it.
     # Only the shared chart's objects (managed-by Helm): CloudNativePG's own Services and service account,
     # which carry part-of too, stay until the cluster goes, so its last backup still has its role.
+    # A kind from an add-on's CRD is left out when the cluster doesn't serve it (the add-on never synced):
+    # kubectl refuses a delete that names an unknown kind, whole, so every later down would stop here too.
+    # The core kinds are always named: skipping the Ingress on a passing API error would leave the ALB behind.
+    # ScaledObjects go first, so KEDA doesn't scale a Deployment that's being deleted.
     step "Services, and the ALB with their Ingresses"
-    kc -n "$ns" delete deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm \
+    local kinds=scaledobject,deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor
+    local -A crd_of=([scaledobject]=scaledobjects.keda.sh [servicemonitor]=servicemonitors.monitoring.coreos.com)
+    local served="" kind
+    for kind in ${kinds//,/ }; do
+      if [ -n "${crd_of[$kind]:-}" ] && ! kc get crd "${crd_of[$kind]}" >/dev/null 2>&1; then
+        echo "  no ${kind}s to delete: the cluster doesn't serve the kind" >&2
+        continue
+      fi
+      served+="${served:+,}$kind"
+    done
+    kc -n "$ns" delete "$served" -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm \
       --ignore-not-found --wait --timeout=5m
     wait_gone "the ALB, its target groups and security groups" 600 controller_leftovers
     # The services are gone, so nothing writes any more: the last backup holds everything (ADR 0073).

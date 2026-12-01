@@ -27,6 +27,19 @@ owner: ""
 tier: ""
 
 replicas: 2
+# KEDA scales the Deployment instead (ADR 0101): on a gauge the service exports, kept at an average per pod.
+# The chart then leaves spec.replicas out of the Deployment, so Argo CD never resets what KEDA's HPA set, and
+# replicas above is ignored. It needs the ServiceMonitor (Prometheus scrapes the gauge) and KEDA's CRDs
+# (deploy/envs/<env>/platform/keda.yaml): the ScaledObject is rendered only where the cluster serves its kind.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 4
+  # The gauge, per pod (a metric name: the chart writes the query), and the average per pod to keep
+  metric: ""
+  targetPerPod: 1
+  # Where KEDA reads it: kube-prometheus-stack's Prometheus, inside the cluster
+  prometheus: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
 rollout:
   # RollingUpdate keeps the replica count up during a rollout. Recreate stops the old pod first: for a
   # single-replica store (Redis), where two pods side by side would split the state.

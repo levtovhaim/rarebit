@@ -1,0 +1,10 @@
+# Scales the services on their own metrics: the game on its players (deploy/platform/keda, ADR 0101). Its
+# own project: the metrics server needs an APIService and one RoleBinding in kube-system.
+addon: keda
+namespace: keda
+appProject: keda
+createNamespace: true
+chart:
+  repoURL: https://kedacore.github.io/charts
+  name: keda
+  version: 2.21.1 # KEDA v2.21.1, 2026-11-16

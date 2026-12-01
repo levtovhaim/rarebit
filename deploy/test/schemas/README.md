@@ -9,6 +9,8 @@
 | `karpenter.sh/nodepool_v1.json` | `deploy/platform/karpenter-nodes/nodepool.yaml` | the CRD `nodepools.karpenter.sh` in Karpenter's chart 1.15.3 (`--include-crds`: it keeps them in `crds/`) |
 | `karpenter.k8s.aws/ec2nodeclass_v1.json` | `deploy/platform/karpenter-nodes/ec2nodeclass.yaml` | the CRD `ec2nodeclasses.karpenter.k8s.aws` in Karpenter's chart 1.15.3 |
 | `external-secrets.io/externalsecret_v1.json` | `deploy/platform/external-secrets-config`, `deploy/platform/rarebit-secrets` | the CRD `externalsecrets.external-secrets.io` in External Secrets' chart 2.15.0 |
+| `monitoring.coreos.com/prometheusrule_v1.json` | the alerts in `deploy/platform/alerts` | the CRD `prometheusrules.monitoring.coreos.com` in kube-prometheus-stack 93.7.0 |
+| `keda.sh/scaledobject_v1alpha1.json` | the shared chart's ScaledObject | the CRD `scaledobjects.keda.sh` in KEDA's chart 2.21.1 (its version is `v1alpha1`, not `v1`: select that one in the command below) |
 | `postgresql.cnpg.io/scheduledbackup_v1.json` | the Postgres chart's ScheduledBackup (`deploy/platform/postgres`) | the CRD `scheduledbackups.postgresql.cnpg.io` in CloudNativePG's chart 0.29.2 |
 
 Two kinds are skipped instead: CloudNativePG's `Cluster` and External Secrets' `ClusterSecretStore`, whose schemas are 420 and 455 KB (the second lists every secret provider).
