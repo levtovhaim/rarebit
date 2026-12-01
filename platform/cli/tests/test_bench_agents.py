@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -100,14 +101,22 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
     ("apps/game/src/config.ts", "export const a = 1;\n", "// tag\n"),
     ("apps/web/src/App.tsx", "x\n", "// tag\n"),
     ("apps/validator/internal/server/server.go", "package server\n", "// tag\n"),
-    ("native/x/tests/t.cpp", "int x;", "int x;\n// tag\n"),  # no final newline: one is added first
+    ("native/x/tests/t.cpp", "int x;", "// tag\n"),  # no final newline: the same result
     ("deploy/platform/dashboards/d.yaml", "a: 1\n", "# tag\n"),
     ("apps/game/README.md", "# Game\n", "<!-- tag -->\n"),
 ])
 def test_stand_in_edit_appends_one_comment_line(path, text, want_tail):
     new = bench_agents.stand_in_edit(path, text, "tag")
-    assert new.endswith(want_tail) and new.startswith(text.rstrip("\n"))
-    assert new.count("\n") == text.rstrip("\n").count("\n") + 2
+    assert new == text.rstrip("\n") + "\n\n" + want_tail
+
+
+@pytest.mark.skipif(shutil.which("gofmt") is None, reason="needs gofmt (make cli runs with the mise tools)")
+def test_the_go_stand_in_stays_gofmt_clean(tmp_path):
+    (_, _, path), = [s for s in bench_agents.STAND_INS if s[2].endswith(".go")]
+    edited = tmp_path / "x.go"
+    edited.write_text(bench_agents.stand_in_edit(path, (REPO_ROOT / path).read_text(encoding="utf-8"), "tag"),
+                      encoding="utf-8")
+    assert subprocess.run(["gofmt", "-l", str(edited)], capture_output=True, text=True, check=True).stdout == ""
 
 
 def test_stand_in_edit_keeps_json_equal():
@@ -160,7 +169,7 @@ def test_stand_ins_are_commits_on_main_that_change_one_file(tmp_path):
         assert _git(mirror, "diff", "--name-only", main, p["sha"]).splitlines() == [path]
         assert _git(mirror, "log", "-1", "--format=%an|%ae|%cn|%ce", p["sha"]) == "|".join(bot * 2)
         assert "#" not in _git(mirror, "log", "-1", "--format=%B", p["sha"]) and "#" not in p["lead"]
-    assert _git(mirror, "show", f"{picked[1]['sha']}:a/g.md").startswith("# שלום\n<!-- ")
+    assert _git(mirror, "show", f"{picked[1]['sha']}:a/g.md").startswith("# שלום\n\n<!-- ")
     assert _git(mirror, "rev-parse", "main") == main  # main itself is untouched
     with pytest.raises(agents.AgentError):
         bench_agents.stand_ins(mirror, 3, "si-x", bot, table)
@@ -194,3 +203,17 @@ def test_remeasure_reads_every_run_again(monkeypatch, tmp_path):
     bench_agents.append_csv(old, path)
     bench_agents.write_csv(new, path)
     assert bench_agents.read_csv(path) == new
+
+
+def test_a_read_that_fails_once_is_read_again():
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(1, ["gh"])
+        return [{"ok": True}]
+
+    assert bench_agents._with_retries(flaky, wait_s=0) == [{"ok": True}] and len(calls) == 2
+    with pytest.raises(subprocess.CalledProcessError):
+        bench_agents._with_retries(lambda: (_ for _ in ()).throw(subprocess.CalledProcessError(1, ["gh"])), wait_s=0)

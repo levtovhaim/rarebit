@@ -124,7 +124,8 @@ class BurstSummary:
 
 def summarize(rows: list[JobRow]) -> list[BurstSummary]:
     out = []
-    for bench_id in sorted({r.bench_id for r in rows}):
+    order = {r.bench_id: (r.runner_fleet, r.burst, r.bench_id) for r in rows}  # by fleet, size, then time
+    for bench_id in sorted(order, key=order.__getitem__):
         mine = [r for r in rows if r.bench_id == bench_id]
         prs = sorted({r.pr for r in mine})
         ci_ok = {r.pr: r for r in mine if r.job == CI_OK}
@@ -246,7 +247,8 @@ def stand_in_edit(path: str, text: str, tag: str) -> str:
         return text.replace('": "', '":  "', 1)
     if suffix not in LINE_COMMENT:
         raise agents_lib.AgentError(f"no stand-in edit for {path}")
-    return text + ("" if text.endswith("\n") else "\n") + LINE_COMMENT[suffix].format(tag) + "\n"
+    # A blank line first: gofmt wants one between a closing brace and a comment after it.
+    return text.rstrip("\n") + "\n\n" + LINE_COMMENT[suffix].format(tag) + "\n"
 
 
 def _git_bytes(args: list[str], cwd: Path, env: dict[str, str] | None = None, data: bytes | None = None) -> bytes:
@@ -356,10 +358,26 @@ def remeasure(repo: str, rows: list[JobRow]) -> list[JobRow]:
     keys = sorted({(r.bench_id, r.runner_fleet, r.burst, r.pr, r.pr_created_at, r.run_id) for r in rows})
     out: list[JobRow] = []
     for bench_id, runner_fleet, burst, pr, created, run_id in keys:
-        attempt = gh_api(f"repos/{repo}/actions/runs/{run_id}").get("run_attempt", 1)
-        jobs = bench_lib._gh_all(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs")
+        jobs = _with_retries(lambda: _run_jobs(repo, run_id))
         out += rows_from_run(bench_id, runner_fleet, burst, pr, created, run_id, jobs)
     return out
+
+
+def _run_jobs(repo: str, run_id: int) -> list[dict]:
+    attempt = gh_api(f"repos/{repo}/actions/runs/{run_id}").get("run_attempt", 1)
+    return bench_lib._gh_all(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs")
+
+
+def _with_retries(call: Callable[[], list[dict]], tries: int = 3, wait_s: float = 5.0) -> list[dict]:
+    """A read that fails now and then (a 5xx from the API) is read again; the last failure is raised."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return call()
+        except subprocess.CalledProcessError:
+            if not left:
+                raise
+            time.sleep(wait_s)
+    raise AssertionError("unreachable")
 
 
 def now() -> datetime:
