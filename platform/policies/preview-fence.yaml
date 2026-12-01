@@ -31,9 +31,10 @@ spec:
         resources: ["*"]
         scope: Namespaced
   matchConditions:
-    # The same, again: a cluster-scoped request has no namespace.
+    # The same, again: a cluster-scoped request has no namespace key at all (reading it is an error, and with
+    # failurePolicy Fail an error refuses), so has() first.
     - name: in-a-namespace
-      expression: request.namespace != ""
+      expression: has(request.namespace) && request.namespace != ""
     - name: written-by-argo-cd
       expression: request.userInfo.username == "system:serviceaccount:argocd:argocd-application-controller"
   variables:

@@ -398,7 +398,7 @@ assert "platform/policies/preview-fence.yaml: what Argo CD's application control
 # included (seen on kind, 2026-12-01).
 assert "platform/policies/preview-fence.yaml: namespaced objects only (scope Namespaced, and a request with a namespace)" \
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | (([.spec.matchConstraints.resourceRules[].scope] | unique | join(",")) == "Namespaced") and
-    ([.spec.matchConditions[].expression] | any_c(. == "request.namespace != \"\""))' "$fence"
+    ([.spec.matchConditions[].expression] | any_c(. == "has(request.namespace) && request.namespace != \"\""))' "$fence"
 assert "platform/policies/preview-fence.yaml: the preview's own Applications, ClusterIP, no cnpg.io/ label, PR images by digest" \
   test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$fence")" = 4
 
