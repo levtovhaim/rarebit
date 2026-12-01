@@ -63,12 +63,13 @@ RUN --network=none { expr "$GIT_SHA" : '[0-9a-f]\{7\}$' >/dev/null \
 FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7
 
 # Alpine's security updates the base doesn't have yet (upstream hasn't rebuilt it since
-# 2026-10-19): musl 1.2.6-r3 (CVE-2026-107891) and zlib 1.4-r0 (CVE-2026-85091). Pinned, so the
+# 2026-10-19): musl 1.2.6-r3 (CVE-2026-107891), zlib 1.4-r0 (CVE-2026-85091), and OpenSSL's
+# libcrypto3 and libssl3 3.5.9-r2 (CVE-2026-124709, fixed in Alpine 3.24 on 2026-12-01). Pinned, so the
 # image's content doesn't drift between builds: when Alpine replaces these versions, this step
 # fails and the pins move, or go once the base is rebuilt with them. The only step with network
 # access in this stage.
 USER 0:0
-RUN apk add --no-cache musl=1.2.6-r3 musl-utils=1.2.6-r3 zlib=1.4-r0
+RUN apk add --no-cache musl=1.2.6-r3 musl-utils=1.2.6-r3 zlib=1.4-r0 libcrypto3=3.5.9-r2 libssl3=3.5.9-r2
 
 ARG GIT_SHA
 LABEL org.opencontainers.image.source="https://github.com/levtovhaim/rarebit" \
