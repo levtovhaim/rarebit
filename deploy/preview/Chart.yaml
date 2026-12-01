@@ -1,0 +1,9 @@
+# What a preview gets before its services, and what its pull request can't change (ADR 0081): its namespace,
+# quota, network policies and Ingress, its own Postgres and its Redis password. Argo CD renders it from the
+# cluster's own branch (main), never from the pull request, with the values the previews-base ApplicationSet
+# passes (deploy/argocd/apps/previews.yaml).
+apiVersion: v2
+name: preview
+description: A preview's namespace and guardrails, its database and its Redis password (ADR 0081)
+type: application
+version: 1.0.0

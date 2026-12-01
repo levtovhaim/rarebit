@@ -46,6 +46,7 @@ jobs:
     outputs:
       checks: ${{ steps.pick.outputs.checks }}
       images: ${{ steps.images.outputs.images }}
+      preview: ${{ steps.preview.outputs.preview }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,21 +79,45 @@ jobs:
               bash ci/changed-checks.sh --all
               ;;
           esac
-      # The service images to build (ADR 0061): a pull request's, for the services its checks cover; main's,
-      # only for what the merged commit changed, since each main build is a tag a promotion may pin and ECR
-      # keeps the newest 50 (ADR 0036). The merge queue and manual runs build what their checks cover.
+      # Whether this pull request gets a preview (ADRs 0081, 0082): one from this repository (a fork's gets no
+      # AWS token, so no images) that changes what a preview runs, or that has one already (its label).
+      # Promotions don't (they change only what an environment pins), nor the agent benchmark's replays
+      # (agent/bench-*, ADR 0092): many at once, measured for CI alone, never played.
+      - name: Decide on a preview
+        id: preview
+        env:
+          EVENT: ${{ github.event_name }}
+          FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'preview') }}
+          CHECKS: ${{ steps.pick.outputs.checks }}
+        run: |
+          preview=false
+          if [ "$EVENT" = pull_request ] && [ "$FROM_FORK" != true ] && [[ $HEAD_REF != promote/* && $HEAD_REF != agent/bench-* ]]; then
+            if [ "$LABELED" = true ] || jq -e 'any(.[]; IN("validator", "game", "web", "deploy"))' <<<"$CHECKS" >/dev/null; then
+              preview=true
+            fi
+          fi
+          echo "preview: $preview"
+          echo "preview=$preview" >>"$GITHUB_OUTPUT"
+      # The service images to build (ADR 0061): a pull request's, for the services its checks cover, and all
+      # three a preview runs when it gets one; main's, only for what the merged commit changed, since each main
+      # build is a tag a promotion pins and ECR keeps the newest 50 (ADR 0036). The merge queue and manual
+      # runs build what their checks cover.
       - name: Pick the images
         id: images
         env:
           EVENT: ${{ github.event_name }}
           CHECKS: ${{ steps.pick.outputs.checks }}
+          PREVIEW: ${{ steps.preview.outputs.preview }}
         run: |
           if [ "$EVENT" = push ]; then
             picked="$(GITHUB_OUTPUT='' GITHUB_STEP_SUMMARY='' bash ci/changed-checks.sh 'HEAD^1' 2>/dev/null)"
           else
             picked="$CHECKS"
           fi
-          images="$(jq -c '[.[] | select(IN("validator", "game", "web", "bots"))]' <<<"$picked")"
+          images="$(jq -c --argjson preview "$PREVIEW" '[.[] | select(IN("validator", "game", "web", "bots"))]
+            + (if $preview then ["validator", "game", "web"] else [] end) | unique' <<<"$picked")"
           echo "images: $images"
           echo "images=$images" >>"$GITHUB_OUTPUT"
 
@@ -257,6 +282,82 @@ jobs:
     secrets:
       RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
 
+  # A pull request's preview (ADRs 0081, 0082): once its three images are pushed, what the preview runs (the
+  # commit, each image by digest) goes onto the previews branch, where Argo CD reads it, and the first time, the
+  # pull request gets the label preview. Its write token is the job's own, for this repository only.
+  # It runs whatever the image jobs' overall result (unless the run was cancelled): an image a preview doesn't run
+  # (bots) failing mustn't hold a preview back. preview-state.sh still refuses one without all three it runs.
+  preview:
+    needs: [runners, changes, images]
+    if: ${{ !cancelled() && needs.changes.outputs.preview == 'true' && needs.images.result != 'skipped' }}
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 5
+    permissions:
+      contents: write # the previews branch
+      pull-requests: write # the label
+    steps:
+      - name: Check out ci/
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+      - name: Get the digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - name: Publish the preview's state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash ci/preview-state.sh "$RUNNER_TEMP/digests"
+
+  # Main's promotion (ADR 0084): after a main build pushed images, the promoter GitHub App opens a pull request
+  # that pins them by digest in each environment, and turns on its auto-merge. Its key is in the GitHub
+  # environment promotion, which only main may use (a repository setting). One at a time, in order.
+  promote:
+    needs: [runners, changes, images]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.images.result == 'success'
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    environment: promotion
+    concurrency:
+      group: promote
+      cancel-in-progress: false
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Take the promoter's token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PROMOTER_CLIENT_ID }}
+          private-key: ${{ secrets.PROMOTER_PRIVATE_KEY }}
+          # What a promotion needs, whatever the App may do: its branch, its files, its pull request.
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Check out ci/ and deploy/
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ci
+            deploy
+      - name: Get the digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - name: Open the promotion
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          PROMOTER_LOGIN: ${{ steps.token.outputs.app-slug }}[bot]
+          MAIN_SHA: ${{ github.sha }}
+        run: bash ci/promote.sh "$RUNNER_TEMP/digests"
+
   # The Terraform plan and its cost, as a comment on the pull request (ADR 0062). On anything but a
   # pull request, it passes without planning: main's state is what an apply leaves.
   plan:
@@ -275,7 +376,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, validator, game, web, bots, images]
+    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, validator, game, web, bots, images, preview, promote]
     # always(), not !cancelled(): GitHub counts a skipped required check as passed, so ci-ok must run,
     # and fail, when the run is cancelled or a job it waits for failed.
     if: always()
@@ -285,11 +386,26 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out ci/
+      # GitHub's merge commit and its base (HEAD^1), with deploy/ for the promotion check below.
+      - name: Check out ci/ and deploy/
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: ci
+          fetch-depth: 2
+          sparse-checkout: |
+            ci
+            deploy
+      # A promotion (ADR 0084) merges by itself once ci-ok passes, with no approval: a pull request from a promote/
+      # branch, or any the promoter App opened, may change image tags only, each a main build by digest. The check
+      # is the base commit's copy, run from this file: the App can write any file but a workflow, so a branch that
+      # also rewrote ci/ (this guard, ci-ok.sh) still fails ci-ok here.
+      - name: Check a promotion changes image tags only (the base's own check)
+        if: >-
+          github.event_name == 'pull_request' && (startsWith(github.head_ref, 'promote/') ||
+          (github.event.pull_request.user.type == 'Bot' && startsWith(github.event.pull_request.user.login, 'rarebit-promoter')))
+        run: |
+          git show 'HEAD^1:ci/promotion-guard.sh' >"$RUNNER_TEMP/promotion-guard.sh"
+          bash "$RUNNER_TEMP/promotion-guard.sh" 'HEAD^1'
       - name: Decide
         env:
           NEEDS: ${{ toJSON(needs) }}

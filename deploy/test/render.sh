@@ -49,6 +49,7 @@ done
 fake_registry=000000000000.dkr.ecr.eu-central-1.amazonaws.com
 zeros="$(printf '0%.0s' $(seq 64))"
 fake_tag="main-0000000@sha256:$zeros"
+fake_pr_tag="pr-1-0000000@sha256:$zeros"
 # Our own images' tags (CLAUDE.md → Conventions): an environment pins main builds by digest.
 main_tag='^main-[0-9a-f]{7}@sha256:[0-9a-f]{64}$'
 
@@ -67,9 +68,13 @@ render() {
     for f in values.yaml image-tags.yaml; do
       [ -f "$envs/$env/$svc/$f" ] && files+=(-f "$envs/$env/$svc/$f")
     done
+    # A preview runs its pull request's own images, from the PR repositories, as the previews ApplicationSet
+    # passes them (deploy/argocd/apps/previews.yaml, ADR 0082).
+    if [ "$env" = preview ] && ours "$svc"; then
+      sets+=(--set "image.repository=rarebit/pr/${svc%-migrate}" --set-string "image.tag=$fake_pr_tag")
     # Not pushed yet (deploy/push-images.sh writes it): render with the placeholder. A real install
     # without it fails the schema, since image.tag is required.
-    if ours "$svc" && [ ! -f "$envs/$env/$svc/image-tags.yaml" ]; then
+    elif ours "$svc" && [ ! -f "$envs/$env/$svc/image-tags.yaml" ]; then
       sets+=(--set-string "image.tag=$fake_tag")
     fi
     # Where the environment runs the Prometheus Operator, its cluster serves ServiceMonitors, as Argo CD
@@ -196,6 +201,9 @@ for env in "${environments[@]}"; do
       # kind runs images built from the checkout, which its bootstrap passes to Argo CD (ADR 0052): a
       # digest from one machine means nothing on another.
       assert "kind/$svc: no image-tags.yaml (kind's images come from its bootstrap)" test ! -e "$tags"
+    elif [ "$env" = preview ]; then
+      # A preview's images are its pull request's, from CI's state file (ADR 0082), never a pin in git.
+      assert "preview/$svc: no image-tags.yaml (a preview's images are its pull request's)" test ! -e "$tags"
     elif ours "$svc"; then
       # A promotion changes only this file (CLAUDE.md → Conventions), and it has no code owner: it may
       # hold an image tag and nothing else.
@@ -374,6 +382,25 @@ done
 assert "platform/policies: the call-out check read the expressions of every policy ($read_exprs files)" \
   test "$read_exprs" -gt 0 -a "$read_exprs" = "$(find "$policies" -maxdepth 1 -name '*.yaml' | wc -l)"
 assert "platform/policies: no call out of the object (http, resource, globalContext, imagedata)${calls:+ (in: $calls)}" test -z "$calls"
+# The previews' fence (ADR 0086): refuses (Deny, and Fail when it can't decide), on preview namespaces, for what
+# Argo CD's controller writes, and checks all four rules. A typo in any of these would switch it off quietly.
+fence="$policies/preview-fence.yaml"
+assert "platform/policies/preview-fence.yaml: Deny, failing closed, on namespaces labeled rarebit/preview" \
+  yq ea -e '[select(.kind == "ValidatingAdmissionPolicyBinding") | ((.spec.policyName == "preview-fence") and ((.spec.validationActions | join(",")) == "Deny"))] +
+    [select(.kind == "ValidatingAdmissionPolicy") | ((.metadata.name == "preview-fence") and (.spec.failurePolicy == "Fail") and
+      (.spec.matchConstraints.namespaceSelector.matchExpressions[0].key == "rarebit/preview") and
+      ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"))] | [length == 2, all] | all' "$fence"
+assert "platform/policies/preview-fence.yaml: what Argo CD's application controller writes" \
+  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.matchConditions[].expression] | any_c(. ==
+    "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\"")' "$fence"
+# Namespaced objects only, twice over: Kubernetes ignores a namespace selector for cluster-scoped objects, so a rule
+# without this matches every CRD and ClusterRole Argo CD writes, in any cluster, and refuses them, its own update
+# included (seen on kind, 2026-12-01).
+assert "platform/policies/preview-fence.yaml: namespaced objects only (scope Namespaced, and a request with a namespace)" \
+  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | (([.spec.matchConstraints.resourceRules[].scope] | unique | join(",")) == "Namespaced") and
+    ([.spec.matchConditions[].expression] | any_c(. == "has(request.namespace) && request.namespace != \"\""))' "$fence"
+assert "platform/policies/preview-fence.yaml: the preview's own Applications, ClusterIP, no cnpg.io/ label, PR images by digest" \
+  test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$fence")" = 4
 
 # Argo CD's own chart and manifests (deploy/argocd, ADR 0051). Each bootstrap (kind's, infra/modules/gitops) installs the
 # chart deploy/argocd/chart.yaml pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.
@@ -422,19 +449,31 @@ for f in "$apps_dir"/*.yaml; do
   [ "$(yq ea '[select(.kind == "ApplicationSet")] | length' "$f")" = 0 ] && continue
   appsets=$((appsets + 1))
   id="deploy/argocd/apps/$(basename "$f")"
-  assert "$id: an Application it stops generating leaves what it deployed (preserveResourcesOnDeletion)" \
-    all_sets "$f" '.spec.syncPolicy.preserveResourcesOnDeletion == true'
+  if [ "$(basename "$f")" = previews.yaml ]; then
+    # A preview's Applications take what they deployed with them: its namespace, data and all (ADR 0081).
+    assert "$id: a preview that ends is deleted with its namespace (preserveResourcesOnDeletion false)" \
+      all_sets "$f" '.spec.syncPolicy.preserveResourcesOnDeletion == false'
+  else
+    assert "$id: an Application it stops generating leaves what it deployed (preserveResourcesOnDeletion)" \
+      all_sets "$f" '.spec.syncPolicy.preserveResourcesOnDeletion == true'
+  fi
   # The controller adds its resources finalizer only to a template that names none of its own.
   assert "$id: its Applications get no finalizer from the template" \
     all_sets "$f" '(.spec.template.metadata | has("finalizers") | not) and ((.spec.templatePatch // "") | test("finalizers") | not)'
   assert "$id: a field its template misses fails the render (missingkey=error)" \
     all_sets "$f" '.spec.goTemplate == true and (.spec.goTemplateOptions // [] | any_c(. == "missingkey=error"))'
   assert "$id: a retried sync takes the latest commit (retry.refresh)" all_sets "$f" '.spec.template.spec.syncPolicy.retry.refresh == true'
-  for read in 'annotations "rarebit/revision"' 'labels "rarebit/env"' 'annotations "rarebit/registry"'; do
+  for read in 'annotations "rarebit/revision"' 'labels "rarebit/env"' 'annotations "rarebit/registry"' \
+    'annotations "rarebit/preview-origin"' 'annotations "rarebit/preview-registry"' 'annotations "rarebit/preview-ingress-class"'; do
     reads="$(count "${read#* }" "$f")"
     guarded="$(count "or (index .metadata.$read) (fail " "$f")"
-    # The platform set never reads the registry: nothing to guard there.
-    [ "$reads" = 0 ] && [ "${read#* }" = '"rarebit/registry"' ] && continue
+    # Every set reads the branch, and all but the previews' the environment; the other settings only some
+    # sets read: nothing to guard where there's no read.
+    case "${read#* }" in
+      '"rarebit/revision"') ;;
+      '"rarebit/env"') [ "$reads" = 0 ] && [ "$(basename "$f")" = previews.yaml ] && continue ;;
+      *) [ "$reads" = 0 ] && continue ;;
+    esac
     assert "$id: every read of the cluster's ${read#* } fails when it has none ($guarded of $reads)" test "$reads" -gt 0 -a "$guarded" = "$reads"
   done
   assert "$id: no key built in a raw string, out of the guards' sight" test "$(count '`rarebit/' "$f")" = 0
@@ -442,13 +481,13 @@ for f in "$apps_dir"/*.yaml; do
   # key would vanish without an error. Only the keys the template is known to need.
   keys() { grep -oE '^[[:space:]]*(- )?[A-Za-z][A-Za-z0-9]*:' | sed -E 's/^[[:space:]]*(- )?//; s/:$//' | sort -u; }
   extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.templatePatch // ""' "$f" | keys |
-    grep -vxE 'spec|sources|repoURL|chart|targetRevision|helm|releaseName|valueFiles|ref|path|values')"
+    grep -vxE 'spec|sources|repoURL|chart|targetRevision|helm|releaseName|valueFiles|ref|path|values|valuesObject')"
   assert "$id: its templatePatch holds only the keys it's known to need${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
   extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.template.spec.sources[]?.helm.values // ""' "$f" | keys |
     grep -vxE 'global|image|registry|tag')"
   assert "$id: its Helm values text holds only global.registry and image.tag${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
 done
-assert "deploy/argocd/apps: the platform and services ApplicationSets were checked ($appsets)" test "$appsets" -ge 2
+assert "deploy/argocd/apps: the platform, services and previews ApplicationSets were checked ($appsets)" test "$appsets" -ge 3
 assert "deploy/argocd/root.yaml: the root project deploys only AppProjects and ApplicationSets, into argocd here" \
   yq ea -e 'select(.kind == "AppProject" and .metadata.name == "root") | (.spec.clusterResourceWhitelist | length == 0) and
     (([.spec.namespaceResourceWhitelist[] | .group + "/" + .kind] | sort | join(",")) == "argoproj.io/AppProject,argoproj.io/ApplicationSet") and
@@ -458,6 +497,98 @@ assert "deploy/argocd/root.yaml: the root Application is in that project, and sy
     and .spec.syncPolicy.retry.refresh == true' "$root/deploy/argocd/root.yaml"
 # The root project lets the root sync AppProjects, so one named root under apps/ would replace it.
 assert "deploy/argocd/apps: no AppProject named root" test "$(yq ea '[select(.kind == "AppProject" and .metadata.name == "root")] | length' "$apps_dir"/*.yaml)" = 0
+# Previews (ADRs 0080 to 0082): the two sets, their projects and the base chart. What a pull request controls
+# (its commit, its chart, its images) never reaches the base, and the base fences in what it does.
+previews_file="$apps_dir/previews.yaml"
+assert "previews.yaml: two ApplicationSets, previews-base and previews" \
+  test "$(yq ea -N 'select(.kind == "ApplicationSet") | .metadata.name' "$previews_file" | sort | tr '\n' ' ')" = "previews previews-base "
+assert "previews.yaml: both sets make the same previews (the same generators)" \
+  test "$(yq ea -o=json -I0 'select(.metadata.name == "previews-base") | .spec.generators' "$previews_file")" = \
+  "$(yq ea -o=json -I0 'select(.metadata.name == "previews") | .spec.generators' "$previews_file")"
+# (In yq, | binds tighter than and: each condition after a pipe is in parentheses. And yq compares strings, not
+# lists or maps, so lists are joined first.)
+# shellcheck disable=SC2016 # yq's own $g, not a shell expansion
+assert "previews.yaml: clusters labeled for previews, open pull requests labeled preview, and CI's file for each" \
+  all_sets "$previews_file" '(.spec.generators[0].matrix.generators as $g |
+    (($g[0].clusters.selector.matchLabels["rarebit/previews"] == "enabled") and
+    (($g[1].matrix.generators[0].pullRequest.github.labels | join(",")) == "preview") and
+    ($g[1].matrix.generators[1].git.revision == "previews") and
+    ($g[1].matrix.generators[1].git.files[0].path == "pr-{{ \"{{\" }} .number {{ \"}}\" }}.yaml")))'
+assert "previews.yaml: the base is deploy/preview from the cluster's own branch, in project previews-base" \
+  yq ea -e '[select(.metadata.name == "previews-base") | .spec.template.spec | ((.project == "previews-base") and
+    (.source.path == "deploy/preview") and (.source.targetRevision | test("rarebit/revision")))] | [length == 1, all] | all' "$previews_file"
+assert "previews.yaml: the services are in project previews, each in namespace pr-<number>" \
+  all_sets "$previews_file" '.spec.template.spec.destination.namespace == "pr-{{ .number }}"'
+assert "previews.yaml: the services' set uses project previews" \
+  yq ea -e '[select(.metadata.name == "previews") | .spec.template.spec.project == "previews"] | [length == 1, all] | all' "$previews_file"
+# shellcheck disable=SC2016 # the template's own $svc, matched literally
+listed="$(yq ea 'select(.metadata.name == "previews") | .spec.templatePatch' "$previews_file" |
+  grep -oE 'range \$svc := list( "[a-z0-9-]+")+' | grep -oE '"[a-z0-9-]+"' | tr -d '"' | sort | tr '\n' ' ')"
+assert "previews.yaml: a preview runs every service in deploy/apps (${listed:-none})" \
+  test "$listed" = "$(printf '%s\n' "${services[@]}" | sort | tr '\n' ' ')"
+assert "projects.yaml: previews takes the shared chart's workloads only, nothing cluster-wide, into pr-* only" \
+  yq ea -e 'select(.kind == "AppProject" and .metadata.name == "previews") | ((.spec.clusterResourceWhitelist | length == 0) and
+    (([.spec.namespaceResourceWhitelist[] | .group + "/" + .kind] | sort | join(",")) == "/Service,/ServiceAccount,apps/Deployment,batch/Job,policy/PodDisruptionBudget") and
+    (([.spec.destinations[].namespace] | unique | join(",")) == "pr-*"))' "$projects"
+assert "projects.yaml: previews-base takes the namespace and its guardrails, into pr-* only" \
+  yq ea -e 'select(.kind == "AppProject" and .metadata.name == "previews-base") |
+    ((([.spec.clusterResourceWhitelist[] | .group + "/" + .kind] | join(",")) == "/Namespace") and
+    (([.spec.destinations[].namespace] | unique | join(",")) == "pr-*"))' "$projects"
+# The base chart (deploy/preview), with the values the base set passes for pull request 12 on kind
+preview_chart="$root/deploy/preview"
+preview_render() { # preview_render [namespace] [helm args...]
+  local ns=${1:-pr-12}
+  shift || true
+  helm template preview "$preview_chart" --kube-version 1.37.0 -n "$ns" --set-string number=12 \
+    --set-string origin=http://pr-12.preview.localhost:8090 "$@"
+}
+assert "deploy/preview: helm lint --strict" helm lint --strict "$preview_chart" --set-string number=12 --set-string origin=http://pr-12.preview.localhost:8090
+preview_out="$tmp/preview-base.yaml"
+if preview_render >"$preview_out" 2>"$preview_out.err"; then
+  pass=$((pass + 1))
+  pq() { yq ea -e "$1" "$preview_out" >/dev/null 2>&1; }
+  assert "deploy/preview passes kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
+    -skip postgresql.cnpg.io/v1/Cluster "$preview_out"
+  assert "deploy/preview: namespace pr-12, restricted Pod Security enforced" \
+    pq 'select(.kind == "Namespace") | ((.metadata.name == "pr-12") and (.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"))'
+  assert "deploy/preview: the quota allows no load balancer and no node port" \
+    pq 'select(.kind == "ResourceQuota") | ((.spec.hard["services.loadbalancers"] == "0") and (.spec.hard["services.nodeports"] == "0"))'
+  assert "deploy/preview: a default-deny network policy, both ways, for every pod" \
+    pq '[select(.kind == "NetworkPolicy") | select(((.spec.podSelector | length) == 0) and ((.spec.policyTypes | sort | join(",")) == "Egress,Ingress") and
+      (.spec | has("ingress") | not) and (.spec | has("egress") | not))] | length == 1'
+  assert "deploy/preview: DNS egress to kube-dns, on 53 over UDP and TCP" \
+    pq '[select(.kind == "NetworkPolicy") | .spec.egress[]? | select(.to[]?.podSelector.matchLabels["k8s-app"] == "kube-dns") |
+      .ports | map(.protocol + "/" + (.port | tostring)) | sort | join(",")] | any_c(. == "TCP/53,UDP/53")'
+  # Egress with no "to" goes anywhere: only Postgres's, to the Kubernetes API's ports.
+  assert "deploy/preview: no egress outside the namespace beyond DNS and Postgres's API access" \
+    pq '[select(.kind == "NetworkPolicy") | .spec.egress[]? | select(has("to") | not) | (.ports // []) | map(.port | tostring) | sort | join(",")] |
+      ((length == 1) and all_c(. == "443,6443"))'
+  assert "deploy/preview: one Ingress, on the preview's own host: /socket.io to the game, the rest to the web UI" \
+    pq '[select(.kind == "Ingress")] | ((length == 1) and (.[0].spec.rules | length == 1) and (.[0].spec.rules[0].host == "pr-12.preview.localhost") and
+      ((.[0].spec.rules[0].http.paths | map(.path + "=" + .backend.service.name) | join(",")) == "/socket.io=game,/=web"))'
+  assert "deploy/preview: nothing guarded from deletion (a preview goes whole)" \
+    test -z "$(yq ea -N '.metadata.annotations["argocd.argoproj.io/sync-options"] // "" | select(test("Delete=false|Prune=false"))' "$preview_out")"
+  assert "deploy/preview: its Postgres runs deploy/platform/postgres's image" \
+    test "$(yq ea -N 'select(.kind == "Cluster") | .spec.imageName' "$preview_out")" = "$(yq '.image' "$root/deploy/platform/postgres/values.yaml")"
+  assert "deploy/preview: Redis's password is a Secret, not a value in git" \
+    pq 'select(.kind == "Secret" and .metadata.name == "redis") | .data.password | length > 40'
+else
+  bad "deploy/preview renders: $(grep -m1 -v '^$' "$preview_out.err")"
+fi
+refuse_preview() { # refuse_preview <name> [namespace] [helm args...]: the render must fail
+  local name=$1
+  shift
+  if preview_render "$@" >/dev/null 2>&1; then bad "deploy/preview accepts $name"; else pass=$((pass + 1)); fi
+}
+refuse_preview "another namespace than pr-<number>" pr-13
+refuse_preview "the app namespace" rarebit
+refuse_preview "another pull request's host" pr-12 --set-string origin=http://pr-13.preview.localhost:8090
+refuse_preview "a host that only starts like the preview's" pr-12 --set-string origin=http://pr-123.preview.localhost:8090
+refuse_preview "an origin with a path" pr-12 --set-string origin=http://pr-12.preview.localhost:8090/x
+refuse_preview "no number" pr-12 --set-string number=
+refuse_preview "a quota that allows a load balancer" pr-12 --set-string 'quota.services\.loadbalancers=1'
+refuse_preview "an ingress class other than traefik or alb" pr-12 --set ingressClassName=nginx
+
 # The runbook's step for removing a service deletes the kinds the services' project allows, no fewer.
 want="$(yq 'select(.metadata.name == "rarebit") | .spec.namespaceResourceWhitelist[].kind | downcase' "$projects" | sort | tr '\n' ,)"
 have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/name=' "$root/docs/runbooks/kind.md" | head -1 | cut -d' ' -f2 | tr ',' '\n' | sort | tr '\n' ,)"
@@ -508,8 +639,10 @@ for id in "${renders[@]}"; do
   # One sync wave per service (ADR 0059): a later wave makes every sync wait for the earlier one's health.
   assert "$id: no sync waves" test "$(q '[.metadata.annotations["argocd.argoproj.io/sync-wave"] | select(. != null)] | length' | sort -u | tr -d '\n')" = 0
   if ours "$svc"; then
-    assert "$id: image rarebit/${svc%-migrate} from the install-time registry" \
-      bash -c "[[ \"\$(yq ea '$pod | .containers[0].image' '$f')\" == '$fake_registry/rarebit/${svc%-migrate}:'* ]]"
+    repo="rarebit/${svc%-migrate}"
+    [ "$env" = preview ] && repo="rarebit/pr/${svc%-migrate}"
+    assert "$id: image $repo from the install-time registry" \
+      bash -c "[[ \"\$(yq ea '$pod | .containers[0].image' '$f')\" == '$fake_registry/$repo:'* ]]"
   fi
   if [ "$(q 'select(.kind == "Deployment") | .kind')" = Deployment ]; then
     assert "$id: a readiness probe" test "$(q "$pod | .containers[0].readinessProbe != null")" = true

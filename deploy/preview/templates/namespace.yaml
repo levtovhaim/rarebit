@@ -1,0 +1,16 @@
+# The preview's namespace, owned by its base Application: closing the pull request deletes the Application,
+# which deletes this namespace and everything in it, the database and its volume included (ADR 0081).
+#   - pod-security.kubernetes.io: the restricted Pod Security Standard, enforced, as in the app namespace: a
+#     pull request's pods can't run privileged, as root or with host access, whatever its chart says.
+#   - elbv2.k8s.aws/pod-readiness-gate-inject: in AWS, a rollout waits for the ALB to see a new pod healthy.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+    elbv2.k8s.aws/pod-readiness-gate-inject: enabled
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.37
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.37

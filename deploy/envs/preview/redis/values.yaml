@@ -1,0 +1,3 @@
+# A preview (ADR 0081): Redis as in every environment, one replica. Its password, the Secret redis, is the
+# preview's own (deploy/preview/templates/redis-secret.yaml).
+replicas: 1

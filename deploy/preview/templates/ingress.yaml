@@ -1,0 +1,47 @@
+# The preview's one way in, on its own host (ADR 0080): pr-<number>.<preview domain>, never the production
+# origin, so a preview's pages share no browser storage with production or with each other. The game takes
+# /socket.io and the web UI the rest, as in every environment. It's here and not in the shared chart because
+# the pull request's own commit renders its services (deploy/argocd/apps/previews.yaml): a changed chart there
+# could route any host. The previews project refuses an Ingress from that side.
+{{- $host := include "preview.host" . }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: preview
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+  {{- if eq .Values.ingressClassName "alb" }}
+  annotations:
+    # The shared ALB's group settings (deploy/charts/service/templates/ingress.yaml), and a host rule ahead of
+    # production's catch-all paths.
+    alb.ingress.kubernetes.io/group.name: rarebit
+    alb.ingress.kubernetes.io/group.order: "5"
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+    alb.ingress.kubernetes.io/load-balancer-attributes: routing.http.drop_invalid_header_fields.enabled=true
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /readyz
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "5"
+    alb.ingress.kubernetes.io/healthcheck-timeout-seconds: "2"
+    alb.ingress.kubernetes.io/healthy-threshold-count: "2"
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingressClassName }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /socket.io
+            pathType: Prefix
+            backend:
+              service:
+                name: game
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  name: http

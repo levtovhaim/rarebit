@@ -76,6 +76,13 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0072](0072-karpenter-nodes-spot-first.md) | Karpenter starts the nodes, spot first, on the instance types the account's plan allows; one managed node holds the system pods | accepted |
 | [0073](0073-postgres-backups-by-cluster-generation.md) | Postgres backs up to S3 continuously, each cluster to its own generation's folder, and a new cluster restores from the last one | accepted |
 | [0075](0075-nightly-teardown-from-ci.md) | A nightly CI job takes prod down unless KEEP_ALIVE_UNTIL says otherwise, with a role that may remove only what's tagged prod | accepted |
+| [0080](0080-a-hostname-per-preview.md) | Each preview has a hostname of its own, under a preview domain that never serves production | accepted |
+| [0081](0081-a-preview-per-pull-request.md) | A preview per pull request: two Applications in its own namespace, the base from the cluster's branch and the services from the pull request | accepted |
+| [0082](0082-preview-state-from-ci-by-digest.md) | CI publishes what each preview runs, its commit and its images by digest, on a previews branch, once the images are pushed | accepted |
+| [0083](0083-preview-comments-from-argo-cd-as-a-github-app.md) | Argo CD comments each preview's address and state on its pull request, as a GitHub App that may only read pull requests and write comments | accepted |
+| [0084](0084-promotion-pull-requests-from-a-github-app.md) | After each main build, a GitHub App opens a pull request that pins the new images by digest, and it merges itself when ci-ok passes | accepted |
+| [0085](0085-kind-pulls-pr-images-through-an-ecr-mirror.md) | On kind, previews pull CI's images from ECR through a local mirror that holds a 12-hour token | accepted |
+| [0086](0086-a-native-admission-fence-for-previews.md) | Previews are fenced by a native ValidatingAdmissionPolicy that checks what Argo CD writes into them | accepted |
 | [0090](0090-agents-hold-no-github-credential.md) | Agents hold no GitHub credential: `plat` checks their commits and publishes them as a GitHub App limited to contents and pull requests | accepted |
 | [0091](0091-agents-run-under-an-allowlist-and-an-os-sandbox.md) | Agents run in their own clones in the Linux home, under a permission allowlist and an OS sandbox | accepted |
 | [0092](0092-agent-load-on-ci-measured-by-replaying-their-commits.md) | What many agents do to CI is measured by replaying their commits as bursts of pull requests, the same commits on every fleet | accepted |

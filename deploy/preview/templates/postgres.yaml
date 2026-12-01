@@ -1,0 +1,37 @@
+# The preview's own Postgres: one small CloudNativePG instance in its namespace, with no backups. Its operator
+# writes the Secret rarebit-pg-app, whose uri key is the validator's DATABASE_URL, as in every environment
+# (deploy/envs/preview/validator); the migrate Job fills it from the pull request's word lists. It goes with the
+# namespace: unlike the environments' cluster (deploy/platform/postgres), nothing here guards it from deletion.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: rarebit-pg
+  annotations:
+    # A sync waits for CloudNativePG's CRD instead of failing its dry run.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+    app.kubernetes.io/name: postgres
+spec:
+  instances: 1
+  enablePDB: false
+  imageName: {{ .Values.postgres.image | quote }}
+  inheritedMetadata:
+    labels:
+      {{- include "preview.labels" . | nindent 6 }}
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+  postgresql:
+    parameters:
+      # Within the small memory limit below; Postgres's default is 128MB
+      shared_buffers: 32MB
+  storage:
+    size: {{ .Values.postgres.storage }}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi

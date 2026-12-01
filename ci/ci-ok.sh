@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Decides ci-ok, the one check a pull request has to pass to merge (ADR 0043).
 #
-# ci-ok waits for every other job in ci.yml. Each of them is one of two kinds:
+# ci-ok waits for every other job in ci.yml. Each of them is one of three kinds:
 #   - a check from ci/checks.yaml (infra, native, ...): it runs only when the changes job picked it
 #   - a job every run needs: the resolver (runners), the changes job, the gate tests, lint
+#   - delivery: the images (see IMAGES), a preview's state and a promotion, each run only when there's
+#     something to deliver
 #
 # Inputs (environment):
 #   NEEDS      the ci-ok job's toJSON(needs): {"<job>": {"result": "success", "outputs": {...}}, ...}
@@ -62,7 +64,14 @@ done < <(printf '%s\n' "${checks[@]}" "${picked[@]}" | sed '/^$/d' | sort -u)
 while IFS=$'\t' read -r job result; do
   ok=no
   why=""
-  if [ "$job" = images ]; then
+  if [ "$job" = preview ] || [ "$job" = promote ]; then
+    # Delivery, not checks (ADRs 0082, 0084): a preview's state once its images are pushed, a promotion after
+    # main's build. Each runs only when there's something to deliver, and must succeed when it does.
+    case "$result" in
+      success | skipped) ok=yes ;;
+    esac
+    why="delivery: runs when there's something to deliver"
+  elif [ "$job" = images ]; then
     # The image builds (ADR 0061), one per service the changes job listed.
     if jq -e 'type == "array" and length == 0' <<<"${IMAGES:-}" >/dev/null 2>&1; then
       case "$result" in

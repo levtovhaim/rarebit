@@ -1,0 +1,56 @@
+name: previews
+
+# The previews' janitor (ADR 0081, ci/preview-janitor.sh). Argo CD ends a preview by itself when its pull request
+# closes or loses the label preview; this drops the state CI wrote for it on the previews branch, and every hour
+# takes the label off a pull request with no update for 48 hours, which ends its preview.
+
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: "41 * * * *" # every hour, at :41
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: preview-janitor
+  cancel-in-progress: false
+
+jobs:
+  runners:
+    # zizmor suggests the self-repository form ($/...), but actionlint 1.7.12 rejects it (#68).
+    uses: ./.github/workflows/_runners.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
+  janitor:
+    name: clean up previews
+    needs: runners
+    # A fork's pull request never had a preview (it gets no images), and its token couldn't write anyway.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # gate: a job with a write token never leaves GitHub-hosted runners (ci/runner-policy.yaml).
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 10
+    permissions:
+      contents: write # the previews branch
+      pull-requests: write # the label and its comment
+    steps:
+      # A closed pull request's merge commit may be gone: its head is always there.
+      - name: Check out ci/
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Clean up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            bash ci/preview-janitor.sh closed "$PR_NUMBER"
+          else
+            bash ci/preview-janitor.sh sweep
+          fi

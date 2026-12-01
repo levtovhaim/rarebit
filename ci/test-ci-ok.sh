@@ -77,6 +77,15 @@ IMAGES='["web"]' verdict "an image build was cancelled" 1 '["web"]' $ok game=ski
 IMAGES='' verdict "no image list (the changes job failed), and the images job skipped" 1 '["web"]' $ok game=skipped web=success images=skipped
 IMAGES='{"web":1}' verdict "an image list that isn't a list, and the images job skipped" 1 '["web"]' $ok game=skipped web=success images=skipped
 IMAGES='[]' verdict "no image to build, but the images job failed" 1 '["web"]' $ok game=skipped web=success images=failure
+# Delivery (ADRs 0082, 0084): the preview's state and the promotion run only when there's something to deliver,
+# and must succeed when they run.
+verdict "a preview published" 0 '["web"]' $ok game=skipped web=success preview=success
+verdict "no preview to publish" 0 '["web"]' $ok game=skipped web=success preview=skipped
+verdict "a preview that failed to publish" 1 '["web"]' $ok game=skipped web=success preview=failure
+verdict "a preview cancelled" 1 '["web"]' $ok game=skipped web=success preview=cancelled
+EVENT=push verdict "main's promotion opened" 0 '[]' $ok game=success web=success promote=success
+EVENT=push verdict "nothing to promote" 0 '[]' $ok game=success web=success promote=skipped
+EVENT=push verdict "a promotion that failed" 1 '[]' $ok game=success web=success promote=failure
 
 # When the picked checks are unknown, every check must have passed.
 verdict "the changes job failed" 1 '' runners=success changes=failure lint=success game=skipped web=skipped

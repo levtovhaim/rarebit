@@ -149,8 +149,9 @@ spec:
     - group: external-secrets.io
       kind: ExternalSecret # prod (ADR 0071)
 ---
-# The golden path's rules (platform/policies): Kyverno ValidatingPolicies, nothing else. The destination is
-# Kyverno's namespace only because an Application needs one; a ValidatingPolicy belongs to no namespace.
+# The golden path's rules (platform/policies): Kyverno ValidatingPolicies, and the previews' fence, a native
+# ValidatingAdmissionPolicy and its binding (ADR 0086), nothing else. The destination is Kyverno's namespace only
+# because an Application needs one; none of these belongs to a namespace.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -159,7 +160,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  description: Kyverno ValidatingPolicies only (platform/policies)
+  description: Kyverno ValidatingPolicies, and the previews' native admission fence (platform/policies)
   sourceRepos:
     - https://github.com/levtovhaim/rarebit.git
   destinations:
@@ -168,6 +169,11 @@ spec:
   clusterResourceWhitelist:
     - group: policies.kyverno.io
       kind: ValidatingPolicy
+    # The previews' fence, which the API server enforces itself (platform/policies/preview-fence.yaml, ADR 0086)
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
   namespaceResourceBlacklist:
     - group: "*"
       kind: "*"
@@ -207,3 +213,67 @@ spec:
   # shows as a warning on the project's Applications, until it's deleted (docs/runbooks/kind.md).
   orphanedResources:
     warn: true
+---
+# A preview's base (deploy/argocd/apps/previews.yaml, ADR 0081): its namespace and what fences it in, its
+# Postgres and its Redis password, rendered from the cluster's own branch. Preview namespaces only.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: previews-base
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: A preview's namespace, quota, network policies, Ingress, Postgres and Redis password (deploy/preview)
+  sourceRepos:
+    - https://github.com/levtovhaim/rarebit.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: pr-*
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ResourceQuota
+    - group: ""
+      kind: LimitRange
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: networking.k8s.io
+      kind: Ingress
+    - group: ""
+      kind: Secret
+    - group: postgresql.cnpg.io
+      kind: Cluster
+---
+# A preview's services, rendered from the pull request's own commit (ADR 0081): only what the shared chart
+# renders for a workload, in preview namespaces only. No Ingress, NetworkPolicy, quota, role or Secret: a pull
+# request that changes the chart still can't open a way in, widen its network, raise its quota or give its
+# pods access to the Kubernetes API. Its pods meet the namespace's restricted Pod Security Standard.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: previews
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: A pull request's services, from its own commit (deploy/charts/service)
+  sourceRepos:
+    - https://github.com/levtovhaim/rarebit.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: pr-*
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: Deployment
+    - group: batch
+      kind: Job
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ServiceAccount
+    - group: policy
+      kind: PodDisruptionBudget

@@ -1,0 +1,35 @@
+# Set by the previews-base ApplicationSet (deploy/argocd/apps/previews.yaml) for each preview; values.schema.json
+# refuses a render without them.
+
+# The pull request's number, as text: the namespace is pr-<number>.
+number: ""
+# Where players open the preview: scheme, host and port, from the cluster's rarebit/preview-origin
+# (http://pr-<number>.preview.localhost:8090 on kind, ADR 0080). Never the production origin.
+origin: ""
+# The cluster's ingress controller: traefik on kind, alb in AWS (the shared ALB, IngressGroup rarebit).
+ingressClassName: traefik
+# Where the ingress controller's traffic comes from, for the network policy: its namespace on kind (Traefik
+# runs in the cluster). In AWS the ALB sends from the VPC instead (ADR 0080: not built yet).
+ingressFromNamespace: traefik
+
+# The preview's own Postgres: CloudNativePG's system image, the one deploy/platform/postgres runs
+# (deploy/test/render.sh checks they match), small and without backups: a preview's data is disposable.
+postgres:
+  image: ghcr.io/cloudnative-pg/postgresql:18.7-202611160820-system-trixie@sha256:13f5dc1b42c5d96233724be976740df031136ca013f98a56a2877a62b362b453
+  storage: 1Gi
+
+# The most a preview may take (ResourceQuota): its services at one replica each, a rollout's extra pods,
+# Postgres and Redis, with room to spare. No load balancer and no node port: the only way in is the Ingress. A CPU
+# ceiling too, unlike the environments (ADR 0045): a pull request's code shares nodes with every other preview, so
+# each container gets a CPU limit (the LimitRange's default, 1 core) and the preview at most 8 in all.
+quota:
+  requests.cpu: "1"
+  limits.cpu: "8"
+  requests.memory: 1536Mi
+  limits.memory: 3Gi
+  pods: "15"
+  services: "10"
+  services.loadbalancers: "0"
+  services.nodeports: "0"
+  persistentvolumeclaims: "2"
+  requests.storage: 4Gi

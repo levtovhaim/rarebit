@@ -1,0 +1,35 @@
+# What one preview may take (values.yaml → quota), so a pull request can't starve the cluster or open a way in
+# besides its Ingress: no Service of type LoadBalancer (a new AWS load balancer, CLAUDE.md rule 6) and no
+# NodePort.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: preview
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+spec:
+  hard:
+    {{- range $k, $v := .Values.quota }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+---
+# Requests and limits for any container that doesn't set them, since the quota counts them: CloudNativePG's init
+# containers, a Job's pods, and every container's CPU limit (the shared chart sets none, ADR 0045).
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: preview
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 50m
+        memory: 64Mi
+      default:
+        cpu: "1"
+        memory: 256Mi
+      max:
+        cpu: "2"
+        memory: 1Gi

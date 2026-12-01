@@ -2,7 +2,7 @@
 # cluster's bootstrap: deploy/kind/kind.sh on kind (ADR 0051), infra/modules/gitops in AWS (ADR 0070).
 # Everything else in the cluster comes from git through it. One Argo CD per cluster: Application names
 # carry no environment, and the projects allow only the cluster Argo CD runs in.
-# Slim on purpose: one replica of each component, no SSO, no notifications yet.
+# Slim on purpose: one replica of each component, no SSO; notifications for previews only.
 global:
   image:
     # v3.6.3, uploaded 2026-11-24 and under the 7-day floor: it fixes GHSA-w7rw-fg89-2cjf (one
@@ -54,11 +54,69 @@ redis:
     limits:
       memory: 128Mi
 
-# No SSO: the admin user, its password in argocd-initial-admin-secret. Notifications arrive with previews.
+# No SSO: the admin user, its password in argocd-initial-admin-secret.
 dex:
   enabled: false
+
+# Notifications: one comment on each preview's pull request with its address and state, kept up to date (ADR
+# 0083). It comments as the previews GitHub App, which may only read pull requests and write comments; the App's
+# ID, installation and key are in argocd-notifications-secret, which the cluster's bootstrap writes
+# (deploy/kind/kind.sh), not this chart. Without it, notifications log an error and previews still deploy.
 notifications:
-  enabled: false
+  enabled: true
+  secret:
+    create: false
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  notifiers:
+    service.github: |
+      appID: $previews-app-id
+      installationID: $previews-app-installation-id
+      privateKey: $previews-app-private-key
+  # The commit is the preview's own (its rarebit/sha annotation, from CI's file), so the comment lands on its pull
+  # request, and the tag makes each one replace the last instead of adding another. An error message can quote a
+  # rendered image, whose registry host holds the account ID (ADR 0035): the comment masks any 12 digits. GitHub lists
+  # every pull request that contains the commit, so a pull request stacked on another one gets the other's comment
+  # first: it names its own pull request, and the stacked one's own preview replaces it (same tag) when ready.
+  templates:
+    template.preview-ready: |
+      github:
+        repoURLPath: https://github.com/levtovhaim/rarebit
+        revisionPath: '{{ index .app.metadata.annotations "rarebit/sha" }}'
+        pullRequestComment:
+          commentTag: preview
+          content: |
+            **Preview of #{{ index .app.metadata.labels "rarebit/preview" }} ready:** {{ index .app.metadata.annotations "rarebit/url" }}
+
+            Commit `{{ index .app.metadata.annotations "rarebit/sha" | trunc 7 }}`: sync {{ .app.status.sync.status }}, health {{ .app.status.health.status }}. Each push that builds updates it; closing this pull request or removing its `preview` label deletes it.
+    template.preview-failed: |
+      github:
+        repoURLPath: https://github.com/levtovhaim/rarebit
+        revisionPath: '{{ index .app.metadata.annotations "rarebit/sha" }}'
+        pullRequestComment:
+          commentTag: preview
+          content: |
+            **Preview of #{{ index .app.metadata.labels "rarebit/preview" }} failed:** {{ index .app.metadata.annotations "rarebit/url" }}
+
+            Commit `{{ index .app.metadata.annotations "rarebit/sha" | trunc 7 }}`: sync {{ .app.status.sync.status }}, health {{ .app.status.health.status }}{{ with .app.status.operationState }}{{ with .message }}: {{ regexReplaceAll "[0-9]{12}" (. | trunc 300) "<account>" }}{{ end }}{{ end }}. See docs/runbooks/previews.md.
+  # Once per commit each: ready when its sync succeeded and everything is healthy (the migrate Job done, every
+  # service ready); failed when its sync fails or a service degrades.
+  triggers:
+    trigger.on-preview-ready: |
+      - when: app.status.operationState != nil and app.status.operationState.phase in ['Succeeded'] and app.status.health.status == 'Healthy'
+        oncePer: app.metadata.annotations['rarebit/sha']
+        send: [preview-ready]
+    trigger.on-preview-failed: |
+      - when: app.status.operationState != nil and app.status.operationState.phase in ['Error', 'Failed']
+        oncePer: app.metadata.annotations['rarebit/sha']
+        send: [preview-failed]
+      - when: app.status.health.status == 'Degraded'
+        oncePer: app.metadata.annotations['rarebit/sha']
+        send: [preview-failed]
 
 controller:
   resources:

@@ -1,0 +1,198 @@
+# Previews: an environment per pull request (ADRs 0080, 0081). Two Applications for each, from two sets with the
+# same generators:
+#   pr-<n>-base  the namespace, its quota, network policies, Ingress, Postgres and Redis password, from the
+#                cluster's own branch (deploy/preview): what the pull request can't change;
+#   pr-<n>       its services, from the shared chart at the pull request's own commit, with its own images.
+#
+# Which previews exist: the matrix of
+#   1. clusters that take previews (the label rarebit/previews: enabled), with the settings their bootstrap wrote
+#      (deploy/kind/kind.sh): where previews are reached, the PR images' registry, the ingress class;
+#   2. open pull requests labeled preview (GitHub, read with the previews GitHub App's key), and for each, its
+#      file pr-<n>.yaml on the previews branch, which CI writes once the commit's images are pushed (ADR 0082):
+#      the commit and each image by digest. No file, no preview: nothing deploys before its images exist, and a
+#      new push changes a preview only when its images are in.
+# Closing the pull request or removing its label ends both Applications, and Argo CD deletes what they deployed,
+# the namespace with everything in it: these two sets, unlike the others, don't preserve it.
+#
+# What comes from the pull request is data: its number and labels from GitHub, its commit and image digests from
+# its file. Each is checked before it's used; a value that fails becomes one that fails that preview's sync (an
+# invalid commit or tag), and only that preview's.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: previews-base
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  # A preview that ends takes its namespace with it (ADR 0081).
+  syncPolicy:
+    preserveResourcesOnDeletion: false
+  generators:
+    - matrix:
+        generators:
+          - clusters:
+              selector:
+                matchLabels:
+                  rarebit/previews: enabled
+          - matrix:
+              generators:
+                - pullRequest:
+                    github:
+                      owner: levtovhaim
+                      repo: rarebit
+                      appSecretName: previews-github-app
+                      labels: [preview]
+                    requeueAfterSeconds: 60
+                - git:
+                    repoURL: https://github.com/levtovhaim/rarebit.git
+                    revision: previews
+                    files:
+                      # Filled in twice: the outer matrix fills in this whole generator with each cluster's settings
+                      # first, which have no number, so the braces are escaped once and come through as
+                      # pr-{{ .number }}.yaml for the inner matrix, which has the pull request's.
+                      - path: 'pr-{{ "{{" }} .number {{ "}}" }}.yaml'
+                    requeueAfterSeconds: 60
+  template:
+    metadata:
+      name: 'pr-{{ .number }}-base'
+      labels:
+        rarebit/preview: '{{ .number }}'
+    spec:
+      project: previews-base
+      destination:
+        server: '{{ .server }}'
+        namespace: 'pr-{{ .number }}'
+      source:
+        repoURL: https://github.com/levtovhaim/rarebit.git
+        # The cluster's own branch, never the pull request's: these are the preview's guardrails.
+        targetRevision: '{{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") }}'
+        path: deploy/preview
+        helm:
+          releaseName: preview
+          # Each field is filled in on its own and stays a string: nothing here is parsed as YAML.
+          valuesObject:
+            number: '{{ .number }}'
+            origin: '{{ or (index .metadata.annotations "rarebit/preview-origin") (fail "the cluster Secret has no rarebit/preview-origin annotation") | replace "*" (printf "pr-%v" .number) }}'
+            ingressClassName: '{{ or (index .metadata.annotations "rarebit/preview-ingress-class") (fail "the cluster Secret has no rarebit/preview-ingress-class annotation") }}'
+      # Redis's password is random at each render (deploy/preview/templates/redis-secret.yaml): the one made when
+      # the Secret was created stays.
+      ignoreDifferences:
+        - kind: Secret
+          name: redis
+          jsonPointers: [/data]
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - RespectIgnoreDifferences=true
+        retry:
+          limit: 10
+          refresh: true # each try takes the latest commit, so a fix pushed meanwhile goes out on the next (ADR 0060)
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: previews
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: false
+  generators:
+    - matrix:
+        generators:
+          - clusters:
+              selector:
+                matchLabels:
+                  rarebit/previews: enabled
+          - matrix:
+              generators:
+                - pullRequest:
+                    github:
+                      owner: levtovhaim
+                      repo: rarebit
+                      appSecretName: previews-github-app
+                      labels: [preview]
+                    requeueAfterSeconds: 60
+                - git:
+                    repoURL: https://github.com/levtovhaim/rarebit.git
+                    revision: previews
+                    files:
+                      # Filled in twice: the outer matrix fills in this whole generator with each cluster's settings
+                      # first, which have no number, so the braces are escaped once and come through as
+                      # pr-{{ .number }}.yaml for the inner matrix, which has the pull request's.
+                      - path: 'pr-{{ "{{" }} .number {{ "}}" }}.yaml'
+                    requeueAfterSeconds: 60
+  template:
+    metadata:
+      name: 'pr-{{ .number }}'
+      labels:
+        rarebit/preview: '{{ .number }}'
+      annotations:
+        # Argo CD comments the preview's address and state on the pull request, one comment kept up to date
+        # (ADR 0083, deploy/argocd/values.yaml → notifications), for the commit this preview runs.
+        notifications.argoproj.io/subscribe.on-preview-ready.github: ""
+        notifications.argoproj.io/subscribe.on-preview-failed.github: ""
+        # Checked like the commit in templatePatch below: notifications find the pull request by it.
+        rarebit/sha: '{{ $s := dig "preview" "sha" "" . | toString }}{{ if regexMatch "^[0-9a-f]{40}$" $s }}{{ $s }}{{ else }}invalid-commit{{ end }}'
+        rarebit/url: '{{ or (index .metadata.annotations "rarebit/preview-origin") (fail "the cluster Secret has no rarebit/preview-origin annotation") | replace "*" (printf "pr-%v" .number) }}'
+    spec:
+      project: previews
+      destination:
+        server: '{{ .server }}'
+        namespace: 'pr-{{ .number }}'
+      syncPolicy:
+        # Synced for each new commit, but no self-heal: when the pull request closes, pr-<n>-base deletes the
+        # namespace, and a self-heal sync started over the missing objects would run its retries (Argo CD doesn't
+        # finalize an Application while an operation runs) and hold this one's deletion for 20 minutes (seen on
+        # kind). The base keeps self-heal: the guardrails are what must never drift.
+        automated:
+          prune: true
+        # The namespace comes from pr-<n>-base: until it exists, a sync fails and retries, for up to about 2.5
+        # minutes (5 + 10 + 20 + 40 + 60 s), which also bounds how long a closing pull request can wait on it.
+        retry:
+          limit: 5
+          refresh: true # each try takes the latest commit, so a fix pushed meanwhile goes out on the next (ADR 0060)
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 1m
+  # The services, each a source rendering the shared chart at the commit CI built, with deploy/apps' values, the
+  # preview layer (deploy/envs/preview) and what only this set knows: the PR images' registry and tag, and for the
+  # game, the preview's origin. This text is parsed as YAML after it's filled in, so every value goes in as JSON
+  # (toJson). The list of services is checked against deploy/apps (deploy/test/render.sh).
+  templatePatch: |
+    {{- $n := toString .number }}
+    {{- $sha := dig "preview" "sha" "" . | toString }}
+    {{- if not (regexMatch "^[0-9a-f]{40}$" $sha) }}{{ $sha = "invalid-commit" }}{{ end }}
+    {{- $registry := or (index .metadata.annotations "rarebit/preview-registry") (fail "the cluster Secret has no rarebit/preview-registry annotation") }}
+    {{- $origin := or (index .metadata.annotations "rarebit/preview-origin") (fail "the cluster Secret has no rarebit/preview-origin annotation") | replace "*" (printf "pr-%s" $n) }}
+    spec:
+      sources:
+      {{- range $svc := list "validator" "validator-migrate" "game" "web" "redis" }}
+      {{- $image := trimSuffix "-migrate" $svc }}
+      {{- $tag := dig "preview" "images" $image "" $ | toString }}
+      {{- if not (regexMatch (printf "^pr-%s-%s@sha256:[0-9a-f]{64}$" $n (trunc 7 $sha)) $tag) }}{{ $tag = "invalid" }}{{ end }}
+      {{- $values := dict "global" (dict "registry" $registry) }}
+      {{- if ne $svc "redis" }}{{ $_ := set $values "image" (dict "repository" (printf "rarebit/pr/%s" $image) "tag" $tag) }}{{ end }}
+      {{- if eq $svc "game" }}{{ $_ := set $values "extraEnv" (list (dict "name" "ALLOWED_ORIGINS" "value" $origin) (dict "name" "MAX_CONNECTIONS_PER_IP" "value" "1000")) }}{{ end }}
+        - repoURL: https://github.com/levtovhaim/rarebit.git
+          targetRevision: {{ $sha | toJson }}
+          path: deploy/charts/service
+          helm:
+            releaseName: {{ $svc | toJson }}
+            valueFiles:
+              - {{ printf "$values/deploy/apps/%s/values.yaml" $svc | toJson }}
+              - {{ printf "$values/deploy/envs/preview/%s/values.yaml" $svc | toJson }}
+            valuesObject: {{ $values | toJson }}
+      {{- end }}
+        - repoURL: https://github.com/levtovhaim/rarebit.git
+          targetRevision: {{ $sha | toJson }}
+          ref: values

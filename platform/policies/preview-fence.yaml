@@ -1,0 +1,77 @@
+# The previews' fence (ADR 0086): what Argo CD writes into a preview's namespace (pr-<n>, labeled rarebit/preview),
+# checked by the API server itself. A preview's services are rendered from its pull request's own commit (ADR 0081),
+# so their chart can say anything; the previews project limits the kinds, and this limits the rest:
+#   - each object belongs to that namespace's own preview, pr-<n> or pr-<n>-base (Argo CD's tracking annotation): a
+#     pull request's chart can't write into another preview's namespace;
+#   - a Service is ClusterIP, with no external IPs: no load balancer (rule 6) or node port, whatever the timing of
+#     the namespace's quota, and no traffic interception;
+#   - a workload's pods carry no cnpg.io/ label, which the network policy lets out to the Kubernetes API's ports,
+#     and run only the pull request's images from ECR or Redis, each by digest.
+# Native, not Kyverno (ADR 0054): it runs inside the API server, so it can't fail open with a webhook. It sees only
+# what Argo CD's application controller writes into a namespace: the pods a Deployment starts and what CloudNativePG
+# makes are the controllers' own, and cluster-scoped objects (the Namespace itself included) are never matched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: preview-fence
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: rarebit/preview
+          operator: Exists
+    # Namespaced objects only: for a cluster-scoped one, Kubernetes ignores the namespace selector, so without this the
+    # rule would match every CRD, ClusterRole and policy Argo CD writes anywhere, and refuse them all (seen on kind:
+    # every add-on's diff denied, this policy's own update included).
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: ["*"]
+        scope: Namespaced
+  matchConditions:
+    # The same, again: a cluster-scoped request has no namespace key at all (reading it is an error, and with
+    # failurePolicy Fail an error refuses), so has() first.
+    - name: in-a-namespace
+      expression: has(request.namespace) && request.namespace != ""
+    - name: written-by-argo-cd
+      expression: request.userInfo.username == "system:serviceaccount:argocd:argocd-application-controller"
+  variables:
+    # The Application that owns the object: the part of Argo CD's tracking annotation before the first colon
+    - name: app
+      expression: >-
+        has(object.metadata.annotations) && "argocd.argoproj.io/tracking-id" in object.metadata.annotations
+        ? object.metadata.annotations["argocd.argoproj.io/tracking-id"].split(":")[0] : ""
+    # A workload's pod template, or null for anything else
+    - name: template
+      expression: >-
+        object.kind in ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"] ? object.spec.template
+        : object.kind == "CronJob" ? object.spec.jobTemplate.spec.template : null
+  validations:
+    - expression: variables.app == request.namespace || variables.app == request.namespace + "-base"
+      messageExpression: >-
+        "in " + request.namespace + ", only the preview's own Applications (" + request.namespace + ", " +
+        request.namespace + "-base) may write, not " + (variables.app == "" ? "an untracked object" : variables.app)
+    - expression: >-
+        object.kind != "Service" ||
+        ((!has(object.spec.type) || object.spec.type == "ClusterIP") && !has(object.spec.externalIPs))
+      message: a preview's Services are ClusterIP, with no external IPs
+    - expression: >-
+        variables.template == null || !has(variables.template.metadata) || !has(variables.template.metadata.labels) ||
+        !variables.template.metadata.labels.exists(k, k.startsWith("cnpg.io/"))
+      message: a preview's workloads carry no cnpg.io/ label (CloudNativePG's pods are the operator's own)
+    - expression: >-
+        variables.template == null ||
+        (variables.template.spec.containers +
+          (has(variables.template.spec.initContainers) ? variables.template.spec.initContainers : []))
+        .all(c, c.image.matches("^([0-9]{12}[.]dkr[.]ecr[.][a-z0-9-]+[.]amazonaws[.]com/rarebit/pr/[a-z0-9-]+|docker[.]io/library/redis):[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$"))
+      message: a preview runs its pull request's images from ECR (rarebit/pr/) or Redis, each by digest
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: preview-fence
+spec:
+  policyName: preview-fence
+  validationActions: [Deny]
