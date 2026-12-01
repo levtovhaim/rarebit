@@ -47,8 +47,30 @@ The same game on kind, with KEDA scaling it (2 to 4 pods, 100 players per pod), 
 | 14:36:15 | 480 | 4 → 4 | 4 | 120, 120, 120, 120 |
 
 - **New capacity within about 35 s of the players:** KEDA asked for 4 pods (480 / 100 = 5, capped at 4) within one poll, and both new pods were ready 12 s later.
+- **Down slowly, as set:** the last players left at about 14:45:20; the HPA asked for 3 pods at 14:49:42, when the 5-minute stabilization window had passed since its last high reading, and for 2 at 14:51:27, one pod per 2 minutes. Each pod removed drained first.
 - **New pods take no player until they reconnect.** A WebSocket stays on the pod it opened on, so the players who caused the scale-up stayed on the two old pods (240 each) until their games ended. Each room's next game opened new connections, and the load evened out at 120 per pod about 5 minutes later, one game's length. Scaling serves the next players, not the current ones: the target has to leave room for a pod's players to grow until their games end.
 
-## Next: on EKS
+## On EKS (2026-12-01)
 
-The same steps against prod through the ALB, with KEDA on: the replicas over time as the players ramp up, how long a new pod takes to be ready and take players, a rollout under load, and whether 100 per pod holds on `c7i-flex.large` nodes. That round needs `plat env up` (about $0.37 an hour, `docs/cost.md`).
+Prod, brought up from main (`plat env up`), with the game at `main-38632e0`: KEDA 2 to 6 pods, 100 players per pod, on Karpenter's on-demand `c7i-flex.large` nodes (no spot, as on every up so far).
+
+**Through the ALB,** from a laptop: 15 bots, 3 games, all finished, none failed; answer acknowledgement p95 81.6 ms and room join p95 75 ms, most of it the round trip to Frankfurt. A laptop can't go further through the ALB: every bot shares its address, and the game takes 20 connections per address per pod (`MAX_CONNECTIONS_PER_IP`), so about 120 players at most, short of what scales the game.
+
+**Inside the cluster,** for scale: a Job of 30 bots pods, 20 players each (600), straight to the game's Service, each pod with its own address. From the Kubernetes events:
+
+| Time (UTC) | What |
+|---|---|
+| 15:38:34 | the Job starts; some of its pods wait for room |
+| 15:39:04 | Karpenter's first new node registers (about 30 s after the pods were pending) |
+| 15:39:09 | the HPA asks for 4 game pods (the players above 100 per pod) |
+| 15:39:39 | 4 game pods ready (30 s, an image pull on a new node included); the HPA asks for 6 |
+| 15:40:04 | 6 game pods ready, on a node registered at 15:39:29; 5 nodes in all |
+
+- **600 players to 6 ready pods in 90 s**, with 3 new nodes. Answer acknowledgement p95 stayed at about 4.8 ms throughout, against the SLO's 250 ms.
+- **Players moved to the new pods at their next game**, as on kind: 287 and 313 on the first two pods until the first games ended (15:43), then 92 to 123 on each of the 6.
+
+**A rolling restart under that load** (`kubectl rollout restart deployment/game` at 15:45:04): the rollout was done 25 s later (two new pods at a time), and the players were back on 6 pods, 75 to 118 each, 76 s after the restart. The game logged no warnings or errors, refused no connections, and had no Redis errors; acknowledgement p95 stayed at about 4.8 ms.
+
+**What this run doesn't show:** at 15:51 one bots pod finished with more than 2 failed games, and because the Job had `backoffLimit: 0`, the Job failed and took the other 29 down before they wrote their summaries, so the bots' failure reasons and their reconnect counts per player are lost. The game's side saw no error. The next run uses an Indexed Job with a backoff limit per index, and keeps the bots' logs. How many times a player reconnects in one rollout at 6 pods (with `maxSurge: 2`, a drained player can land on an old pod and be drained again) is still to measure.
+
+**Also seen:** on a new environment the game runs at one pod for about 7 minutes (15:25:38 to 15:32:30), until KEDA's HPA exists and raises it to its minimum of 2: the chart leaves `replicas` out as soon as autoscaling is on, before KEDA serves its kind (docs/runbooks/autoscaling.md).

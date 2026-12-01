@@ -50,7 +50,7 @@ GitHub (your branch) <──pull── Argo CD ──> Traefik, CloudNativePG, P
 phone or bots ──> 127.0.0.1:8090 ──> Traefik ──> web (/) and game (/socket.io)
 Prometheus ──scrape /metrics (ServiceMonitors)──> game, validator, web, Kyverno, KEDA ──> Grafana ("Game overview")
 Prometheus ──rules (deploy/platform/alerts)──> Alertmanager ──> Slack (incoming webhook, a Secret)
-KEDA ──sum(game_players_connected) from Prometheus──> HPA ──> game replicas (2 to 4)
+KEDA ──sum(game_players_connected) from Prometheus──> HPA ──> game replicas (2 to 4 on kind, 2 to 6 in prod)
 Kyverno ──audit pods in rarebit──> PolicyReports
 ```
 

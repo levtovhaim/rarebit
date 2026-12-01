@@ -13,6 +13,8 @@ The Deployment has no `replicas` of its own: the HPA sets it, and Argo CD never 
 
 KEDA watches the `rarebit` namespace only (`watchNamespace`): a ScaledObject anywhere else, a preview's say, is never acted on.
 
+On a new environment the game starts at one pod and stays there until KEDA's HPA exists (about 7 minutes after `plat env up` starts the game, on 2026-12-01), because the chart leaves `replicas` out as soon as autoscaling is on. Nothing to do: the HPA raises it to the minimum of 2 as soon as it's there. A fix would render `replicas: minReplicas` until the cluster serves KEDA's kind.
+
 ### KedaScaledObjectFallback
 
 The ScaledObject has been in fallback for 5 minutes: KEDA failed to read its metric 3 times in a row (Prometheus down or slow, a wrong query, or KEDA can't reach it), and the fallback holds the replicas where they are (or raises them to the minimum), so the game keeps its pods and doesn't follow its players.

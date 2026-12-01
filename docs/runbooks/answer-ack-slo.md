@@ -3,7 +3,7 @@
 - **Alert(s):** [`GameAnswerAckBudgetBurn`](#gameanswerackbudgetburn), from [`deploy/platform/alerts/answer-ack-slo.yaml`](../../deploy/platform/alerts/answer-ack-slo.yaml)
 - **Service:** [`catalog/game.yaml`](../../catalog/game.yaml)
 - **Severity:** page (`critical`, a fast burn) or ticket (`warning`, a slow one): the same alert name at two severities
-- **Last fired on purpose:** not yet on a cluster; its unit tests fire both severities (`deploy/test/alerts/answer-ack-slo.test.yaml`)
+- **Last fired on purpose:** 2026-12-01, on kind, both severities: Redis paused writes 400 ms out of every 500 ms for 15 minutes under a `bots load` run. The page fired 2 minutes after its 1 h and 5 m windows crossed 14.4, the ticket 15 minutes after its windows crossed 3; the page kept firing until its 30 m window cleared, as designed
 
 ## What it means
 

@@ -679,6 +679,9 @@ assert "docs/runbooks/kind.md: removing a service deletes every kind the rarebit
 # it missed (an Ingress) would keep its ALB, and the network's destroy would hang on it.
 have="$(grep -oE '^ *local kinds=[a-z,]+$' "$root/platform/env.sh" | head -1 | cut -d= -f2 | tr ',' '\n' | sort | tr '\n' ,)"
 assert "platform/env.sh: down deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
+# And the runbook's manual teardown (docs/runbooks/eks.md), across its delete lines (ScaledObjects go on their own)
+have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/part-of=rarebit' "$root/docs/runbooks/eks.md" | cut -d' ' -f2 | tr ',' '\n' | sort -u | tr '\n' ,)"
+assert "docs/runbooks/eks.md: the manual teardown deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'

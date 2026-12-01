@@ -125,8 +125,14 @@ The order matters. The LB controller made the ALB, its target groups and securit
    ```bash
    kubectl -n argocd scale statefulset argocd-application-controller --replicas=0
    kubectl -n argocd scale deployment argocd-applicationset-controller --replicas=0
+   # ScaledObjects first (ADR 0101): KEDA holds each with a finalizer; if it is still there after 2 minutes, KEDA is down: clear it
+   kubectl -n rarebit delete scaledobject -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm --wait=false
+   kubectl -n rarebit wait scaledobject -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm --for=delete --timeout=2m ||
+     kubectl -n rarebit patch scaledobject game --type=merge -p '{"metadata":{"finalizers":null}}'
    kubectl -n rarebit delete deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor -l app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm --wait
    ```
+
+   `platform/env.sh down` does the same, and leaves out a kind whose CRD the cluster doesn't serve.
 
 2. **Postgres's last backup** (ADR 0073), now that nothing writes, and wait for `completed`:
 

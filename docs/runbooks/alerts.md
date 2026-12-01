@@ -69,7 +69,7 @@ amtool --alertmanager.url=http://127.0.0.1:9093 silence add alertname=GameNotRea
 **A test alert**, to see delivery work (it resolves by itself after 5 minutes):
 ```bash
 amtool --alertmanager.url=http://127.0.0.1:9093 alert add DeliveryTest severity=warning namespace=monitoring \
-  --annotation=summary="A test of the alerting path" --end="$(date -u -d '+5 min' +%FT%TZ)"
+  --annotation='summary="A test of the alerting path"' --end="$(date -u -d '+5 min' +%FT%TZ)"
 ```
 
 **Fire one on purpose** (each alert, once, before it counts): make the failure its rule describes, then watch it go pending, firing, and resolved after the fix. Argo CD self-heals what it manages, so a `kubectl scale` or `patch` of ours is undone within seconds: each way below breaks something Argo CD doesn't own. On kind only (state-changing on the local cluster); the date of each goes on the runbook's "Last fired on purpose" line.
