@@ -35,6 +35,7 @@ None: previews are for contributors, and a stuck promotion leaves an environment
    - `ErrImagePull` from the ECR host on kind: the mirror's 12-hour token expired (`docker logs kind-ecr-mirror` says unauthorized): run `make kind-up` again.
    - The services can't sync because the namespace doesn't exist: `pr-<n>-base` failed first; its message says why.
    - An image tag or commit shown as `invalid`: the state file didn't pass the checks (ADR 0082); push again, and read the `preview` job's log.
+   - A sync message beginning `ValidatingAdmissionPolicy 'preview-fence'`: the pull request's chart wrote something the fence refuses (ADR 0086): another preview's namespace, a Service that isn't ClusterIP, a `cnpg.io/` label, or an image that isn't a PR image or Redis by digest. Its message says which; the fix is in the pull request.
 5. Healthy, but no comment: the notifications controller's log, `kubectl --context kind-rarebit -n argocd logs deploy/argocd-notifications-controller --since=30m`. "Bad credentials" or 404: the App's key, ID or installation in `argocd-notifications-secret`.
 
 **A closed pull request's preview still there after 10 minutes:**

@@ -82,3 +82,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0083](0083-preview-comments-from-argo-cd-as-a-github-app.md) | Argo CD comments each preview's address and state on its pull request, as a GitHub App that may only read pull requests and write comments | accepted |
 | [0084](0084-promotion-pull-requests-from-a-github-app.md) | After each main build, a GitHub App opens a pull request that pins the new images by digest, and it merges itself when ci-ok passes | accepted |
 | [0085](0085-kind-pulls-pr-images-through-an-ecr-mirror.md) | On kind, previews pull CI's images from ECR through a local mirror that holds a 12-hour token | accepted |
+| [0086](0086-a-native-admission-fence-for-previews.md) | Previews are fenced by a native ValidatingAdmissionPolicy that checks what Argo CD writes into them | accepted |

@@ -78,7 +78,8 @@ notifications:
       installationID: $previews-app-installation-id
       privateKey: $previews-app-private-key
   # The commit is the preview's own (its rarebit/sha annotation, from CI's file), so the comment lands on its pull
-  # request, and the tag makes each one replace the last instead of adding another.
+  # request, and the tag makes each one replace the last instead of adding another. An error message can quote a
+  # rendered image, whose registry host holds the account ID (ADR 0035): the comment masks any 12 digits.
   templates:
     template.preview-ready: |
       github:
@@ -99,7 +100,7 @@ notifications:
           content: |
             **Preview failed:** {{ index .app.metadata.annotations "rarebit/url" }}
 
-            Commit `{{ index .app.metadata.annotations "rarebit/sha" | trunc 7 }}`: sync {{ .app.status.sync.status }}, health {{ .app.status.health.status }}{{ with .app.status.operationState }}{{ with .message }}: {{ . | trunc 300 }}{{ end }}{{ end }}. See docs/runbooks/previews.md.
+            Commit `{{ index .app.metadata.annotations "rarebit/sha" | trunc 7 }}`: sync {{ .app.status.sync.status }}, health {{ .app.status.health.status }}{{ with .app.status.operationState }}{{ with .message }}: {{ regexReplaceAll "[0-9]{12}" (. | trunc 300) "<account>" }}{{ end }}{{ end }}. See docs/runbooks/previews.md.
   # Once per commit each: ready when its sync succeeded and everything is healthy (the migrate Job done, every
   # service ready); failed when its sync fails or a service degrades.
   triggers:

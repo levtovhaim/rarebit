@@ -382,6 +382,19 @@ done
 assert "platform/policies: the call-out check read the expressions of every policy ($read_exprs files)" \
   test "$read_exprs" -gt 0 -a "$read_exprs" = "$(find "$policies" -maxdepth 1 -name '*.yaml' | wc -l)"
 assert "platform/policies: no call out of the object (http, resource, globalContext, imagedata)${calls:+ (in: $calls)}" test -z "$calls"
+# The previews' fence (ADR 0086): refuses (Deny, and Fail when it can't decide), on preview namespaces, for what
+# Argo CD's controller writes, and checks all four rules. A typo in any of these would switch it off quietly.
+fence="$policies/preview-fence.yaml"
+assert "platform/policies/preview-fence.yaml: Deny, failing closed, on namespaces labeled rarebit/preview" \
+  yq ea -e '[select(.kind == "ValidatingAdmissionPolicyBinding") | (.spec.policyName == "preview-fence") and ((.spec.validationActions | join(",")) == "Deny")] +
+    [select(.kind == "ValidatingAdmissionPolicy") | (.metadata.name == "preview-fence") and (.spec.failurePolicy == "Fail") and
+      (.spec.matchConstraints.namespaceSelector.matchExpressions[0].key == "rarebit/preview") and
+      ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE")] | [length == 2, all] | all' "$fence"
+assert "platform/policies/preview-fence.yaml: what Argo CD's application controller writes" \
+  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | .spec.matchConditions[0].expression ==
+    "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\""' "$fence"
+assert "platform/policies/preview-fence.yaml: the preview's own Applications, ClusterIP, no cnpg.io/ label, PR images by digest" \
+  test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$fence")" = 4
 
 # Argo CD's own chart and manifests (deploy/argocd, ADR 0051). Each bootstrap (kind's, infra/modules/gitops) installs the
 # chart deploy/argocd/chart.yaml pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.

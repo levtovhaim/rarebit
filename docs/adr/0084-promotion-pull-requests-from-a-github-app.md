@@ -18,7 +18,10 @@
   - **never backwards:** a file whose pinned build isn't older than this one (GitHub's compare) is kept, so builds that finish out of order can't roll an environment back;
   - it starts from the newest open promotion pull request, which carries what hasn't merged yet, and closes that one as superseded, so at most one is open;
   - it opens the pull request and turns on **auto-merge** (squash). `ci-ok` runs on it like on any other: the deploy check renders every environment with the new pins, and checks that each file holds a main build by digest and nothing else.
-- **The lane is narrow:** `ci/promotion-guard.sh` fails `ci-ok` for a `promote/` branch that changes anything but `deploy/envs/<env>/<service>/image-tags.yaml`, so a commit pushed onto it never merges by itself.
+- **The lane is narrow, checked three ways:**
+  - `ci/promote.sh` itself, running main's code with the App's token, compares a branch with main and refuses to build on, or turn auto-merge on for, one that changes anything but `deploy/envs/<env>/<service>/image-tags.yaml` (`ci/promotion-guard.sh --stdin`). It finds promotions by their exact head (`<owner>:promote/main-<sha7>`, since a fork can name its branch the same) and by the App's own login.
+  - In the pull request's checks, `ci/promotion-guard.sh` fails `ci-ok` for a `promote/` branch with anything else. That check runs the pull request's own copy, so it catches mistakes, not someone who also edits it.
+  - **A repository ruleset on `refs/heads/promote/**` lets only the promoter App create, update or delete those branches** (a repository setting, like the environment's). With it, nobody else can push onto a promotion whose auto-merge is on.
 - **The App's key is in the GitHub environment `promotion`**, whose deployment rule admits main only: a pull request's workflow can't get it. One promotion at a time (`concurrency`).
 - **Argo CD then rolls the environment out from git,** as it does any change.
 
@@ -39,7 +42,7 @@
   - nobody waits on a promotion, and a broken render stops it before it merges.
 - **Bad / risks:**
   - **The App's key can write code** (Contents: write). Its blast radius: branches and pull requests in this repository; `main` only through a pull request that passes `ci-ok`, and auto-merge only for the promotion lane, which the guard keeps to image tags.
-  - **GitHub makes an environment a job names when it doesn't exist,** unprotected: the `promotion` environment must exist with its branch rule before the first main build.
+  - **GitHub makes an environment a job names when it doesn't exist,** unprotected: the `promotion` environment must exist with its branch rule before this merges, and the ruleset on `promote/**` before the first promotion.
   - A promotion that fails `ci-ok` stays open until the next build supersedes it.
 - **Follow-ups:** an environment that should lag behind (a staging, a manual gate) would need a promotion without auto-merge.
 

@@ -19,9 +19,12 @@ postgres:
   storage: 1Gi
 
 # The most a preview may take (ResourceQuota): its services at one replica each, a rollout's extra pods,
-# Postgres and Redis, with room to spare. No load balancer and no node port: the only way in is the Ingress.
+# Postgres and Redis, with room to spare. No load balancer and no node port: the only way in is the Ingress. A CPU
+# ceiling too, unlike the environments (ADR 0045): a pull request's code shares nodes with every other preview, so
+# each container gets a CPU limit (the LimitRange's default, 1 core) and the preview at most 8 in all.
 quota:
   requests.cpu: "1"
+  limits.cpu: "8"
   requests.memory: 1536Mi
   limits.memory: 3Gi
   pods: "15"

@@ -27,10 +27,24 @@ die() {
 dir=$1
 [[ ${MAIN_SHA:-} =~ ^[0-9a-f]{40}$ ]] || die "MAIN_SHA isn't a commit"
 [[ ${GITHUB_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "GITHUB_REPOSITORY isn't owner/name"
+# The promoter App's own login: only pull requests it opened, from this repository, are promotions.
+[[ ${PROMOTER_LOGIN:-} =~ ^[a-z0-9-]+\[bot\]$ ]] || die "PROMOTER_LOGIN isn't a GitHub App's bot login"
 [ -d deploy/envs ] && [ -d deploy/apps ] || die "run it from the repository root"
 repo=$GITHUB_REPOSITORY
+owner=${repo%%/*}
 sha7=${MAIN_SHA:0:7}
 branch="promote/main-$sha7"
+
+# lane_ok <commit>: every file main...<commit> adds, changes, deletes or renames is an image-tags file for a service
+# in deploy/apps, as ci/promotion-guard.sh checks, but from here: the pull request's own checks run its own copy of
+# that script, which a commit on the branch could change. Nothing outside the lane gets auto-merge or a successor.
+lane_ok() {
+  local files
+  # Fails closed: a compare GitHub can't answer, or one that changes nothing, isn't a promotion.
+  files="$(gh api "repos/$repo/compare/main...$1" --jq '.files[] | .filename, (.previous_filename // empty)')" || return 1
+  [ -n "$files" ] || return 1
+  bash ci/promotion-guard.sh --stdin <<<"$files"
+}
 
 # 1. What to pin where: file -> image reference
 declare -A pins=()
@@ -53,22 +67,29 @@ if [ "${#pins[@]}" = 0 ]; then
   exit 0
 fi
 
+# The promotions open now: the App's own, from this repository's promote/main-* branches. A fork can name its branch
+# the same (a sha7 is public as soon as it's on main), so the head is matched with its owner, and the author exactly.
+mine=".user.login == \"$PROMOTER_LOGIN\" and .head.repo.full_name == \"$repo\" and (.head.ref | startswith(\"promote/main-\"))"
+
 # A re-run of this job: the pull request is open already.
-existing="$(gh pr list --repo "$repo" --state open --head "$branch" --json url --jq '.[0].url // ""')"
-if [ -n "$existing" ]; then
+read -r existing existing_head < <(gh api "repos/$repo/pulls?state=open&head=$owner:$branch" \
+  --jq "[.[] | select($mine)] | first // {} | \"\(.html_url // \"\") \(.head.sha // \"\")\"")
+if [ -n "${existing:-}" ]; then
+  lane_ok "$existing_head" || die "$existing changes more than image tags: no auto-merge"
   gh pr merge --repo "$repo" --auto --squash "$existing"
   printf 'promote: %s is open already, with auto-merge\n' "$existing"
   exit 0
 fi
 
-# 2. Where to start: the newest open promotion pull request, or main.
+# 2. Where to start: the newest open promotion pull request, if it holds only image tags, or main.
 read -r previous previous_head < <(gh api "repos/$repo/pulls?state=open&base=main&per_page=100" \
-  --jq '[.[] | select((.head.ref | startswith("promote/main-")) and .head.repo.full_name == .base.repo.full_name and .user.type == "Bot")]
-    | sort_by(.number) | last // {} | "\(.number // "") \(.head.sha // "")"')
-if [ -n "${previous_head:-}" ]; then
+  --jq "[.[] | select($mine)] | sort_by(.number) | last // {} | \"\(.number // \"\") \(.head.sha // \"\")\"")
+if [ -n "${previous_head:-}" ] && lane_ok "$previous_head"; then
   start=$previous_head
   printf 'promote: starting from #%s, still open\n' "$previous"
 else
+  [ -n "${previous_head:-}" ] && printf 'promote: #%s changes more than image tags: starting from main, and leaving it open\n' "$previous" >&2
+  previous=""
   start="$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)"
 fi
 [[ $start =~ ^[0-9a-f]{40}$ ]] || die "no commit to start from"
@@ -116,6 +137,7 @@ $(for t in "${changed[@]}"; do printf -- '- `%s`: `%s`\n' "$t" "${pins[$t]}"; do
 ${previous:+Supersedes #$previous, which it includes.
 }Opened by ci/promote.sh. It merges by itself once ci-ok passes; Argo CD then rolls the environment out from git."
 url="$(gh pr create --repo "$repo" --base main --head "$branch" --title "chore: promote main-$sha7 to $envs" --body "$body")"
+lane_ok "$(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha)" || die "$url changes more than image tags: no auto-merge"
 gh pr merge --repo "$repo" --auto --squash "$url"
 printf 'promote: %s, with auto-merge\n' "$url"
 if [ -n "${previous:-}" ]; then

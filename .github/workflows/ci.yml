@@ -356,6 +356,7 @@ jobs:
       - name: Open the promotion
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
+          PROMOTER_LOGIN: ${{ steps.token.outputs.app-slug }}[bot]
           MAIN_SHA: ${{ github.sha }}
         run: bash ci/promote.sh "$RUNNER_TEMP/digests"
 

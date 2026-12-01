@@ -13,8 +13,8 @@ spec:
     {{ $k }}: {{ $v | quote }}
     {{- end }}
 ---
-# Requests and a memory limit for any container that doesn't set them, since the quota counts them: CloudNativePG's
-# init containers, a Job's pods. The shared chart sets its own (ADR 0045).
+# Requests and limits for any container that doesn't set them, since the quota counts them: CloudNativePG's init
+# containers, a Job's pods, and every container's CPU limit (the shared chart sets none, ADR 0045).
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -28,6 +28,8 @@ spec:
         cpu: 50m
         memory: 64Mi
       default:
+        cpu: "1"
         memory: 256Mi
       max:
+        cpu: "2"
         memory: 1Gi

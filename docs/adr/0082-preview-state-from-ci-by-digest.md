@@ -35,7 +35,7 @@
   - previews keep the platform's rule: nothing runs by tag alone;
   - a preview never points at an image that isn't pushed; while a push builds, the preview keeps running the last one.
 - **Bad / risks:**
-  - **A branch CI writes to, which drives deployments.** Anyone with push access can write a file there, as they can push code. The template only ever runs images from `rarebit/pr/<service>` (pushed only by CI's pull request role, ADR 0040) in that pull request's own namespace.
+  - **A branch CI writes to, which drives deployments.** Anyone with push access can write a file there, as they can push code, and any same-repository pull request's `preview` job can rewrite another pull request's file: state writers are trusted at "write access". The template only ever runs images from `rarebit/pr/<service>` (pushed only by CI's pull request role, ADR 0040) in that pull request's own namespace, and the fence holds what runs there (ADR 0086).
   - A file that's no YAML at all, or a key that collides with the generator's, fails the whole set until fixed.
   - Closed pull requests' files stay until the janitor drops them (ADR 0081); they deploy nothing, since the pull request generator lists only open ones.
 - **Follow-ups:** none.

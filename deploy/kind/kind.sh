@@ -116,9 +116,11 @@ ecr_host() {
 # lasts 12 hours, and each node's containerd sends pulls from that host to it. The token reaches the container
 # through a file only this user can read, deleted at once, never the command line. Read-only use of AWS.
 start_ecr_mirror() {
-  local host=$1 token envfile node dir
+  local host=$1 token node dir
   token="$(aws ecr get-login-password --region "$aws_region")"
   envfile="$(mktemp)"
+  # Gone however up ends, an interrupt included (a global, so the trap still sees it after this returns)
+  trap 'rm -f "${envfile:-}"' EXIT
   chmod 600 "$envfile"
   printf 'REGISTRY_PROXY_REMOTEURL=https://%s\nREGISTRY_PROXY_USERNAME=AWS\nREGISTRY_PROXY_PASSWORD=%s\n' "$host" "$token" >"$envfile"
   docker rm -fv "$ecr_mirror" >/dev/null 2>&1 || true

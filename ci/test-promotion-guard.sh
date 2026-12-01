@@ -61,5 +61,20 @@ rc=0
 bash "$guard" no-such-commit >/dev/null 2>&1 || rc=$?
 if [ "$rc" = 2 ]; then pass=$((pass + 1)); else bad "an unknown base: exit $rc, want 2"; fi
 
+# --stdin: the paths ci/promote.sh reads from GitHub's compare, one per line, checked in the repository it runs in.
+repo="$(mktemp -d "$tmp/stdin.XXXX")"
+(cd "$repo" && git init -q -b main && mkdir -p deploy/apps/game deploy/apps/web) >/dev/null 2>&1
+stdin_case() { # stdin_case <name> <expected exit> <paths>
+  local rc=0
+  (cd "$repo" && printf '%s' "$3" | bash "$guard" --stdin) >"$tmp/out" 2>&1 || rc=$?
+  if [ "$rc" = "$2" ]; then pass=$((pass + 1)); else bad "--stdin, $1: exit $rc, want $2"; sed 's/^/    /' "$tmp/out" >&2; fi
+}
+stdin_case "two image tags" 0 $'deploy/envs/prod/game/image-tags.yaml\ndeploy/envs/prod/web/image-tags.yaml\n'
+stdin_case "an image tag and the guard itself" 1 $'deploy/envs/prod/game/image-tags.yaml\nci/promotion-guard.sh\n'
+stdin_case "a renamed file's old name outside the lane" 1 $'deploy/envs/prod/game/image-tags.yaml\ndeploy/envs/prod/game/values.yaml\n'
+stdin_case "a service not in deploy/apps" 1 $'deploy/envs/prod/evil/image-tags.yaml\n'
+stdin_case "nothing" 2 ''
+stdin_case "an empty line" 2 $'\n'
+
 echo "promotion-guard tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

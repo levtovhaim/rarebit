@@ -17,7 +17,7 @@
   - `on-preview-ready`, once per commit, when the sync succeeded and everything is healthy (the migrate Job done, every service ready): the address and the commit;
   - `on-preview-failed`, once per commit, when the sync fails or a service degrades;
   - one comment, updated in place (`commentTag: preview`), found by the commit the preview runs (`rarebit/sha`, ADR 0082).
-- **A GitHub App of its own, `rarebit-previews`**, installed on this repository only, with **Pull requests: read and write** and Metadata: read, nothing else. It can't push, merge, approve or touch a workflow. The same key serves the pull request generator (`appSecretName`) at an App's rate limit.
+- **A GitHub App of its own, `rarebit-previews`**, installed on this repository only, with **Pull requests: read and write** and Metadata: read, nothing else. It can't push, merge or touch a workflow. Pull requests: write does let it submit a review, an approval included, so it must never count as a reviewer once reviews are required. The same key serves the pull request generator (`appSecretName`) at an App's rate limit.
 - **Its key comes from the cluster's bootstrap,** never git: on kind from a file outside the repository (`RAREBIT_PREVIEWS_APP_KEY_FILE`, `.mise.local.toml`), in two Secrets in `argocd`, applied server-side so no copy lands in an annotation. Without it, the cluster takes no previews.
 
 ## Alternatives considered
@@ -33,7 +33,7 @@
 
 - **Good:**
   - the author gets one comment, kept current, from the thing that knows the preview's state;
-  - a leaked key can comment and read pull requests, nothing more.
+  - a leaked key can read pull requests, comment and submit reviews, nothing more; no approval is required today, and once one is, this App must not be among the reviewers that count.
 - **Bad / risks:**
   - Argo CD's notifications controller runs in every cluster; prod's has no key and only logs that it can't comment.
   - The comment shows the preview's address; on kind that's `localhost`, useful only on the machine running kind.

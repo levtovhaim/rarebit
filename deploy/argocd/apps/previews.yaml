@@ -140,7 +140,8 @@ spec:
         # (ADR 0083, deploy/argocd/values.yaml → notifications), for the commit this preview runs.
         notifications.argoproj.io/subscribe.on-preview-ready.github: ""
         notifications.argoproj.io/subscribe.on-preview-failed.github: ""
-        rarebit/sha: '{{ dig "preview" "sha" "" . }}'
+        # Checked like the commit in templatePatch below: notifications find the pull request by it.
+        rarebit/sha: '{{ $s := dig "preview" "sha" "" . | toString }}{{ if regexMatch "^[0-9a-f]{40}$" $s }}{{ $s }}{{ else }}invalid-commit{{ end }}'
         rarebit/url: '{{ or (index .metadata.annotations "rarebit/preview-origin") (fail "the cluster Secret has no rarebit/preview-origin annotation") | replace "*" (printf "pr-%v" .number) }}'
     spec:
       project: previews

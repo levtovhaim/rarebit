@@ -40,10 +40,10 @@
   - a preview's data is its own, and disposable.
 - **Bad / risks:**
   - **Each preview costs a Postgres and a Redis:** about 1 GiB of memory with its services. The quota caps one preview, not how many: on kind, a handful at once.
-  - **A short window at creation:** the base syncs the namespace and its quota and policies in one operation, and the services' sync waits for the namespace, but a pod or Service created in the instant between the namespace and the quota isn't counted against it.
+  - **The project isn't the whole fence:** a pull request's chart could name another preview's namespace, a Service type the quota refuses only once it exists, a label or an image of its choosing. A native admission policy checks what Argo CD writes into preview namespaces (ADR 0086).
   - Redis's password is random at each render and kept by `ignoreDifferences` with `RespectIgnoreDifferences`, so the base is never shown out of sync over it.
   - **The services' Application doesn't self-heal.** Both Applications go at once when the pull request closes. The base deletes the namespace, and a self-heal sync started over the missing objects would retry, holding the services' deletion until its retries ran out: Argo CD doesn't finalize an Application while an operation runs (20 minutes on kind, with the platform's retry settings). The services sync on each new commit and retry for about 2.5 minutes. A change made by hand in a preview stays until the next push. The base keeps self-heal.
-- **Follow-ups:** previews in AWS (ADR 0080); a ValidatingAdmissionPolicy that refuses LoadBalancer and NodePort Services in `pr-*` whatever the quota's timing.
+- **Follow-ups:** previews in AWS (ADR 0080), behind authentication or an address allowlist on the shared ALB, since they run pull requests' code on the internet.
 
 ## How we'll know it was right
 
