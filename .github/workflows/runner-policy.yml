@@ -16,6 +16,7 @@ on:
       - ci/runner-policy.yaml
       - ci/resolve-runners.sh
       - ci/test-resolve-runners.sh
+      - ci/probe-verdict.sh
       - .github/workflows/_runners.yml
       - .github/workflows/runner-policy.yml
       - .github/actionlint.yaml
@@ -79,17 +80,29 @@ jobs:
           echo "| $LABEL | $RUNNER_NAME | $RUNNER_ENVIRONMENT | $RUNNER_OS $RUNNER_ARCH |" >>"$GITHUB_STEP_SUMMARY"
 
   # Waits for the probes and checks each one's runner group in the jobs API. The group is set on
-  # GitHub's side, so unlike a runner's own name, a runner can't claim another fleet's. A probe still
-  # queued after 10 minutes fails this job: its fleet isn't taking jobs (the fallback runbook).
+  # GitHub's side, so unlike a runner's own name, a runner can't claim another fleet's. The verdict is
+  # ci/probe-verdict.sh: a probe still queued after 10 minutes, with no other probe passing on its label,
+  # fails this job, because its fleet isn't taking jobs (the fallback runbook). It runs on `gate`, which
+  # is github_only: the vendor's machine never judges the vendor's routing, whatever RUNNER_FLEET says.
+  # 50 minutes: GitHub dropped unserved jobs after 15 to 45 minutes (2026-11-30), and a probe still
+  # queued is waited for.
   verify:
     name: verify where the probes ran
     needs: runners
-    runs-on: ${{ fromJSON(needs.runners.outputs.labels).light.linux }}
-    timeout-minutes: 30
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 50
     permissions:
       actions: read
+      contents: read
     steps:
+      - name: Check out the verdict
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/probe-verdict.sh
+          sparse-checkout-cone-mode: false
       - name: Wait for the probes, then check their runner groups
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PAIRS: ${{ needs.runners.outputs.pairs }}
@@ -97,31 +110,13 @@ jobs:
           EXPECTED_GROUPS: ${{ needs.runners.outputs.groups }}
         run: |
           api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
-          want="$(jq length <<<"$PAIRS")"
+          WANT="$(jq length <<<"$PAIRS")"
+          export WANT
           while :; do
-            probes="$(gh api "$api" | jq -c --argjson pairs "$PAIRS" \
-              '[.jobs[] | select(.name as $n | any($pairs[]; "\(.class) on \(.os)" == $n))]')"
-            stuck="$(jq -r --argjson now "$(date +%s)" \
-              '.[] | select(.status == "queued" and ($now - (.created_at | fromdateiso8601)) > 600) | .name' <<<"$probes")"
-            if [ -n "$stuck" ]; then
-              echo "::error::still queued after 10 minutes, so their fleet isn't taking jobs: $(paste -sd, - <<<"$stuck") (docs/runbooks/ci-runner-fallback.md)"
-              exit 1
-            fi
-            if [ "$(jq length <<<"$probes")" -eq "$want" ] && jq -e 'all(.[]; .status == "completed")' <<<"$probes" >/dev/null; then
-              break
-            fi
+            jobs="$(gh api "$api")"
+            rc=0
+            jq -c --argjson pairs "$PAIRS" '[.jobs[] | select(.name as $n | any($pairs[]; "\(.class) on \(.os)" == $n))]' \
+              <<<"$jobs" | bash ci/probe-verdict.sh || rc=$?
+            [ "$rc" = 75 ] || exit "$rc"
             sleep 15
           done
-          echo "| probe | result | runner group | expected | runner |" >>"$GITHUB_STEP_SUMMARY"
-          echo "|---|---|---|---|---|" >>"$GITHUB_STEP_SUMMARY"
-          fail=0
-          while IFS=$'\t' read -r name conclusion group expected runner; do
-            echo "| $name | $conclusion | $group | $expected | $runner |" >>"$GITHUB_STEP_SUMMARY"
-            if [ "$conclusion" != success ] || [ "$group" != "$expected" ]; then
-              echo "::error::$name: $conclusion in runner group '$group', expected '$expected'"
-              fail=1
-            fi
-          done < <(jq -r --argjson groups "$EXPECTED_GROUPS" '
-            .[] | (.name | split(" on ")) as [$class, $os]
-            | [.name, .conclusion, .runner_group_name, $groups[$class][$os], .runner_name] | @tsv' <<<"$probes")
-          exit "$fail"
