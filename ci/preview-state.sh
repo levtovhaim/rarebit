@@ -61,8 +61,12 @@ fi
 # The file, with a few tries: two pull requests' jobs writing at once race for the branch's head.
 existed=false
 for try in 1 2 3 4 5; do
-  current="$(gh api "repos/$repo/contents/$file?ref=$branch" --jq .sha 2>/dev/null || true)"
-  [ -n "$current" ] && existed=true
+  # A missing file is a 404, whose body gh still prints: the call's status and a blob's 40 hex digits decide.
+  if current="$(gh api "repos/$repo/contents/$file?ref=$branch" --jq .sha 2>/dev/null)" && [[ $current =~ ^[0-9a-f]{40}$ ]]; then
+    existed=true
+  else
+    current=""
+  fi
   body="$(jq -n --arg m "chore: preview of #$PR_NUMBER at $sha7" --arg c "$(printf '%s' "$content" | base64 -w0)" \
     --arg b "$branch" --arg s "$current" '{message: $m, content: $c, branch: $b} + (if $s == "" then {} else {sha: $s} end)')"
   if gh api -X PUT "repos/$repo/contents/$file" --input - --silent <<<"$body"; then
