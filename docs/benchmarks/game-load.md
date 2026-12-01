@@ -33,6 +33,22 @@ It also bounds what one pod's loss costs: each pod that drains or dies sends its
 
 With 2 to 6 pods in prod, that's room for about 600 players before `KubeHpaMaxedOut`; on kind, 2 to 4 pods, about 400.
 
+## KEDA on kind (2026-12-01)
+
+The same game on kind, with KEDA scaling it (2 to 4 pods, 100 players per pod), under `bots load` with 80 rooms of 6 players (480 players), 3 games per room, recorded every 10 s:
+
+| Time (UTC) | Players | HPA current → desired | Ready pods | Players per pod |
+|---|---|---|---|---|
+| 14:30:44 | 0 | 2 → 2 | 2 | 0, 0 |
+| 14:30:56 | 240 | 2 → 2 | 2 | 0, 240 |
+| 14:31:06 | 480 | 2 → 4 | 2 | 240, 240 |
+| 14:31:18 | 480 | 2 → 4 | 4 | 240, 240 |
+| 14:31:30 | 480 | 4 → 4 | 4 | 0, 0, 240, 240 |
+| 14:36:15 | 480 | 4 → 4 | 4 | 120, 120, 120, 120 |
+
+- **New capacity within about 35 s of the players:** KEDA asked for 4 pods (480 / 100 = 5, capped at 4) within one poll, and both new pods were ready 12 s later.
+- **New pods take no player until they reconnect.** A WebSocket stays on the pod it opened on, so the players who caused the scale-up stayed on the two old pods (240 each) until their games ended. Each room's next game opened new connections, and the load evened out at 120 per pod about 5 minutes later, one game's length. Scaling serves the next players, not the current ones: the target has to leave room for a pod's players to grow until their games end.
+
 ## Next: on EKS
 
 The same steps against prod through the ALB, with KEDA on: the replicas over time as the players ramp up, how long a new pod takes to be ready and take players, a rollout under load, and whether 100 per pod holds on `c7i-flex.large` nodes. That round needs `plat env up` (about $0.37 an hour, `docs/cost.md`).

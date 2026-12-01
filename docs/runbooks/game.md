@@ -3,7 +3,7 @@
 - **Alert(s):** [`GameNotReady`](#gamenotready) (page), [`GameConnectionsRefused`](#gameconnectionsrefused), [`GameRedisErrors`](#gamerediserrors) and [`GameAnswerAckSlow`](#gameanswerackslow) (tickets), from [`deploy/platform/alerts/game.yaml`](../../deploy/platform/alerts/game.yaml). The answer SLO has [its own runbook](answer-ack-slo.md), and so does [scaling](autoscaling.md).
 - **Service:** [`catalog/game.yaml`](../../catalog/game.yaml)
 - **Severity:** page (nobody can play)
-- **Last fired on purpose:** 2026-11-25, in the integration tests:
+- **Last fired on purpose:** 2026-12-01, on kind: `GameNotReady` (Redis writes paused for 200 s: both pods unready within 30 s, firing after 2 minutes, resolved when the pause ended) and `GameConnectionsRefused` (bots from a page origin the game does not allow, about 19 refused a second for 16 minutes: firing after 10 minutes). `GameRedisErrors` and `GameAnswerAckSlow` not yet on a cluster; their unit tests fire them. Before that, 2026-11-25, in the integration tests:
   - a game pod shut down mid-round: the other pod finished the round, and the players resumed there;
   - Redis dropped every client connection mid-round: the pod reconnected, finished the round, and was ready again;
   - Redis refused the publishing connection's reconnect for a while: broadcasts failed (`couldn't publish to other pods`), the round still started, readiness was 503 until the connection was back;

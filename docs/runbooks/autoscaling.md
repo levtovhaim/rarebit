@@ -3,7 +3,7 @@
 - **Alert(s):** [`KedaScaledObjectFallback`](#kedascaledobjectfallback), from [`deploy/platform/alerts/autoscaling.yaml`](../../deploy/platform/alerts/autoscaling.yaml); the chart's own `KubeHpaMaxedOut` (at its maximum) and `KubeHpaReplicasMismatch` (can't reach what it wants)
 - **Service:** [`catalog/game.yaml`](../../catalog/game.yaml), and KEDA in `keda` ([`deploy/platform/keda`](../../deploy/platform/keda/values.yaml), ADR 0101)
 - **Severity:** ticket: the game keeps serving on the pods it has
-- **Last fired on purpose:** not yet on a cluster; its unit tests fire it (`deploy/test/alerts/autoscaling.test.yaml`)
+- **Last fired on purpose:** 2026-12-01, on kind: a NetworkPolicy kept KEDA from Prometheus (after a restart of KEDA's operator, which kept its open connection otherwise); the ScaledObject went into fallback and the alert fired 5 minutes later, and resolved within a minute of the policy's removal. The first try found that KEDA's error counters stop once its fallback takes over (the alert reads the condition instead).
 
 ## What it means
 

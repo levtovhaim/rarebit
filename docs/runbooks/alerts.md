@@ -3,7 +3,7 @@
 - **Alert(s):** the chart's own, about the alerting path itself: `AlertmanagerFailedToSendAlerts`, `AlertmanagerConfigInconsistent`, `PrometheusNotConnectedToAlertmanagers`, `PrometheusRuleFailures` (kube-prometheus-stack's default rules, with their upstream runbook links)
 - **Service:** the platform: kube-prometheus-stack in `monitoring` ([`deploy/platform/kube-prometheus-stack`](../../deploy/platform/kube-prometheus-stack/values.yaml), ADRs 0053, 0100)
 - **Severity:** ticket: alerts still show in Alertmanager and Grafana while delivery is broken
-- **Last fired on purpose:** not yet on a cluster
+- **Last fired on purpose:** 2026-12-01, on kind: `AlertmanagerFailedToSendAlerts` (no Slack Secret there, so every notification failed, as this page says), with Alertmanager holding each drill's alert (`amtool alert query`); the NetworkPolicy refused a game pod (timeout) and admitted Grafana (200), and Prometheus kept delivering
 
 ## What it means
 
@@ -21,6 +21,8 @@ A critical alert hides the warning one of the same name and namespace (inhibit r
 The Slack webhook's URL is a secret. Alertmanager reads it from the file `url` in the Secret `alertmanager-slack` (namespace `monitoring`), which is optional: without it, Alertmanager runs, holds every alert, and each notification fails. That's what `AlertmanagerFailedToSendAlerts` reports, so on a cluster without the Secret it fires by design.
 
 Alertmanager's API has no authentication: whatever reaches its port can add a silence or an alert. A NetworkPolicy lets in only Prometheus, Alertmanager's own config reloader and Grafana. kind enforces it; prod's network plugin doesn't enforce NetworkPolicies yet (#72), so there any pod could (ADR 0100).
+
+**Known noise on kind** (the chart's rules, firing on a laptop cluster, not in prod): `AlertmanagerClusterCrashlooping`, because `process_start_time_seconds` is computed from the node's boot time, which drifts with WSL's clock (about a second every 30 s on 2026-12-01), so the start time "changes" without any restart; and `KubeAPIErrorBudgetBurn` for kind's own API server. Silence them on kind (Fix, below) rather than disabling rules prod needs.
 
 ## Impact on players
 

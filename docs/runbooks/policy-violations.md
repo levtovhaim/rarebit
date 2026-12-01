@@ -3,7 +3,7 @@
 - **Alert(s):** [`PolicyViolation`](#policyviolation), from [`deploy/platform/alerts/policies.yaml`](../../deploy/platform/alerts/policies.yaml)
 - **Service:** the platform: Kyverno and the policies in [`platform/policies`](../../platform/policies) (ADR 0054)
 - **Severity:** ticket (`warning`): the policies audit, they don't block
-- **Last fired on purpose:** not yet on a cluster; its unit tests fire it (`deploy/test/alerts/policies.test.yaml`)
+- **Last fired on purpose:** 2026-12-01, on kind: a suspended CronJob with an image by tag, firing within a minute for three policies (digest, resources, registries). The first try found that a policy's first violation never fired (the rule's second branch, below).
 
 ## What it means
 
