@@ -386,10 +386,10 @@ assert "platform/policies: no call out of the object (http, resource, globalCont
 # Argo CD's controller writes, and checks all four rules. A typo in any of these would switch it off quietly.
 fence="$policies/preview-fence.yaml"
 assert "platform/policies/preview-fence.yaml: Deny, failing closed, on namespaces labeled rarebit/preview" \
-  yq ea -e '[select(.kind == "ValidatingAdmissionPolicyBinding") | (.spec.policyName == "preview-fence") and ((.spec.validationActions | join(",")) == "Deny")] +
-    [select(.kind == "ValidatingAdmissionPolicy") | (.metadata.name == "preview-fence") and (.spec.failurePolicy == "Fail") and
+  yq ea -e '[select(.kind == "ValidatingAdmissionPolicyBinding") | ((.spec.policyName == "preview-fence") and ((.spec.validationActions | join(",")) == "Deny"))] +
+    [select(.kind == "ValidatingAdmissionPolicy") | ((.metadata.name == "preview-fence") and (.spec.failurePolicy == "Fail") and
       (.spec.matchConstraints.namespaceSelector.matchExpressions[0].key == "rarebit/preview") and
-      ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE")] | [length == 2, all] | all' "$fence"
+      ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"))] | [length == 2, all] | all' "$fence"
 assert "platform/policies/preview-fence.yaml: what Argo CD's application controller writes" \
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | .spec.matchConditions[0].expression ==
     "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\""' "$fence"
