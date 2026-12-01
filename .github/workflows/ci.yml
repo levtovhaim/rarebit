@@ -285,9 +285,11 @@ jobs:
   # A pull request's preview (ADRs 0081, 0082): once its three images are pushed, what the preview runs (the
   # commit, each image by digest) goes onto the previews branch, where Argo CD reads it, and the first time, the
   # pull request gets the label preview. Its write token is the job's own, for this repository only.
+  # It runs whatever the image jobs' overall result (unless the run was cancelled): an image a preview doesn't run
+  # (bots) failing mustn't hold a preview back. preview-state.sh still refuses one without all three it runs.
   preview:
     needs: [runners, changes, images]
-    if: needs.changes.outputs.preview == 'true' && needs.images.result == 'success'
+    if: ${{ !cancelled() && needs.changes.outputs.preview == 'true' && needs.images.result != 'skipped' }}
     runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
     timeout-minutes: 5
     permissions:
