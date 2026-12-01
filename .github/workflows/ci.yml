@@ -86,7 +86,8 @@ jobs:
         run: bash ci/promotion-guard.sh 'HEAD^1'
       # Whether this pull request gets a preview (ADRs 0081, 0082): one from this repository (a fork's gets no
       # AWS token, so no images) that changes what a preview runs, or that has one already (its label).
-      # Promotions don't: they change only what an environment pins.
+      # Promotions don't (they change only what an environment pins), nor the agent benchmark's replays
+      # (agent/bench-*, ADR 0092): many at once, measured for CI alone, never played.
       - name: Decide on a preview
         id: preview
         env:
@@ -97,7 +98,7 @@ jobs:
           CHECKS: ${{ steps.pick.outputs.checks }}
         run: |
           preview=false
-          if [ "$EVENT" = pull_request ] && [ "$FROM_FORK" != true ] && [[ $HEAD_REF != promote/* ]]; then
+          if [ "$EVENT" = pull_request ] && [ "$FROM_FORK" != true ] && [[ $HEAD_REF != promote/* && $HEAD_REF != agent/bench-* ]]; then
             if [ "$LABELED" = true ] || jq -e 'any(.[]; IN("validator", "game", "web", "deploy"))' <<<"$CHECKS" >/dev/null; then
               preview=true
             fi

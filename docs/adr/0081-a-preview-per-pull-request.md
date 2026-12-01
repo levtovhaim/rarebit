@@ -20,7 +20,7 @@
 - **The network boundary is the namespace:** a default deny both ways; DNS to kube-dns; anything within the namespace; the ingress controller to the web UI and the game; CloudNativePG's operator to Postgres's status port, and Postgres to the Kubernetes API (443 or 6443).
 - **A preview ends with its pull request.** When the pull request closes or loses its label, the generator stops producing both Applications. These two sets, unlike the others (ADR 0058), don't preserve what they deployed, so Argo CD deletes it, and with the base the namespace and all in it: the database and its volume, Redis, the services.
 - **A janitor** (`.github/workflows/previews.yml`, `ci/preview-janitor.sh`) drops a closed pull request's state file, and every hour takes the label off a pull request with no update for 48 hours, which ends its preview.
-- **CI asks for a preview:** a pull request from this repository that changes what a preview runs (the validator, game, web or deploy checks) builds all three images, and the first time, CI labels it `preview` after the push (ADR 0082). Removing the label ends the preview; later pushes don't bring it back. Promotion pull requests (ADR 0084) and forks' never get one.
+- **CI asks for a preview:** a pull request from this repository that changes what a preview runs (the validator, game, web or deploy checks) builds all three images, and the first time, CI labels it `preview` after the push (ADR 0082). Removing the label ends the preview; later pushes don't bring it back. Promotion pull requests (ADR 0084), the agent benchmark's replays (`agent/bench-*`, opened many at once to measure CI) and forks' never get one.
 
 ## Alternatives considered
 
