@@ -70,7 +70,8 @@ abseil-cpp 20260817.0, pinned by commit, Release, with every core: the `Compile`
 ## Next
 
 - **The policy question** (finding 3): time the real checks per fleet, then a new ADR if `heavy-build` moves.
-- **macOS on pull requests** (finding 7): decide before the next macOS-heavy change.
+- **macOS on pull requests** (finding 7): decide before the next macOS-heavy change. The bursts of pull requests on 2026-12-01 ([parallel-agents.md](parallel-agents.md)) add evidence: `native (macos)` waited 5–10 minutes in 2 of 10 bursts and was dropped once, and it alone made a burst of 10 take 8.8 minutes instead of about 4.
+- **Incredibuild's runners run make with parallel jobs** (found by the same bursts): `make game game-integration` started the tests before the install. The Makefile now runs a command's goals in order (`.NOTPARALLEL:`); check other multi-goal commands before moving a class to Incredibuild.
 - **A queue-time alert** and the runner group's workflow access (#67).
 - **Longer jobs in bursts** for the parallelism cap: the bot swarm runs on each fleet in the parallel-agents work.
 - **ccache**, against the vendor's cache, to see whether rebuilds get faster.

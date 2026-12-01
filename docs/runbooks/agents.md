@@ -60,6 +60,7 @@ uv run plat bench agents --from <run> --agent-prs # CI of the agents' own pull r
 uv run plat bench agents --from <run> --burst 5   # 5 of its commits re-opened at once, on the current fleet
 uv run plat bench agents --stand-in --burst 5     # 5 commits plat makes itself (no model, no LLM_ENABLED needed)
 uv run plat bench agents --report                 # the table of every burst so far
+uv run plat bench agents --remeasure              # every recorded run read again from the API, CSV rewritten
 uv run plat agents clean <run>                    # the run's clones and caches go
 ```
 

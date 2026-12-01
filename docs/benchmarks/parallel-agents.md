@@ -1,6 +1,6 @@
 # Many agents at once: what it does to CI
 
-**Status:** the baseline and the limits are measured (2026-12-01). The agent runs and the bursts per fleet are not run yet; their tables below are empty until they are.
+**Status (2026-12-01):** the baseline, the limits and a first pass of bursts with stand-in commits (no model) are measured. The first pass found four problems, two of them fixed by #112 and two in the change that adds this page. The clean numbers per fleet, with those fixes on `main`, come next. The agents' own runs wait for #159.
 
 The question: when N agents open pull requests at about the same time, where does CI slow down, on each runner fleet (`RUNNER_FLEET=github`, `incredibuild`, `policy`; ADR 0005), at N = 1, 5 and 10? How it's measured is ADR 0092. How the agents run is ADRs 0090 and 0091 and [docs/runbooks/agents.md](../runbooks/agents.md).
 
@@ -76,21 +76,49 @@ The hypothesis: on `github` the bottleneck is GitHub's 20-job cap (and the 5 mac
 
 ### Agents (`plat agents run`)
 
-Not run yet: it needs the agent App and the machine's sandbox packages (runbook → Setup).
+Not run yet: their model use is the one part that costs, and it waits for #159 (the safety checks in a live session, two small runs, and their own pull requests' CI).
 
 | agents at once | opened a pull request | median time to commit | tokens (in / out / cache read) | cost at list price | limits hit |
 |---|---|---|---|---|---|
 
-### Bursts (`plat bench agents`)
+### Bursts, first pass (`plat bench agents --stand-in`, 2026-12-01)
 
-Not run yet.
+Stand-ins on `main`: the first `policy` burst of 1 and the first of 5 (09:59 and 10:20 UTC) ran before #112 (mise's install retries), every other burst after it (`main` at `a09d535`). Each row is one burst; the table is `plat bench agents --report` after `--remeasure`, from [data/parallel-agents.csv](data/parallel-agents.csv) (492 jobs).
 
-| fleet | burst | jobs | ci-ok passed | all ci-ok in (min) | PR to ci-ok median / max (min) | queue median / p95 / max (s) | most running at once (Incredibuild) | most waiting at once |
-|---|---|---|---|---|---|---|---|---|
+| fleet | burst | jobs | ci-ok passed | all ci-ok in (min) | PR to ci-ok median / max (min) | queue median / p95 / max (s) | most running at once (GitHub / Incredibuild) | most waiting at once | failed jobs | never got a machine |
+|---|---|---|---|---|---|---|---|---|---|---|
+| github (stand-ins) | 1 | 17 | 0/1 | 2.8 | 2.8 / 2.8 | 2 / 13 / 13 | 10 (10 / 0) | 9 | 1 | 0 |
+| github (stand-ins) | 5 | 55 | 3/5 | 3.5 | 2.8 / 3.5 | 3 / 33 / 34 | 20 (20 / 0) | 18 | 2 | 0 |
+| github (stand-ins) | 10 | 102 | 9/10 | 4.1 | 3.5 / 4.1 | 10 / 57 / 78 | 20 (20 / 0) | 25 | 1 | 0 |
+| incredibuild (stand-ins) | 1 | 17 | 0/1 | 2.7 | 2.7 / 2.7 | 3 / 31 / 31 | 9 (5 / 5) | 9 | 2 | 0 |
+| incredibuild (stand-ins) | 5 | 55 | 0/5 | 2.8 | 2.5 / 2.8 | 3 / 48 / 49 | 20 (11 / 10) | 15 | 6 | 0 |
+| policy (stand-ins) | 1 | 17 | 0/1 | 2.9 | 2.9 / 2.9 | 2 / 12 / 12 | 9 (7 / 2) | 9 | 1 | 0 |
+| policy (stand-ins) | 1 | 17 | 1/1 | 11.3 | 11.3 / 11.3 | 2 / 603 / 603 | 9 (8 / 2) | 9 | 0 | 0 |
+| policy (stand-ins) | 5 | 55 | 1/5 | 15.8 | 2.6 / 15.8 | 3 / 11 / 901 | 22 (19 / 3) | 13 | 3 | 1 |
+| policy (stand-ins) | 5 | 55 | 4/5 | 3.1 | 2.6 / 3.0 | 2 / 26 / 35 | 23 (20 / 3) | 13 | 1 | 0 |
+| policy (stand-ins) | 10 | 102 | 9/10 | 8.8 | 5.5 / 8.8 | 9 / 72 / 327 | 23 (20 / 4) | 24 | 1 | 0 |
 
-## The bottleneck, and its fix
+How to read the failures:
 
-To be written from the bursts.
+- **Every burst of 5 or 10 has one failed `lint`:** the validator stand-in's comment line broke `gofmt` (it wanted a blank line before it). That was the stand-in's bug, not CI's, and it's fixed (with a test that runs `gofmt` on it). Without it, every burst of 10 passed 10 of 10.
+- **Before #112:** 3 of the 6 pull requests failed `lint` on a tool download (`trivy`: an attestation that wasn't JSON; `terraform-docs`: a lockfile entry error; `tflint`: no entry in a checksum file that didn't arrive whole). **After #112: none,** in 38 pull requests.
+- **GoogleTest's download** failed on 2 of the 30 `native` jobs after #112 (Linux in `github` 1, macOS in `github` 5), and once on Windows in #112's own run.
+- **`incredibuild`:** every `game` and `bots` job failed (`vitest: not found`, below), so its rows measure queues and machines, not a working CI.
+- **The burst stopped at `incredibuild` 5** by its own rule (fewer than half passed), so there's no `incredibuild` 10 in this pass.
+
+## The bottlenecks, and their fixes
+
+What limits many agents' pull requests here is, in order:
+
+1. **Downloads from GitHub's release storage that fail now and then.** Every CI job downloads its tools (about 18, through mise) and `native` downloads GoogleTest. One failed download fails the job, `ci-ok` turns red, and a person re-runs it. One pull request at a time that's rare. With 10 pull requests × about 10 jobs, it hit 4 of the 10 bursts: before #112, 3 of the first 6 pull requests. With agents opening the pull requests, every one of those is a person's re-run, so this costs more than any queue.
+   - **Fixed:** #112 (merged during the measurement) tries a failed mise install again (never one that failed a checksum or signature). After it: no tool-install failure in 38 pull requests.
+   - **Fixed here:** GoogleTest's pinned URL is listed three times in `native/cmake/googletest.cmake`. CMake tries the URLs of the list in turn until one downloads and matches the SHA-256, so each try is checked the same. Proven with a throwaway project: a 404 URL then the real one populates; the 404 alone fails with the same "Each download failed!" as in CI.
+2. **GitHub's macOS runners set the finish time.** `native (macos)` waited 5–10 minutes for a machine in 2 bursts (603 s at `policy` 1, 311 and 327 s at `policy` 10), and once never got one (cancelled after 901 s, `policy` 5 before #112), which fails `ci-ok`. It doesn't follow the burst size: the plan allows 5 macOS jobs at once and a burst of 10 has 2. `policy` 10 took 8.8 minutes and `github` 10 took 4.1 for this reason alone. Not fixed here: whether `native (macos)` runs on pull requests or only on `main` and weekly is the open decision in [ci-runner-findings.md](ci-runner-findings.md) (item 7), and these bursts are more evidence for it.
+3. **GitHub's 20 hosted jobs at once.** Reached at a burst of 5 (20 running, 18 waiting) and of 10 (20 running, up to 25 waiting). At 10 it costs little: the hosted Linux jobs waited 19–20 s on average and 88 s at most, and every burst of 10 had all its `ci-ok` in within 4–9 minutes. The queue grows with the burst, so this is the next limit, at around 20 pull requests at once. `policy` takes 2–5 jobs per burst off GitHub (the validator and native's Linux job, onto Incredibuild machines that started in 11 s on average at a burst of 10).
+4. **`RUNNER_FLEET=incredibuild` broke `game` and `bots`.** Incredibuild's runners run make with parallel jobs, so `make game game-integration` started the integration tests before `make game` had installed vitest (`vitest: not found`, exit 127). On GitHub's runners make ran the goals in order, so it never showed. That's the fallback fleet (runbook `ci-runner-fallback.md`): a forced switch would have failed every pull request that touches the game or the bots.
+   - **Fixed here:** `.NOTPARALLEL:` in the Makefile, so the goals of one command run in the order given, while each recipe's own tools still run in parallel. Reproduced with `make -j4 game game-integration` from a clean install (exit 2, `Error 127`), then passing with the fix.
+
+**Next:** the same nine bursts again once these fixes are on `main`, for clean numbers per fleet, `incredibuild` 10 included.
 
 ## Not measured here
 
