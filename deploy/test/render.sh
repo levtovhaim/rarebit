@@ -391,8 +391,14 @@ assert "platform/policies/preview-fence.yaml: Deny, failing closed, on namespace
       (.spec.matchConstraints.namespaceSelector.matchExpressions[0].key == "rarebit/preview") and
       ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"))] | [length == 2, all] | all' "$fence"
 assert "platform/policies/preview-fence.yaml: what Argo CD's application controller writes" \
-  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | .spec.matchConditions[0].expression ==
-    "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\""' "$fence"
+  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.matchConditions[].expression] | any_c(. ==
+    "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\"")' "$fence"
+# Namespaced objects only, twice over: Kubernetes ignores a namespace selector for cluster-scoped objects, so a rule
+# without this matches every CRD and ClusterRole Argo CD writes, in any cluster, and refuses them, its own update
+# included (seen on kind, 2026-12-01).
+assert "platform/policies/preview-fence.yaml: namespaced objects only (scope Namespaced, and a request with a namespace)" \
+  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | (([.spec.matchConstraints.resourceRules[].scope] | unique | join(",")) == "Namespaced") and
+    ([.spec.matchConditions[].expression] | any_c(. == "request.namespace != \"\""))' "$fence"
 assert "platform/policies/preview-fence.yaml: the preview's own Applications, ClusterIP, no cnpg.io/ label, PR images by digest" \
   test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$fence")" = 4
 

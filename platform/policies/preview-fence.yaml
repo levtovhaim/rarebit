@@ -8,8 +8,8 @@
 #   - a workload's pods carry no cnpg.io/ label, which the network policy lets out to the Kubernetes API's ports,
 #     and run only the pull request's images from ECR or Redis, each by digest.
 # Native, not Kyverno (ADR 0054): it runs inside the API server, so it can't fail open with a webhook. It sees only
-# what Argo CD's application controller writes: the pods a Deployment starts and what CloudNativePG makes are the
-# controllers' own. Namespaces themselves are left out (a new namespace has no namespace to check against).
+# what Argo CD's application controller writes into a namespace: the pods a Deployment starts and what CloudNativePG
+# makes are the controllers' own, and cluster-scoped objects (the Namespace itself included) are never matched.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -21,17 +21,19 @@ spec:
       matchExpressions:
         - key: rarebit/preview
           operator: Exists
+    # Namespaced objects only: for a cluster-scoped one, Kubernetes ignores the namespace selector, so without this the
+    # rule would match every CRD, ClusterRole and policy Argo CD writes anywhere, and refuse them all (seen on kind:
+    # every add-on's diff denied, this policy's own update included).
     resourceRules:
       - apiGroups: ["*"]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE]
         resources: ["*"]
-    excludeResourceRules:
-      - apiGroups: [""]
-        apiVersions: ["*"]
-        operations: ["*"]
-        resources: [namespaces]
+        scope: Namespaced
   matchConditions:
+    # The same, again: a cluster-scoped request has no namespace.
+    - name: in-a-namespace
+      expression: request.namespace != ""
     - name: written-by-argo-cd
       expression: request.userInfo.username == "system:serviceaccount:argocd:argocd-application-controller"
   variables:

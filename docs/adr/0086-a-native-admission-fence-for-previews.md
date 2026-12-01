@@ -18,7 +18,7 @@
 ## Decision
 
 - **`platform/policies/preview-fence.yaml`**: a ValidatingAdmissionPolicy with a Deny binding, `failurePolicy: Fail`, deployed by the `policies` add-on in every environment. Prod's cluster has no preview namespace, so nothing matches there.
-- **It matches** create and update of any namespaced object in a namespace labeled `rarebit/preview`, written by Argo CD's application controller (`system:serviceaccount:argocd:argocd-application-controller`). The pods a Deployment starts, and what CloudNativePG makes, are other controllers' own and aren't checked. Namespaces are left out.
+- **It matches** create and update of any namespaced object in a namespace labeled `rarebit/preview`, written by Argo CD's application controller (`system:serviceaccount:argocd:argocd-application-controller`). The pods a Deployment starts, and what CloudNativePG makes, are other controllers' own and aren't checked. **Namespaced objects only, twice over:** `scope: Namespaced` on the rule, and a match condition that the request has a namespace. Kubernetes ignores a namespace selector for cluster-scoped objects. The first version had neither, and on kind it matched every CRD, ClusterRole and policy Argo CD wrote, refused them all, and so blocked its own update; it was undone by applying the fix as the cluster admin, whom it never matches. `make deploy` now checks both.
 - **It requires:**
   - the object's owner in Argo CD's tracking annotation is the namespace's own preview, `pr-<n>` or `pr-<n>-base`;
   - a Service is ClusterIP with no `externalIPs`;
