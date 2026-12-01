@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Tests for ci/promotion-guard.sh, run by make check (the ci-tests hook): a promotion pull request may change
+# image-tags files and nothing else (ADR 0084). Each case is a throwaway repository with a base commit and a
+# branch commit on top.
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+guard="$here/promotion-guard.sh"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+pass=0
+fail=0
+
+bad() {
+  fail=$((fail + 1))
+  echo "FAIL: $*" >&2
+}
+
+# case <name> <expected exit> <commands run in the repository after the base commit>
+case_() {
+  local name=$1 want=$2 cmds=$3 repo rc=0
+  repo="$(mktemp -d "$tmp/repo.XXXX")"
+  (
+    cd "$repo" || exit 99
+    git init -q -b main
+    git config user.email test@example.invalid
+    git config user.name test
+    mkdir -p deploy/apps/game deploy/apps/web deploy/envs/prod/game deploy/envs/prod/web deploy/envs/prod/platform
+    echo 'image: {repository: rarebit/game}' >deploy/apps/game/values.yaml
+    echo 'image: {repository: rarebit/web}' >deploy/apps/web/values.yaml
+    echo 'image: {tag: old}' >deploy/envs/prod/game/image-tags.yaml
+    echo 'image: {tag: old}' >deploy/envs/prod/web/image-tags.yaml
+    echo 'addon: x' >deploy/envs/prod/platform/x.yaml
+    echo 'x' >README.md
+    git add -A && git commit -qm base
+    eval "$cmds"
+    git add -A && git commit -qm change --allow-empty
+  ) >/dev/null 2>&1 || { bad "$name: setup failed"; return; }
+  (cd "$repo" && bash "$guard" HEAD~1) >"$tmp/out" 2>&1 || rc=$?
+  if [ "$rc" = "$want" ]; then
+    pass=$((pass + 1))
+  else
+    bad "$name: exit $rc, want $want"
+    sed 's/^/    /' "$tmp/out" >&2
+  fi
+}
+
+case_ "one image tag" 0 'echo "image: {tag: new}" >deploy/envs/prod/game/image-tags.yaml'
+case_ "two image tags" 0 'echo "image: {tag: new}" >deploy/envs/prod/game/image-tags.yaml; echo "image: {tag: new}" >deploy/envs/prod/web/image-tags.yaml'
+case_ "a new image-tags file for a service" 0 'mkdir -p deploy/envs/staging/game; echo "image: {tag: new}" >deploy/envs/staging/game/image-tags.yaml'
+case_ "an image tag and a workflow" 1 'echo "image: {tag: new}" >deploy/envs/prod/game/image-tags.yaml; mkdir -p .github/workflows; echo x >.github/workflows/x.yml'
+case_ "an environment's values" 1 'echo "replicas: 9" >deploy/envs/prod/game/values.yaml'
+case_ "an add-on named image-tags.yaml" 1 'echo "addon: image-tags" >deploy/envs/prod/platform/image-tags.yaml'
+case_ "a service that isn't in deploy/apps" 1 'mkdir -p deploy/envs/prod/evil; echo "image: {tag: x}" >deploy/envs/prod/evil/image-tags.yaml'
+case_ "an image-tags file one level too deep" 1 'mkdir -p deploy/envs/prod/game/x; echo "image: {tag: x}" >deploy/envs/prod/game/x/image-tags.yaml'
+case_ "a deleted file elsewhere" 1 'git rm -q README.md'
+case_ "a rename out of the lane" 1 'git mv deploy/envs/prod/game/image-tags.yaml deploy/envs/prod/game/values.yaml'
+case_ "nothing changed" 2 ':'
+
+rc=0
+bash "$guard" no-such-commit >/dev/null 2>&1 || rc=$?
+if [ "$rc" = 2 ]; then pass=$((pass + 1)); else bad "an unknown base: exit $rc, want 2"; fi
+
+echo "promotion-guard tests: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

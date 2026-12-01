@@ -9,6 +9,11 @@
 # Run it in WSL from the repo root (mise's tools). It changes only Docker on this machine, never AWS. Argo CD
 # reads git from GitHub, so it deploys the branch as pushed: push before up (KIND_REVISION picks another).
 # up can run again: it rebuilds the images, and Argo CD rolls out the ones that changed.
+#
+# Previews (ADRs 0080, 0081, 0085): the cluster takes them when the previews GitHub App's settings are set
+# (RAREBIT_PREVIEWS_APP_ID, RAREBIT_PREVIEWS_APP_INSTALLATION_ID, RAREBIT_PREVIEWS_APP_KEY_FILE, in .mise.local.toml)
+# and AWS answers: their images are CI's, in ECR, which the nodes pull through a local mirror holding a 12-hour
+# ECR token (read-only use of AWS: no change there). up again renews the token. KIND_PREVIEWS=off skips them.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -21,6 +26,11 @@ registry_port=5001
 registry_image=docker.io/library/registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
 # The Argo CD chart, the one every environment installs (deploy/argocd/chart.yaml)
 argocd_chart=deploy/argocd/chart.yaml
+# Previews: the ECR mirror (the same registry image, in proxy mode), and where players reach a preview: any name
+# under .localhost is this machine (RFC 6761), so pr-<n>.preview.localhost needs no DNS (ADR 0080).
+ecr_mirror=kind-ecr-mirror
+aws_region=eu-central-1
+preview_origin="http://*.preview.localhost:$port"
 
 die() {
   printf 'kind: %s\n' "$*" >&2
@@ -74,6 +84,70 @@ connect_registry() {
   fi
 }
 
+# previews_wanted: true when the cluster should take previews; fails on half the settings, which would otherwise
+# leave previews off without a word
+previews_wanted() {
+  local v set=0
+  [ "${KIND_PREVIEWS:-on}" = off ] && return 1
+  for v in RAREBIT_PREVIEWS_APP_ID RAREBIT_PREVIEWS_APP_INSTALLATION_ID RAREBIT_PREVIEWS_APP_KEY_FILE; do
+    [ -n "${!v:-}" ] && set=$((set + 1))
+  done
+  if [ "$set" = 0 ]; then
+    printf 'kind: note: no previews (the previews GitHub App settings are not set: docs/runbooks/previews.md)\n' >&2
+    return 1
+  fi
+  [ "$set" = 3 ] || die "previews need RAREBIT_PREVIEWS_APP_ID, RAREBIT_PREVIEWS_APP_INSTALLATION_ID and RAREBIT_PREVIEWS_APP_KEY_FILE together (or KIND_PREVIEWS=off)"
+  [[ $RAREBIT_PREVIEWS_APP_ID =~ ^[0-9]+$ && $RAREBIT_PREVIEWS_APP_INSTALLATION_ID =~ ^[0-9]+$ ]] ||
+    die "RAREBIT_PREVIEWS_APP_ID and RAREBIT_PREVIEWS_APP_INSTALLATION_ID are numbers"
+  [ -r "$RAREBIT_PREVIEWS_APP_KEY_FILE" ] || die "can't read the previews App's key: $RAREBIT_PREVIEWS_APP_KEY_FILE"
+  command -v aws >/dev/null || die "previews pull CI's images from ECR: aws isn't on PATH"
+}
+
+# The ECR registry's host: it holds the account ID, so it comes from AWS, never from git (ADR 0035).
+ecr_host() {
+  local account
+  account="$(aws sts get-caller-identity --query Account --output text)" ||
+    die "AWS doesn't answer (aws login?): previews pull CI's images from ECR (or KIND_PREVIEWS=off)"
+  [[ $account =~ ^[0-9]{12}$ ]] || die "unexpected account ID from AWS"
+  echo "$account.dkr.ecr.$aws_region.amazonaws.com"
+}
+
+# start_ecr_mirror <ECR host>: a registry in proxy mode on kind's network, logged in to ECR with a token that
+# lasts 12 hours, and each node's containerd sends pulls from that host to it. The token reaches the container
+# through a file only this user can read, deleted at once, never the command line. Read-only use of AWS.
+start_ecr_mirror() {
+  local host=$1 token envfile node dir
+  token="$(aws ecr get-login-password --region "$aws_region")"
+  envfile="$(mktemp)"
+  chmod 600 "$envfile"
+  printf 'REGISTRY_PROXY_REMOTEURL=https://%s\nREGISTRY_PROXY_USERNAME=AWS\nREGISTRY_PROXY_PASSWORD=%s\n' "$host" "$token" >"$envfile"
+  docker rm -fv "$ecr_mirror" >/dev/null 2>&1 || true
+  docker run -d --restart=unless-stopped --network kind --name "$ecr_mirror" --env-file "$envfile" "$registry_image" >/dev/null ||
+    { rm -f "$envfile"; die "the ECR mirror didn't start"; }
+  rm -f "$envfile"
+  dir="/etc/containerd/certs.d/$host"
+  for node in $(kind get nodes --name "$cluster"); do
+    docker exec "$node" mkdir -p "$dir"
+    printf 'server = "https://%s"\n\n[host."http://%s:5000"]\n  capabilities = ["pull", "resolve"]\n' "$host" "$ecr_mirror" |
+      docker exec -i "$node" cp /dev/stdin "$dir/hosts.toml"
+  done
+}
+
+# previews_secrets: the previews GitHub App's key, twice in argocd: for the pull request generator (its repo-creds
+# fields) and for notifications. Server-side apply, so no copy of the key lands in a last-applied annotation.
+previews_secrets() {
+  kc -n argocd create secret generic previews-github-app \
+    --from-literal=githubAppID="$RAREBIT_PREVIEWS_APP_ID" \
+    --from-literal=githubAppInstallationID="$RAREBIT_PREVIEWS_APP_INSTALLATION_ID" \
+    --from-file=githubAppPrivateKey="$RAREBIT_PREVIEWS_APP_KEY_FILE" \
+    --dry-run=client -o yaml | kc apply --server-side --force-conflicts -f - >/dev/null
+  kc -n argocd create secret generic argocd-notifications-secret \
+    --from-literal=previews-app-id="$RAREBIT_PREVIEWS_APP_ID" \
+    --from-literal=previews-app-installation-id="$RAREBIT_PREVIEWS_APP_INSTALLATION_ID" \
+    --from-file=previews-app-private-key="$RAREBIT_PREVIEWS_APP_KEY_FILE" \
+    --dry-run=client -o yaml | kc apply --server-side --force-conflicts -f - >/dev/null
+}
+
 # The checkout's short commit, with -dirty when the working tree has changes
 source_tag() {
   local sha status
@@ -112,7 +186,7 @@ wait_synced() {
 }
 
 up() {
-  local revision svc tags=() apps=() f
+  local revision svc tags=() apps=() f previews=false ecr=""
   revision="$(revision_to_deploy)"
 
   step "Registry"
@@ -122,6 +196,12 @@ up() {
   kind get clusters 2>/dev/null | grep -x "$cluster" >/dev/null ||
     kind create cluster --config deploy/kind/cluster.yaml --wait 3m
   connect_registry
+  if previews_wanted; then
+    previews=true
+    step "Previews: the ECR mirror, with a new 12-hour token"
+    ecr="$(ecr_host)"
+    start_ecr_mirror "$ecr"
+  fi
 
   # Images before Argo CD: its first sync needs every tag. Each tag names the commit it's built from, read
   # just before its build, as the image's own label is (the Makefile's IMAGE_SHA).
@@ -156,12 +236,25 @@ EOF
   kc -n monitoring get secret grafana-admin >/dev/null 2>&1 ||
     openssl rand -hex 24 | tr -d '\n' | kc -n monitoring create secret generic grafana-admin \
       --from-literal=admin-user=admin --from-file=admin-password=/dev/stdin
+  if [ "$previews" = true ]; then
+    step "Previews: the previews GitHub App's key"
+    previews_secrets
+  fi
 
   # This cluster as Argo CD sees it: the environment, the branch, and the images built above, which git
-  # can't hold. The ApplicationSets read them from here (deploy/argocd/apps).
+  # can't hold, and with previews, where they're reached and where their images come from. The ApplicationSets
+  # read them from here (deploy/argocd/apps).
   step "This cluster's settings for Argo CD"
-  local annotations="    rarebit/revision: \"$revision\"
+  local labels="" annotations="    rarebit/revision: \"$revision\"
     rarebit/registry: \"localhost:$registry_port\""
+  if [ "$previews" = true ]; then
+    labels="
+    rarebit/previews: enabled"
+    annotations+="
+    rarebit/preview-origin: \"$preview_origin\"
+    rarebit/preview-registry: \"$ecr\"
+    rarebit/preview-ingress-class: traefik"
+  fi
   for f in "${tags[@]}"; do
     annotations+="
     rarebit/image-${f%%=*}: \"${f#*=}\""
@@ -177,7 +270,7 @@ metadata:
   namespace: argocd
   labels:
     argocd.argoproj.io/secret-type: cluster
-    rarebit/env: kind
+    rarebit/env: kind$labels
   annotations:
 $annotations
 type: Opaque
@@ -199,6 +292,9 @@ EOF
   curl -fsS --retry 10 --retry-delay 3 --retry-all-errors --max-time 5 "http://127.0.0.1:$port/" | grep -q 'id="root"' ||
     die "the page at http://127.0.0.1:$port doesn't answer (docs/runbooks/kind.md)"
   printf '\nRarebit on kind: http://127.0.0.1:%s\n' "$port"
+  if [ "$previews" = true ]; then
+    printf 'Previews: pull requests labeled preview, at %s (ECR token good for 12 hours: run up again to renew it)\n' "$preview_origin"
+  fi
   printf 'Argo CD: kubectl --context %s -n argocd port-forward svc/argocd-server 8091:80, then http://127.0.0.1:8091 as admin\n' "$ctx"
   printf '         (password: kubectl --context %s -n argocd get secret argocd-initial-admin-secret -o jsonpath={.data.password} | base64 -d)\n' "$ctx"
   printf 'Grafana: kubectl --context %s -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80, then http://127.0.0.1:8092 as admin\n' "$ctx"
@@ -208,8 +304,8 @@ EOF
 down() {
   step "Cluster"
   kind delete cluster --name "$cluster"
-  step "Registry, and the images built for it"
-  docker rm -fv "$registry" >/dev/null 2>&1 || true
+  step "Registries (the local one and the ECR mirror), and the images built for it"
+  docker rm -fv "$registry" "$ecr_mirror" >/dev/null 2>&1 || true
   local image
   docker image ls --format '{{.Repository}}:{{.Tag}}' | grep "^localhost:$registry_port/rarebit/" |
     while IFS= read -r image; do docker image rm "$image" >/dev/null; done || true

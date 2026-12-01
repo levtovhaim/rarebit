@@ -1,0 +1,109 @@
+# The preview's network boundary is its namespace (ADR 0081): nothing comes in or goes out unless a policy
+# below allows it, so one pull request's pods can't reach another preview, the app namespace's Postgres and
+# Redis, or the internet.
+#
+# 1. Default deny, both directions: every pod in the namespace, until another policy allows something.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# 2. DNS: every pod resolves names (redis, validator, rarebit-pg-rw) through the cluster's DNS. Without this,
+#    every connection fails at the name lookup, which looks like the service being down.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# 3. Within the preview: its pods talk to each other freely (game → redis and validator, validator → Postgres).
+#    They're one pull request's code, so the line is drawn around the namespace, not inside it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - podSelector: {}
+---
+# 4. Players: the ingress controller reaches the web UI and the game on their port, and nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [web, game]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.ingressFromNamespace }}
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# 5. Postgres's operator: CloudNativePG (in cnpg-system) asks each instance for its status on port 8000, and
+#    the instance (and its initdb Job) watches its Cluster through the Kubernetes API, on 443 or, after the
+#    Service's address is translated, the API server's own 6443.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-operator
+  labels:
+    {{- include "preview.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: rarebit-pg
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443

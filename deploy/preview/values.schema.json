@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "A preview's base (deploy/preview, ADR 0081)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["number", "origin", "ingressClassName", "ingressFromNamespace", "postgres", "quota"],
+  "properties": {
+    "global": { "type": "object" },
+    "number": {
+      "description": "The pull request's number, as text",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,6}$"
+    },
+    "origin": {
+      "description": "http(s)://pr-<number>.<preview domain>[:port] (ADR 0080)",
+      "type": "string",
+      "pattern": "^https?://pr-[1-9][0-9]{0,6}(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(:[1-9][0-9]{0,4})?$"
+    },
+    "ingressClassName": { "enum": ["traefik", "alb"] },
+    "ingressFromNamespace": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
+    "postgres": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "storage"],
+      "properties": {
+        "image": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$" },
+        "storage": { "type": "string", "pattern": "^[1-9][0-9]*Gi$" }
+      }
+    },
+    "quota": {
+      "type": "object",
+      "required": ["services.loadbalancers", "services.nodeports"],
+      "properties": {
+        "services.loadbalancers": { "const": "0" },
+        "services.nodeports": { "const": "0" }
+      },
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

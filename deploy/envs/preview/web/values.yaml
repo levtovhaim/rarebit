@@ -1,0 +1,4 @@
+# A preview (ADR 0081): one web UI, behind the preview's own Ingress (deploy/preview), not the shared chart's.
+replicas: 1
+ingress:
+  enabled: false

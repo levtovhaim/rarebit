@@ -44,9 +44,10 @@ How it works: ADRs [0051](docs/adr/0051-argo-cd-deploys-each-environment-from-gi
 
 The kind cluster also runs:
 - **Prometheus and Grafana,** with the "Game overview" dashboard (ADRs [0053](docs/adr/0053-metrics-with-kube-prometheus-stack.md) and [0055](docs/adr/0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md));
-- **Kyverno,** auditing the app namespace against the golden path's rules ([ADR 0054](docs/adr/0054-policies-as-code-with-kyverno-audit-first.md)).
+- **Kyverno,** auditing the app namespace against the golden path's rules ([ADR 0054](docs/adr/0054-policies-as-code-with-kyverno-audit-first.md));
+- **a preview per pull request,** at `http://pr-<number>.preview.localhost:8090`, from the images CI built for it, once the previews GitHub App's key is set in `.mise.local.toml` and `aws login` is current ([runbook](docs/runbooks/previews.md), ADRs [0080](docs/adr/0080-a-hostname-per-preview.md)–[0085](docs/adr/0085-kind-pulls-pr-images-through-an-ecr-mirror.md)).
 
-The runbook says how to open each.
+The runbook says how to open each. After each main build, CI opens a pull request that promotes the new images to prod by digest, and it merges itself once its checks pass ([ADR 0084](docs/adr/0084-promotion-pull-requests-from-a-github-app.md)).
 
 ## Contributing
 

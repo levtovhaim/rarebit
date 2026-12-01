@@ -16,7 +16,7 @@ repos:
       - id: check-yaml
         args: [--allow-multiple-documents]
         # Helm templates are Go templates that render to YAML, not YAML themselves (make deploy checks them)
-        exclude: ^(deploy/charts/[^/]+|deploy/platform/[^/]+|infra/modules/[^/]+/chart)/templates/
+        exclude: ^(deploy/charts/[^/]+|deploy/platform/[^/]+|deploy/preview|infra/modules/[^/]+/chart)/templates/
       - id: check-toml
       - id: check-json
       - id: check-added-large-files
@@ -90,7 +90,7 @@ repos:
         entry: yamllint
         language: system
         types: [yaml]
-        exclude: ^(deploy/charts/[^/]+|deploy/platform/[^/]+|infra/modules/[^/]+/chart)/templates/
+        exclude: ^(deploy/charts/[^/]+|deploy/platform/[^/]+|deploy/preview|infra/modules/[^/]+/chart)/templates/
       - id: permission-gate-tests
         name: permission gate tests (.claude/hooks)
         entry: bash .claude/hooks/test-readonly-gate.sh

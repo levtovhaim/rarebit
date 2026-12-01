@@ -1,0 +1,70 @@
+# Runbook: previews and promotions
+
+- **Alert(s):** none yet: a missing or failed preview shows on its pull request (the preview comment), a stuck promotion as an open `promote/` pull request
+- **Service:** the platform (`deploy/argocd/apps/previews.yaml`, `deploy/preview`, `ci/preview-state.sh`, `ci/promote.sh`)
+- **Severity:** ticket
+- **Last fired on purpose:** never
+
+## What it means
+
+**A preview** (ADRs 0080–0083, 0085) is a pull request's own environment, in namespace `pr-<number>` of a cluster that takes previews (kind, for now):
+
+1. CI builds the pull request's three images, pushes them, and writes `pr-<number>.yaml` on the `previews` branch: the commit and each image by digest (ci.yml's `preview` job). The first time, it labels the pull request `preview`.
+2. Argo CD's `previews-base` and `previews` ApplicationSets see an open pull request with the label and a file, and make two Applications: `pr-<n>-base` (namespace, quota, network policies, Ingress, Postgres, Redis's password, from the cluster's own branch) and `pr-<n>` (the services, from the pull request's commit).
+3. When `pr-<n>` is Synced and Healthy, Argo CD comments the address on the pull request, as the previews GitHub App: `http://pr-<n>.preview.localhost:8090` on kind.
+4. Closing the pull request, or removing its label, deletes both Applications and with them the namespace and everything in it. The janitor (`.github/workflows/previews.yml`) drops the state file, and takes the label off a pull request idle for 48 hours.
+
+**A promotion** (ADR 0084): after a main build that pushed images, ci.yml's `promote` job opens `promote/main-<sha7>` as the promoter GitHub App, pinning the new digests in `deploy/envs/<env>/<service>/image-tags.yaml`, and turns on auto-merge. It merges itself when ci-ok passes; Argo CD then rolls the environment out from git.
+
+## Impact on players
+
+None: previews are for contributors, and a stuck promotion leaves an environment on its last good images.
+
+## Diagnose (first 5 minutes)
+
+**No preview comment within 10 minutes of a push:**
+
+1. Did CI publish it? The run's `preview` job: skipped means no preview was wanted (a fork, a `promote/` branch, or a change outside the validator, game, web and deploy checks without the label); failed means its log says why. Then:
+   ```bash
+   gh api 'repos/levtovhaim/rarebit/contents/pr-<n>.yaml?ref=previews' --jq .content | base64 -d
+   gh pr view <n> --json labels --jq '.labels[].name'
+   ```
+2. Does the cluster take previews? `kubectl --context kind-rarebit -n argocd get secret in-cluster -o jsonpath="{.metadata.labels['rarebit/previews']}"` prints `enabled`; if not, `make kind-up` said why ("no previews").
+3. Did the sets make the Applications? `kubectl --context kind-rarebit -n argocd get applicationset previews previews-base -o jsonpath='{range .items[*]}{.metadata.name}: {.status.conditions[?(@.type=="ErrorOccurred")].message}{"\n"}{end}'`, then `kubectl --context kind-rarebit -n argocd get applications -l rarebit/preview=<n>`. A generator error that names GitHub means the previews App's key or installation (`previews-github-app` in `argocd`).
+4. The Applications' state: `kubectl --context kind-rarebit -n argocd get application pr-<n> -o jsonpath='{.status.sync.status} {.status.health.status} {.status.operationState.message}'`, then the pods: `kubectl --context kind-rarebit -n pr-<n> get pods,events --sort-by=.lastTimestamp`.
+   - `ErrImagePull` from the ECR host on kind: the mirror's 12-hour token expired (`docker logs kind-ecr-mirror` says unauthorized): run `make kind-up` again.
+   - The services can't sync because the namespace doesn't exist: `pr-<n>-base` failed first; its message says why.
+   - An image tag or commit shown as `invalid`: the state file didn't pass the checks (ADR 0082); push again, and read the `preview` job's log.
+5. Healthy, but no comment: the notifications controller's log, `kubectl --context kind-rarebit -n argocd logs deploy/argocd-notifications-controller --since=30m`. "Bad credentials" or 404: the App's key, ID or installation in `argocd-notifications-secret`.
+
+**A closed pull request's preview still there after 10 minutes:**
+
+1. `kubectl --context kind-rarebit -n argocd get applications -l rarebit/preview=<n>`: still listed means the sets still see it (reopened? the label back?), or a deletion waiting on its finalizer (`.metadata.deletionTimestamp` set; see the events of `pr-<n>`).
+2. `kubectl --context kind-rarebit get namespace pr-<n> -o jsonpath='{.status.conditions}'`: a namespace stuck `Terminating` names the object holding it, often CloudNativePG's Cluster when its operator isn't running.
+
+**No promotion pull request after a main build:** the run's `promote` job. Skipped means no image was pushed (nothing a service runs changed). Failed: its log. "Not found" from the token step means the `promotion` environment, its `PROMOTER_CLIENT_ID` variable or its `PROMOTER_PRIVATE_KEY` secret.
+
+**A promotion pull request that doesn't merge:** its checks. `pick the checks` failing names a file outside the promotion lane (`ci/promotion-guard.sh`); `deploy` failing names what the new pin broke in the render.
+
+## Fix
+
+- **End a preview:** remove the `preview` label, or close the pull request. To bring it back: add the label and push.
+- **Renew kind's ECR token:** `make kind-up` (WSL, from the repository root). It changes Docker on this machine only.
+- **A namespace stuck Terminating on kind:** start what holds it (CloudNativePG: its Application), or delete the cluster with `make kind-down`. Never remove finalizers in an environment that matters.
+- **A promotion that failed ci-ok:** fix main; the next build's promotion supersedes it and closes it.
+- **Undo a promotion:** a pull request that reverts its commit on main (`gh pr create` from `git revert`), which Argo CD rolls out like any change. In a hurry, run the rollback through a normal pull request too: `main` never takes a direct push (rule 1).
+
+## Verify
+
+- A preview: its comment says "Preview ready", and `curl -s http://pr-<n>.preview.localhost:8090/socket.io/?EIO=4 -o /dev/null -w '%{http_code}'` and the page answer on kind.
+- An ended preview: `kubectl --context kind-rarebit get namespace pr-<n>` is NotFound.
+- A promotion: the environment's `image-tags.yaml` on main holds the new digest, and Argo CD's Application for the service is Synced to that commit.
+
+## Roll back or escalate
+
+Previews are disposable: when in doubt, end it and push again. A promotion is undone by a revert pull request.
+
+## Prevention
+
+- Previews in AWS, with a domain, the key from External Secrets and the ALB's ingress (ADR 0080).
+- A pull-only role for kind's ECR mirror (ADR 0085).

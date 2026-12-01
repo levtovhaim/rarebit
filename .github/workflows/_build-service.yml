@@ -27,6 +27,8 @@ name: _build-service
 # - The ECR login goes into a Docker config of the job's own, deleted at the end with the token file.
 # - The account ID is the secret RAREBIT_AWS_ACCOUNT_ID (ADR 0035), so the logs mask it; the job summary
 #   names the repository and tag without the registry's host.
+# - The pushed image's <tag>@<digest> goes on as the artifact digest-<service>, for ci.yml's delivery jobs: a
+#   pull request's preview state (ADR 0082) and main's promotion (ADR 0084).
 
 on:
   workflow_call:
@@ -212,6 +214,18 @@ jobs:
             [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $REPO:$TAG after the push"; exit 1; }
           fi
           echo "| $SERVICE | \`$REPO:$TAG\` | \`$digest\` |" >>"$GITHUB_STEP_SUMMARY"
+          # For delivery: a preview's state or a promotion pins this image by digest (ADRs 0082, 0084).
+          mkdir -p "$RUNNER_TEMP/digest"
+          printf '%s@%s\n' "$TAG" "$digest" >"$RUNNER_TEMP/digest/$SERVICE"
+
+      - name: Hand the digest on
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ inputs.service }}
+          path: ${{ runner.temp }}/digest/${{ inputs.service }}
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true # a re-run of this job replaces its own earlier upload
 
       - name: Log out, and drop the token
         if: always()
