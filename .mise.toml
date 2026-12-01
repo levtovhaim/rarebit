@@ -40,6 +40,12 @@ kind = "0.33.0"
 argocd = "3.6.1"
 stern = "1.35.0"
 k9s = "0.51.0"
+# The alerts' linters (make deploy): promtool checks and unit-tests the rules, amtool the Alertmanager config
+# and its routes. Each at the version kube-prometheus-stack 93.7.0 runs (Prometheus 3.16.0, 2026-11-05;
+# Alertmanager 0.35.0, 2026-11-09), so the parsers agree; checked 2026-12-01 (0.35.1 is under 7 days old).
+# mise checks each archive against the SHA-256 digest GitHub's API reports for that release asset.
+"aqua:prometheus/prometheus" = "3.16.0"
+"aqua:prometheus/alertmanager" = "0.35.0"
 
 # Cloud and GitHub CLIs. aws-cli 2.32+ is needed for `aws login`.
 aws-cli = "2.40.4"
