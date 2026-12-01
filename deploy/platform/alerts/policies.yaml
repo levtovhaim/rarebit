@@ -17,11 +17,24 @@ spec:
         # A new violation: Kyverno's admission controller saw a create or update that fails a policy. The
         # background scans re-count every old violation on each pass, so only admission results are new ones.
         # It fires for 10 minutes after each, then resolves: the PolicyReport keeps the record.
+        # Two ways a violation shows: a fail count that grew (increase), or one that appeared at all, since
+        # Kyverno creates a policy's fail series with its first failure, at 1, and increase() needs an earlier
+        # sample to count from (found on kind: the first violation of a policy never fired). A Prometheus that
+        # restarted sees every existing count as new for 10 minutes (docs/runbooks/policy-violations.md).
         - alert: PolicyViolation
           expr: |
-            sum by (policy_name, resource_namespace, resource_kind) (
-              increase(kyverno_validating_policy_results_total{result="fail", execution_cause="admission_request"}[10m])
-            ) > 0
+            (
+              sum by (policy_name, resource_namespace, resource_kind) (
+                increase(kyverno_validating_policy_results_total{result="fail", execution_cause="admission_request"}[10m])
+              ) > 0
+            )
+            or
+            (
+              sum by (policy_name, resource_namespace, resource_kind) (
+                kyverno_validating_policy_results_total{result="fail", execution_cause="admission_request"}
+                  unless kyverno_validating_policy_results_total{result="fail", execution_cause="admission_request"} offset 10m
+              ) > 0
+            )
           labels:
             severity: warning
           annotations:

@@ -15,6 +15,8 @@ It fires at the violation and resolves 10 minutes later; the PolicyReport in the
 
 The background scans re-check every resource each pass and count old failures again, so the alert counts admission requests only: a new or changed resource.
 
+Kyverno creates a policy's fail count with its first failure, already at 1, and `increase()` has no earlier sample to count from, so the rule also fires on a fail count that didn't exist 10 minutes before. One side effect: for 10 minutes after Prometheus restarts (its data is in an `emptyDir`), every admission failure since Kyverno started looks new, and fires again.
+
 ## Impact on players
 
 None directly. A broken rule is a gap the golden path's checks (`make deploy`) should have caught: an image by tag can change under us, a pod without probes gets traffic before it's ready, one without limits can starve its node.

@@ -82,7 +82,7 @@ amtool --alertmanager.url=http://127.0.0.1:9093 alert add DeliveryTest severity=
 | `ValidatorMigrateFailed` | A test branch whose migrate Job gets a wrong `DATABASE_URL`, on a kind cluster pointed at it. |
 | `ValidatorNormalizerMismatch` | A test branch with a changed normalizer version, and its migrate Job removed. |
 | `PolicyViolation` | `kubectl -n rarebit run tagged --image=redis:8 --restart=Never` (an image by tag), then delete the pod. |
-| `KedaScalerErrors` | A NetworkPolicy made by hand in `monitoring` that denies ingress from the `keda` namespace, for 15 minutes; then delete it. |
+| `KedaScalerErrors` | A NetworkPolicy made by hand in `monitoring` that denies ingress to Prometheus from the `keda` namespace, for 15 minutes; then delete it. **Restart KEDA's operator after applying it** (`kubectl -n keda rollout restart deploy/keda-operator`): a NetworkPolicy doesn't cut a connection that's already open, and KEDA keeps one open to Prometheus. |
 
 ## Roll back or escalate
 

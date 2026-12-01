@@ -32,3 +32,31 @@ tests:
       - eval_time: 15m
         alertname: PolicyViolation
         exp_alerts: [] # no new violation for 10 minutes
+
+  # As Kyverno exposes it: a policy's fail series appears with its first failure, already at 1 (absent before).
+  # increase() can't see that one; the series' appearing is the violation. 10 minutes on, it's old.
+  - interval: 1m
+    input_series:
+      - series: 'kyverno_validating_policy_results_total{namespace="kyverno", execution_cause="admission_request", policy_name="require-image-digest", resource_kind="Pod", resource_namespace="rarebit", result="fail"}'
+        values: "_ _ _ 1x20"
+      - series: 'kyverno_validating_policy_results_total{namespace="kyverno", execution_cause="admission_request", policy_name="require-probes", resource_kind="Pod", resource_namespace="rarebit", result="pass"}'
+        values: "_ _ _ 1x20"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PolicyViolation
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PolicyViolation
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              policy_name: require-image-digest
+              resource_kind: Pod
+              resource_namespace: rarebit
+            exp_annotations:
+              summary: "A Pod in rarebit breaks policy require-image-digest."
+              description: "Kyverno admitted it (the policies audit, ADR 0054); the PolicyReport in rarebit names the resource and the message."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/policy-violations.md#policyviolation
+      - eval_time: 18m
+        alertname: PolicyViolation
+        exp_alerts: [] # the series is 10 minutes old, and unchanged
