@@ -73,3 +73,5 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const allowedOrigins = raw === "*" ? null : raw.split(",").map((o) => o.trim());
   return { ...parsed.data, allowedOrigins };
 }
+
+// stand-in commit of plat bench agents, si-policy-b10-1201T122943
