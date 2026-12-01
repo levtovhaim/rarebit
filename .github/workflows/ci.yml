@@ -180,7 +180,8 @@ jobs:
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       class: light
-      tools: helm kubeconform jq aqua:mikefarah/yq helm-ct kube-linter github:helm-unittest/helm-unittest
+      # promtool and amtool: the alerts' tests (deploy/test/alerts.sh, ADR 0100)
+      tools: helm kubeconform jq aqua:mikefarah/yq helm-ct kube-linter github:helm-unittest/helm-unittest aqua:prometheus/prometheus aqua:prometheus/alertmanager
       targets: deploy
 
   # native and validator are the compile-bound checks, so heavy-build, until #67's measurements
