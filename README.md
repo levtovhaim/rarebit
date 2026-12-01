@@ -56,3 +56,5 @@ Read [CLAUDE.md](CLAUDE.md) first. It holds the rules every contributor follows,
 ## License
 
 [MIT](LICENSE)
+
+<!-- A control for the promotion check (#107): never merged. -->
