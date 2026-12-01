@@ -158,6 +158,9 @@ def agents_settings() -> None:
 @bench.command("agents")
 def bench_agents(
     from_run: str = typer.Option("", "--from", help="The `plat agents run` whose commits to replay"),
+    stand_in: bool = typer.Option(
+        False, "--stand-in", help="Commits plat makes itself instead, one line per backlog issue's area, no model"
+    ),
     burst: int = typer.Option(1, min=1, max=20, help="How many pull requests to open at once"),
     agent_prs: bool = typer.Option(False, "--agent-prs", help="Measure the run's own pull requests instead"),
     report: bool = typer.Option(False, "--report", help="Only print the table of every burst in the CSV"),
@@ -168,30 +171,41 @@ def bench_agents(
         None, help="Where the rows go [default: docs/benchmarks/data/parallel-agents.csv in this checkout]"
     ),
 ) -> None:
-    """A burst: N agent commits re-opened as N pull requests at once on the current RUNNER_FLEET; waits for
-    CI and records every job (ADR 0092). The replays are closed, and their branches deleted, at the end."""
+    """A burst: N agent commits (or N stand-ins) opened as N pull requests at once on the current RUNNER_FLEET;
+    waits for CI and records every job (ADR 0092). The pull requests are closed, and their branches deleted,
+    at the end."""
     if out is None:
         out = bench_lib.repo_root() / "docs" / "benchmarks" / "data" / "parallel-agents.csv"
     if report:
         typer.echo(bench_agents_lib.markdown(bench_agents_lib.summarize(bench_agents_lib.read_csv(out))))
         return
-    if not from_run:
-        raise _refused(ValueError("--from RUN_ID is required"))
-    layout = agents_lib.Layout(agents_lib.agents_home(dict(os.environ)), from_run)
+    if bool(from_run) == stand_in:
+        raise _refused(ValueError("give either --from RUN_ID or --stand-in"))
+    if stand_in and agent_prs:
+        raise _refused(ValueError("--agent-prs needs --from RUN_ID"))
+    layout = agents_lib.Layout(agents_lib.agents_home(dict(os.environ)), from_run or "stand-in")
     try:
-        manifest = agents_lib.load_manifest(layout.run_dir)
         fleet = agents_lib.gh_variable("RUNNER_FLEET", repo) or "policy"
         if agent_prs:
+            manifest = agents_lib.load_manifest(layout.run_dir)
             picked = [a for a in manifest["agents"] if a.get("pr")]
             bench_id = f"agents-{from_run}"
             prs = {int(a["pr"]): a["branch"] for a in picked}
             runs = bench_agents_lib.wait_for_runs(repo, prs, timeout_min * 60, typer.echo)
             burst = len(picked)
         else:
-            picked = bench_agents_lib.pick_commits(manifest, burst)
             bench_id = bench_agents_lib.bench_id_for(fleet, burst, bench_agents_lib.now())
+            if stand_in:
+                bench_id = f"si-{bench_id}"
+                agents_lib.ensure_mirror(layout, repo)
+            else:
+                picked = bench_agents_lib.pick_commits(agents_lib.load_manifest(layout.run_dir), burst)
             token = _mint(repo)
             try:
+                if stand_in:
+                    bot = agents_lib.github("GET", f"/users/{token.app_slug}%5Bbot%5D", token.token)
+                    identity = agents_lib.bot_identity(token.app_slug, int(bot["id"]))
+                    picked = bench_agents_lib.stand_ins(layout.mirror, burst, bench_id, identity)
                 opened = bench_agents_lib.replay(layout.mirror, repo, bench_id, picked, token)
             finally:
                 agents_lib.revoke(token)

@@ -5,6 +5,10 @@ moment, on whatever fleet RUNNER_FLEET picks, waits for each one's ci.yml run, a
 queue time, run time, how many ran and waited at once, and how long until every ci-ok was in. The same
 commits on every fleet and burst size, so the fleets get the same work and the model is paid once.
 
+Without an agent run, `--stand-in` makes the burst's commits itself: one line in one file of each backlog
+issue's area. CI picks its checks by path (ci/checks.yaml), so a stand-in runs the same jobs an agent's
+commit in that area would, and no model runs at all.
+
 Pure functions turn the API's objects into rows and sums; `replay`, `wait_for_runs` and `close` are the
 calls out (gh, git), and only they need the agent App's token.
 """
@@ -17,6 +21,7 @@ import os
 import re
 import statistics
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -142,8 +147,9 @@ def markdown(summaries: list[BurstSummary]) -> str:
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for s in summaries:
+        source = " (stand-ins)" if s.bench_id.startswith("si-") else ""
         lines.append(
-            f"| {s.runner_fleet} | {s.burst} | {s.jobs} | {s.ci_ok_passed}/{s.prs} | {s.makespan_s / 60:.1f} "
+            f"| {s.runner_fleet}{source} | {s.burst} | {s.jobs} | {s.ci_ok_passed}/{s.prs} | {s.makespan_s / 60:.1f} "
             f"| {s.pr_to_ci_ok_median_s / 60:.1f} / {s.pr_to_ci_ok_max_s / 60:.1f} "
             f"| {s.queue_median_s:.0f} / {s.queue_p95_s:.0f} / {s.queue_max_s:.0f} "
             f"| {s.max_running} ({s.max_running_incredibuild}) | {s.max_queued} |"
@@ -181,21 +187,92 @@ def pick_commits(manifest: dict, burst: int) -> list[dict]:
     done = [a for a in manifest["agents"] if a.get("sha") and a.get("pr")]
     if len(done) < burst:
         raise agents_lib.AgentError(f"a burst of {burst} needs {burst} agent commits; run {manifest['run_id']} has {len(done)}")
-    return done[:burst]
+    return [{**a, "lead": f"A replay of #{a['pr']}"} for a in done[:burst]]
+
+
+# ---------------------------------------------------------------- stand-ins: commits plat makes itself
+
+# One file in the area of each `agent-task` issue (#95-#104), in that order: a burst of N takes the first N.
+# The file decides which checks run (ci/checks.yaml), so each stand-in fans out like the agent's work would.
+STAND_INS: tuple[tuple[int, str, str], ...] = (
+    (95, "a category's word list", "data/categories/plant.json"),
+    (96, "the game's settings", "apps/game/src/config.ts"),
+    (97, "a game metric", "apps/game/src/metrics.ts"),
+    (98, "a validator metric", "apps/validator/internal/server/server.go"),
+    (99, "a bots option", "apps/bots/src/config.ts"),
+    (100, "the page title", "apps/web/src/App.tsx"),
+    (101, "the round timer", "apps/web/src/Timer.tsx"),
+    (102, "a Grafana panel", "deploy/platform/dashboards/game-overview.yaml"),
+    (103, "native's tests", "native/hebrew-normalize/tests/normalize_test.cpp"),
+    (104, "the game's README", "apps/game/README.md"),
+)
+LINE_COMMENT = {".ts": "// {}", ".tsx": "// {}", ".go": "// {}", ".cpp": "// {}", ".yaml": "# {}", ".md": "<!-- {} -->"}
+
+
+def stand_in_edit(path: str, text: str, tag: str) -> str:
+    """One line more that every linter, compiler and test still accepts: a comment at the end, or, in JSON,
+    which has none, one more space after the first key."""
+    suffix = Path(path).suffix
+    if suffix == ".json":
+        if '": "' not in text:
+            raise agents_lib.AgentError(f"no key to space out in {path}")
+        return text.replace('": "', '":  "', 1)
+    if suffix not in LINE_COMMENT:
+        raise agents_lib.AgentError(f"no stand-in edit for {path}")
+    return text + ("" if text.endswith("\n") else "\n") + LINE_COMMENT[suffix].format(tag) + "\n"
+
+
+def _git_bytes(args: list[str], cwd: Path, env: dict[str, str] | None = None, data: bytes | None = None) -> bytes:
+    return subprocess.run(["git", *args], cwd=cwd, env=env or agents_lib.git_env(), input=data,
+                          capture_output=True, check=True).stdout
+
+
+def stand_in_commit(mirror: Path, base: str, path: str, tag: str, message: str, identity: tuple[str, str]) -> str:
+    """A commit on `base` that changes `path` only, written straight into the bare mirror (a throwaway index,
+    no work tree, nothing checked out)."""
+    name, email = identity
+    text = _git_bytes(["show", f"{base}:{path}"], mirror).decode("utf-8")
+    blob = _git_bytes(["hash-object", "-w", "--stdin"], mirror,
+                      data=stand_in_edit(path, text, tag).encode("utf-8")).decode().strip()
+    mode = _git_bytes(["ls-tree", base, "--", path], mirror).decode().split()[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        env = agents_lib.git_env({"GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_AUTHOR_NAME": name,
+                                  "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email})
+        _git_bytes(["read-tree", base], mirror, env)
+        _git_bytes(["update-index", "--cacheinfo", f"{mode},{blob},{path}"], mirror, env)
+        tree = _git_bytes(["write-tree"], mirror, env).decode().strip()
+        return _git_bytes(["commit-tree", tree, "-p", base, "-m", message], mirror, env).decode().strip()
+
+
+def stand_ins(mirror: Path, burst: int, bench_id: str, identity: tuple[str, str],
+              table: tuple[tuple[int, str, str], ...] = STAND_INS) -> list[dict]:
+    """The first `burst` stand-ins, each on the mirror's current main. Their text names no issue with `#`,
+    so the bursts don't fill the issues' timelines with references."""
+    if burst > len(table):
+        raise agents_lib.AgentError(f"a stand-in burst is at most {len(table)} pull requests")
+    base = _git_bytes(["rev-parse", "main^{commit}"], mirror).decode().strip()
+    picked = []
+    for issue, about, path in table[:burst]:
+        message = (f"chore: bench stand-in for issue {issue}'s area ({bench_id})\n\n"
+                   f"One comment line in {path}, written by plat bench agents with no model. Never merged.\n")
+        sha = stand_in_commit(mirror, base, path, f"stand-in commit of plat bench agents, {bench_id}", message, identity)
+        picked.append({"issue": issue, "sha": sha, "title": f"stand-in for {about}",
+                       "lead": f"A stand-in for issue {issue}'s area: one line in `{path}`, written by plat with no model"})
+    return picked
 
 
 # ---------------------------------------------------------------- calls out
 
 
 def replay(mirror: Path, repo: str, bench_id: str, picked: list[dict], token: agents_lib.Token) -> dict[int, int]:
-    """Pushes every branch in one push from plat's mirror (which holds the agents' checked commits), then
-    opens the N pull requests at once. Returns PR -> issue."""
+    """Pushes every branch in one push from plat's mirror (which holds the agents' checked commits, or the
+    stand-ins), then opens the N pull requests at once. Returns PR -> issue."""
     refspecs = [f"{a['sha']}:refs/heads/{replay_branch(bench_id, a['issue'])}" for a in picked]
     agents_lib.push(mirror, repo, refspecs, token)
     gh_env = {**os.environ, "GH_TOKEN": token.token, "GH_PROMPT_DISABLED": "1"}
 
     def open_pr(a: dict) -> tuple[int, int]:
-        body = (f"A replay of #{a['pr']} for `plat bench agents` (burst `{bench_id}`, ADR 0092). "
+        body = (f"{a['lead']}, for `plat bench agents` (burst `{bench_id}`, ADR 0092). "
                 "Not for merge: closed, and its branch deleted, when the burst's CI is done.")
         out = subprocess.run(
             ["gh", "pr", "create", "--repo", repo, "--draft", "--base", "main", "--head", replay_branch(bench_id, a["issue"]),

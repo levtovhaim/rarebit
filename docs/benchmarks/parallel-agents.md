@@ -10,6 +10,8 @@ The question: when N agents open pull requests at about the same time, where doe
 2. **Bursts, per fleet.** With `RUNNER_FLEET` set to one fleet, `plat bench agents --from <run> --burst N` re-opens N of those commits as N draft pull requests in one moment, and records every job of their `ci.yml` runs. The same commits on every fleet and burst. Then 1, 5 and 10, on `github`, `incredibuild` and `policy`.
 
    Once preview environments are in (#107), the agents' own pull requests also build every image and get a preview; the replays' `agent/bench-*` branches don't, so the bursts measure CI alone.
+
+   **Stand-ins (`--stand-in`):** until the agents run, `plat` writes the bursts' commits itself, one comment line in one file of each backlog issue's area, with no model (ADR 0092). CI picks and runs its checks by path, so each stand-in runs the jobs an agent's commit in that area would. A burst of N takes the first N of #95–#104, in order.
 3. **Per job:** queue (created → started), run time, the fleet it really ran on (its runner group), its conclusion. **Per burst:**
    - first pull request opened → last `ci-ok` done;
    - each pull request's time to `ci-ok`;

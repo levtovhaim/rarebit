@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -83,3 +86,78 @@ def test_pick_commits_needs_enough_agents():
 def test_replay_names():
     assert bench_agents.bench_id_for("incredibuild", 5, datetime(2026, 12, 1, 9, 5, 7, tzinfo=UTC)) == "incredibuild-b5-1201T090507"
     assert bench_agents.replay_branch("github-b1-x", 44) == "agent/bench-github-b1-x-44"
+
+
+# ---------------------------------------------------------------- stand-ins
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("path, text, want_tail", [
+    ("apps/game/src/config.ts", "export const a = 1;\n", "// tag\n"),
+    ("apps/web/src/App.tsx", "x\n", "// tag\n"),
+    ("apps/validator/internal/server/server.go", "package server\n", "// tag\n"),
+    ("native/x/tests/t.cpp", "int x;", "int x;\n// tag\n"),  # no final newline: one is added first
+    ("deploy/platform/dashboards/d.yaml", "a: 1\n", "# tag\n"),
+    ("apps/game/README.md", "# Game\n", "<!-- tag -->\n"),
+])
+def test_stand_in_edit_appends_one_comment_line(path, text, want_tail):
+    new = bench_agents.stand_in_edit(path, text, "tag")
+    assert new.endswith(want_tail) and new.startswith(text.rstrip("\n"))
+    assert new.count("\n") == text.rstrip("\n").count("\n") + 2
+
+
+def test_stand_in_edit_keeps_json_equal():
+    text = '{\n  "id": "plant",\n  "name": "x"\n}\n'
+    new = bench_agents.stand_in_edit("data/categories/plant.json", text, "tag")
+    assert new != text and json.loads(new) == json.loads(text) and new.count('":  "') == 1
+
+
+def test_stand_in_edit_refuses_what_it_cant_edit_safely():
+    with pytest.raises(agents.AgentError):
+        bench_agents.stand_in_edit("Makefile", "all:\n", "tag")
+    with pytest.raises(agents.AgentError):
+        bench_agents.stand_in_edit("data/categories/x.json", "[]\n", "tag")
+
+
+def test_every_stand_in_is_a_real_unprotected_file_with_an_edit():
+    issues = [issue for issue, _, _ in bench_agents.STAND_INS]
+    assert issues == sorted(set(issues)) and len(issues) == 10
+    for _, _, path in bench_agents.STAND_INS:
+        assert (REPO_ROOT / path).is_file(), path
+        assert not agents.protected(path), path  # stand-ins touch only what an agent may
+        text = (REPO_ROOT / path).read_text(encoding="utf-8")
+        assert bench_agents.stand_in_edit(path, text, "tag") != text
+
+
+def _git(cwd, *args, env=None):
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_stand_ins_are_commits_on_main_that_change_one_file(tmp_path):
+    work, mirror = tmp_path / "w", tmp_path / "m.git"
+    (work / "a" / "b").mkdir(parents=True)
+    (work / "a" / "b" / "f.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    (work / "a" / "g.md").write_text("# שלום\n", encoding="utf-8")
+    env = agents.git_env({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                          "GIT_COMMITTER_EMAIL": "t@t"})
+    _git(tmp_path, "init", "-q", "-b", "main", str(work), env=env)
+    _git(work, "add", ".", env=env)
+    _git(work, "commit", "-qm", "init", env=env)
+    _git(tmp_path, "clone", "-q", "--bare", str(work), str(mirror), env=env)
+    main = _git(mirror, "rev-parse", "main")
+    table = ((7, "one", "a/b/f.ts"), (8, "two", "a/g.md"))
+    bot = ("rarebit-agents[bot]", "1+rarebit-agents[bot]@users.noreply.github.com")
+
+    picked = bench_agents.stand_ins(mirror, 2, "si-x", bot, table)
+
+    assert [p["issue"] for p in picked] == [7, 8]
+    for p, (_, _, path) in zip(picked, table):
+        assert _git(mirror, "rev-parse", f"{p['sha']}^") == main
+        assert _git(mirror, "diff", "--name-only", main, p["sha"]).splitlines() == [path]
+        assert _git(mirror, "log", "-1", "--format=%an|%ae|%cn|%ce", p["sha"]) == "|".join(bot * 2)
+        assert "#" not in _git(mirror, "log", "-1", "--format=%B", p["sha"]) and "#" not in p["lead"]
+    assert _git(mirror, "show", f"{picked[1]['sha']}:a/g.md").startswith("# שלום\n<!-- ")
+    assert _git(mirror, "rev-parse", "main") == main  # main itself is untouched
+    with pytest.raises(agents.AgentError):
+        bench_agents.stand_ins(mirror, 3, "si-x", bot, table)

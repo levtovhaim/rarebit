@@ -58,6 +58,7 @@ uv run plat agents run --count 5 --dry-run        # which issues, and the worst-
 uv run plat agents run --count 5                  # asks once, then runs them all at once
 uv run plat bench agents --from <run> --agent-prs # CI of the agents' own pull requests
 uv run plat bench agents --from <run> --burst 5   # 5 of its commits re-opened at once, on the current fleet
+uv run plat bench agents --stand-in --burst 5     # 5 commits plat makes itself (no model, no LLM_ENABLED needed)
 uv run plat bench agents --report                 # the table of every burst so far
 uv run plat agents clean <run>                    # the run's clones and caches go
 ```

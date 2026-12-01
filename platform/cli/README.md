@@ -12,6 +12,7 @@ uv run plat env up                     # prod up: shows the cost per hour, asks,
 uv run plat env down                   # prod down: platform/env.sh down, which asks once
 uv run plat agents run --count 5       # 5 headless agents at once, one agent-task issue each (asks first)
 uv run plat bench agents --from <run> --burst 5   # 5 of that run's commits as 5 pull requests at once
+uv run plat bench agents --stand-in --burst 5     # the same with 5 commits plat makes itself, no model
 ```
 
 | Command | What it does |
@@ -24,7 +25,7 @@ uv run plat bench agents --from <run> --burst 5   # 5 of that run's commits as 5
 | `plat agents run` | Many headless Claude Code agents at once, one open `agent-task` issue each, each in its own clone in the Linux home under a permission allowlist and Claude Code's OS sandbox (ADR 0091), with no GitHub credential. It fetches each agent's branch into its own mirror, checks the commits (based on main, made by the agent, no protected path, gitleaks), and pushes and opens the pull request as the `rarebit-agents` App, with a token scoped to this repository and to contents + pull requests, revoked right after (ADR 0090). Refused unless `LLM_ENABLED` is `true` and the worst case fits the monthly cap. `--dry-run` shows the issues and the cost. |
 | `plat agents clean` | Removes a run's clones and caches; its pull requests, and the mirror's copy of its commits, stay. |
 | `plat agents settings` | Prints the permissions and sandbox settings an agent runs with. |
-| `plat bench agents` | Replays N of a run's commits as N pull requests at once on the current `RUNNER_FLEET`, waits for CI, records every job (`docs/benchmarks/data/parallel-agents.csv`) and prints the burst's queue and concurrency (ADR 0092); `--agent-prs` measures the run's own pull requests, `--report` prints every burst so far. |
+| `plat bench agents` | Replays N of a run's commits as N pull requests at once on the current `RUNNER_FLEET`, waits for CI, records every job (`docs/benchmarks/data/parallel-agents.csv`) and prints the burst's queue and concurrency (ADR 0092); `--stand-in` makes the commits itself instead (one comment line in each backlog issue's area, no model), `--agent-prs` measures the run's own pull requests, `--report` prints every burst so far. |
 
 Agents: [docs/runbooks/agents.md](../../docs/runbooks/agents.md) has the setup (the App, its key, the sandbox's packages), the caps and the negative controls.
 

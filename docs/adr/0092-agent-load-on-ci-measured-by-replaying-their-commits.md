@@ -22,6 +22,7 @@
   - queue median, p95 and max;
   - the most jobs running at once (and on Incredibuild), and the most waiting at once.
 - **The agents' own run** is measured too (`--agent-prs`): its pull requests arrive as agents finish, not in one moment, which is the realistic arrival pattern.
+- **Stand-ins, when no agent run is at hand (`--stand-in`):** `plat` writes the burst's commits itself, straight into its mirror, with no model. Each is one comment line in one file of a backlog issue's area (a game source file for the game's issues, a word list for the content issue, and so on; a word list gets one more space instead, since JSON has no comments). CI picks its checks by the paths a pull request touches (`ci/checks.yaml`, ADR 0043) and runs each check whole, so a stand-in runs the same jobs, for about as long, as an agent's commit in that area. Their bursts are marked `si-` and reported as stand-ins. The text names no issue with `#`, so bursts don't fill the issues' timelines.
 - **Money:** every agent session has a dollar cap (`--max-budget-usd`, at list price) and a turn cap. `plat` keeps a ledger of what agents spent and refuses a run whose worst case passes the monthly cap (`RAREBIT_AGENTS_MONTHLY_USD`, $30 by default). The repository variable `LLM_ENABLED` is the kill switch, and `plat` refuses to start any agent unless it's `true`. On a Claude subscription the dollars are Claude Code's list-price figures (the quota is the plan's); with an API key they're the bill.
 - **Changing `RUNNER_FLEET` changes every pull request's CI while it's set,** other people's too. A person sets it, or approves each change, and the runs say when it was set.
 
@@ -30,7 +31,7 @@
 | Option | Why not |
 |---|---|
 | A fresh agent run per fleet and burst | 48 sessions, and different code on each fleet, so the fleets don't get the same work |
-| Synthetic pull requests (empty commits, generated diffs) | They don't touch what agents touch, so the checks they trigger aren't the ones real agent work triggers |
+| Empty commits, or diffs in places agents don't work | They don't touch what agents touch, so the checks they trigger aren't the ones real agent work triggers. The stand-ins touch the backlog issues' own areas |
 | A per-pull-request fleet override (a label) | A new way to route jobs, for a measurement. The repository variable already exists, with its runbook |
 
 ## Consequences
@@ -38,6 +39,7 @@
 - **Good:** the fleets are compared on identical commits, so differences come from runners and queues, not from what the agents wrote. The model is paid once.
 - **Bad / risks:**
   - **A replayed burst arrives all at once,** which is harsher than agents finishing minutes apart. Both patterns are measured.
+  - **A stand-in is a one-line change.** It runs the same checks as an agent's commit, but not a failing test, a slower new test, or a commit that touches two areas at once. The agents' own bursts, once they run, show the difference.
   - **Each replayed pull request that changes a service builds and pushes its image** to the pull-request repositories in ECR (seconds of CI, pennies of storage, expired after 7 days; ADR 0036).
   - **While a burst runs on a forced fleet, other open pull requests also run there.**
 
