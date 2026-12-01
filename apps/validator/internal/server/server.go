@@ -368,3 +368,5 @@ func CheckReady(addr string, timeout time.Duration) error {
 	}
 	return nil
 }
+
+// stand-in commit of plat bench agents, si-incredibuild-b5-1201T130752
