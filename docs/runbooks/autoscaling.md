@@ -11,6 +11,8 @@ KEDA scales the game on its players (ADR 0101). The shared chart renders a Scale
 
 The Deployment has no `replicas` of its own: the HPA sets it, and Argo CD never puts a number back.
 
+KEDA watches the `rarebit` namespace only (`watchNamespace`): a ScaledObject anywhere else, a preview's say, is never acted on.
+
 ### KedaScalerErrors
 
 KEDA has failed to read a ScaledObject's metric for 10 minutes: Prometheus is down or slow, the query is wrong, or KEDA can't reach it. After 3 failed reads in a row the ScaledObject's fallback holds the replicas where they are (or raises them to the minimum), so the game keeps its pods and doesn't follow its players.

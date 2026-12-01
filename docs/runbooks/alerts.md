@@ -14,10 +14,13 @@ Prometheus evaluates the rules (ours in [`deploy/platform/alerts`](../../deploy/
 | `severity: critical` (a page) | the Slack channel | every hour until resolved or silenced |
 | `severity: warning` (a ticket), or no severity | the Slack channel | every 12 hours |
 | `severity: info`, `Watchdog`, `InfoInhibitor` | nowhere (Alertmanager and Grafana only) | |
+| anything in a preview's namespace (`pr-<number>`) | nowhere (Alertmanager and Grafana only): a pull request's broken game pages nobody | |
 
 A critical alert hides the warning one of the same name and namespace (inhibit rules), so the SLO's page and ticket don't both post.
 
 The Slack webhook's URL is a secret. Alertmanager reads it from the file `url` in the Secret `alertmanager-slack` (namespace `monitoring`), which is optional: without it, Alertmanager runs, holds every alert, and each notification fails. That's what `AlertmanagerFailedToSendAlerts` reports, so on a cluster without the Secret it fires by design.
+
+Alertmanager's API has no authentication: whatever reaches its port can add a silence or an alert. A NetworkPolicy lets in only Prometheus, Alertmanager's own config reloader and Grafana. kind enforces it; prod's network plugin doesn't enforce NetworkPolicies yet (#72), so there any pod could (ADR 0100).
 
 ## Impact on players
 
@@ -38,16 +41,21 @@ None directly: the alerting path is how anyone hears about the game's problems. 
 
 ## Fix
 
-**Turn delivery on, or replace the webhook.** In Slack, create an incoming webhook for the channel (Slack's free plan allows it). Then make the Secret; it's state-changing, so a human runs it:
+**Turn delivery on.** In Slack, create an incoming webhook for the channel (Slack's free plan allows it). Its URL is a credential: anyone who has it can post to the channel. Make the Secret from it without the URL ever reaching a command line (shell history, the process list); it's state-changing, so a human runs it:
 
-- **kind:**
-  ```bash
-  kubectl --context kind-rarebit -n monitoring create secret generic alertmanager-slack --from-literal=url='<webhook URL>'
-  ```
-  A deleted kind cluster loses it: run it again after `make kind-up`.
+```bash
+read -rs url   # paste the webhook URL, then Enter; nothing is echoed
+printf %s "$url" | kubectl --context kind-rarebit -n monitoring create secret generic alertmanager-slack \
+  --from-file=url=/dev/stdin --dry-run=client -o yaml | kubectl --context kind-rarebit apply -f -
+unset url
+```
+
+- **kind:** as above. A deleted kind cluster loses it: run it again after `make kind-up`.
 - **prod:** the cluster is rebuilt by `plat env up`, so a Secret made by hand dies with it. Until the URL lives in SSM with an ExternalSecret (a follow-up), make it the same way after each `plat env up`, with `--context rarebit-prod`.
 
 Alertmanager reads the file at each notification: no restart. The kubelet refreshes a mounted Secret within about a minute.
+
+**Replace the webhook** (it leaked, or someone left): create a new one in Slack, run the same commands with it (`apply` replaces the Secret), fire a test alert and see it arrive (Verify), then **revoke the old webhook in Slack**: until then, the old URL still posts.
 
 **Silence an alert** while you work on it (expires by itself; Alertmanager keeps silences in its pod's emptyDir, so a restart forgets them):
 ```bash
@@ -55,6 +63,12 @@ amtool --alertmanager.url=http://127.0.0.1:9093 silence add alertname=GameNotRea
 ```
 
 ## Verify
+
+**A test alert**, to see delivery work (it resolves by itself after 5 minutes):
+```bash
+amtool --alertmanager.url=http://127.0.0.1:9093 alert add DeliveryTest severity=warning namespace=monitoring \
+  --annotation=summary="A test of the alerting path" --end="$(date -u -d '+5 min' +%FT%TZ)"
+```
 
 **Fire one on purpose** (each alert, once, before it counts): make the failure its rule describes, then watch it go pending, firing, and resolved after the fix. Argo CD self-heals what it manages, so a `kubectl scale` or `patch` of ours is undone within seconds: each way below breaks something Argo CD doesn't own. On kind only (state-changing on the local cluster); the date of each goes on the runbook's "Last fired on purpose" line.
 

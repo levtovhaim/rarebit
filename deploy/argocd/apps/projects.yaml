@@ -124,8 +124,9 @@ spec:
 ---
 # KEDA (ADR 0101), apart from the other operators for the same reason as Karpenter: its metrics server serves
 # the external metrics API to the API server, which takes an APIService (cluster-wide) and a RoleBinding in
-# kube-system, to read the API server's own client CA (extension-apiserver-authentication-reader).
-# deploy/test/render.sh checks that kube-system gets that one RoleBinding and nothing else.
+# kube-system, to read the API server's own client CA (extension-apiserver-authentication-reader). It watches
+# the app namespace only, which takes one RoleBinding there. deploy/test/render.sh checks that kube-system and
+# rarebit each get their one RoleBinding and nothing else.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -143,6 +144,8 @@ spec:
       namespace: keda
     - server: https://kubernetes.default.svc
       namespace: kube-system
+    - server: https://kubernetes.default.svc
+      namespace: rarebit
   clusterResourceWhitelist:
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition

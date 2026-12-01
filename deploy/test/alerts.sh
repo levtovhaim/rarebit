@@ -131,6 +131,7 @@ route_to slack alertname=SomethingNew # no severity at all still reaches someone
 route_to null alertname=Watchdog severity=none
 route_to null alertname=InfoInhibitor severity=none
 route_to null alertname=CPUThrottlingHigh severity=info namespace=rarebit
+route_to null alertname=GameNotReady severity=critical namespace=pr-7 # a preview pages nobody
 # Every severity the rules use reaches the channel
 while read -r severity; do
   route_to slack alertname=Any severity="$severity"
@@ -145,6 +146,14 @@ check "Slack's URL file ($path) is in the optional Secret alertmanager-slack, mo
   bash -c "[ -n '$vol' ] && [ -n '$mount' ] && [[ '$path' == '$mount'/* ]]"
 check "every Slack receiver reads its URL from that file" \
   yq -e "[.receivers[].slack_configs[]? | ((has(\"api_url\") | not) and (.api_url_file == \"$path\"))] | all" "$am"
+# Its API has no authentication: a NetworkPolicy lets in Prometheus, its own config reloader and Grafana, in
+# monitoring, and nothing else (no rule without a source, none from another namespace).
+policy='select(.kind == "NetworkPolicy" and .metadata.name == "kube-prometheus-stack-alertmanager")'
+sources="$(yq ea -N "$policy | .spec.ingress[] | (.from // [{\"anything\": true}])[] | (to_entries | map(.key) | join(\"+\")) + \" \" + ((.podSelector.matchLabels // {}) | to_entries | map(.key + \"=\" + .value) | join(\",\"))" "$rendered" | sort -u | tr '\n' ';')"
+check "Alertmanager's NetworkPolicy admits only Prometheus, its config reloader and Grafana (${sources:-no policy})" test "$sources" = \
+  "podSelector app.kubernetes.io/name=alertmanager,component=config-reloader;podSelector app.kubernetes.io/name=grafana;podSelector app.kubernetes.io/name=prometheus;"
+check "Alertmanager's NetworkPolicy selects its pods and limits ingress" \
+  yq ea -e "$policy | ((.spec.podSelector.matchLabels[\"app.kubernetes.io/name\"] == \"alertmanager\") and ((.spec.policyTypes | join(\",\")) == \"Ingress\"))" "$rendered"
 # Routes from this config only: an AlertmanagerConfig anywhere else can't add a receiver (ADR 0100).
 check "Alertmanager reads AlertmanagerConfigs from monitoring only" \
   yq ea -e "$alertmanager | .spec.alertmanagerConfigNamespaceSelector | (((.matchLabels | length) == 1) and (.matchLabels[\"kubernetes.io/metadata.name\"] == \"monitoring\") and (has(\"matchExpressions\") | not))" "$rendered"

@@ -27,6 +27,8 @@
 - every alert goes to one Slack channel through an incoming webhook (Slack's free plan); pages repeat hourly, tickets every 12 hours; `info` alerts, `Watchdog` and `InfoInhibitor` go nowhere; a page hides the ticket of the same name and namespace;
 - the webhook's URL is a secret: Alertmanager reads it from a file in the optional Secret `alertmanager-slack`, never from git. Without the Secret it runs and holds every alert, and each notification fails, which the chart's `AlertmanagerFailedToSendAlerts` reports;
 - routes come from this config only: the chart's default would merge every `AlertmanagerConfig` in every namespace, so it reads them from `monitoring` only;
+- a preview's alerts (namespaces `pr-<number>`) go nowhere: a pull request whose game never gets ready shouldn't page;
+- its API has no authentication, so a NetworkPolicy admits only Prometheus, its own config reloader and Grafana;
 - no service account token: it never calls the API;
 - `amtool check-config`, its templates and its routes (`amtool config routes test`) are tested offline too.
 
@@ -59,4 +61,7 @@ No window is longer than the 24 h Prometheus keeps.
   - Without the Secret (kind by default), `AlertmanagerFailedToSendAlerts` fires all the time. That's true, and the runbook says how to add the Secret.
   - Prometheus's 24 h and its `emptyDir` mean a restart resets every window: the SLO alert is blind for up to the long window after one.
   - `Watchdog` goes nowhere: if the whole alerting path is down, nothing outside the cluster notices.
+- **Accepted risks** (from the security review):
+  - **In prod, any pod can reach Alertmanager's API** until prod's VPC CNI enforces NetworkPolicies (`enableNetworkPolicy`, with #72): a compromised game pod could silence every alert, or post one of its own with a link of its choosing. kind enforces the policy today. Prod is up only during work sessions, with its operator watching.
+  - **Grafana can read the webhook's URL:** its namespaced Role reads Secrets in `monitoring` (its dashboard sidecar watches ConfigMaps and Secrets). A compromised Grafana could post to the channel; the runbook says how to replace and revoke the webhook.
 - **Follow-ups:** the webhook's URL in prod (where it lives across `plat env down`); a dead man's switch; a minimum-traffic condition on the SLO page if quiet hours page.

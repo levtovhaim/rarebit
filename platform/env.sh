@@ -329,6 +329,21 @@ keep_postgres_volume() {
   echo "$volume"
 }
 
+# delete_scaledobjects: the services' ScaledObjects (ADR 0101), before their Deployments, so KEDA doesn't scale
+# a Deployment that's being deleted. KEDA holds each with a finalizer it removes itself; with KEDA down (its
+# operator out of memory, its pod not scheduled) the delete would wait forever, and so would every later down,
+# the nightly one included, with the cluster billing. After 2 minutes the finalizers are cleared instead: the
+# cluster goes too, and a ScaledObject holds nothing outside it.
+delete_scaledobjects() {
+  local sel=app.kubernetes.io/part-of=rarebit,app.kubernetes.io/managed-by=Helm left
+  kc -n "$ns" delete scaledobject -l "$sel" --ignore-not-found --wait=false >/dev/null
+  kc -n "$ns" wait scaledobject -l "$sel" --for=delete --timeout=2m >/dev/null 2>&1 && return 0
+  for left in $(kc -n "$ns" get scaledobject -l "$sel" -o name); do
+    echo "  $left: KEDA didn't release it within 2 minutes; clearing its finalizers" >&2
+    kc -n "$ns" patch "$left" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null
+  done
+}
+
 down() {
   if [ "$yes" = 0 ]; then
     local answer
@@ -363,7 +378,7 @@ down() {
     # A kind from an add-on's CRD is left out when the cluster doesn't serve it (the add-on never synced):
     # kubectl refuses a delete that names an unknown kind, whole, so every later down would stop here too.
     # The core kinds are always named: skipping the Ingress on a passing API error would leave the ALB behind.
-    # ScaledObjects go first, so KEDA doesn't scale a Deployment that's being deleted.
+    # ScaledObjects go first, on their own (delete_scaledobjects).
     step "Services, and the ALB with their Ingresses"
     local kinds=scaledobject,deployment,job,service,serviceaccount,ingress,poddisruptionbudget,servicemonitor
     local -A crd_of=([scaledobject]=scaledobjects.keda.sh [servicemonitor]=servicemonitors.monitoring.coreos.com)
@@ -371,6 +386,10 @@ down() {
     for kind in ${kinds//,/ }; do
       if [ -n "${crd_of[$kind]:-}" ] && ! kc get crd "${crd_of[$kind]}" >/dev/null 2>&1; then
         echo "  no ${kind}s to delete: the cluster doesn't serve the kind" >&2
+        continue
+      fi
+      if [ "$kind" = scaledobject ]; then
+        delete_scaledobjects
         continue
       fi
       served+="${served:+,}$kind"

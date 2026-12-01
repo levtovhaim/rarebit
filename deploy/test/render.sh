@@ -396,12 +396,30 @@ for out in "$tmp"/addon_*_keda.yaml; do
   assert "$env/keda: every CRD it renders carries Prune=false${unguarded:+ (not: $(tr '\n' ' ' <<<"$unguarded"))}" test -z "$unguarded"
   assert "$env/keda: it renders the ScaledObject CRD (crds.install)" \
     test "$(yq ea -N 'select(.kind == "CustomResourceDefinition") | .metadata.name' "$out" | grep -cx scaledobjects.keda.sh)" = 1
-  in_kube_system="$(yq ea -N 'select(.metadata.namespace == "kube-system") | .kind + "/" + .metadata.name + " -> " + .roleRef.kind + "/" + .roleRef.name + " for " + (.subjects | map(.namespace + "/" + .name) | join(","))' "$out")"
+  # in_ns <namespace>: what KEDA renders there, one line each
+  in_ns() { yq ea -N "select(.metadata.namespace == \"$1\") | .kind + \"/\" + .metadata.name + \" -> \" + .roleRef.kind + \"/\" + .roleRef.name + \" for \" + (.subjects | map(.namespace + \"/\" + .name) | join(\",\"))" "$out"; }
+  in_kube_system="$(in_ns kube-system)"
   assert "$env/keda: in kube-system only the metrics server's auth-reader RoleBinding (${in_kube_system//$'\n'/; })" \
     test "$in_kube_system" = "RoleBinding/keda-operator-auth-reader -> Role/extension-apiserver-authentication-reader for keda/keda-metrics-server"
-  # KEDA reads Secrets in its own namespace only (its certificates), and scales Deployments and StatefulSets only.
-  wide="$(yq ea -N 'select(.kind == "ClusterRole") | .rules[].resources[]?' "$out" | grep -xE 'secrets|\*|\*/scale' | sort -u)"
-  assert "$env/keda: no ClusterRole of its grants Secrets, or every kind's scale${wide:+ (does: $(tr '\n' ' ' <<<"$wide"))}" test -z "$wide"
+  # It watches the app namespace only: its operator's wide ClusterRole is bound there and in its own namespace,
+  # by RoleBindings, never cluster-wide.
+  in_rarebit="$(in_ns rarebit)"
+  assert "$env/keda: in rarebit only the operator's RoleBinding (${in_rarebit//$'\n'/; })" \
+    test "$in_rarebit" = "RoleBinding/keda-operator -> ClusterRole/keda-operator for keda/keda-operator"
+  bound="$(yq ea -N 'select(.kind == "ClusterRoleBinding" and .roleRef.name == "keda-operator") | .metadata.name' "$out")"
+  assert "$env/keda: the operator's ClusterRole is bound in no ClusterRoleBinding${bound:+ (is: $bound)}" test -z "$bound"
+  # KEDA reads Secrets in its own namespace only (its certificates), scales Deployments and StatefulSets only,
+  # and mints no service account tokens.
+  wide="$(yq ea -N 'select(.kind == "ClusterRole") | .rules[].resources[]?' "$out" | grep -xE 'secrets|\*|\*/scale|serviceaccounts/token' | sort -u)"
+  assert "$env/keda: no ClusterRole of its grants Secrets, every kind's scale or tokens${wide:+ (does: $(tr '\n' ' ' <<<"$wide"))}" test -z "$wide"
+  # The one APIService is the external metrics API, served by its metrics server over verified TLS, and its webhooks
+  # check KEDA's own kinds only. (Its operator may patch every APIService and webhook, to inject its certificate:
+  # accepted in ADR 0101.)
+  assert "$env/keda: one APIService, external.metrics.k8s.io, from keda/keda-operator-metrics-apiserver, TLS verified" \
+    test "$(yq ea -N 'select(.kind == "APIService") | .metadata.name + " " + .spec.service.namespace + "/" + .spec.service.name + " " + ((.spec.insecureSkipTLSVerify // false) | tostring)' "$out")" = \
+    "v1beta1.external.metrics.k8s.io keda/keda-operator-metrics-apiserver false"
+  groups="$(yq ea -N 'select(.kind == "ValidatingWebhookConfiguration") | .webhooks[].rules[].apiGroups[]' "$out" | sort -u | tr '\n' ' ')"
+  assert "$env/keda: its webhooks check KEDA's own API groups only (${groups:-none})" test "$groups" = "eventing.keda.sh keda.sh "
 done
 for env in "${environments[@]}"; do
   has_keda "$env" && assert "$env: KEDA rendered and checked" test -e "$tmp/addon_${env}_keda.yaml"
@@ -883,6 +901,7 @@ refuse "autoscaling without a metric" game "${keda[@]}"
 refuse "autoscaling on a metric nothing scrapes (no ServiceMonitor)" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set serviceMonitor.enabled=false
 refuse "a query in place of a metric name" game "${keda[@]}" --set 'autoscaling.metric=up} or vector(1000) or up{'
 refuse "a Prometheus outside the cluster" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set autoscaling.prometheus=http://metrics.example.com:9090
+refuse "another service in the cluster as the Prometheus" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set autoscaling.prometheus=http://validator.rarebit.svc:8080
 refuse "a maximum below the minimum" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set autoscaling.minReplicas=4 --set autoscaling.maxReplicas=2
 refuse "autoscaling a Job" validator-migrate "${keda[@]}" --set autoscaling.metric=x
 refuse "autoscaling with Recreate (it stops every pod KEDA started)" redis "${keda[@]}" --set autoscaling.metric=x

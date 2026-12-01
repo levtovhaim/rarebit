@@ -25,6 +25,11 @@ crds:
   additionalAnnotations:
     argocd.argoproj.io/sync-options: Prune=false
 
+# Only the app namespace's ScaledObjects. The operator's wide ClusterRole (Jobs, ConfigMaps, the scale of every
+# Deployment) is then bound in rarebit and keda only, by RoleBindings, instead of cluster-wide: nothing of KEDA's
+# can run a Job in kube-system. Previews don't autoscale.
+watchNamespace: rarebit
+
 # Scale only Deployments and StatefulSets, which KEDA supports out of the box. The chart's default grants the
 # scale subresource of every kind in the cluster ("*").
 rbac:

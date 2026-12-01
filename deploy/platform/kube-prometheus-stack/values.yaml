@@ -20,6 +20,20 @@ alertmanager:
   # After the operator (wave 1) that runs it, like Prometheus
   annotations:
     argocd.argoproj.io/sync-wave: "2"
+  # Its API has no authentication: anything that reaches port 9093 can silence every alert, or post one of its
+  # own to the channel. Only Prometheus (alerts), its own config reloader (the chart's rules) and Grafana (its
+  # Alertmanager data source) may. kind enforces it; prod's VPC CNI doesn't enforce NetworkPolicies yet (#72,
+  # ADR 0100).
+  networkPolicy:
+    enabled: true
+    additionalIngress:
+      - from:
+          - podSelector:
+              matchLabels:
+                app.kubernetes.io/name: grafana
+        ports:
+          - port: 9093
+            protocol: TCP
   config:
     global:
       resolve_timeout: 5m
@@ -40,6 +54,11 @@ alertmanager:
         - receiver: "null"
           matchers:
             - severity = "info"
+        # A preview's alerts (namespaces pr-<number>, ADR 0081): in Alertmanager and Grafana only. A pull
+        # request whose game never gets ready would otherwise page the channel every hour.
+        - receiver: "null"
+          matchers:
+            - namespace =~ "pr-[0-9]+"
         # A page is repeated every hour until it's resolved or silenced; a ticket (warning) every 12 h
         - receiver: slack
           matchers:
