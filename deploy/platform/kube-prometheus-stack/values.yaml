@@ -247,6 +247,39 @@ kube-state-metrics:
       memory: 32Mi
     limits:
       memory: 128Mi
+  # Each ScaledObject's conditions as a metric, kube_keda_scaledobject_condition{condition="Fallback"} (1 while
+  # True), for the KedaScaledObjectFallback alert (deploy/platform/alerts/autoscaling.yaml, ADR 0101). KEDA's own
+  # error counters stop once its fallback takes over (found on kind), so the condition is the signal. Reading
+  # them takes list and watch on scaledobjects (the chart adds the same on CRDs, through which it finds them).
+  rbac:
+    extraRules:
+      - apiGroups: [keda.sh]
+        resources: [scaledobjects]
+        verbs: [list, watch]
+  customResourceState:
+    enabled: true
+    config:
+      kind: CustomResourceStateMetrics
+      spec:
+        resources:
+          - groupVersionKind:
+              group: keda.sh
+              version: v1alpha1
+              kind: ScaledObject
+            metricNamePrefix: kube_keda
+            labelsFromPath:
+              namespace: [metadata, namespace]
+              scaledobject: [metadata, name]
+            metrics:
+              - name: scaledobject_condition
+                help: "A ScaledObject's conditions (Ready, Active, Fallback, Paused): 1 while True"
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, conditions]
+                    labelsFromPath:
+                      condition: [type]
+                    valueFrom: [status]
 
 grafana:
   image:

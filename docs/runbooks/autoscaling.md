@@ -1,6 +1,6 @@
 # Runbook: the game doesn't scale with its players
 
-- **Alert(s):** [`KedaScalerErrors`](#kedascalererrors), from [`deploy/platform/alerts/autoscaling.yaml`](../../deploy/platform/alerts/autoscaling.yaml); the chart's own `KubeHpaMaxedOut` (at its maximum) and `KubeHpaReplicasMismatch` (can't reach what it wants)
+- **Alert(s):** [`KedaScaledObjectFallback`](#kedascaledobjectfallback), from [`deploy/platform/alerts/autoscaling.yaml`](../../deploy/platform/alerts/autoscaling.yaml); the chart's own `KubeHpaMaxedOut` (at its maximum) and `KubeHpaReplicasMismatch` (can't reach what it wants)
 - **Service:** [`catalog/game.yaml`](../../catalog/game.yaml), and KEDA in `keda` ([`deploy/platform/keda`](../../deploy/platform/keda/values.yaml), ADR 0101)
 - **Severity:** ticket: the game keeps serving on the pods it has
 - **Last fired on purpose:** not yet on a cluster; its unit tests fire it (`deploy/test/alerts/autoscaling.test.yaml`)
@@ -13,9 +13,11 @@ The Deployment has no `replicas` of its own: the HPA sets it, and Argo CD never 
 
 KEDA watches the `rarebit` namespace only (`watchNamespace`): a ScaledObject anywhere else, a preview's say, is never acted on.
 
-### KedaScalerErrors
+### KedaScaledObjectFallback
 
-KEDA has failed to read a ScaledObject's metric for 10 minutes: Prometheus is down or slow, the query is wrong, or KEDA can't reach it. After 3 failed reads in a row the ScaledObject's fallback holds the replicas where they are (or raises them to the minimum), so the game keeps its pods and doesn't follow its players.
+The ScaledObject has been in fallback for 5 minutes: KEDA failed to read its metric 3 times in a row (Prometheus down or slow, a wrong query, or KEDA can't reach it), and the fallback holds the replicas where they are (or raises them to the minimum), so the game keeps its pods and doesn't follow its players.
+
+The signal is the ScaledObject's `Fallback` condition, which kube-state-metrics exports as `kube_keda_scaledobject_condition{condition="Fallback"}`. KEDA's own error counters (`keda_scaled_object_errors_total`) stop counting once the fallback takes over ("Suppressing error, using fallback metrics" in its log), so they show only the outage's first minutes.
 
 ## Impact on players
 

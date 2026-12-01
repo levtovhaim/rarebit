@@ -172,7 +172,7 @@ spec:
     - group: rbac.authorization.k8s.io
       kind: RoleBinding
     - group: monitoring.coreos.com
-      kind: ServiceMonitor # its operator's metrics, for the KedaScalerErrors alert
+      kind: ServiceMonitor # its operator's metrics: scaler errors and latency, for the autoscaling runbook
 ---
 # What the platform puts into the app namespace: the namespace itself, the Postgres cluster and its scheduled
 # backup, and the Secrets External Secrets copies from SSM (prod), nothing else.

@@ -54,7 +54,7 @@ logging:
   webhooks:
     format: json
 
-# The operator's metrics, for the KedaScalerErrors alert (deploy/platform/alerts/autoscaling.yaml). Prometheus
+# The operator's metrics (its scalers' errors and latency), for docs/runbooks/autoscaling.md. Prometheus
 # reads ServiceMonitors in every namespace (deploy/platform/kube-prometheus-stack).
 prometheus:
   operator:

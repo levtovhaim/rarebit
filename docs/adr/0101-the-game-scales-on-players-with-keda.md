@@ -18,7 +18,7 @@
 - reads Secrets in its own namespace only (the Prometheus trigger needs no credentials);
 - scales Deployments and StatefulSets only, not every kind's `scale`;
 - its CRDs carry `Prune=false`: deleting the ScaledObject CRD would delete every ScaledObject and their HPAs;
-- images by digest, JSON logs, a memory limit and no CPU limit; its operator's metrics scraped for the `KedaScalerErrors` alert.
+- images by digest, JSON logs, a memory limit and no CPU limit; its operator's metrics scraped. The alert, `KedaScaledObjectFallback`, reads the ScaledObject's `Fallback` condition through kube-state-metrics (list and watch on ScaledObjects): KEDA's own error counters stop counting once its fallback takes over.
 
 **The shared chart renders a ScaledObject** when `autoscaling.enabled` (`deploy/charts/service`):
 - a Prometheus trigger, `AverageValue`: KEDA asks for `sum(<metric>{namespace, service})` and the HPA keeps it at `targetPerPod` per pod, between `minReplicas` and `maxReplicas`. The values hold a metric name only (the schema refuses anything else), and the Prometheus address can only be kube-prometheus-stack's, so a service's values can't point KEDA's operator at another service;

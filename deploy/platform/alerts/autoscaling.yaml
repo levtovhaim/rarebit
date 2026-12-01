@@ -15,14 +15,17 @@ spec:
   groups:
     - name: autoscaling
       rules:
-        # KEDA fails to read a ScaledObject's trigger (Prometheus down or slow, a bad query): 10 minutes is
-        # several of its 30-second polls, more than one Prometheus restart.
-        - alert: KedaScalerErrors
-          expr: sum(rate(keda_scaled_object_errors_total[5m])) > 0
-          for: 10m
+        # KEDA can't read a ScaledObject's trigger (Prometheus down or slow, a bad query) and its fallback holds
+        # the replicas. The ScaledObject's own Fallback condition, from kube-state-metrics
+        # (deploy/platform/kube-prometheus-stack): KEDA's error counters stop counting once the fallback takes
+        # over, so they go quiet during the very outage they'd report (found on kind). 5 minutes: longer than a
+        # Prometheus restart.
+        - alert: KedaScaledObjectFallback
+          expr: max by (namespace, scaledobject) (kube_keda_scaledobject_condition{condition="Fallback"}) == 1
+          for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "KEDA can't read a ScaledObject's metric: the game doesn't scale with its players."
-            description: "keda_scaled_object_errors_total has risen for 10 minutes. The ScaledObject's fallback holds its replicas until the metric is back."
-            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/autoscaling.md#kedascalererrors
+            summary: "KEDA can't read {{ $labels.scaledobject }}'s metric in {{ $labels.namespace }}: it doesn't scale with its players."
+            description: "The ScaledObject has been in fallback for 5 minutes: its replicas are held where they were until KEDA reads its trigger again."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/autoscaling.md#kedascaledobjectfallback

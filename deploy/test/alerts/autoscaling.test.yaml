@@ -3,29 +3,34 @@ rule_files:
   - autoscaling.yaml
 evaluation_interval: 1m
 tests:
-  # KedaScalerErrors: errors for 10 minutes. One blip (a Prometheus restart) is quiet.
+  # KedaScaledObjectFallback: in fallback for 5 minutes. Ready and Active don't count.
   - interval: 1m
     input_series:
-      - series: 'keda_scaled_object_errors_total{namespace="keda", scaledObject="game"}'
-        values: "0+2x30"
+      - series: 'kube_keda_scaledobject_condition{namespace="rarebit", scaledobject="game", condition="Fallback"}'
+        values: "0 0 1x20"
+      - series: 'kube_keda_scaledobject_condition{namespace="rarebit", scaledobject="game", condition="Ready"}'
+        values: "1x22"
     alert_rule_test:
-      - eval_time: 8m
-        alertname: KedaScalerErrors
-        exp_alerts: []
-      - eval_time: 15m
-        alertname: KedaScalerErrors
+      - eval_time: 5m
+        alertname: KedaScaledObjectFallback
+        exp_alerts: [] # pending: under 5 minutes
+      - eval_time: 10m
+        alertname: KedaScaledObjectFallback
         exp_alerts:
           - exp_labels:
               severity: warning
+              namespace: rarebit
+              scaledobject: game
             exp_annotations:
-              summary: "KEDA can't read a ScaledObject's metric: the game doesn't scale with its players."
-              description: "keda_scaled_object_errors_total has risen for 10 minutes. The ScaledObject's fallback holds its replicas until the metric is back."
-              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/autoscaling.md#kedascalererrors
+              summary: "KEDA can't read game's metric in rarebit: it doesn't scale with its players."
+              description: "The ScaledObject has been in fallback for 5 minutes: its replicas are held where they were until KEDA reads its trigger again."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/autoscaling.md#kedascaledobjectfallback
+  # A fallback over in 3 minutes (a Prometheus restart) is quiet.
   - interval: 1m
     input_series:
-      - series: 'keda_scaled_object_errors_total{namespace="keda", scaledObject="game"}'
-        values: "0 0 0 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3"
+      - series: 'kube_keda_scaledobject_condition{namespace="rarebit", scaledobject="game", condition="Fallback"}'
+        values: "0 1 1 1 0x20"
     alert_rule_test:
-      - eval_time: 20m
-        alertname: KedaScalerErrors
+      - eval_time: 15m
+        alertname: KedaScaledObjectFallback
         exp_alerts: []
