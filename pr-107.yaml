@@ -1,0 +1,8 @@
+# Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #107 runs
+# this commit, with these images (ADR 0082).
+preview:
+  sha: d0fe271f3ef15acad7a435b2837eb90f10abea69
+  images:
+    validator: pr-107-d0fe271@sha256:8a48d0da1e9106646ba4dfe0be1c99d78cd1fa13a9c05acdfec3527f7cf93a1e
+    game: pr-107-d0fe271@sha256:70c74ee8ae18dd4b78e1f58bda11dd72a645cd822c27e63ef1ede8ed4e9268b7
+    web: pr-107-d0fe271@sha256:703ff8666c10b877ae9c6033d1bd337c4263a25ed97e0f24328966a627076be7
