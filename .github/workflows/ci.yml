@@ -49,6 +49,10 @@ jobs:
       checks: ${{ steps.pick.outputs.checks }}
       images: ${{ steps.images.outputs.images }}
       preview: ${{ steps.preview.outputs.preview }}
+    # bash with pipefail (GitHub's default shell has none): ci/services.sh failing in a pipe fails the step
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,18 +98,22 @@ jobs:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'preview') }}
           CHECKS: ${{ steps.pick.outputs.checks }}
         run: |
+          # What a preview runs: the deploy check's files, and each image a service in deploy/apps runs, whose
+          # check is named after it (ADR 0102).
+          runs="$(bash ci/services.sh preview-images | jq -Rcs 'split("\n") | map(select(. != "")) + ["deploy"]')"
           preview=false
           if [ "$EVENT" = pull_request ] && [ "$FROM_FORK" != true ] && [[ $HEAD_REF != promote/* && $HEAD_REF != agent/bench-* ]]; then
-            if [ "$LABELED" = true ] || jq -e 'any(.[]; IN("validator", "game", "web", "deploy"))' <<<"$CHECKS" >/dev/null; then
+            if [ "$LABELED" = true ] || jq -e --argjson runs "$runs" 'any(.[]; IN($runs[]))' <<<"$CHECKS" >/dev/null; then
               preview=true
             fi
           fi
           echo "preview: $preview"
           echo "preview=$preview" >>"$GITHUB_OUTPUT"
-      # The service images to build (ADR 0061): a pull request's, for the services its checks cover, and all
-      # three a preview runs when it gets one; main's, only for what the merged commit changed, since each main
-      # build is a tag a promotion pins and ECR keeps the newest 50 (ADR 0036). The merge queue and manual
-      # runs build what their checks cover.
+      # The service images to build (ADR 0061): a pull request's, for the services its checks cover (a service
+      # with an image, apps/<name>/Dockerfile, has a check of its own name: ADR 0102), and every image a preview
+      # runs when it gets one; main's, only for what the merged commit changed, since each main build is a tag a
+      # promotion pins and ECR keeps the newest 50 (ADR 0036). The merge queue and manual runs build what their
+      # checks cover.
       - name: Pick the images
         id: images
         env:
@@ -118,8 +126,10 @@ jobs:
           else
             picked="$CHECKS"
           fi
-          images="$(jq -c --argjson preview "$PREVIEW" '[.[] | select(IN("validator", "game", "web", "bots"))]
-            + (if $preview then ["validator", "game", "web"] else [] end) | unique' <<<"$picked")"
+          all="$(bash ci/services.sh images | jq -Rcs 'split("\n") | map(select(. != ""))')"
+          previewed="$(bash ci/services.sh preview-images | jq -Rcs 'split("\n") | map(select(. != ""))')"
+          images="$(jq -c --argjson preview "$PREVIEW" --argjson all "$all" --argjson previewed "$previewed" \
+            '[.[] | select(IN($all[]))] + (if $preview then $previewed else [] end) | unique' <<<"$picked")"
           echo "images: $images"
           echo "images=$images" >>"$GITHUB_OUTPUT"
 
@@ -197,7 +207,8 @@ jobs:
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       class: light
-      tools: python uv
+      # yq and jq: plat new-service's test runs ci/test-changed-checks.sh on the repository it wrote into
+      tools: python uv jq aqua:mikefarah/yq
       targets: cli
 
   # The C++ code on every OS it ships for (ADR 0064): Linux and Windows on every pull request and in the merge
@@ -267,6 +278,8 @@ jobs:
       # bots-integration plays against the real game servers, so the game is built first.
       targets: game bots bots-integration
 
+  # plat new-service adds each new service's check above this line (ADR 0102).
+
   # Each changed service's image: built, scanned, and pushed to ECR (ADR 0061). Not a check in
   # checks.yaml: ci-ok knows from the changes job's images output whether it had to run.
   images:
@@ -287,13 +300,14 @@ jobs:
     secrets:
       RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
 
-  # A pull request's preview (ADRs 0081, 0082): once its three images are pushed, what the preview runs (the
+  # A pull request's preview (ADRs 0081, 0082): once the images it runs are pushed, what the preview runs (the
   # commit, each image by digest) goes onto the previews branch, where Argo CD reads it, and the first time, the
   # pull request gets the label preview. Its write token is the job's own, for this repository only.
   # It runs whatever the image jobs' overall result (unless the run was cancelled): an image a preview doesn't run
-  # (bots) failing mustn't hold a preview back. preview-state.sh still refuses one without all three it runs.
-  # The script that holds the write token is the base branch's copy, as ci-ok runs the base's promotion guard:
-  # a pull request's own ci/ runs with a write token only once it's merged (ci/test-write-jobs.sh).
+  # (bots) failing mustn't hold a preview back. preview-state.sh still refuses one without every image it runs.
+  # The scripts that hold the write token are the base branch's copies, as ci-ok runs the base's promotion guard:
+  # a pull request's own ci/ runs with a write token only once it's merged (ci/test-write-jobs.sh). Which images
+  # the preview runs is the pull request's own deploy/apps, read as data (ci/services.sh, ADR 0102).
   preview:
     needs: [runners, changes, images]
     if: ${{ !cancelled() && needs.changes.outputs.preview == 'true' && needs.images.result != 'skipped' }}
@@ -303,13 +317,15 @@ jobs:
       contents: write # the previews branch
       pull-requests: write # the label
     steps:
-      # GitHub's merge commit and its base (HEAD^1)
-      - name: Check out ci/
+      # GitHub's merge commit and its base (HEAD^1); the merge commit's deploy/apps says which images a preview runs
+      - name: Check out ci/ and deploy/apps/
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: ci
+          sparse-checkout: |
+            ci
+            deploy/apps
       - name: Get the digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -325,7 +341,12 @@ jobs:
           git rev-parse --verify --quiet 'HEAD^2' >/dev/null ||
             { echo "::error::HEAD isn't GitHub's merge commit, so its base is unknown"; exit 1; }
           git show 'HEAD^1:ci/preview-state.sh' >"$RUNNER_TEMP/preview-state.sh"
-          bash "$RUNNER_TEMP/preview-state.sh" "$RUNNER_TEMP/digests"
+          # The base's service list script too, which preview-state.sh runs from beside itself (a base from before
+          # ADR 0102 has none, and its preview-state.sh doesn't use it), reading this checkout's deploy/apps.
+          if git cat-file -e 'HEAD^1:ci/services.sh' 2>/dev/null; then
+            git show 'HEAD^1:ci/services.sh' >"$RUNNER_TEMP/services.sh"
+          fi
+          RAREBIT_REPO_ROOT="$GITHUB_WORKSPACE" bash "$RUNNER_TEMP/preview-state.sh" "$RUNNER_TEMP/digests"
 
   # Main's promotion (ADR 0084): after a main build pushed images, the promoter GitHub App opens a pull request
   # that pins them by digest in each environment, and turns on its auto-merge. Its key is in the GitHub

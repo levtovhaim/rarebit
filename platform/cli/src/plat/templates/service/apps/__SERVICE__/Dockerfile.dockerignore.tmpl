@@ -1,0 +1,13 @@
+# Build context for apps/__SERVICE__/Dockerfile (the context is the repo root; BuildKit reads this file
+# instead of the root .dockerignore). An allowlist of exactly what the build uses.
+*
+!apps/__SERVICE__/go.mod
+!apps/__SERVICE__/go.sum
+!apps/__SERVICE__/*.go
+# A second guard inside those paths: build output and untracked local config never go in.
+**/build/
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*local.toml

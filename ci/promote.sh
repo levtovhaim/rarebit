@@ -6,9 +6,10 @@
 # Environment: GH_TOKEN (the promoter GitHub App's token: contents and pull requests, write), GITHUB_REPOSITORY,
 # MAIN_SHA (the commit the images were built from).
 #
-# 1. Reads the digests the push jobs left (<dir>/<service>: main-<sha7>@sha256:<digest>) and finds each
-#    environment that pins that service: every deploy/envs/<env>/<service>/image-tags.yaml (the migrate Job's
-#    included, which runs the validator's image).
+# 1. Reads the digests the push jobs left (<dir>/<image>: main-<sha7>@sha256:<digest>) and, for each service in
+#    deploy/apps that runs that image (the migrate Job runs the validator's), each environment whose images git
+#    pins: deploy/envs/<env>/<service>/image-tags.yaml for every environment but kind (its bootstrap builds its
+#    images) and preview (CI's state file names them). A new service's first pin makes the file (ADR 0102).
 # 2. Starts a branch promote/main-<sha7> from the newest open promotion pull request, which carries what hasn't
 #    merged yet, or else from main, and writes each file whose pin is older than this commit: a promotion never
 #    moves an environment back, whichever build finishes first.
@@ -57,8 +58,10 @@ for f in "$dir"/*; do
   for svc_dir in deploy/apps/*/; do
     svc="$(basename "$svc_dir")"
     [ "$(yq '.image.repository // ""' "$svc_dir/values.yaml")" = "rarebit/$image" ] || continue
-    for tags in deploy/envs/*/"$svc"/image-tags.yaml; do
-      [ -f "$tags" ] && pins["$tags"]=$ref
+    for env_dir in deploy/envs/*/; do
+      env="$(basename "$env_dir")"
+      case "$env" in kind | preview) continue ;; esac
+      pins["deploy/envs/$env/$svc/image-tags.yaml"]=$ref
     done
   done
 done
@@ -66,6 +69,8 @@ if [ "${#pins[@]}" = 0 ]; then
   echo "promote: no environment pins these images: nothing to promote"
   exit 0
 fi
+# The files it may write, checked before any branch exists: each an image-tags file of a service in deploy/apps.
+printf '%s\n' "${!pins[@]}" | bash ci/promotion-guard.sh --stdin || die "a pin would land outside the promotion lane"
 
 # The promotions open now: the App's own, from this repository's promote/main-* branches. A fork can name its branch
 # the same (a sha7 is public as soon as it's on main), so the head is matched with its owner, and the author exactly.
@@ -96,11 +101,22 @@ fi
 jq -n --arg r "refs/heads/$branch" --arg s "$start" '{ref: $r, sha: $s}' | gh api "repos/$repo/git/refs" --input - --silent
 
 changed=()
+errors="$(mktemp)"
+trap 'rm -f "$errors"' EXIT
 for tags in $(printf '%s\n' "${!pins[@]}" | sort); do
   ref=${pins[$tags]}
-  # The file as the branch has it: its blob (to replace it) and its pin. The API wraps base64 at 60 columns.
-  read -r blob encoded < <(gh api "repos/$repo/contents/$tags?ref=$branch" --jq '.sha + " " + (.content | gsub("\n"; ""))')
-  current="$(base64 -d <<<"$encoded" | yq '.image.tag // ""')"
+  # The file as the branch has it: its blob (to replace it) and its pin. The API wraps base64 at 60 columns. A
+  # 404 is a service's first promotion in that environment, which makes the file; any other error stops here.
+  blob="" current=""
+  if found="$(gh api "repos/$repo/contents/$tags?ref=$branch" --jq '.sha + " " + (.content | gsub("\n"; ""))' 2>"$errors")"; then
+    read -r blob encoded <<<"$found"
+    [[ $blob =~ ^[0-9a-f]{40}$ ]] || die "couldn't read $tags on $branch"
+    current="$(base64 -d <<<"$encoded" | yq '.image.tag // ""')"
+  elif grep -q 'Not Found (HTTP 404)' "$errors"; then
+    echo "promote: $tags is new: the service's first pin there"
+  else
+    die "couldn't read $tags on $branch: $(head -c 300 "$errors")"
+  fi
   [ "$current" = "$ref" ] && continue
   # Only forward: the pinned build must be an ancestor of this one.
   if [[ $current =~ ^main-([0-9a-f]{7})@ ]]; then
@@ -117,7 +133,7 @@ image:
 "
   jq -n --arg m "chore: promote $svc to main-$sha7 in $(basename "$(dirname "$(dirname "$tags")")")" \
     --arg c "$(printf '%s' "$content" | base64 -w0)" --arg b "$branch" --arg s "$blob" \
-    '{message: $m, content: $c, branch: $b, sha: $s}' | gh api -X PUT "repos/$repo/contents/$tags" --input - --silent
+    '{message: $m, content: $c, branch: $b} + (if $s == "" then {} else {sha: $s} end)' | gh api -X PUT "repos/$repo/contents/$tags" --input - --silent
   changed+=("$tags")
 done
 

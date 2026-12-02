@@ -83,8 +83,9 @@ repos:
         entry: hadolint
         language: system
         types: [dockerfile]
-        # A Dockerfile's own ignore file (<name>.dockerignore) is tagged as a Dockerfile too
-        exclude: \.dockerignore$
+        # A Dockerfile's own ignore file (<name>.dockerignore) is tagged as a Dockerfile too, and so is plat
+        # new-service's template of one (the Dockerfile's own template is linted)
+        exclude: \.dockerignore(\.tmpl)?$
       - id: yamllint
         name: yamllint
         entry: yamllint

@@ -274,10 +274,15 @@ done
 # A ServiceMonitor's kind comes from the Prometheus Operator's CRDs (ADR 0053): only an environment that runs
 # kube-prometheus-stack has one. The chart renders one only where the cluster serves the kind, so elsewhere
 # the check renders as if it did: what it tests is that no other environment's values ask for one.
+# Where it runs, each of our services that serves (a Deployment of one of our images, ci/services.sh) has one.
+served="$(bash "$root/ci/services.sh" deployed | while read -r svc _; do
+  [ "$(yq '.mode // "deployment"' "$apps/$svc/values.yaml")" = deployment ] && echo "$svc"
+done | sort | paste -sd, -)"
 for env in "${environments[@]}"; do
   if has_prometheus "$env"; then
     monitors="$(cat "$tmp/${env}"_*.yaml 2>/dev/null | yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
-    assert "$env: game, validator and web have a ServiceMonitor" test "$monitors" = game,validator,web
+    assert "$env: each of our services that serves (${served:-none}) has a ServiceMonitor${monitors:+ (have: $monitors)}" \
+      test -n "$served" -a "$monitors" = "$served"
   else
     monitors="$(for svc in "${services[@]}"; do render "$svc" "$env" --api-versions monitoring.coreos.com/v1/ServiceMonitor 2>/dev/null; done |
       yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
@@ -886,6 +891,28 @@ if has web; then
 else
   bad "web didn't render, so its timing wasn't checked"
 fi
+
+# Every other service of ours that serves, as plat new-service makes them (ADR 0102): the template's settings and
+# defaults (apps/<name>/README.md → Settings the deployment must get right). A service with other settings gets
+# rules of its own, like the ones above, and its name in this list.
+for svc in "${services[@]}"; do
+  case "$svc" in game | validator | web | redis) continue ;; esac
+  ours "$svc" && [ "$(yq '.mode // "deployment"' "$apps/$svc/values.yaml")" = deployment ] || continue
+  if has "$svc"; then
+    grace="$(timing "$svc" '.terminationGracePeriodSeconds')"
+    pre="$(timing "$svc" '.containers[0].lifecycle.preStop.sleep.seconds // 0')"
+    drain="$(env_of "$svc" DRAIN_DELAY 5s)"
+    shutdown="$(env_of "$svc" SHUTDOWN_TIMEOUT 20s)"
+    assert "$svc: readiness on /readyz, liveness on /healthz" \
+      test "$(timing "$svc" '.containers[0] | .readinessProbe.httpGet.path + " " + .livenessProbe.httpGet.path')" = "/readyz /healthz"
+    assert "$svc: a preStop pause or DRAIN_DELAY, not both" test "$pre" -eq 0 -o "$drain" -eq 0
+    assert "$svc: the grace period ($grace s) outlasts preStop + drain delay + shutdown timeout + 3 ($pre + $drain + $shutdown + 3 s)" \
+      test "$grace" -gt $((pre + drain + shutdown + 3))
+    assert "$svc: GOMEMLIMIT is set (Go's heap target)" bash -c "[ -n \"\$(yq ea '$pod | .containers[0].env[] | select(.name == \"GOMEMLIMIT\") | .value' '$tmp/-_$svc.yaml')\" ]"
+  else
+    bad "$svc didn't render, so its timing wasn't checked"
+  fi
+done
 
 if has redis; then
   assert "redis: rolls with Recreate, never two side by side" \

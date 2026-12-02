@@ -39,7 +39,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0033](0033-terragrunt-live-layer-over-plain-modules.md) | A thin Terragrunt live layer over plain Terraform modules | accepted |
 | [0034](0034-terraform-creates-its-own-state-bucket.md) | Terraform creates its own state bucket: the first apply on local state, then a migration | accepted |
 | [0035](0035-account-id-out-of-git.md) | Keep the AWS account ID out of git: an environment variable locally, a masked secret in CI | accepted |
-| [0036](0036-ecr-repository-per-service.md) | Private ECR repositories per service, separate for main and PR images, with immutable tags and lifecycle rules | accepted; who may push to and delete from the main repositories superseded by 0040 |
+| [0036](0036-ecr-repository-per-service.md) | Private ECR repositories per service, separate for main and PR images, with immutable tags and lifecycle rules | accepted; who may push to and delete from the main repositories superseded by 0040; the repository list by 0102 |
 | [0037](0037-no-terragrunt-destroy-in-global.md) | Terragrunt's destroy command never runs in the account's foundation units | accepted |
 | [0038](0038-github-oidc-roles.md) | GitHub Actions reaches AWS through OIDC, with one role per kind of job, trusted by exact claims | accepted; the plan role's reading of every unit's state superseded by 0042 |
 | [0039](0039-shared-names-for-global-units.md) | Names that several `_global` units need are written once, in `_global/shared.hcl` | accepted |
@@ -64,7 +64,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0058](0058-services-keep-their-workloads-when-their-application-goes.md) | The services ApplicationSet keeps a service's workloads when its Application goes, as the platform set does | accepted |
 | [0059](0059-servicemonitor-in-the-workloads-sync-wave.md) | A service's ServiceMonitor syncs in the same wave as its workload | accepted |
 | [0060](0060-retried-syncs-take-the-latest-commit.md) | A retried sync takes the latest commit (`retry.refresh`) | accepted |
-| [0061](0061-ci-builds-scans-and-pushes-the-images.md) | CI builds, scans and pushes each changed service's image, taking its AWS role through OIDC with no third-party action | accepted |
+| [0061](0061-ci-builds-scans-and-pushes-the-images.md) | CI builds, scans and pushes each changed service's image, taking its AWS role through OIDC with no third-party action | accepted; which services superseded by 0102 |
 | [0062](0062-terraform-plans-and-infracost-on-pull-requests.md) | Pull requests that change infra/ get a Terraform plan and an Infracost estimate as one comment each, from a read-only role | accepted |
 | [0063](0063-dependency-updates-with-renovate.md) | Dependency updates come from Renovate, with a 7-day minimum release age | accepted |
 | [0064](0064-native-code-built-on-linux-windows-and-macos.md) | CI builds and tests the C++ code on Linux, Windows and macOS, each with its own CMake preset | accepted; macOS on pull requests superseded by 0103, native's Linux runner by 0104 |
@@ -77,10 +77,10 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0073](0073-postgres-backups-by-cluster-generation.md) | Postgres backs up to S3 continuously, each cluster to its own generation's folder, and a new cluster restores from the last one | accepted |
 | [0075](0075-nightly-teardown-from-ci.md) | A nightly CI job takes prod down unless KEEP_ALIVE_UNTIL says otherwise, with a role that may remove only what's tagged prod | accepted |
 | [0080](0080-a-hostname-per-preview.md) | Each preview has a hostname of its own, under a preview domain that never serves production | accepted |
-| [0081](0081-a-preview-per-pull-request.md) | A preview per pull request: two Applications in its own namespace, the base from the cluster's branch and the services from the pull request | accepted |
-| [0082](0082-preview-state-from-ci-by-digest.md) | CI publishes what each preview runs, its commit and its images by digest, on a previews branch, once the images are pushed | accepted |
+| [0081](0081-a-preview-per-pull-request.md) | A preview per pull request: two Applications in its own namespace, the base from the cluster's branch and the services from the pull request | accepted; the three images superseded by 0102 |
+| [0082](0082-preview-state-from-ci-by-digest.md) | CI publishes what each preview runs, its commit and its images by digest, on a previews branch, once the images are pushed | accepted; the three images superseded by 0102 |
 | [0083](0083-preview-comments-from-argo-cd-as-a-github-app.md) | Argo CD comments each preview's address and state on its pull request, as a GitHub App that may only read pull requests and write comments | accepted |
-| [0084](0084-promotion-pull-requests-from-a-github-app.md) | After each main build, a GitHub App opens a pull request that pins the new images by digest, and it merges itself when ci-ok passes | accepted |
+| [0084](0084-promotion-pull-requests-from-a-github-app.md) | After each main build, a GitHub App opens a pull request that pins the new images by digest, and it merges itself when ci-ok passes | accepted; a service's first pin by 0102 |
 | [0085](0085-kind-pulls-pr-images-through-an-ecr-mirror.md) | On kind, previews pull CI's images from ECR through a local mirror that holds a 12-hour token | accepted |
 | [0086](0086-a-native-admission-fence-for-previews.md) | Previews are fenced by a native ValidatingAdmissionPolicy that checks what Argo CD writes into them | accepted |
 | [0090](0090-agents-hold-no-github-credential.md) | Agents hold no GitHub credential: `plat` checks their commits and publishes them as a GitHub App limited to contents and pull requests | accepted |
@@ -88,6 +88,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0092](0092-agent-load-on-ci-measured-by-replaying-their-commits.md) | What many agents do to CI is measured by replaying their commits as bursts of pull requests, the same commits on every fleet | accepted |
 | [0100](0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) | Alerts come from git as PrometheusRules, are unit-tested offline, and go through Alertmanager to one Slack channel; the game's first SLO alerts on its budget burn | accepted; the webhook's Secret made by hand and `Watchdog` going nowhere superseded by 0110 |
 | [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted; the metrics server as one pod superseded by 0112 |
+| [0102](0102-new-services-from-one-template-found-by-their-folders.md) | New services come from one template with `plat new-service`, and the platform finds services by their folders | accepted |
 | [0103](0103-macos-builds-on-main-not-on-pull-requests.md) | The macOS build runs on `main` and in manual runs, not on pull requests: GitHub's macOS pool drops jobs, and a red build on `main` opens an issue | accepted |
 | [0104](0104-incredibuild-for-checks-past-the-break-even.md) | A Linux check runs on Incredibuild when its median on GitHub-hosted runners is past the break-even (about 90 s): `validator` stays, `native` moves to GitHub-hosted | accepted |
 | [0110](0110-alert-destinations-in-ssm-and-a-heartbeat-for-watchdog.md) | Prod's alerts reach a person: the Slack webhook and a heartbeat check live in SSM for External Secrets, and Watchdog pings the heartbeat | accepted |

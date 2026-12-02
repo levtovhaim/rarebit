@@ -51,6 +51,16 @@ The kind cluster also runs:
 
 The runbook says how to open each. After each main build, CI opens a pull request that promotes the new images to prod by digest, and it merges itself once its checks pass ([ADR 0084](docs/adr/0084-promotion-pull-requests-from-a-github-app.md)).
 
+## Add a service
+
+```bash
+cd platform/cli
+uv run plat new-service <name> --repositories-only    # a pull request: its image repositories, applied from main
+uv run plat new-service <name> --description "What it does, in one sentence." --owner <github-login> --tier 3
+```
+
+The second writes a Go HTTP service with the runtime contract, its image and tests, its chart values, catalog entry and runbook, and puts it in CI, the Makefile and the previews. From there it takes the path every change takes: checks, a preview, the merge, and the promotion to prod ([runbook](docs/runbooks/new-service.md), [ADR 0102](docs/adr/0102-new-services-from-one-template-found-by-their-folders.md)).
+
 ## Contributing
 
 Read [CLAUDE.md](CLAUDE.md) first. It holds the rules every contributor follows, the architecture and the documentation map. Every change goes through a pull request. Run `make check` before every commit. Changes to platform paths (CI and the runner policy, infrastructure, GitOps including per-environment values, the `plat` CLI and policies, ADRs, quality gates, tool and scanner config, agent rules and the service catalog) request a review from their code owners ([CODEOWNERS](.github/CODEOWNERS)). Decisions are recorded as ADRs in `docs/adr/`.

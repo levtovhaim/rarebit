@@ -1,17 +1,15 @@
 # Names that more than one _global unit needs, so they're written once.
 locals {
-  # The image repositories, name => kind (ADR 0036). The ecr unit creates them; the github-oidc unit
-  # gives the CI roles push rights on them.
-  ecr_repositories = {
-    "rarebit/validator"    = "main"
-    "rarebit/game"         = "main"
-    "rarebit/web"          = "main"
-    "rarebit/bots"         = "main"
-    "rarebit/pr/validator" = "pr"
-    "rarebit/pr/game"      = "pr"
-    "rarebit/pr/web"       = "pr"
-    "rarebit/pr/bots"      = "pr"
-  }
+  # The services CI builds an image of (apps/<name>/Dockerfile; ci/test-changed-checks.sh checks each one is
+  # here). plat new-service --repositories-only adds a new one, before its Dockerfile exists (ADR 0102).
+  image_services = ["validator", "game", "web", "bots"]
+
+  # Their image repositories, name => kind: rarebit/<name> for main's images, rarebit/pr/<name> for pull
+  # requests' (ADR 0036). The ecr unit creates them; the github-oidc unit gives the CI roles push rights on them.
+  ecr_repositories = merge(
+    { for name in local.image_services : "rarebit/${name}" => "main" },
+    { for name in local.image_services : "rarebit/pr/${name}" => "pr" },
+  )
 
   # The CI roles (ADR 0038), under one IAM path. The github-oidc unit creates them; the ecr unit's
   # repository policies name them.
