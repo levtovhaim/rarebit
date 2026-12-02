@@ -1,0 +1,15 @@
+# The make targets of apps/__SERVICE__, made by plat new-service (ADR 0102). The root Makefile includes
+# every apps/*/service.mk.
+.PHONY: __SERVICE__ __SERVICE__-image __SERVICE__-image-smoke
+
+__SERVICE_UPPER___IMAGE ?= rarebit-__SERVICE__:dev
+
+__SERVICE__: ## Vet, test (race detector) and build apps/__SERVICE__ into apps/__SERVICE__/build/
+	cd apps/__SERVICE__ && go vet ./... && go test -race ./... && go build -o build/__SERVICE__ .
+
+__SERVICE__-image: ## Build the __SERVICE__ image (apps/__SERVICE__/Dockerfile; the context is the repo root)
+	$(IMAGE_SHA); \
+	docker build -f apps/__SERVICE__/Dockerfile --build-arg GIT_SHA="$$sha" -t "$(__SERVICE_UPPER___IMAGE)" .
+
+__SERVICE__-image-smoke: __SERVICE__-image ## Run the __SERVICE__ image non-root and read-only: the contract, the endpoints, the drain
+	bash apps/__SERVICE__/test/image-smoke.sh "$(__SERVICE_UPPER___IMAGE)"

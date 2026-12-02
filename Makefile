@@ -179,6 +179,10 @@ validator-image: ## Build the validator image (apps/validator/Dockerfile; the co
 validator-image-smoke: validator-image ## Run the image non-root and read-only against a throwaway Postgres
 	bash apps/validator/test/image-smoke.sh "$(VALIDATOR_IMAGE)" "$(POSTGRES_IMAGE)"
 
+# The services plat new-service made (ADR 0102) bring their own targets: <name>, <name>-image and
+# <name>-image-smoke, in apps/<name>/service.mk.
+include $(sort $(wildcard apps/*/service.mk))
+
 COMPOSE := docker compose -f compose/compose.yaml
 # The port nginx publishes on 127.0.0.1; compose reads it from the environment.
 RAREBIT_PORT ?= 8080

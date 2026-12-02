@@ -1,0 +1,21 @@
+# Service catalog entry (catalog/README.md), made by plat new-service (ADR 0102).
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: __SERVICE__
+  description: __DESCRIPTION_YAML__
+  labels:
+    tier: "__TIER__"
+  links:
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/__SERVICE__.md
+      title: Runbook
+    - url: https://github.com/levtovhaim/rarebit/blob/main/apps/__SERVICE__/README.md
+      title: README
+spec:
+  type: service
+  lifecycle: experimental
+  owner: user:__OWNER__
+  system: rarebit
+  dependsOn: []
+# SLOs: none yet. Its indicators would be __METRIC___http_requests_total and
+# __METRIC___http_request_duration_seconds (catalog/README.md → SLOs).

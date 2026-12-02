@@ -834,6 +834,26 @@ else
   bad "web didn't render, so its timing wasn't checked"
 fi
 
+# The services plat new-service made (ADR 0102): their settings and defaults are the template's
+# (apps/<name>/README.md → Settings the deployment must get right). The ones above have their own rules.
+for svc in "${services[@]}"; do
+  [ -f "$root/apps/$svc/service.mk" ] || continue
+  if has "$svc"; then
+    grace="$(timing "$svc" '.terminationGracePeriodSeconds')"
+    pre="$(timing "$svc" '.containers[0].lifecycle.preStop.sleep.seconds // 0')"
+    drain="$(env_of "$svc" DRAIN_DELAY 5s)"
+    shutdown="$(env_of "$svc" SHUTDOWN_TIMEOUT 20s)"
+    assert "$svc: readiness on /readyz, liveness on /healthz" \
+      test "$(timing "$svc" '.containers[0] | .readinessProbe.httpGet.path + " " + .livenessProbe.httpGet.path')" = "/readyz /healthz"
+    assert "$svc: a preStop pause or DRAIN_DELAY, not both" test "$pre" -eq 0 -o "$drain" -eq 0
+    assert "$svc: the grace period ($grace s) outlasts preStop + drain delay + shutdown timeout + 3 ($pre + $drain + $shutdown + 3 s)" \
+      test "$grace" -gt $((pre + drain + shutdown + 3))
+    assert "$svc: GOMEMLIMIT is set (Go's heap target)" bash -c "[ -n \"\$(yq ea '$pod | .containers[0].env[] | select(.name == \"GOMEMLIMIT\") | .value' '$tmp/-_$svc.yaml')\" ]"
+  else
+    bad "$svc didn't render, so its timing wasn't checked"
+  fi
+done
+
 if has redis; then
   assert "redis: rolls with Recreate, never two side by side" \
     test "$(yq ea 'select(.kind == "Deployment") | .spec.strategy.type' "$tmp/-_redis.yaml")" = Recreate

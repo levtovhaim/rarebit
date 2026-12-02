@@ -43,6 +43,9 @@ checks:
     - platform/env.sh # the render test checks the kinds prod's teardown deletes
   cli:
     - platform/cli/ # plat, the platform's command line (ADR 0066)
+    # plat new-service's tests check it finds its place in these (ADR 0102)
+    - deploy/argocd/apps/previews.yaml
+    - infra/live/_global/shared.hcl
   native:
     - native/
     - data/categories/ # rarebit-cli's tests load the real word lists
