@@ -3,8 +3,9 @@
 # (deploy/charts/service, autoscaling), with a Prometheus trigger that reads kube-prometheus-stack. KEDA
 # turns that into an HPA it owns, and serves the metric to the HPA through the external metrics API.
 #
-# Three pods: the operator (reads the trigger, owns the HPA), the metrics server (the APIService the HPA
+# Three parts: the operator (reads the trigger, owns the HPA), the metrics server (the APIService the HPA
 # asks), and the admission webhooks (refuse a broken ScaledObject, or a second one for the same Deployment).
+# The metrics server runs two pods (ADR 0112); the others one each.
 # Every image is pinned by digest (CLAUDE.md rule 4): the chart writes "<repository>:<tag>", and the tag
 # carries the digest.
 
@@ -24,6 +25,27 @@ crds:
   # HPAs, so the services would stop scaling at whatever replica count they had (deploy/test/render.sh).
   additionalAnnotations:
     argocd.argoproj.io/sync-options: Prune=false
+
+# The metrics server serves the external metrics API (v1beta1.external.metrics.k8s.io) for the whole cluster. With
+# one pod, every move of it (a node drained or consolidated by Karpenter, a spot interruption, a rollout) takes the
+# API down until the new pod is up: the HPA can't read its metric, and the namespace controller, which lists
+# every API before it deletes a namespace, leaves namespaces in Terminating (ADR 0112). Two pods, spread over
+# nodes where there are several, and a PodDisruptionBudget that lets an eviction take only one at a time. KEDA
+# supports more than one: they're stateless, and each asks the operator for the metric. ScheduleAnyway, so a
+# one-node cluster still runs both, and the second pod never makes Karpenter add a node.
+metricsServer:
+  replicaCount: 2
+topologySpreadConstraints:
+  metricsServer:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app: keda-operator-metrics-apiserver
+podDisruptionBudget:
+  metricServer:
+    minAvailable: 1
 
 # Only the app namespace's ScaledObjects. The operator's wide ClusterRole (Jobs, ConfigMaps, the scale of every
 # Deployment) is then bound in rarebit and keda only, by RoleBindings, instead of cluster-wide: nothing of KEDA's
