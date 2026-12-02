@@ -1,0 +1,29 @@
+# The Slack webhook's URL for Alertmanager (deploy/platform/kube-prometheus-stack mounts the Secret
+# alertmanager-slack, optional, and reads the file url), from the parameter infra/live/_global/alerting writes
+# (ADR 0110). Optional here too: until that parameter exists, External Secrets makes no Secret and stays
+# Ready (deletionPolicy Delete; an event says the parameter is missing), so Argo CD sees it Healthy and an
+# up isn't held; Alertmanager then fails each notification, which AlertmanagerFailedToSendAlerts reports.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: alertmanager-slack
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  # A new webhook reaches Alertmanager within the hour; force it sooner with the runbook's refresh.
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: ssm
+  target:
+    name: alertmanager-slack
+    creationPolicy: Owner
+    # A missing parameter is no error: no Secret (a parameter deleted later takes its Secret with it), and
+    # the ExternalSecret stays Ready. With the default (Retain) it would be Degraded, and every up would wait
+    # on it until it gave up (platform/env.sh).
+    deletionPolicy: Delete
+  data:
+    - secretKey: url
+      remoteRef:
+        key: /rarebit/global/alerting/slack-webhook-url
