@@ -1,0 +1,61 @@
+# Runbook: __SERVICE__
+
+- **Alert(s):** none yet. Its alerts go in `deploy/platform/alerts/` (ADR 0100), each linking a section of this runbook.
+- **Service:** `catalog/__SERVICE__.yaml`
+- **Severity:** none yet
+- **Last fired on purpose:** never (no alerts yet)
+
+__DESCRIPTION__ Its settings, endpoints and image contract are in [apps/__SERVICE__/README.md](../../apps/__SERVICE__/README.md). Made by `plat new-service` (ADR 0102): replace this page's generic steps with the service's own as it grows.
+
+## What it means
+
+A failure mode of `__SERVICE__`: its pods aren't ready, its requests fail, or it isn't deployed at all.
+
+## Impact on players
+
+What players notice when it's down, by its tier in `catalog/__SERVICE__.yaml` (catalog/README.md → Tiers).
+
+## Diagnose (first 5 minutes)
+
+1. Argo CD's view: is the Application Synced and Healthy, at the commit and image prod pins?
+
+   ```bash
+   kubectl -n argocd get application __SERVICE__
+   kubectl -n rarebit get deploy __SERVICE__ -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+   cat deploy/envs/prod/__SERVICE__/image-tags.yaml
+   ```
+
+2. The pods, newest events first, then the logs (JSON, one object per line):
+
+   ```bash
+   kubectl -n rarebit get pods -l app.kubernetes.io/name=__SERVICE__
+   kubectl -n rarebit get events --sort-by=.lastTimestamp | grep __SERVICE__
+   kubectl -n rarebit logs -l app.kubernetes.io/name=__SERVICE__ --tail=50
+   kubectl -n rarebit logs <pod> --previous
+   ```
+
+   An `invalid configuration` line names every bad setting (apps/__SERVICE__/README.md → Settings).
+3. Its metrics in Grafana's Explore: the error ratio and the p95 latency.
+
+   ```promql
+   sum(rate(__METRIC___http_requests_total{code=~"5.."}[5m])) / sum(rate(__METRIC___http_requests_total[5m]))
+   histogram_quantile(0.95, sum by (le) (rate(__METRIC___http_request_duration_seconds_bucket[5m])))
+   ```
+
+## Fix
+
+- **Not deployed, or the Application says the image tag is missing:** prod has no pin yet. The first main build that pushes its image opens a promotion pull request that writes `deploy/envs/prod/__SERVICE__/image-tags.yaml` (ADR 0084); check that build's `image` job.
+- **CrashLoopBackOff with `invalid configuration`:** fix the setting in `deploy/apps/__SERVICE__/values.yaml` or the environment's layer, by pull request.
+- **A bad release:** revert the promotion pull request that pinned it (a pull request: CLAUDE.md rule 1). Argo CD rolls back to the earlier pin. Never `kubectl edit`: Argo CD's self-heal puts git's state back.
+
+## Verify
+
+The Application is Synced and Healthy, every pod is ready, and the error ratio above is back to its usual value.
+
+## Roll back or escalate
+
+Revert the promotion as above, and tell the owner in `catalog/__SERVICE__.yaml`.
+
+## Prevention
+
+Give each failure mode that hurts players an alert in `deploy/platform/alerts/` and a section here, and fire it once on purpose (docs/runbooks/alerts.md).

@@ -46,10 +46,20 @@ The kind cluster also runs:
 - **Prometheus and Grafana,** with the "Game overview" dashboard (ADRs [0053](docs/adr/0053-metrics-with-kube-prometheus-stack.md) and [0055](docs/adr/0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md));
 - **Kyverno,** auditing the app namespace against the golden path's rules ([ADR 0054](docs/adr/0054-policies-as-code-with-kyverno-audit-first.md));
 - **a preview per pull request,** at `http://pr-<number>.preview.localhost:8090`, from the images CI built for it, once the previews GitHub App's key is set in `.mise.local.toml` and `aws login` is current ([runbook](docs/runbooks/previews.md), ADRs [0080](docs/adr/0080-a-hostname-per-preview.md)–[0085](docs/adr/0085-kind-pulls-pr-images-through-an-ecr-mirror.md));
-- **Alertmanager and the alerts,** each linked to its runbook; it posts to Slack once you give it a webhook ([runbook](docs/runbooks/alerts.md), [ADR 0100](docs/adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md));
+- **Alertmanager and the alerts,** each linked to its runbook; in prod it posts to Slack, and pings a heartbeat check that emails when the alerting path goes quiet, once you've put both URLs in SSM ([runbook](docs/runbooks/alerts.md), ADRs [0100](docs/adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) and [0110](docs/adr/0110-alert-destinations-in-ssm-and-a-heartbeat-for-watchdog.md));
 - **KEDA,** scaling the game on its players per pod ([runbook](docs/runbooks/autoscaling.md), [ADR 0101](docs/adr/0101-the-game-scales-on-players-with-keda.md)).
 
 The runbook says how to open each. After each main build, CI opens a pull request that promotes the new images to prod by digest, and it merges itself once its checks pass ([ADR 0084](docs/adr/0084-promotion-pull-requests-from-a-github-app.md)).
+
+## Add a service
+
+```bash
+cd platform/cli
+uv run plat new-service <name> --repositories-only    # a pull request: its image repositories, applied from main
+uv run plat new-service <name> --description "What it does, in one sentence." --owner <github-login> --tier 3
+```
+
+The second writes a Go HTTP service with the runtime contract, its image and tests, its chart values, catalog entry and runbook, and puts it in CI, the Makefile and the previews. From there it takes the path every change takes: checks, a preview, the merge, and the promotion to prod ([runbook](docs/runbooks/new-service.md), [ADR 0102](docs/adr/0102-new-services-from-one-template-found-by-their-folders.md)).
 
 ## Contributing
 

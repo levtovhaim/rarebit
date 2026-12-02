@@ -9,10 +9,12 @@
 
 **A preview** (ADRs 0080–0083, 0085) is a pull request's own environment, in namespace `pr-<number>` of a cluster that takes previews (kind, for now):
 
-1. CI builds the pull request's three images, pushes them, and writes `pr-<number>.yaml` on the `previews` branch: the commit and each image by digest (ci.yml's `preview` job). The first time, it labels the pull request `preview`.
+1. CI builds the pull request's images, one for each service in `deploy/apps` that runs one of ours (`ci/services.sh preview-images`, ADR 0102), pushes them, and writes `pr-<number>.yaml` on the `previews` branch: the commit and each image by digest (ci.yml's `preview` job). The first time, it labels the pull request `preview`.
 2. Argo CD's `previews-base` and `previews` ApplicationSets see an open pull request with the label and a file, and make two Applications: `pr-<n>-base` (namespace, quota, network policies, Ingress, Postgres, Redis's password, from the cluster's own branch) and `pr-<n>` (the services, from the pull request's commit).
 3. When `pr-<n>` is Synced and Healthy, Argo CD comments the address on the pull request, as the previews GitHub App: `http://pr-<n>.preview.localhost:8090` on kind.
 4. Closing the pull request, or removing its label, deletes both Applications and with them the namespace and everything in it. The janitor (`.github/workflows/previews.yml`) drops the state file, and takes the label off a pull request idle for 48 hours.
+
+**Whose scripts run:** these jobs hold a write token (the previews branch, labels, comments), so none runs a pull request's own `ci/` before it merges: the `preview` job runs the base branch's `ci/preview-state.sh` (`git show 'HEAD^1:ci/...'`, as `ci-ok` runs the base's promotion guard), the janitor the default branch's `ci/preview-janitor.sh`, and `promote` runs on main only. A change to one of those scripts takes effect once it merges. `ci/test-write-jobs.sh` (`make check`) fails any job a pull request runs with write access that runs a `ci/` script or a local action from the pull request's checkout.
 
 **A promotion** (ADR 0084): after a main build that pushed images, ci.yml's `promote` job opens `promote/main-<sha7>` as the promoter GitHub App, pinning the new digests in `deploy/envs/<env>/<service>/image-tags.yaml`, and turns on auto-merge. It merges itself when ci-ok passes; Argo CD then rolls the environment out from git.
 
@@ -24,7 +26,7 @@ None: previews are for contributors, and a stuck promotion leaves an environment
 
 **No preview comment within 10 minutes of a push:**
 
-1. Did CI publish it? The run's `preview` job: skipped means no preview was wanted (a fork, a `promote/` branch, or a change outside the validator, game, web and deploy checks without the label); failed means its log says why. Then:
+1. Did CI publish it? The run's `preview` job: skipped means no preview was wanted (a fork, a `promote/` branch, or a change outside the deploy check and the checks of the images a preview runs, without the label); failed means its log says why. Then:
    ```bash
    gh api 'repos/levtovhaim/rarebit/contents/pr-<n>.yaml?ref=previews' --jq .content | base64 -d
    gh pr view <n> --json labels --jq '.labels[].name'
