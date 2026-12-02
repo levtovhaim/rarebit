@@ -28,6 +28,22 @@ describe("loadConfig", () => {
   });
 
   it.each([
+    { name: "nothing", argv: [], env: {}, quiet: false, logLevel: "info" },
+    { name: "--quiet", argv: ["--quiet"], env: {}, quiet: true, logLevel: "warn" },
+    { name: "BOTS_QUIET=true", argv: [], env: { BOTS_QUIET: "true" }, quiet: true, logLevel: "warn" },
+    { name: "BOTS_QUIET=false", argv: [], env: { BOTS_QUIET: "false" }, quiet: false, logLevel: "info" },
+    { name: "an empty BOTS_QUIET", argv: [], env: { BOTS_QUIET: "" }, quiet: false, logLevel: "info" },
+    { name: "--quiet over BOTS_QUIET=false", argv: ["--quiet"], env: { BOTS_QUIET: "false" }, quiet: true, logLevel: "warn" },
+    { name: "--quiet over --log-level", argv: ["--quiet", "--log-level", "debug"], env: {}, quiet: true, logLevel: "warn" },
+  ])("reads quiet from $name", ({ argv, env, quiet, logLevel }) => {
+    expect(loadConfig(["synthetic", ...url, ...argv], env)).toMatchObject({ quiet, logLevel });
+  });
+
+  it("rejects a BOTS_QUIET that isn't true or false", () => {
+    expect(() => loadConfig(["synthetic", ...url], { BOTS_QUIET: "yes" })).toThrow("BOTS_QUIET");
+  });
+
+  it.each([
     { name: "no mode", argv: [...url], mentions: "the mode" },
     { name: "an unknown mode", argv: ["attack", ...url], mentions: "the mode" },
     { name: "no URL", argv: ["synthetic"], mentions: "--url: required" },

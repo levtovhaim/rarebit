@@ -63,6 +63,8 @@ const summary = await run(
   { stop: stop.signal, abort: abort.signal },
   log,
 );
-(summary.passed ? log.info : log.error)("summary", { ...summary });
+// The verdict is logged even with --quiet, and a passed one keeps its "info" level.
+const verdict = config.quiet ? createLogger("info", { version, mode: config.mode }) : log;
+(summary.passed ? verdict.info : verdict.error)("summary", { ...summary });
 // Exit once the lines are written out: writes to a pipe can be asynchronous.
 process.stdout.write("", () => process.exit(summary.passed ? 0 : 1));

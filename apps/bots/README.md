@@ -46,6 +46,7 @@ Every option has an environment variable, for Jobs; the command line wins.
 | `--ack-timeout` | `BOTS_ACK_TIMEOUT` | `5000` | ms to wait for a reply |
 | `--reconnect-give-up` | `BOTS_RECONNECT_GIVE_UP` | `30` | seconds a bot keeps reconnecting before its game fails |
 | `--log-level` | `BOTS_LOG_LEVEL` | `info` | |
+| `--quiet` | `BOTS_QUIET` | `false` | only warnings, errors and the final verdict (the `summary` line) are logged; overrides `--log-level`. The variable is `true` or `false` |
 
 `GIT_SHA` goes into every log line as `version`.
 
@@ -60,7 +61,7 @@ A game fails when:
 
 ## Output
 
-JSON lines on stdout. Every finished game is a `game` line:
+JSON lines on stdout. Every finished game is a `game` line (with `--quiet`, only a failed one):
 
 ```json
 {"level":"info","msg":"game","ok":true,"aborted":false,"mode":"private","room":"K7Q2MX","players":3,"rounds":10,

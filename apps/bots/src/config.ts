@@ -28,6 +28,8 @@ export interface Config {
   ackTimeoutMs: number;
   reconnectGiveUpS: number;
   logLevel: Level;
+  /** Only warnings, errors and the summary line; logLevel is then "warn". */
+  quiet: boolean;
 }
 
 export const USAGE = `usage: bots <synthetic|load|observe> --url <url>[,<url>...] [options]
@@ -55,6 +57,7 @@ export const USAGE = `usage: bots <synthetic|load|observe> --url <url>[,<url>...
   --ack-timeout    ms to wait for a reply, 100-60000 (5000)    BOTS_ACK_TIMEOUT
   --reconnect-give-up  seconds to keep reconnecting, 1-600 (30)  BOTS_RECONNECT_GIVE_UP
   --log-level      debug | info | warn | error (info)          BOTS_LOG_LEVEL
+  --quiet          only warnings, errors and the final verdict; overrides --log-level   BOTS_QUIET=true|false
 
 Exit: 0 every game finished correctly (or at most --max-failed didn't); 1 otherwise; 2 bad options.`;
 
@@ -70,9 +73,12 @@ export function loadConfig(argv: string[], env: Record<string, string | undefine
       args: argv,
       allowPositionals: true,
       strict: true,
-      options: Object.fromEntries(
-        ["url", "socket-path", "origin", "words", "game-mode", "players", "rooms", "games", "duration", "timeout", "stall-grace", "ramp", "max-failed", "strategy", "seed", "ack-timeout", "reconnect-give-up", "log-level"].map((o) => [o, { type: "string" as const }]),
-      ),
+      options: {
+        ...Object.fromEntries(
+          ["url", "socket-path", "origin", "words", "game-mode", "players", "rooms", "games", "duration", "timeout", "stall-grace", "ramp", "max-failed", "strategy", "seed", "ack-timeout", "reconnect-give-up", "log-level"].map((o) => [o, { type: "string" as const }]),
+        ),
+        quiet: { type: "boolean" as const },
+      },
     });
   } catch (err) {
     throw new ConfigError(err instanceof Error ? err.message : String(err));
@@ -129,6 +135,14 @@ export function loadConfig(argv: string[], env: Record<string, string | undefine
     if (!Number.isSafeInteger(seed)) problems.push("--seed: must be an integer");
   }
 
+  let quiet = (parsed.values as { quiet?: boolean }).quiet ?? false;
+  if (!quiet) {
+    const raw = env.BOTS_QUIET || "false";
+    if (raw !== "true" && raw !== "false") problems.push("BOTS_QUIET: must be true or false");
+    quiet = raw === "true";
+  }
+  const logLevel = oneOf("log-level", "BOTS_LOG_LEVEL", ["debug", "info", "warn", "error"] as const, "info");
+
   const config: Config = {
     mode: mode as Mode,
     urls,
@@ -148,7 +162,8 @@ export function loadConfig(argv: string[], env: Record<string, string | undefine
     seed,
     ackTimeoutMs: int("ack-timeout", "BOTS_ACK_TIMEOUT", 5000, 100, 60_000),
     reconnectGiveUpS: int("reconnect-give-up", "BOTS_RECONNECT_GIVE_UP", 30, 1, 600),
-    logLevel: oneOf("log-level", "BOTS_LOG_LEVEL", ["debug", "info", "warn", "error"] as const, "info"),
+    logLevel: quiet ? "warn" : logLevel,
+    quiet,
   };
   if (config.gameMode === "quickplay" && config.mode !== "synthetic") {
     problems.push("--game-mode quickplay: only for synthetic (load and observe use private rooms, so games don't mix)");
