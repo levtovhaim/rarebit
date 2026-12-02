@@ -4,7 +4,8 @@
 # git through Argo CD (infra/modules/gitops, ADR 0070).
 #
 # Every IAM role and policy here is named <name>-..., and everything carries the provider's tags: the
-# nightly teardown's role may delete only what's tagged with this environment (ADR 0075).
+# nightly teardown's role may delete only what's tagged with this environment, and in IAM only what's
+# also named <name>-... (ADRs 0075, 0109). A role or policy named otherwise would stop its destroy.
 
 # The provider's default_tags (root.hcl) don't reach launch templates' tag specifications or the
 # volumes the EBS CSI driver makes, so those take them explicitly (CLAUDE.md rule 6).

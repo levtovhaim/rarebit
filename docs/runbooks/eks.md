@@ -209,6 +209,7 @@ The order matters. The LB controller made the ALB, its target groups and securit
 - **The nightly teardown failed half way:** its run's log names the step; prod is partly down and may still bill. Run `bash platform/env.sh down` from your machine, which picks up where it stopped.
   - **To find out why:** the log prints Terraform's first error lines. A call the teardown role was refused shows in CloudTrail under the run's session name: `aws cloudtrail lookup-events --lookup-attributes AttributeKey=Username,AttributeValue=gha-<run id>-teardown --start-time <when the step began>`, then look for `"errorCode": "AccessDenied"`. A call EKS makes on the role's behalf shows `invokedBy: AWS Internal`.
   - **Fix the role or the resource, not the run:** the role only removes and never passes a role (ADR 0075). If a destroy needs more than that, change how the resource is deleted, as the EBS CSI add-on's `preserve = false` does (postmortem 2026-12-01).
+  - **`AccessDenied` on an IAM delete, or on `DeleteVpc`, `DeleteSubnet` or `DeleteInternetGateway`:** the role removes only IAM roles, policies and instance profiles named `rarebit-prod-…` (and Karpenter's, under `/karpenter/eu-central-1/rarebit-prod/`), and only a VPC, subnet or internet gateway tagged `Env=prod` (ADR 0109). Name a new IAM resource for prod `<name>-…` in its module, or tag the network resource through the provider's `default_tags`; meanwhile, delete it from your machine and run `down` again.
 
 ## Prevention
 
