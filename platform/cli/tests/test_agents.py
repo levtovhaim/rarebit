@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -483,14 +484,6 @@ def test_parse_result_takes_the_last_result_event():
 # ---------------------------------------------------------------- stopping a run
 
 
-def test_watch_returns_once_every_session_ended():
-    from concurrent.futures import Future
-
-    done = Future()
-    done.set_result(None)
-    assert agents.watch([done], lambda: "true", poll_s=0.01) == ""
-
-
 def _ends_in(seconds: float):
     """A session that ends on its own after `seconds`, so a watch that misses the switch returns "" (and the
     test fails) instead of waiting forever."""
@@ -504,51 +497,261 @@ def _ends_in(seconds: float):
     return future
 
 
-def test_watch_stops_when_the_switch_turns_off_mid_run():
+class FakeStopper(agents.Stopper):
+    """A Stopper whose stop also ends the run's fake sessions, as killing real ones would."""
+
+    def __init__(self, futures):
+        super().__init__()
+        self.futures = futures
+
+    def stop(self, reason):
+        super().stop(reason)
+        for future in self.futures:
+            if not future.done():
+                future.set_result(None)
+
+
+def test_watch_returns_once_every_session_ended():
+    done = _ends_in(0)
+    assert agents.watch([done], lambda: "true", agents.Stopper(), poll_s=0.01, tick_s=0.01) == ""
+
+
+def test_watch_stops_the_run_when_the_switch_turns_off_mid_run():
     reads = iter(["true", "true", "false"] + ["false"] * 1000)
-    assert agents.watch([_ends_in(3)], lambda: next(reads), poll_s=0.01) == "LLM_ENABLED is not true any more"
+    running = [_ends_in(5), _ends_in(3)]
+    stopper = FakeStopper(running)
+    assert agents.watch(running, lambda: next(reads), stopper, poll_s=0.01, tick_s=0.01) == "LLM_ENABLED is not true any more"
+    assert stopper.stopped
 
 
-def test_watch_stops_when_the_switch_cant_be_read():
-    assert agents.watch([_ends_in(3)], lambda: None, poll_s=0.01) == "LLM_ENABLED is not true any more"
+def test_watch_stops_the_run_when_the_switch_cant_be_read():
+    running = [_ends_in(3)]
+    assert agents.watch(running, lambda: None, FakeStopper(running), poll_s=0.01, tick_s=0.01) == "LLM_ENABLED is not true any more"
 
 
-def test_watch_raises_an_agents_error():
+def test_watch_stops_the_run_on_an_agents_error_then_raises_it():
     from concurrent.futures import Future
 
-    broken, running = Future(), Future()
+    broken, running = Future(), _ends_in(3)
     broken.set_exception(OSError("disk full"))
+    stopper = FakeStopper([running])
     with pytest.raises(OSError, match="disk full"):
-        agents.watch([broken, running], lambda: "true", poll_s=0.01)
+        agents.watch([broken, running], lambda: "true", stopper, poll_s=0.01, tick_s=0.01)
+    assert stopper.reason == "an agent's error: disk full"
 
 
-@pytest.mark.skipif(not POSIX or shutil.which("sleep") is None, reason="process groups are POSIX")
+def test_stopper_keeps_the_first_reason_and_kills_every_time():
+    stopper = agents.Stopper()
+    stopper.stop("signal SIGTERM")
+    stopper.stop("signal SIGTERM")
+    stopper.stop("LLM_ENABLED is not true any more")
+    assert stopper.stopped and stopper.reason == "signal SIGTERM"
+
+
+@pytest.mark.skipif(not POSIX, reason="process groups are POSIX")
 def test_a_session_started_after_the_stop_kills_itself(tmp_path):
-    import threading
     import time
 
-    stop = threading.Event()
-    stop.set()
-    procs: dict = {}
+    stopper = agents.Stopper()
+    stopper.stop("test")
     t0 = time.monotonic()
-    code, timed_out = agents.run_agent(["sleep", "30"], tmp_path, dict(os.environ), tmp_path / "log", 60, procs, stop)
-    assert time.monotonic() - t0 < 10 and code != 0 and not timed_out and procs == {}
+    code, timed_out = agents.run_agent([sys.executable, "-c", "import time; time.sleep(30)"], tmp_path,
+                                       dict(os.environ), tmp_path / "log", 60, stopper.procs, stopper.event)
+    assert time.monotonic() - t0 < 10 and code != 0 and not timed_out and stopper.procs == {}
 
 
-@pytest.mark.skipif(not POSIX, reason="SIGHUP is POSIX")
-def test_sigterm_and_sighup_stop_plat_like_ctrl_c():
+@pytest.mark.skipif(not POSIX, reason="SIGHUP and SIGQUIT are POSIX")
+def test_stop_signals_stop_the_run_and_raise_nothing():
     import signal
 
-    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
-    handlers = agents._stop_signals_interrupt()
+    names = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
+    before = {getattr(signal, n): signal.getsignal(getattr(signal, n)) for n in names}
+    stopper = agents.Stopper()
+    handlers = agents._signals_stop(stopper)
     try:
         assert sorted(s for s, _ in handlers) == sorted(before)
         for sig in before:
-            with pytest.raises(KeyboardInterrupt):
-                signal.getsignal(sig)(sig, None)
+            signal.getsignal(sig)(sig, None)  # raises nothing: a second signal can't cut the stop short
     finally:
         agents._restore_signals(handlers)
+    assert stopper.reason == "signal SIGINT"
     assert {s: signal.getsignal(s) for s in before} == before
+
+
+def test_the_backstop_ends_a_session_past_plats_own_timeout():
+    cmd = agents.backstop(["claude", "-p", "x"], 45 * 60)
+    assert cmd[:4] == ["timeout", "--signal=TERM", "--kill-after=30s", f"{45 * 60 + agents.SESSION_BACKSTOP_S}s"]
+    assert cmd[4:] == ["claude", "-p", "x"]
+
+
+def test_a_switch_read_that_hangs_counts_as_failed(monkeypatch):
+    def hang(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+
+    monkeypatch.setattr(agents.subprocess, "run", hang)
+    assert agents.gh_variable("LLM_ENABLED", "o/r") is None
+
+
+def test_gh_calls_are_bounded_in_time(monkeypatch):
+    seen = {}
+
+    def run(args, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(args, 0, "true\n", "")
+
+    monkeypatch.setattr(agents.subprocess, "run", run)
+    assert agents.gh_variable("LLM_ENABLED", "o/r") == "true"
+    assert seen["timeout"] == agents.GH_TIMEOUT_S
+
+
+def test_an_unreadable_result_charges_the_whole_cap():
+    rec = agents.AgentRecord(1, "t", "b", "/w", "m")
+    agents.apply_result(rec, {"type": "result", "subtype": "success", "total_cost_usd": 0.2, "usage": "odd"})
+    assert rec.result == "missing" and agents.ledger_cost(rec.result, rec.cost_usd, 1.5) == 1.5
+
+
+def test_a_reservation_counts_until_its_final_line():
+    def line(**kw):
+        return json.dumps({"at": "2026-12-02T10:00:00Z", **kw})
+
+    lines = [line(run="R", issue=1, reserved_usd=1.5), line(run="R", issue=2, reserved_usd=1.5),
+             line(run="R", issue=1, cost_usd=0.4), line(cost_usd=0.1)]
+    # issue 1 is final ($0.40), issue 2's plat died ($1.50 reserved), an old line without run/issue ($0.10)
+    assert agents.month_spend(lines, "2026-12") == 2.0
+
+
+def test_publish_stops_before_the_token_and_before_the_pull_request(monkeypatch, tmp_path):
+    lay = agents.Layout(tmp_path, "R")
+    monkeypatch.setattr(agents, "fetch_agent_branch", lambda layout, n: "abc")
+    monkeypatch.setattr(agents, "inspect_commits", lambda layout, sha: (True, [], [("n", "e", "n", "e", 2**31)], []))
+    monkeypatch.setattr(agents, "secret_scan", lambda *a: None)
+    monkeypatch.setattr(agents, "git", lambda args, cwd, env=None: "abc")
+    monkeypatch.setattr(agents, "revoke", lambda token, call=None: None)
+    calls: list[str] = []
+    monkeypatch.setattr(agents, "push", lambda *a: calls.append("push"))
+    monkeypatch.setattr(agents.subprocess, "run", lambda *a, **k: calls.append("pr"))
+    rec = agents.AgentRecord(1, "t", "agent/issue-1", "/w", "m")
+
+    def mint():
+        calls.append("mint")
+        return agents.Token("t", "x", "s")
+
+    with pytest.raises(agents.AgentError, match="stopped"):
+        agents.publish(lay, rec, "o/r", mint, ("n", "e"), 0, [], tmp_path, lambda: True)
+    assert calls == []
+    with pytest.raises(agents.AgentError, match="stopped"):
+        agents.publish(lay, rec, "o/r", mint, ("n", "e"), 0, [], tmp_path, lambda: "push" in calls)
+    assert calls == ["mint", "push"]
+
+
+# A real run (run_agents, run_agent, the backstop, real process groups) with GitHub, git, Claude and publishing
+# faked by tests/agents_stop_driver.py; each session is a sleeping Python process marked for this test.
+
+DRIVER = Path(__file__).with_name("agents_stop_driver.py")
+
+
+def _marked(marker: str) -> list[int]:
+    pids = []
+    for proc in Path("/proc").iterdir():
+        try:
+            if proc.name.isdigit() and marker.encode() in (proc / "cmdline").read_bytes():
+                pids.append(int(proc.name))
+        except OSError:
+            pass
+    return pids
+
+
+def _start(tmp_path, scenario):
+    import secrets
+    import time
+
+    marker = f"rarebit-stop-test-{secrets.token_hex(6)}"
+    work = tmp_path / "w"
+    proc = subprocess.Popen([sys.executable, str(DRIVER), scenario, str(work), marker], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    deadline = time.monotonic() + 30
+    while scenario != "publish" and len([p for p in _marked(marker) if p != proc.pid]) < 3:
+        assert time.monotonic() < deadline and proc.poll() is None, "the sessions never started"
+        time.sleep(0.05)
+    return proc, work, marker
+
+
+def _finish(proc, marker):
+    try:
+        out, _ = proc.communicate(timeout=30)
+    finally:
+        for pid in _marked(marker):
+            if pid != proc.pid:
+                os.kill(pid, 9)
+    return out
+
+
+def _ledger(work):
+    path = work / "state" / "rarebit" / "agents-ledger.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
+
+
+def _run_json(work):
+    return json.loads(next((work / "home" / "runs").glob("*/run.json")).read_text(encoding="utf-8"))
+
+
+@pytest.mark.skipif(not POSIX or not Path("/proc").is_dir() or shutil.which("timeout") is None,
+                    reason="needs Linux process groups, /proc and coreutils timeout")
+@pytest.mark.parametrize("signals", [("SIGTERM", "SIGTERM"), ("SIGHUP", "SIGHUP"), ("SIGINT",), ("SIGQUIT",)])
+def test_signals_even_twice_in_a_row_stop_every_session(tmp_path, signals):
+    import signal
+    import time
+
+    proc, work, marker = _start(tmp_path, "wait")
+    heads = {(Path("/proc") / str(p) / "cmdline").read_bytes().split(b"\0")[0] for p in _marked(marker) if p != proc.pid}
+    assert b"timeout" in heads, "the sessions don't run under the backstop"
+    for name in signals:  # uv forwards SIGTERM and SIGHUP: plat gets them twice, about a millisecond apart
+        os.kill(proc.pid, getattr(signal, name))
+        time.sleep(0.001)
+    out = _finish(proc, marker)
+    assert proc.returncode == 3, out
+    assert [p for p in _marked(marker) if p != proc.pid] == [], "a session outlived the stop"
+    assert f"signal {signals[0]}" in _run_json(work)["stopped_by"]
+    finals = [e["cost_usd"] for e in _ledger(work) if "cost_usd" in e]
+    assert [e["reserved_usd"] for e in _ledger(work) if "reserved_usd" in e] == [1.0] * 3 and finals == [1.0] * 3
+    assert not list(work.glob("published-*"))
+
+
+@pytest.mark.skipif(not POSIX or not Path("/proc").is_dir() or shutil.which("timeout") is None,
+                    reason="needs Linux process groups, /proc and coreutils timeout")
+def test_a_signal_that_lands_on_a_worker_thread_stops_the_run_at_once(tmp_path):
+    import time
+
+    proc, work, marker = _start(tmp_path, "worker")  # the real 30 s switch poll
+    t0 = time.monotonic()
+    (work / "go").write_text("", encoding="utf-8")
+    out = _finish(proc, marker)
+    assert time.monotonic() - t0 < 10, f"the handler waited for the poll: {out}"
+    assert proc.returncode == 3 and [p for p in _marked(marker) if p != proc.pid] == [], out
+    assert _run_json(work)["stopped_by"] == "signal SIGTERM"
+
+
+@pytest.mark.skipif(not POSIX or not Path("/proc").is_dir() or shutil.which("timeout") is None,
+                    reason="needs Linux process groups, /proc and coreutils timeout")
+def test_the_switch_turned_off_stops_every_session(tmp_path):
+    proc, work, marker = _start(tmp_path, "wait")
+    (work / "off").write_text("", encoding="utf-8")
+    out = _finish(proc, marker)
+    assert proc.returncode == 3 and "LLM_ENABLED is not true any more" in out, out
+    assert [p for p in _marked(marker) if p != proc.pid] == []
+    assert _run_json(work)["stopped_by"] == "LLM_ENABLED is not true any more"
+    assert len([e for e in _ledger(work) if "cost_usd" in e]) == 3 and not list(work.glob("published-*"))
+
+
+@pytest.mark.skipif(not POSIX or shutil.which("timeout") is None, reason="needs POSIX and coreutils timeout")
+def test_a_failed_publish_is_that_agents_alone(tmp_path):
+    proc, work, marker = _start(tmp_path, "publish")
+    out = _finish(proc, marker)
+    run = _run_json(work)
+    assert "stopped_by" not in run and "finished_at" in run, out
+    errors = {a["issue"]: a["error"] for a in run["agents"]}
+    assert errors[1].startswith("not published") and errors[2] == errors[3] == ""
+    assert sorted(p.name for p in work.glob("published-*")) == ["published-2", "published-3"]
 
 
 @pytest.fixture

@@ -79,7 +79,7 @@ uv run plat bench agents --remeasure              # every recorded run read agai
 uv run plat agents clean <run>                    # the run's clones and caches go
 ```
 
-- **Caps:** each agent's `--budget-usd` (default $3, at list price) and `--max-turns` (80); each is stopped after `--timeout-min` (45). A run is refused when its worst case plus this month's spend passes `RAREBIT_AGENTS_MONTHLY_USD` (default $10). The ledger is `~/.local/state/rarebit/agents-ledger.jsonl`: each session's reported cost, or its whole cap when it ended without a result (stopped, timed out, crashed).
+- **Caps:** each agent's `--budget-usd` (default $3, at list price) and `--max-turns` (80); each is stopped after `--timeout-min` (45). A run is refused when its worst case plus this month's spend passes `RAREBIT_AGENTS_MONTHLY_USD` (default $10). The ledger is `~/.local/state/rarebit/agents-ledger.jsonl`. Each session's cap is booked there before it starts (`reserved_usd`); its final line replaces that with its reported cost, or its whole cap when it ended without a result (stopped, timed out, crashed). A session whose `plat` died keeps its booking. Each session also runs under coreutils' `timeout`, 2 minutes past `--timeout-min`, so it ends even without `plat`.
 - **What's picked:** open `agent-task` issues opened by an owner, member or collaborator, without an `agent/issue-<n>` branch yet.
 - **Previews:** once preview environments are in (#107), an agent's pull request that changes an app or `deploy/` also builds every image a preview runs and gets a preview, like any contributor's: 10 agents at once is about 30 more image jobs and up to 10 previews of about 1 GiB each on the cluster. Run them with the local cluster down unless the previews are wanted. Burst replays (`agent/bench-*`) get no preview, so the bursts measure CI alone.
 - **Fleets:** a burst runs on whatever `RUNNER_FLEET` says when it starts. A person sets it, then puts it back to `policy`. It routes everyone's pull requests while it's set ([ci-runner-fallback.md](ci-runner-fallback.md)).
@@ -91,7 +91,9 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 |---|---|
 | `refused: the repository variable LLM_ENABLED is not true` | The kill switch is off. That's its default; a person turns it on for the run |
 | `refused: can't read the repository variable LLM_ENABLED` | `gh` is logged out, has no network, or is older than 2.49 (the system `gh` on Ubuntu 24.04 is 2.45). Run `plat` with mise's tools (`.mise.toml` pins `gh`), and `gh auth status` |
-| `refused: stopped (LLM_ENABLED is not true any more)` | A person turned the switch off during the run, or `gh` couldn't read it three times in a row. Every session was killed, nothing more was published; `run.json` has `stopped_by` |
+| `refused: stopped (LLM_ENABLED is not true any more)` | A person turned the switch off during the run, or `gh` couldn't read it three times in a row (each read times out after 20 s). Every session was killed, nothing more was published; `run.json` has `stopped_by` |
+| `refused: stopped (signal SIGTERM)` (or another signal) | Ctrl-C, Ctrl-\, `pkill`, or the terminal closed. Same as above |
+| An agent's error is `not run: …` | Its settings, log or session couldn't be set up or read (a full disk, a missing `timeout`). The other agents went on; if its session started, its cap is charged |
 | `refused: … passes the monthly cap` | Lower `--count` or `--budget-usd`, or raise `RAREBIT_AGENTS_MONTHLY_USD` if a person agrees |
 | `refused: Claude Code … is older than …` | `claude update` |
 | `refused: the agent App may hold only contents and pull requests` / `… must be on … alone` | The App was given more permissions, or installed on more repositories. Take them away in its settings; don't widen the check |
@@ -108,10 +110,11 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 
 - **Stop a run,** any of these. Each kills every session's process group, publishes nothing more, charges each killed session its whole cap in the ledger, and writes `stopped_by` in `run.json`:
   - **From anywhere** (within 30 s): `gh variable set LLM_ENABLED --body false --repo levtovhaim/rarebit`, or in GitHub: the repository → Settings → Secrets and variables → Actions → Variables → `LLM_ENABLED` → edit → `false`.
-  - **In `plat`'s terminal:** Ctrl-C (at once).
-  - **From another shell on that machine:** `pkill -TERM -f 'plat agents run'` (SIGTERM, as Ctrl-C). Closing `plat`'s terminal (SIGHUP) does the same.
+  - **In `plat`'s terminal:** Ctrl-C or Ctrl-\ (at once).
+  - **From another shell on that machine:** `pkill -TERM -f 'plat agents run'`. Closing `plat`'s terminal (SIGHUP) does the same. Under `uv run`, `plat` may get the signal twice; that's expected and harmless.
 
   Then leave `LLM_ENABLED` at `false`.
+- **`plat` itself was killed outright** (`kill -9`, out of memory): its sessions run on until their own caps or their `timeout`, and the ledger keeps each one's booked cap. End them sooner with `pkill -TERM -f -- '--max-budget-usd'` (only the agents' sessions carry that option), then check that `pgrep -fa -- '--max-budget-usd'` prints nothing.
 - **A leaked App key:**
   1. Suspend the App's installation (Settings → GitHub Apps → the App → Suspend). That stops every token at once.
   2. Delete the key in the App's settings and generate a new one.
