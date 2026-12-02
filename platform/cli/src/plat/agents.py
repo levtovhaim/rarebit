@@ -26,6 +26,7 @@ calls are the only calls out.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -416,25 +417,32 @@ def hidden_paths(layout: Layout, number: int, home: Path) -> list[str]:
     return hidden
 
 
-def tool_read_roots(dirs: list[str], home: Path) -> list[str]:
+def _overlaps(a: Path, b: Path) -> bool:
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def tool_read_roots(dirs: list[str], home: Path, hidden: list[str] | tuple[str, ...] = ()) -> list[str]:
     """The folders a session must be able to read for the tools on its PATH (ADR 0115). Claude Code's sandbox
     hides the whole home directory (an empty /home, with the clone and a few of its own paths bound back), so
-    the tools mise installs there can't run. Each one is re-opened read-only, as narrowly as it works: for a
-    bin directory under .../installs/<tool>/<version>/, that version's folder (its lib and share sit next to
-    its bin); for any other directory under home, the directory itself. Nothing outside home (it's visible
-    anyway), and never home itself."""
+    the tools mise installs there can't run. Only a version folder of an install tree is re-opened, read-only:
+    for a bin directory under <home>/.../installs/<tool>/<version>/, that version's folder (its lib and share sit
+    next to its bin). Paths are normalized first (no `..` trick); anything else under home, anything outside it
+    (visible anyway), and any folder that is, holds or sits in a hidden path is left out."""
     roots: set[str] = set()
     for d in dirs:
-        path = Path(d)
+        path = Path(os.path.normpath(d))
         if not path.is_absolute() or path == home or not path.is_relative_to(home):
             continue
         parts = path.parts
-        if "installs" in parts:
-            i = len(parts) - 1 - parts[::-1].index("installs")
-            if len(parts) >= i + 3:
-                roots.add(str(Path(*parts[: i + 3])))
-                continue
-        roots.add(str(path))
+        if "installs" not in parts:
+            continue
+        i = len(parts) - 1 - parts[::-1].index("installs")
+        if len(parts) < i + 3:
+            continue
+        root = Path(*parts[: i + 3])
+        if any(_overlaps(root, Path(h)) for h in hidden):
+            continue
+        roots.add(str(root))
     return sorted(roots)
 
 
@@ -445,6 +453,7 @@ def agent_settings(layout: Layout, number: int, home: Path, tool_dirs: list[str]
     write and reach, because `make check` runs code from the clone that the agent may have edited.
     `tool_dirs` are the bin directories on the session's PATH: the sandbox lets it read their installs."""
     wt, cache = layout.clone(number), layout.cache(number)
+    hidden = hidden_paths(layout, number, home)
     permissions: dict = {
         "defaultMode": "dontAsk",  # headless: anything not allowed below is denied, with no prompt
         "disableBypassPermissionsMode": "disable",  # nothing can switch the checks off mid-run
@@ -493,9 +502,9 @@ def agent_settings(layout: Layout, number: int, home: Path, tool_dirs: list[str]
                 ],
             },
             "filesystem": {
-                "denyRead": hidden_paths(layout, number, home),
+                "denyRead": hidden,
                 # The pinned tools' installs, read-only: the sandbox hides the home directory they live in.
-                "allowRead": tool_read_roots(list(tool_dirs), home),
+                "allowRead": tool_read_roots(list(tool_dirs), home, hidden),
                 # The clone is writable by default; besides it, only this agent's own caches.
                 "allowWrite": [str(cache)],
             },
@@ -624,7 +633,21 @@ def make_clone(layout: Layout, number: int, home: Path) -> Path:
         layout.home)
     git(["switch", "--quiet", "-c", branch_for(number)], wt)
     cache.mkdir(parents=True, exist_ok=True)
+    record_clone(layout, number)
     return wt
+
+
+def config_record(layout: Layout, number: int) -> Path:
+    """Where plat keeps the digest of a clone's .git/config, in the run's folder, which no session can read."""
+    return layout.run_dir / f"git-config-{number}.sha256"
+
+
+def record_clone(layout: Layout, number: int) -> None:
+    """The digest of the clone's .git/config as plat made it. git reads that config when plat fetches from the
+    clone, outside the sandbox, so a changed one is refused (git_dir_problems)."""
+    layout.run_dir.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256((layout.clone(number) / ".git" / "config").read_bytes()).hexdigest()
+    config_record(layout, number).write_text(digest + "\n", encoding="utf-8")
 
 
 def staging_ref(layout: Layout, number: int) -> str:
@@ -642,13 +665,36 @@ def borrows_objects(alternates: Path) -> bool:
     return alternates.stat().st_size > 0
 
 
+def git_dir_problems(layout: Layout, number: int) -> list[str]:
+    """Why plat must not fetch from a clone: anything that makes git, run by plat outside the sandbox, read
+    refs, objects or config from somewhere other than the clone's own .git as plat made it."""
+    gitdir = layout.clone(number) / ".git"
+    if gitdir.is_symlink() or not gitdir.is_dir():
+        return ["it isn't the clone's own .git directory any more"]
+    problems = []
+    for name in ("commondir", "gitdir"):  # either one points git at another repository's refs, objects, config
+        if (gitdir / name).exists() or (gitdir / name).is_symlink():
+            problems.append(f"it has {name}, which points git at another repository")
+    for sub in ("objects", "objects/info"):
+        if (gitdir / sub).is_symlink() or not (gitdir / sub).is_dir():
+            problems.append(f"its {sub} is a symlink or not a directory")
+    if borrows_objects(gitdir / "objects" / "info" / "alternates"):
+        problems.append("it borrows objects from elsewhere (objects/info/alternates)")
+    config, record = gitdir / "config", config_record(layout, number)
+    if not record.is_file():
+        problems.append("plat has no record of its .git/config")
+    elif config.is_symlink() or not config.is_file() or \
+            hashlib.sha256(config.read_bytes()).hexdigest() != record.read_text(encoding="utf-8").strip():
+        problems.append("its .git/config changed since plat made the clone")
+    return problems
+
+
 def fetch_agent_branch(layout: Layout, number: int) -> str:
     """The agent's branch, fetched into the mirror. plat never pushes from the agent's own repository."""
     gitdir = layout.clone(number) / ".git"
-    if gitdir.is_symlink() or not gitdir.is_dir():
-        raise AgentError(f"{gitdir} isn't the clone's own .git directory any more")
-    if borrows_objects(gitdir / "objects" / "info" / "alternates"):
-        raise AgentError(f"{gitdir} borrows objects from elsewhere (objects/info/alternates)")
+    problems = git_dir_problems(layout, number)
+    if problems:
+        raise AgentError(f"{gitdir}: {'; '.join(problems)}")
     ref = staging_ref(layout, number)
     try:
         git(["fetch", "--quiet", "--no-tags", str(layout.clone(number)), f"+refs/heads/{branch_for(number)}:{ref}"],

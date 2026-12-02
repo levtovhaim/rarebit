@@ -16,11 +16,18 @@ The first live run of `plat agents run` (#159) found three things the tests coul
 ## Decision
 
 - **`sandbox.filesystem.allowRead` re-opens, read-only, the install folder of each tool on the session's PATH** (`tool_read_roots`):
-  - for a bin directory under `…/installs/<tool>/<version>/`, that version's folder (a tool's `lib` and `share` sit next to its `bin`);
-  - for any other directory under home, the directory itself;
-  - nothing outside home, which is visible anyway, and never home itself.
+  - only `<home>/…/installs/<tool>/<version>`: for a bin directory under it, that version's folder (a tool's `lib` and `share` sit next to its `bin`);
+  - each path is normalized first, so `..` can't climb back to home or above it;
+  - nothing else under home, nothing outside it (visible anyway), and no folder that is, holds or sits inside a hidden path.
 
-  The tools are the ones `main`'s `.mise.toml` pins (ADR 0091), and no re-opened folder holds a credential. Writes stay as before: the clone and the agent's caches.
+  The tools are the ones `main`'s `.mise.toml` pins (ADR 0091), and no re-opened folder holds a credential (checked by file name across all 35). Writes stay as before: the clone and the agent's caches.
+- **plat fetches only from a clone whose `.git` is still its own.** plat's git reads that `.git` outside the sandbox. A clone is refused when:
+  - it has `commondir` or `gitdir` (either points git at another repository's refs, objects and config);
+  - its `objects` or `objects/info` is a symlink or not a directory;
+  - its alternates file isn't the empty one;
+  - its `.git/config` differs from the digest plat recorded when it made the clone (kept in the run's folder, which no session can read).
+
+  This closes a bypass the review of this change found: an empty placeholder plus `commondir` pointing at a folder with a real alternates file made the fetch copy objects from another repository.
 - **Each agent's pre-commit cache starts empty.** pre-commit clones its hook repositories and builds their environments itself, inside the sandbox: github.com and PyPI are on its network allowlist (ADR 0091). That's about a minute on an agent's first `make check`. Its zipapp unpacks into `~/.cache/pre-commit-zipapp`, which inside the sandbox is the empty, writable home it mounts, so it unpacks again for each command, which takes a few seconds.
 - **Only a real alternates file refuses a clone.** An empty regular file borrows nothing and passes. A single byte of content, a symlink, or anything but a regular file still refuses.
 - **The prompt says how to run commands:**
@@ -45,6 +52,10 @@ The first live run of `plat agents run` (#159) found three things the tests coul
 - **Bad / risks:**
   - **A tool that reads files from elsewhere under home** (a global config, a cache outside the agent's own) fails inside the sandbox. The agent's caches are set by `agent_env`; anything else shows up as a failed check in a run, and goes into `allowRead` only after a review.
   - **The prompt is read from `main`,** so a prompt change reaches agents only once it's merged.
+  - **The infrastructure CLIs are among the re-opened tools** (aws-cli, kubectl, terraform, helm, gh and others pinned in `.mise.toml`). Code that `make` runs could start them, which gets past the permission layer's deny-by-name.
+    - Today they hold no credential inside the sandbox (home is empty, the environment is cleaned), and the network allowlist reaches no cloud API.
+    - Re-opening only what the agents' make targets need is a follow-up.
+  - **That the re-opened folders are read-only rests on Claude Code's `allowRead`.** A live run will record the mount options and a refused write into one of them. plat's own `gitleaks` runs from those folders outside the sandbox.
 
 ## How we'll know it was right
 
