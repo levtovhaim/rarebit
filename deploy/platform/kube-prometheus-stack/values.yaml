@@ -32,8 +32,7 @@ alertmanager:
     argocd.argoproj.io/sync-wave: "2"
   # Its API has no authentication: anything that reaches port 9093 can silence every alert, or post one of its
   # own to the channel. Only Prometheus (alerts), its own config reloader (the chart's rules) and Grafana (its
-  # Alertmanager data source) may. kind enforces it; prod's VPC CNI doesn't enforce NetworkPolicies yet (#72,
-  # ADR 0100).
+  # Alertmanager data source) may. kind enforces it, and prod's VPC CNI since ADR 0108.
   networkPolicy:
     enabled: true
     additionalIngress:

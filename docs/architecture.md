@@ -59,6 +59,7 @@ The bootstrap installs only Argo CD, and writes what git can't hold onto the clu
 - **Metrics (ADRs 0053, 0055):** Prometheus scrapes each service through the ServiceMonitor the shared chart renders when `serviceMonitor.enabled` (kind and prod), and Grafana shows the dashboards in `deploy/platform/dashboards/`.
 - **Alerts (ADR 0100):** PrometheusRules in `deploy/platform/alerts/` for the game, the validator, the answer SLO (99% within 250 ms, alerting on its budget burn), Kyverno's new violations and KEDA. Alertmanager routes pages and tickets to one Slack channel through a webhook whose URL is a Secret; each alert links its runbook section, and `make deploy` unit-tests every rule and route.
 - **Autoscaling (ADR 0101):** KEDA scales the game on its players per pod, through a ScaledObject the shared chart renders when `autoscaling.enabled`; the Deployment then has no `replicas`, so Argo CD and the HPA never fight.
+- **Network policies (ADR 0108):** kind's network plugin and prod's VPC CNI both enforce NetworkPolicies. Prod gets seven, all ingress-only: Alertmanager's (Prometheus, its reloader and Grafana only) and Argo CD's (a default deny plus each component's callers). Nothing selects the app namespace's pods yet (#72), nor any pod the API server calls (webhooks, KEDA's metrics API).
 - **Policies (ADR 0054):** Kyverno checks the app namespace's pods against the golden path's rules in `platform/policies/`. It reports, it doesn't block, and the webhooks that check the app's resources fail open.
 
 ## Delivery

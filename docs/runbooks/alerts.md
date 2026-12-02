@@ -20,7 +20,7 @@ A critical alert hides the warning one of the same name and namespace (inhibit r
 
 The Slack webhook's URL is a secret. Alertmanager reads it from the file `url` in the Secret `alertmanager-slack` (namespace `monitoring`), which is optional: without it, Alertmanager runs, holds every alert, and each notification fails. That's what `AlertmanagerFailedToSendAlerts` reports, so on a cluster without the Secret it fires by design.
 
-Alertmanager's API has no authentication: whatever reaches its port can add a silence or an alert. A NetworkPolicy lets in only Prometheus, Alertmanager's own config reloader and Grafana. kind enforces it; prod's network plugin doesn't enforce NetworkPolicies yet (#72), so there any pod could (ADR 0100).
+Alertmanager's API has no authentication: whatever reaches its port can add a silence or an alert. A NetworkPolicy lets in only Prometheus, Alertmanager's own config reloader and Grafana. kind enforces it, and so does prod's VPC CNI since ADR 0108 (`docs/runbooks/eks.md` → Verify proves it at each `up`).
 
 **Known noise on kind** (the chart's rules, firing on a laptop cluster, not in prod): `AlertmanagerClusterCrashlooping`, because `process_start_time_seconds` is computed from the node's boot time, which drifts with WSL's clock (about a second every 30 s on 2026-12-01), so the start time "changes" without any restart; and `KubeAPIErrorBudgetBurn` for kind's own API server. Silence them on kind (Fix, below) rather than disabling rules prod needs.
 

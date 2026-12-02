@@ -10,6 +10,26 @@
 # volumes the EBS CSI driver makes, so those take them explicitly (CLAUDE.md rule 6).
 data "aws_default_tags" "current" {}
 
+locals {
+  # The VPC CNI add-on's settings.
+  vpc_cni_configuration = {
+    # Prefix delegation: each network interface gets /28 prefixes, so a node runs far more pods than its
+    # interfaces' single addresses would allow.
+    env = {
+      ENABLE_PREFIX_DELEGATION = "true"
+      WARM_PREFIX_TARGET       = "1"
+      # A new pod starts open and gets its policies within seconds (EKS's default, written down so an
+      # upgrade can't change it). Strict mode would start every pod closed, and every pod without a policy
+      # of its own (all of rarebit's) would reach nothing, not even CoreDNS.
+      NETWORK_POLICY_ENFORCING_MODE = "standard"
+    }
+    # NetworkPolicies are enforced (ADR 0108): the add-on's node agent (a second container in aws-node)
+    # applies them with eBPF on each node, and EKS's control plane runs the controller that resolves them.
+    # Off, the cluster accepts every NetworkPolicy and enforces none.
+    enableNetworkPolicy = "true"
+  }
+}
+
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
   version = "21.30.2"
@@ -61,14 +81,12 @@ module "eks" {
   # Each add-on's version is EKS's default for 1.37 on 2026-11-27 (aws eks describe-addon-versions),
   # pinned, so a new cluster gets the same versions as the last one (rule 4).
   addons = {
-    # Prefix delegation: each network interface gets /28 prefixes, so a node runs far more pods than its
-    # interfaces' single addresses would allow. Installed before the nodes, so they come up with it.
+    # Prefix delegation and NetworkPolicies (local.vpc_cni_configuration). Installed before the nodes, so
+    # they come up with it. Network policies need 1.21 or later (EKS user guide).
     vpc-cni = {
-      addon_version  = "v1.22.4-eksbuild.14"
-      before_compute = true
-      configuration_values = jsonencode({
-        env = { ENABLE_PREFIX_DELEGATION = "true", WARM_PREFIX_TARGET = "1" }
-      })
+      addon_version        = "v1.22.4-eksbuild.14"
+      before_compute       = true
+      configuration_values = jsonencode(local.vpc_cni_configuration)
     }
     eks-pod-identity-agent = { addon_version = "v1.4.1-eksbuild.3", before_compute = true }
     kube-proxy             = { addon_version = "v1.37.0-eksbuild.39" }
