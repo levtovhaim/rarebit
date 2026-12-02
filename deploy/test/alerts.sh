@@ -8,8 +8,10 @@
 #      description, and a runbook_url to its own section of a runbook in docs/runbooks, whose Alert(s) line
 #      names it; and a unit test where it fires (at each severity it has) and one where it stays quiet.
 #   3. Alertmanager's config as the chart renders it: amtool check-config, its message templates render,
-#      where each kind of alert goes (amtool config routes test), and no URL in it: the Slack webhook's is a
-#      secret, read from a file the optional Secret alertmanager-slack mounts.
+#      where each kind of alert goes (amtool config routes test), Watchdog's heartbeat repeats within 5
+#      minutes, and no URL in it: the Slack webhook's and the heartbeat's are secrets, read from files the
+#      optional Secrets alertmanager-slack and alertmanager-heartbeat mount (ADR 0110). Nor in git: no
+#      tracked file holds a real Slack webhook or heartbeat ping URL.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -128,8 +130,12 @@ route_to() {
 route_to slack alertname=GameNotReady severity=critical namespace=rarebit
 route_to slack alertname=PolicyViolation severity=warning resource_namespace=rarebit
 route_to slack alertname=SomethingNew # no severity at all still reaches someone
-route_to null alertname=Watchdog severity=none
+# The dead man's switch pings the heartbeat check, and only it (ADR 0110)
+route_to heartbeat alertname=Watchdog severity=none
 route_to null alertname=InfoInhibitor severity=none
+# Delivery failing reaches the heartbeat's failure path and the channel, whichever of the two still works
+route_to heartbeat-fail,slack alertname=AlertmanagerFailedToSendAlerts severity=warning namespace=monitoring integration=slack
+route_to heartbeat-fail,slack alertname=AlertmanagerFailedToSendAlerts severity=warning namespace=monitoring integration=webhook
 route_to null alertname=CPUThrottlingHigh severity=info namespace=rarebit
 route_to null alertname=GameNotReady severity=critical namespace=pr-7 # a preview pages nobody
 # Every severity the rules use reaches the channel
@@ -146,6 +152,42 @@ check "Slack's URL file ($path) is in the optional Secret alertmanager-slack, mo
   bash -c "[ -n '$vol' ] && [ -n '$mount' ] && [[ '$path' == '$mount'/* ]]"
 check "every Slack receiver reads its URL from that file" \
   yq -e "[.receivers[].slack_configs[]? | ((has(\"api_url\") | not) and (.api_url_file == \"$path\"))] | all" "$am"
+# The heartbeat's two URLs: files in the optional Secret alertmanager-heartbeat (ADR 0110), the ping and its
+# failure path, each read by exactly the receiver of that name.
+vol="$(yq ea -N "$alertmanager | .spec.volumes[] | select(.secret.secretName == \"alertmanager-heartbeat\" and .secret.optional == true) | .name" "$rendered")"
+mount="$(yq ea -N "$alertmanager | .spec.volumeMounts[] | select(.name == \"$vol\" and .readOnly == true) | .mountPath" "$rendered")"
+check "the heartbeat's URLs are in the optional Secret alertmanager-heartbeat, mounted read-only (at: ${mount:-nowhere})" \
+  bash -c "[ -n '$vol' ] && [ -n '$mount' ]"
+for r in heartbeat:url heartbeat-fail:fail-url; do
+  check "the receiver ${r%%:*} reads its URL from $mount/${r#*:}, and only from there" \
+    yq -e "[.receivers[] | select(.name == \"${r%%:*}\") | .webhook_configs[]] | ((length == 1) and (.[0].url_file == \"$mount/${r#*:}\") and (.[0] | has(\"url\") | not))" "$am"
+done
+check "every webhook receiver reads its URL from the heartbeat's Secret" \
+  yq -e "[.receivers[].webhook_configs[]? | ((has(\"url\") | not) and (.url_file | test(\"^$mount/\")))] | all" "$am"
+# The check emails when the pings stop for its period plus its grace (the runbook sets 5 + 5 minutes): a
+# ping must come well within that, and Alertmanager resends only on a group_interval tick.
+seconds() { # 1m, 90s, 1h30m -> seconds (Alertmanager's durations, the units used here)
+  local d=$1 s=0 n u
+  while [[ $d =~ ^([0-9]+)([hms])(.*)$ ]]; do
+    n=${BASH_REMATCH[1]} u=${BASH_REMATCH[2]} d=${BASH_REMATCH[3]}
+    case $u in h) s=$((s + n * 3600)) ;; m) s=$((s + n * 60)) ;; s) s=$((s + n)) ;; esac
+  done
+  [ -z "$d" ] && echo "$s"
+}
+watchdog='.route.routes[] | select(.receiver == "heartbeat")'
+repeat="$(seconds "$(yq "$watchdog | .repeat_interval // \"\"" "$am")")"
+group="$(seconds "$(yq "$watchdog | .group_interval // \"\"" "$am")")"
+check "Watchdog's heartbeat repeats within 5 minutes (repeat_interval ${repeat:-unset} s, group_interval ${group:-unset} s)" \
+  bash -c "[ -n '$repeat' ] && [ -n '$group' ] && [ '$repeat' -le 300 ] && [ '$group' -le 300 ]"
+check "only Watchdog pings the heartbeat (a ping from anything else would hide a silent Watchdog)" \
+  yq -e "[.route.routes[] | select(.receiver == \"heartbeat\")] | ((length == 1) and ((.[0].matchers | join(\",\")) == \"alertname = \\\"Watchdog\\\"\"))" "$am"
+# No real Slack webhook or heartbeat ping URL in any file git tracks: they're credentials (anyone who has one
+# can post to the channel, or keep the heartbeat green while alerting is down). The shapes Slack and
+# healthchecks.io give; the tests' made-up URLs don't have them.
+leaks="$(git -C "$root" grep -lE 'hooks\.slack\.com/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{20,}|hc-ping\.com/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9_-]{22}/)' 2>&1)"
+rc=$? # 0: found, 1: none, more: git couldn't look, which proves nothing
+[ "$rc" -le 1 ] || leaks="(git grep failed, exit $rc: $leaks)"
+check "no tracked file holds a Slack webhook or heartbeat URL${leaks:+ (found in: $(tr '\n' ' ' <<<"$leaks"))}" test -z "$leaks"
 # Its API has no authentication: a NetworkPolicy lets in Prometheus, its own config reloader and Grafana, in
 # monitoring, and nothing else (no rule without a source, none from another namespace).
 policy='select(.kind == "NetworkPolicy" and .metadata.name == "kube-prometheus-stack-alertmanager")'

@@ -6,8 +6,9 @@
 # Environment: GH_TOKEN (the job's GITHUB_TOKEN: contents and pull requests, write), GITHUB_REPOSITORY,
 # PR_NUMBER, HEAD_SHA (the commit the images were built from: the pull request's head).
 #
-# 1. Reads the digests the push jobs left (<dir>/<service>: <tag>@sha256:<digest>) for every service a preview
-#    runs, and checks each one is this pull request's, from this commit: pr-<n>-<sha7>@sha256:<64 hex>.
+# 1. Reads the digests the push jobs left (<dir>/<image>: <tag>@sha256:<digest>) for every image a preview runs
+#    (ci/services.sh preview-images: those of the services in deploy/apps), and checks each one is this pull
+#    request's, from this commit: pr-<n>-<sha7>@sha256:<64 hex>.
 # 2. Writes pr-<n>.yaml on the previews branch (made the first time, with no history of main's): the commit and
 #    the images. The previews ApplicationSets read it (deploy/argocd/apps/previews.yaml); until it exists, or
 #    while it names an older commit, the preview runs what it names, never images that aren't pushed yet.
@@ -30,10 +31,12 @@ branch=previews
 file="pr-$PR_NUMBER.yaml"
 sha7=${HEAD_SHA:0:7}
 
-# 1. The images, one per service a preview runs (the migrate Job runs the validator's).
+# 1. The images, one per image a preview runs (the migrate Job runs the validator's).
+want="$(bash "$(dirname "$0")/services.sh" preview-images)" || die "couldn't list the images a preview runs"
+[ -n "$want" ] || die "no service in deploy/apps runs one of our images"
 images=""
-for svc in validator game web; do
-  [ -f "$dir/$svc" ] || die "no digest for $svc: a preview needs all three images"
+for svc in $want; do
+  [ -f "$dir/$svc" ] || die "no digest for $svc: a preview needs every image it runs ($(paste -sd' ' <<<"$want"))"
   ref="$(tr -d '[:space:]' <"$dir/$svc")"
   [[ $ref =~ ^pr-$PR_NUMBER-$sha7@sha256:[0-9a-f]{64}$ ]] || die "$svc's image isn't pr-$PR_NUMBER-$sha7 by digest: $ref"
   images+="    $svc: $ref"$'\n'

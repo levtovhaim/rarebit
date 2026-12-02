@@ -1,0 +1,34 @@
+# __SERVICE__, made by plat new-service (ADR 0102): __DESCRIPTION__
+# Its settings are in apps/__SERVICE__/README.md (→ Settings the deployment must get right).
+owner: __OWNER_YAML__ # catalog/__SERVICE__.yaml
+tier: "__TIER__"
+image:
+  repository: rarebit/__SERVICE__
+replicas: 2
+port: 8080
+env:
+  # Go's heap target below the container's 64Mi limit, so it collects garbage before the kernel kills it
+  - name: GOMEMLIMIT
+    value: 48MiB
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 64Mi
+
+probes:
+  type: http
+  readiness:
+    path: /readyz        # 503 while draining; add the checks of what it needs to serve
+    timeoutSeconds: 1
+    periodSeconds: 5
+    failureThreshold: 2
+  liveness:
+    path: /healthz       # the process answers: never a dependency's check
+    timeoutSeconds: 1
+    periodSeconds: 10
+    failureThreshold: 3
+lifecycle:
+  preStopSleepSeconds: 0 # DRAIN_DELAY (5 s) keeps it serving while the Service drops the pod: not both
+terminationGracePeriodSeconds: 30 # > 0 preStop + 5 drain + 20 shutdown + 3 = 28, with a 2 s margin

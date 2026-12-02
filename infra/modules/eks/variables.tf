@@ -104,6 +104,19 @@ variable "parameter_path" {
   }
 }
 
+variable "shared_parameter_arns" {
+  description = "Parameters outside parameter_path that External Secrets may read too, each by its exact ARN (no wildcard): ones no environment owns, like Alertmanager's destinations in _global (ADR 0110)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for a in var.shared_parameter_arns : can(regex("^arn:aws:ssm:[a-z0-9-]+:[0-9]{12}:parameter(/[a-z0-9-]+)+$", a))
+    ])
+    error_message = "Each is one parameter's ARN, arn:aws:ssm:<region>:<account>:parameter/<path>, with no wildcard."
+  }
+}
+
 variable "postgres_namespace" {
   description = "The namespace of the CloudNativePG cluster whose pods write the backups."
   type        = string
