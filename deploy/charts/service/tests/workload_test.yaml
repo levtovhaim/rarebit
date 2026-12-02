@@ -23,6 +23,9 @@ tests:
               maxSurge: 1
 
   - it: leaves replicas out when KEDA scales it, so Argo CD never resets what the HPA set
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1/ScaledObject
     set:
       autoscaling.enabled: true
       autoscaling.metric: example_players_connected
@@ -32,6 +35,29 @@ tests:
       - equal:
           path: spec.strategy.rollingUpdate.maxUnavailable
           value: 0
+
+  - it: runs its minimum, not one pod, while the cluster doesn't serve KEDA's kind yet (no HPA to set it)
+    set:
+      replicas: 2
+      autoscaling.enabled: true
+      autoscaling.metric: example_players_connected
+      autoscaling.minReplicas: 3
+      autoscaling.maxReplicas: 5
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+
+  - it: keeps its own replicas when it doesn't autoscale, whether or not the cluster serves KEDA's kind
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1/ScaledObject
+    set:
+      replicas: 2
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
 
   - it: takes a percentage for maxSurge, as a string, so a rollout starts that share of the pods there are
     set:

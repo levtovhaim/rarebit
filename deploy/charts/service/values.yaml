@@ -30,7 +30,8 @@ replicas: 2
 # KEDA scales the Deployment instead (ADR 0101): on a gauge the service exports, kept at an average per pod.
 # The chart then leaves spec.replicas out of the Deployment, so Argo CD never resets what KEDA's HPA set, and
 # replicas above is ignored. It needs the ServiceMonitor (Prometheus scrapes the gauge) and KEDA's CRDs
-# (deploy/envs/<env>/platform/keda.yaml): the ScaledObject is rendered only where the cluster serves its kind.
+# (deploy/envs/<env>/platform/keda.yaml): the ScaledObject is rendered only where the cluster serves its kind, and
+# until then the Deployment runs minReplicas (ADR 0107).
 autoscaling:
   enabled: false
   minReplicas: 2

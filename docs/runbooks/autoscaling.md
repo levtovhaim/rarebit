@@ -9,13 +9,13 @@
 
 KEDA scales the game on its players (ADR 0101). The shared chart renders a ScaledObject for it (`autoscaling` in `deploy/envs/<env>/game/values.yaml`): every 15 s KEDA's operator asks Prometheus for `sum(game_players_connected{namespace, service="game"})`, and the HPA it owns keeps that at `targetPerPod` per pod, between `minReplicas` and `maxReplicas`. Up at once, 2 pods every 30 s; down after 5 minutes of fewer players, one pod every 2 minutes, since each pod removed drains and its players reconnect to another.
 
-The Deployment has no `replicas` of its own: the HPA sets it, and Argo CD never puts a number back.
+The Deployment has no `replicas` of its own wherever KEDA runs: the HPA sets it, and Argo CD never puts a number back.
 
 KEDA watches the `rarebit` namespace only (`watchNamespace`): a ScaledObject anywhere else, a preview's say, is never acted on.
 
 The HPA reads the metric through the external metrics API (`v1beta1.external.metrics.k8s.io`), which KEDA's metrics server serves for the whole cluster. It runs two pods, spread over nodes where there are several, and a PodDisruptionBudget lets a drain take only one at a time (ADR 0112), so a node that Karpenter drains or consolidates doesn't take the API down.
 
-On a new environment the game starts at one pod and stays there until KEDA's HPA exists (about 7 minutes after `plat env up` starts the game, on 2026-12-01), because the chart leaves `replicas` out as soon as autoscaling is on. Nothing to do: the HPA raises it to the minimum of 2 as soon as it's there. A fix would render `replicas: minReplicas` until the cluster serves KEDA's kind.
+On a new environment the game comes up before KEDA's CRDs are in. Until the cluster serves KEDA's kind, the chart renders no ScaledObject and gives the Deployment `replicas: minReplicas` of its own (2), so the game starts at its minimum; once the kind is served, Argo CD adds the ScaledObject and drops `replicas`, which Kubernetes resets to one pod until KEDA's operator creates the HPA and it raises the count back to the minimum (ADR 0107; 2 min 20 s on a new kind cluster, with KEDA's image still pulling). Nothing to do. Before that change the game ran at one pod for about 7 minutes after `plat env up` started it.
 
 ### KedaScaledObjectFallback
 
@@ -70,4 +70,4 @@ To pin the game at a fixed size, turn `autoscaling.enabled` off in the environme
 
 ## Prevention
 
-`make deploy` checks that the game's Deployment has no `replicas` wherever its ScaledObject is, and that the ScaledObject reads Prometheus with a fallback that never scales down. For KEDA itself, it checks the metrics server's two pods, their spread and their PodDisruptionBudget, and that the `keda` project lists every kind the chart renders.
+`make deploy` checks that the game's Deployment has no `replicas` wherever its ScaledObject is, that the same render without KEDA's kind (a new cluster) gives it `replicas: minReplicas` and no ScaledObject, and that the ScaledObject reads Prometheus with a fallback that never scales down. For KEDA itself, it checks the metrics server's two pods, their spread and their PodDisruptionBudget, and that the `keda` project lists every kind the chart renders.

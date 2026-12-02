@@ -2,10 +2,11 @@
 KEDA scales the Deployment on a gauge the service exports (ADR 0101): it keeps the sum over the service's pods
 at targetPerPod times the replica count (an AverageValue trigger: the HPA divides the sum by the pods). The
 Deployment has no spec.replicas then (templates/workload.yaml), so Argo CD and KEDA's HPA never fight. Its kind
-comes from KEDA's CRDs, so it's rendered only where the cluster serves that kind: while they're still being
-installed the Deployment starts at one pod, and Argo CD adds this once the kind exists.
+comes from KEDA's CRDs, so it's rendered only where the cluster serves that kind (service.kedaScales): while
+they're still being installed the Deployment runs minReplicas pods of its own, and Argo CD adds this, and drops
+the Deployment's replicas, once the kind exists (ADR 0107).
 */}}
-{{- if and (eq .Values.mode "deployment") .Values.autoscaling.enabled (.Capabilities.APIVersions.Has "keda.sh/v1alpha1/ScaledObject") }}
+{{- if include "service.kedaScales" . }}
 {{- $name := include "service.name" . }}
 {{- if lt (int .Values.autoscaling.maxReplicas) (int .Values.autoscaling.minReplicas) }}
 {{- fail (printf "autoscaling.maxReplicas (%v) is below autoscaling.minReplicas (%v)" .Values.autoscaling.maxReplicas .Values.autoscaling.minReplicas) }}
