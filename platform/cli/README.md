@@ -13,6 +13,7 @@ uv run plat env down                   # prod down: platform/env.sh down, which 
 uv run plat agents run --count 5       # 5 headless agents at once, one agent-task issue each (asks first)
 uv run plat bench agents --from <run> --burst 5   # 5 of that run's commits as 5 pull requests at once
 uv run plat bench agents --stand-in --burst 5     # the same with 5 commits plat makes itself, no model
+uv run plat new-service hello --description "Says hello." --owner <login> --tier 3   # a new service (ADR 0102)
 ```
 
 | Command | What it does |
@@ -26,6 +27,7 @@ uv run plat bench agents --stand-in --burst 5     # the same with 5 commits plat
 | `plat agents clean` | Removes a run's clones and caches; its pull requests, and the mirror's copy of its commits, stay. |
 | `plat agents settings` | Prints the permissions and sandbox settings an agent runs with. |
 | `plat bench agents` | Replays N of a run's commits as N pull requests at once on the current `RUNNER_FLEET`, waits for CI, records every job (`docs/benchmarks/data/parallel-agents.csv`) and prints the burst's queue and concurrency (ADR 0092); `--stand-in` makes the commits itself instead (one comment line in each backlog issue's area, no model), `--agent-prs` measures the run's own pull requests, `--report` prints every burst so far. |
+| `plat new-service` | A new service on the golden path, written into this checkout from `src/plat/templates/service` (ADR 0102): a Go HTTP service with the runtime contract, its Dockerfile, tests, image smoke test and make targets (`apps/<name>/service.mk`), the shared chart's values for each environment, its catalog entry and runbook. It also adds the service's check to `ci/checks.yaml` and `ci.yml` (and ci-ok's `needs`), to what a preview runs, and to `image_services` in `infra/live/_global/shared.hcl`. It checks everything first and writes nothing when the name is taken, an option is wrong, or a file it edits isn't shaped as it expects. `--dry-run` lists what it would write. It prints the next steps, among them the `terragrunt apply` of the image repositories that a person runs ([runbook](../../docs/runbooks/new-service.md)). |
 
 Agents: [docs/runbooks/agents.md](../../docs/runbooks/agents.md) has the setup (the App, its key, the sandbox's packages), the caps and the negative controls.
 
