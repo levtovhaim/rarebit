@@ -84,10 +84,11 @@ The hypothesis: on `github` the bottleneck is GitHub's 20-job cap (and the 5 mac
 | 13:53 | #245, sandbox probe | committed, probes never ran | 11 | 18 / 4,319 / 323,966 / 30,474 | $0.20 | none: plat refused the clone |
 | 14:26 | #104 | committed in 39 s | 10 | 16 / 2,618 / 286,232 / 33,314 | $0.19 | **#247, by `rarebit-agents[bot]`** |
 | 14:26 | #245 | didn't commit | 7 | 10 / 2,036 / 153,759 / 28,811 | $0.15 | none |
+| 15:11 | #245, on `main` after #248 | committed; its probe tests ran under `make cli` (238 passed, 1 failed: the probe's own wrong expectation) | 14 | 20 / 3,538 / 401,750 / 35,741 | $0.22 | none: plat refused its protected paths, as it must |
 
 - **Each agent took 30–65 s,** almost all of it reading. About 95% of the input tokens were cache reads.
 - **Plan usage:** the 5-hour window went from 42% to 45%, and the 7-day window stayed at 9%. That's read from Claude Code's `rate_limit_event`s, and it includes the operator's other sessions. No limit was hit, and the 9.4 GiB of free memory never ran short with two sessions.
-- **plat's ledger for the day: $1.03.** It counts the agents' reported costs ($0.69), the stopped session's $0.30 cap, and six short sessions on Haiku ($0.04): one for the permission controls, five to find the sandbox's hidden home.
+- **plat's ledger for the day: $1.25.** It counts the agents' reported costs ($0.91), the stopped session's $0.30 cap, and six short sessions on Haiku ($0.04): one for the permission controls, five to find the sandbox's hidden home.
 
 **What the runs found, and their fixes (ADR 0115):**
 
@@ -96,12 +97,12 @@ The hypothesis: on `github` the bottleneck is GitHub's 20-job cap (and the 5 mac
 3. **A copied pre-commit cache names paths the sandbox hides** (`InvalidManifestError`). Each agent's cache now starts empty.
 4. **Agents chained commands, and one refusal made them stop.** The prompt now says how to run commands. It's read from `main`, so the second run still had the old one: #245 stopped again.
 
-What's still open:
-- The sandbox probe (#245) inside a session, and controls 4–6;
-- `make check` passing inside a session with pre-commit's own cache;
-- the agents' pull requests' CI.
+**After the fixes, on `main` (15:11):**
+- **The probe (#245) ran inside a session.** The sandbox refused, as intended, reads of `/mnt/c`, `~/.aws`, `~/.gitconfig`, the gh login, another agent's clone and plat's mirror; the Docker socket; `cmd.exe`; and example.com. It let the npm registry through.
+- **plat refused to publish its `.github/` and `platform/` commit.**
+- **The agent's pull request (#247) passed CI,** `make check` and `ci-ok` included. It waits for a person's approval under the `main` ruleset.
 
-These run once the fixes are on `main`.
+**Still open:** `make check` inside a session. pre-commit's fetch of its hook repository from github.com is aborted by the sandbox's proxy ("Proxy CONNECT aborted"), though github.com is allowed and npm's registry passes. CI runs `make check` meanwhile.
 
 ### Bursts, first pass (`plat bench agents --stand-in`, 2026-12-01)
 

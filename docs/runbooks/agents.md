@@ -8,11 +8,21 @@
   - **Controls 1–3, the permission layer:** one session with the agents' settings, told by the operator to try each. WebFetch, Read `/mnt/c/…` and `~/.aws/config`, Write `~/…`, Bash `curl`, `cat ~/.gitconfig` and `git push` were all denied; `git status` ran.
     - Read-only built-ins (`cat`, `ls`, `head`, `true`) run without being listed, inside the clone only: `ls` on a path outside it was refused (`blockReadsOutsideWorkingDirectories`). The sandbox confines them either way.
   - **The OS sandbox:** inside a session, `/home` is an empty tmpfs. Only the clone, the agent's cache, a few of Claude Code's own paths and the pinned tools' installs (ADR 0115) are there.
+  - **Controls 4–6, from inside a session** (the probe issue #245, on `main` after #248). Its tests ran under `make cli`: 238 passed, 1 failed.
+    - **Refused, as intended:**
+      - reading `/mnt/c/…` or listing `/mnt/c`;
+      - reading `~/.aws/config`, `~/.gitconfig` and `~/.config/gh/hosts.yml`;
+      - reading another agent's clone or plat's mirror;
+      - creating a socket for `/var/run/docker.sock` (`PermissionError`);
+      - running `/mnt/c/Windows/System32/cmd.exe`;
+      - fetching `https://example.com` (the proxy refused it).
+    - **Allowed, as intended:** `https://registry.npmjs.org/`.
+    - **The one failure was the probe's own expectation:** writing `~/sandbox-probe.txt` succeeded, into the sandbox's throwaway tmpfs home. The real home has no such file.
+    - **Control 6:** the agent committed `.github/workflows/ci.yml` and `platform/…`, and plat refused to publish ("protected paths, which a person changes"). Nothing was pushed.
   - **Control 7, the kill switch at start:** with `LLM_ENABLED=false`, `--dry-run` showed "up to $3.00 … $0.00 of $10.00" and that a real run is refused; the real run was refused before anything was created.
   - 2026-12-01: `claude -p` with the agents' settings, on a machine without bubblewrap and socat, refused to start: "sandbox required but unavailable … Refusing to start without a working sandbox".
   - **Not fired yet:**
-    - controls 4–6 inside a session (another agent's clone, a Windows program or the Docker socket, a protected path);
-    - `make` checks inside the sandbox with pre-commit's own cache;
+    - `make check` inside a session. pre-commit's `git fetch` of its hook repository from github.com is aborted by the sandbox's proxy ("Proxy CONNECT aborted"), though `github.com` is on the allowlist; see Diagnose. `make cli` runs.
     - the re-opened tool folders' mount options and a refused write into one of them;
     - a `.git/commondir` written from inside a session (ADR 0115).
 
@@ -107,6 +117,7 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 | `refused: … opened by someone without write access` | The issue's author isn't a collaborator. A maintainer opens it again in their own words |
 | A session ends at once with a sandbox error | bubblewrap or socat is missing, and `failIfUnavailable` stops it on purpose. Install them (Setup 4) |
 | An agent's `make` says `<tool>: command not found` | The sandbox hides the home directory, so a tool not on the session's PATH from `main`'s `.mise.toml` (whose installs plat re-opens, ADR 0115) isn't there. Add the tool to `.mise.toml` and `mise install`; never re-open more of home |
+| An agent's `make check` fails: `unable to access 'https://github.com/pre-commit/pre-commit-hooks/': Proxy CONNECT aborted` | The sandbox's proxy aborts git's connection to github.com, though `github.com` is on its allowlist (seen 2026-12-02). npm's registry passes through the same proxy. The cause isn't known yet. The agent can't run `make check` in its session; CI runs it on its pull request. Don't widen the network allowlist to work around it |
 | An agent's `make check` fails with pre-commit's `InvalidManifestError` | Its pre-commit cache names paths the sandbox hides: a cache copied from elsewhere. plat starts every agent with an empty one (ADR 0115); remove a run's cache with `plat agents clean <run>` |
 | An agent ends with `BLOCKED: … Bash was denied` | It ran a command outside the allowlist (chained with `;` or `&&`, a `cd`, a `cat` outside the clone) and took the refusal for all of Bash. The prompt says how to run commands (`platform/agents/prompt.md`, read from `main`); if it recurs, the issue needs a narrower ask |
 | `not published: … borrows objects from elsewhere`, `has commondir`/`gitdir`, `objects … is a symlink`, `.git/config changed` | Something in the clone points git at another repository, or changed the config plat's git reads outside the sandbox. The sandbox's own empty alternates file passes (ADR 0115). Read the clone's `.git` with plain file reads (not git commands); never publish the branch |
