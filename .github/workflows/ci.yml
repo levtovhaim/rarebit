@@ -9,7 +9,9 @@ name: ci
 # gate, which never leaves GitHub-hosted runners.
 #
 # A pull request runs its own version of this file, of ci/ and of every script and test its checks
-# run: a change to the CI wiring is caught in review (CODEOWNERS), not by these checks. Fork pull
+# run: a change to the CI wiring is caught in review (CODEOWNERS), not by these checks. A job that holds
+# a write token runs the base's copy of its ci/ script instead (preview, ci-ok's promotion guard), so a
+# change to ci/ alone never runs with write access before it merges (ci/test-write-jobs.sh). Fork pull
 # requests run only after a maintainer approves them (the repository's setting for all external
 # contributors). The heavy-build jobs run on Incredibuild's runners, and a fork can change any job's
 # runner or code, so read a fork's whole diff before approving.
@@ -184,8 +186,8 @@ jobs:
       tools: helm kubeconform jq aqua:mikefarah/yq helm-ct kube-linter github:helm-unittest/helm-unittest aqua:prometheus/prometheus aqua:prometheus/alertmanager
       targets: deploy
 
-  # native and validator are the compile-bound checks, so heavy-build, until #67's measurements
-  # settle whether they're past ADR 0005's break-even (docs/benchmarks/ci-runners.md).
+  # validator is the compile-bound check past the break-even with Incredibuild's start-up, so heavy-build;
+  # native's build is shorter, so light (_build-native.yml, ADR 0104).
   cli:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'cli')
@@ -290,6 +292,8 @@ jobs:
   # pull request gets the label preview. Its write token is the job's own, for this repository only.
   # It runs whatever the image jobs' overall result (unless the run was cancelled): an image a preview doesn't run
   # (bots) failing mustn't hold a preview back. preview-state.sh still refuses one without all three it runs.
+  # The script that holds the write token is the base branch's copy, as ci-ok runs the base's promotion guard:
+  # a pull request's own ci/ runs with a write token only once it's merged (ci/test-write-jobs.sh).
   preview:
     needs: [runners, changes, images]
     if: ${{ !cancelled() && needs.changes.outputs.preview == 'true' && needs.images.result != 'skipped' }}
@@ -299,10 +303,12 @@ jobs:
       contents: write # the previews branch
       pull-requests: write # the label
     steps:
+      # GitHub's merge commit and its base (HEAD^1)
       - name: Check out ci/
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
           sparse-checkout: ci
       - name: Get the digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -310,16 +316,21 @@ jobs:
           pattern: digest-*
           merge-multiple: true
           path: ${{ runner.temp }}/digests
-      - name: Publish the preview's state
+      - name: Publish the preview's state (the base's own script)
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash ci/preview-state.sh "$RUNNER_TEMP/digests"
+        run: |
+          git rev-parse --verify --quiet 'HEAD^2' >/dev/null ||
+            { echo "::error::HEAD isn't GitHub's merge commit, so its base is unknown"; exit 1; }
+          git show 'HEAD^1:ci/preview-state.sh' >"$RUNNER_TEMP/preview-state.sh"
+          bash "$RUNNER_TEMP/preview-state.sh" "$RUNNER_TEMP/digests"
 
   # Main's promotion (ADR 0084): after a main build pushed images, the promoter GitHub App opens a pull request
   # that pins them by digest in each environment, and turns on its auto-merge. Its key is in the GitHub
-  # environment promotion, which only main may use (a repository setting). One at a time, in order.
+  # environment promotion, which only main may use (a repository setting). One at a time, in order. It runs on
+  # main only, so ci/promote.sh is main's own, merged copy.
   promote:
     needs: [runners, changes, images]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.images.result == 'success'

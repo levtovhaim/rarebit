@@ -38,7 +38,7 @@ The `ci-ok` job's summary has a table with every job's result and verdict, and t
 | `image` or `plan` fails with `the secret RAREBIT_AWS_ACCOUNT_ID isn't set` | The repository secret is missing: a person sets it (ADR 0035) |
 | `terraform plan` fails, or its comment says `the plan failed` for a unit | That unit's plan, folded in the comment and in the job's log. A unit whose resources are down plans to create everything: that's expected (ADR 0062) |
 | The plan comment has no cost section, and the job notes `no INFRACOST_API_KEY` | The Infracost key isn't set yet (#61) |
-| A `heavy-build` job (`native`, `validator`) stays queued | The Incredibuild fleet isn't taking jobs: `docs/runbooks/ci-runner-fallback.md`. There's no queue-time check yet (#67) |
+| A `heavy-build` job (`validator`) stays queued | The Incredibuild fleet isn't taking jobs: `docs/runbooks/ci-runner-fallback.md`. There's no queue-time check yet (#67) |
 
 ## Impact on players
 
