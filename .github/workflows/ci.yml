@@ -198,14 +198,16 @@ jobs:
       tools: python uv
       targets: cli
 
-  # The C++ code on every OS it ships for (ADR 0064): Linux, Windows and macOS.
+  # The C++ code on every OS it ships for (ADR 0064): Linux and Windows on every pull request and in the merge
+  # queue, and macOS too on main and in manual runs (ADR 0103). GitHub's macOS pool drops jobs often enough to
+  # block merges for capacity alone; main runs many times a day, and native-on-main reports a red build there.
   native:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'native')
     strategy:
       fail-fast: false
       matrix:
-        os: [linux, windows, macos]
+        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["linux","windows"]' || '["linux","windows","macos"]') }}
     uses: ./.github/workflows/_build-native.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -375,9 +377,38 @@ jobs:
       RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
       INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
 
+  # On main, a red or dropped native build (macOS above all, which pull requests don't run, ADR 0103) opens an
+  # issue, or comments on the open one, so it doesn't wait for the next pull request that touches native/.
+  native-on-main:
+    name: report a native failure on main
+    needs: [runners, native]
+    if: always() && github.event_name == 'push' && (needs.native.result == 'failure' || needs.native.result == 'cancelled')
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open the issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          RESULT: ${{ needs.native.result }}
+        run: |
+          title="native: the build failed on main"
+          body="The native check was ${RESULT} on main at ${SHA:0:7} (macOS runs only on main, ADR 0103): ${RUN_URL}"
+          open="$(gh issue list --state open --search "\"$title\" in:title" --json number,title |
+            jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
+
   ci-ok:
     name: ci-ok
-    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, validator, game, web, bots, images, preview, promote]
+    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, native-on-main, validator, game, web, bots, images, preview, promote]
     # always(), not !cancelled(): GitHub counts a skipped required check as passed, so ci-ok must run,
     # and fail, when the run is cancelled or a job it waits for failed.
     if: always()

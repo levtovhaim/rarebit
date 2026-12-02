@@ -67,7 +67,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0061](0061-ci-builds-scans-and-pushes-the-images.md) | CI builds, scans and pushes each changed service's image, taking its AWS role through OIDC with no third-party action | accepted |
 | [0062](0062-terraform-plans-and-infracost-on-pull-requests.md) | Pull requests that change infra/ get a Terraform plan and an Infracost estimate as one comment each, from a read-only role | accepted |
 | [0063](0063-dependency-updates-with-renovate.md) | Dependency updates come from Renovate, with a 7-day minimum release age | accepted |
-| [0064](0064-native-code-built-on-linux-windows-and-macos.md) | CI builds and tests the C++ code on Linux, Windows and macOS, each with its own CMake preset | accepted |
+| [0064](0064-native-code-built-on-linux-windows-and-macos.md) | CI builds and tests the C++ code on Linux, Windows and macOS, each with its own CMake preset | accepted; macOS on pull requests superseded by 0103, native's Linux runner by 0104 |
 | [0065](0065-runner-measurements-from-the-actions-api.md) | The runner measurements run in their own workflow, and their timings come from the Actions API, not from the jobs | accepted |
 | [0066](0066-plat-cli-in-python-with-typer-and-uv.md) | `plat`, the platform's command line, is Python with Typer, its dependencies locked by uv with a rolling 7-day floor | accepted |
 | [0067](0067-runner-policy-check-accepts-a-dropped-probe-whose-label-is-proven.md) | The runner policy check accepts a probe GitHub dropped, when another probe proved its label | accepted |
@@ -88,4 +88,5 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0092](0092-agent-load-on-ci-measured-by-replaying-their-commits.md) | What many agents do to CI is measured by replaying their commits as bursts of pull requests, the same commits on every fleet | accepted |
 | [0100](0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) | Alerts come from git as PrometheusRules, are unit-tested offline, and go through Alertmanager to one Slack channel; the game's first SLO alerts on its budget burn | accepted |
 | [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted |
+| [0103](0103-macos-builds-on-main-not-on-pull-requests.md) | The macOS build runs on `main` and in manual runs, not on pull requests: GitHub's macOS pool drops jobs, and a red build on `main` opens an issue | accepted |
 | [0104](0104-incredibuild-for-checks-past-the-break-even.md) | A Linux check runs on Incredibuild when its median on GitHub-hosted runners is past the break-even (about 90 s): `validator` stays, `native` moves to GitHub-hosted | accepted |
