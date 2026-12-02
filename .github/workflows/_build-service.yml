@@ -38,7 +38,7 @@ on:
         type: string
         required: true
       service:
-        description: validator, game, web or bots (apps/<service>/Dockerfile)
+        description: A folder in apps/ with a Dockerfile (apps/<service>/Dockerfile)
         type: string
         required: true
     secrets:
@@ -65,9 +65,11 @@ jobs:
       repo: ${{ steps.where.outputs.repo }}
       tag: ${{ steps.where.outputs.tag }}
     steps:
+      # A service is a folder in apps/ with a Dockerfile (ADR 0102). The name goes into an ECR repository and a
+      # make target, so it's checked before anything uses it; a name with no repository fails at the push.
       - name: Check the service
         run: |
-          [[ $SERVICE =~ ^(validator|game|web|bots)$ ]] || { echo "::error::unknown service '$SERVICE'"; exit 1; }
+          [[ $SERVICE =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "::error::not a service name: '$SERVICE'"; exit 1; }
 
       # A pull request's image is its own head commit, the commit its tag names, not GitHub's merge of it
       # into main (the checks test the merge; a preview runs the pull request as its author pushed it).
@@ -76,6 +78,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Check the service has an image
+        run: |
+          [ -f "apps/$SERVICE/Dockerfile" ] || { echo "::error::apps/$SERVICE/Dockerfile doesn't exist"; exit 1; }
 
       - name: Install trivy
         uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository] (#68)

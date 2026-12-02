@@ -3,18 +3,23 @@ rule_files:
   - validator.yaml
 evaluation_interval: 1m
 tests:
-  # ValidatorNotReady: none ready for 5 minutes; one ready is fine.
+  # ValidatorNotReady: no validator pod ready for 5 minutes, on a Deployment that has run for a while (created at minute
+  # 0, every pod unready from minute 20). One ready pod out of two is fine.
   - interval: 1m
     input_series:
       - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="validator"}'
-        values: "0x10"
+        values: "1x19 0x10"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="validator"}'
+        values: "0x30"
       - series: 'kube_deployment_status_replicas_available{namespace="pr-7", deployment="validator"}'
-        values: "1x10"
+        values: "1x30"
+      - series: 'kube_deployment_created{namespace="pr-7", deployment="validator"}'
+        values: "0x30"
     alert_rule_test:
-      - eval_time: 3m
+      - eval_time: 24m
         alertname: ValidatorNotReady
-        exp_alerts: []
-      - eval_time: 6m
+        exp_alerts: [] # pending: under 5 minutes
+      - eval_time: 26m
         alertname: ValidatorNotReady
         exp_alerts:
           - exp_labels:
@@ -22,6 +27,75 @@ tests:
               namespace: rarebit
             exp_annotations:
               summary: "No validator pod in rarebit is ready: every answer goes to a vote."
+              description: "Every validator pod fails /readyz: Postgres unreachable, the schema behind, or draining."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornotready
+
+  # A new environment: the Deployment is created at minute 0 and its pods are ready at minute 8. Quiet throughout:
+  # under 10 minutes old, it may wait for its node, its Secret and what it depends on.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="validator"}'
+        values: "0x7 2x30"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="validator"}'
+        values: "0x38"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ValidatorNotReady
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: ValidatorNotReady
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ValidatorNotReady
+        exp_alerts: []
+
+  # A new Deployment that never gets ready: quiet for its first 10 minutes, then pending for 5, so it pages
+  # 15 minutes after it was created. Without kube_deployment_created (pr-9), the age can't be told, and
+  # the alert works as it did before: it pages after 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="validator"}'
+        values: "0x30"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="validator"}'
+        values: "0x30"
+      - series: 'kube_deployment_status_replicas_available{namespace="pr-9", deployment="validator"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ValidatorNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: pr-9
+            exp_annotations:
+              summary: "No validator pod in pr-9 is ready: every answer goes to a vote."
+              description: "Every validator pod fails /readyz: Postgres unreachable, the schema behind, or draining."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornotready
+      - eval_time: 14m
+        alertname: ValidatorNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: pr-9
+            exp_annotations:
+              summary: "No validator pod in pr-9 is ready: every answer goes to a vote."
+              description: "Every validator pod fails /readyz: Postgres unreachable, the schema behind, or draining."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornotready
+      - eval_time: 16m
+        alertname: ValidatorNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: rarebit
+            exp_annotations:
+              summary: "No validator pod in rarebit is ready: every answer goes to a vote."
+              description: "Every validator pod fails /readyz: Postgres unreachable, the schema behind, or draining."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornotready
+          - exp_labels:
+              severity: critical
+              namespace: pr-9
+            exp_annotations:
+              summary: "No validator pod in pr-9 is ready: every answer goes to a vote."
               description: "Every validator pod fails /readyz: Postgres unreachable, the schema behind, or draining."
               runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornotready
 

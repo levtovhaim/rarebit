@@ -173,6 +173,8 @@ spec:
       kind: RoleBinding
     - group: monitoring.coreos.com
       kind: ServiceMonitor # its operator's metrics: scaler errors and latency, for the autoscaling runbook
+    - group: policy
+      kind: PodDisruptionBudget # its metrics server's two pods go one at a time (ADR 0112)
 ---
 # What the platform puts into the app namespace: the namespace itself, the Postgres cluster and its scheduled
 # backup, and the Secrets External Secrets copies from SSM (prod), nothing else.

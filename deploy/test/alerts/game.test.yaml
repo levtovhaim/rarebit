@@ -4,18 +4,23 @@ rule_files:
   - game.yaml
 evaluation_interval: 1m
 tests:
-  # GameNotReady: no game pod ready for 2 minutes. One ready pod out of two is fine.
+  # GameNotReady: no game pod ready for 2 minutes, on a Deployment that has run for a while (created at minute
+  # 0, every pod unready from minute 20). One ready pod out of two is fine.
   - interval: 1m
     input_series:
       - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="game"}'
-        values: "0x10"
+        values: "1x19 0x7"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="game"}'
+        values: "0x27"
       - series: 'kube_deployment_status_replicas_available{namespace="pr-7", deployment="game"}'
-        values: "1x10"
+        values: "1x27"
+      - series: 'kube_deployment_created{namespace="pr-7", deployment="game"}'
+        values: "0x27"
     alert_rule_test:
-      - eval_time: 1m
+      - eval_time: 21m
         alertname: GameNotReady
         exp_alerts: [] # pending: under 2 minutes
-      - eval_time: 3m
+      - eval_time: 23m
         alertname: GameNotReady
         exp_alerts:
           - exp_labels:
@@ -23,6 +28,75 @@ tests:
               namespace: rarebit
             exp_annotations:
               summary: "No game pod in rarebit is ready: nobody can play."
+              description: "Every game pod fails /readyz: draining, or without Redis. Players can't join, and connected players' actions fail."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamenotready
+
+  # A new environment: the Deployment is created at minute 0 and its pods are ready at minute 8. Quiet throughout:
+  # under 10 minutes old, it may wait for its node, its Secret and what it depends on.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="game"}'
+        values: "0x7 2x30"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="game"}'
+        values: "0x38"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GameNotReady
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: GameNotReady
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GameNotReady
+        exp_alerts: []
+
+  # A new Deployment that never gets ready: quiet for its first 10 minutes, then pending for 2, so it pages
+  # 12 minutes after it was created. Without kube_deployment_created (pr-9), the age can't be told, and
+  # the alert works as it did before: it pages after 2 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="game"}'
+        values: "0x30"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="game"}'
+        values: "0x30"
+      - series: 'kube_deployment_status_replicas_available{namespace="pr-9", deployment="game"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GameNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: pr-9
+            exp_annotations:
+              summary: "No game pod in pr-9 is ready: nobody can play."
+              description: "Every game pod fails /readyz: draining, or without Redis. Players can't join, and connected players' actions fail."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamenotready
+      - eval_time: 11m
+        alertname: GameNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: pr-9
+            exp_annotations:
+              summary: "No game pod in pr-9 is ready: nobody can play."
+              description: "Every game pod fails /readyz: draining, or without Redis. Players can't join, and connected players' actions fail."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamenotready
+      - eval_time: 13m
+        alertname: GameNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: rarebit
+            exp_annotations:
+              summary: "No game pod in rarebit is ready: nobody can play."
+              description: "Every game pod fails /readyz: draining, or without Redis. Players can't join, and connected players' actions fail."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamenotready
+          - exp_labels:
+              severity: critical
+              namespace: pr-9
+            exp_annotations:
+              summary: "No game pod in pr-9 is ready: nobody can play."
               description: "Every game pod fails /readyz: draining, or without Redis. Players can't join, and connected players' actions fail."
               runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamenotready
 

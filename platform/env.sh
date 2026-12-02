@@ -217,16 +217,21 @@ applications() {
 up() {
   # Before anything bills: every image prod pins must be in ECR, or the rollouts wait for nothing.
   step "Images"
-  local svc tag repo
-  for svc in validator-migrate validator game web; do
-    tag="$(sed -n 's/^ *tag: *//p' "deploy/envs/prod/$svc/image-tags.yaml")"
+  # Every service in deploy/apps that runs one of our images (ci/services.sh, ADR 0102). A new service has no
+  # pin until main's first build of it is promoted (ADR 0084): up waits for that.
+  local svc img tag repo deployed
+  deployed="$(bash ci/services.sh deployed)" || die "couldn't list the services (ci/services.sh)"
+  [ -n "$deployed" ] || die "no service in deploy/apps runs one of our images"
+  while read -r svc img; do
+    tag="$(sed -n 's/^ *tag: *//p' "deploy/envs/prod/$svc/image-tags.yaml" 2>/dev/null || true)"
     [[ $tag =~ ^main-[0-9a-f]{7}@(sha256:[0-9a-f]{64})$ ]] ||
-      die "deploy/envs/prod/$svc/image-tags.yaml pins no main-<sha7>@sha256 image"
-    repo="rarebit/${svc%-migrate}"
-    aws ecr describe-images --repository-name "$repo" --image-ids "imageDigest=${BASH_REMATCH[1]}" >/dev/null ||
+      die "deploy/envs/prod/$svc/image-tags.yaml pins no main-<sha7>@sha256 image (a new service: merge its promotion first)"
+    repo="rarebit/$img"
+    # </dev/null: the loop's stdin is the list, which aws mustn't read
+    aws ecr describe-images --repository-name "$repo" --image-ids "imageDigest=${BASH_REMATCH[1]}" </dev/null >/dev/null ||
       die "$repo@${BASH_REMATCH[1]} isn't in ECR: run bash deploy/push-images.sh prod"
     echo "  $repo:$tag"
-  done
+  done <<<"$deployed"
   # Argo CD reads git from GitHub: the branch it deploys must be there.
   local revision="${RAREBIT_PROD_REVISION:-main}"
   [ -n "$(git ls-remote origin "refs/heads/$revision")" ] || die "origin has no branch $revision: push it first"

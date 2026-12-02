@@ -1,6 +1,6 @@
 # Service catalog
 
-One file per service, `catalog/<service>.yaml`: who owns it, how critical it is, what it depends on, and where its runbook and SLOs are. The fields follow the [Backstage](https://backstage.io/docs/features/software-catalog/descriptor-format) `Component` format, so a portal can read them later. The `plat` CLI will read them too.
+One file per service, `catalog/<service>.yaml`: who owns it, how critical it is, what it depends on, and where its runbook and SLOs are. The fields follow the [Backstage](https://backstage.io/docs/features/software-catalog/descriptor-format) `Component` format, so a portal can read them later. `plat new-service` writes a new service's (ADR 0102).
 
 | Field | Meaning |
 |---|---|
@@ -24,4 +24,4 @@ Tiers:
 | `2` | A feature degrades, and the game goes on |
 | `3` | Batch or offline work; players don't notice for hours |
 
-A new service gets its file in the same PR that adds it (CLAUDE.md → Documentation map).
+A new service gets its file in the same PR that adds it (CLAUDE.md → Documentation map); `plat new-service` writes it with the service.

@@ -2,7 +2,8 @@
 # Tests for ci/changed-checks.sh and ci/checks.yaml, run by make check (the ci-tests hook).
 #   Part 1: the picker's rules on a fixture file, in throwaway git repositories.
 #   Part 2: the real ci/checks.yaml against .github/workflows/ci.yml and the repository: every check
-#           is a job that runs only when picked, ci-ok waits for every job, and every path exists.
+#           is a job that runs only when picked, ci-ok waits for every job, and every path exists; every
+#           service image has its check and its ECR repositories (ci/services.sh, ADR 0102).
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -209,6 +210,8 @@ deploy apps/validator/cmd/validator/main.go the render test reads migrate's time
 deploy docs/runbooks/kind.md the render test checks the kinds its removal step deletes
 deploy docs/runbooks/game.md the alerts test checks each alert's runbook section
 deploy platform/env.sh the render test checks the kinds prod's teardown deletes
+cli deploy/argocd/apps/previews.yaml plat new-service's tests find where it adds a service to the previews
+cli infra/live/_global/shared.hcl plat new-service's tests find where it adds a service's image repositories
 deploy infra/live/_global/shared.hcl the render test checks the ExternalSecrets read its alerting parameters
 EOF
 
@@ -279,6 +282,30 @@ have_oidc="$(find "$root/.github/workflows" -maxdepth 1 \( -name '*.yml' -o -nam
 done | sort | tr '\n' ' ' | sed 's/ $//')"
 assert "only the image push, the plan and the teardown get an OIDC token (${have_oidc:-none})" \
   test "$have_oidc" = "$(tr ' ' '\n' <<<"$want_oidc" | sort | tr '\n' ' ' | sed 's/ $//')"
+
+# The services (ADR 0102): CI builds the image of each apps/<name>/Dockerfile when the check of the same name
+# is picked, and pushes it to the ECR repositories infra/live/_global/shared.hcl makes for each name in
+# image_services. A service missing from either would never build, or never push. A name may be listed before
+# its Dockerfile exists (its repositories come first, applied from main) or after it's gone (prevent_destroy
+# keeps the repositories).
+assert "ci/services.sh images exits 0" bash "$here/services.sh" images
+assert "ci/services.sh deployed exits 0" bash "$here/services.sh" deployed
+mapfile -t images < <(bash "$here/services.sh" images)
+mapfile -t deployed < <(bash "$here/services.sh" deployed)
+assert "ci/services.sh lists the images" test "${#images[@]}" -gt 0
+listed="$(sed -n 's/^[[:space:]]*image_services[[:space:]]*=[[:space:]]*\[\(.*\)\][[:space:]]*$/\1/p' "$root/infra/live/_global/shared.hcl" |
+  tr -d ' "' | tr ',' '\n' | grep . | sort | tr '\n' ' ')"
+assert "shared.hcl lists image_services" test -n "$listed"
+for s in "${images[@]}"; do
+  assert "image $s: a check of its name covering apps/$s/" bash -c \
+    "yq -o=json -I0 '.checks[\"$s\"] // []' '$real' | jq -e 'any(.[]; . == \"apps/$s/\")'"
+  assert "image $s: its ECR repositories (shared.hcl's image_services: ${listed:-none})" grep -qxF "$s" <<<"${listed// /$'\n'}"
+done
+for line in "${deployed[@]}"; do
+  read -r svc img <<<"$line"
+  assert "deploy/apps/$svc runs rarebit/$img, an image CI builds" grep -qxF "$img" <<<"$(printf '%s\n' "${images[@]}")"
+done
+assert "ci/services.sh refuses an unknown list" bash -c "! bash '$here/services.sh' nope"
 
 echo "changed-checks tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

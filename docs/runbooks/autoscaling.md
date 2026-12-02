@@ -1,6 +1,6 @@
 # Runbook: the game doesn't scale with its players
 
-- **Alert(s):** [`KedaScaledObjectFallback`](#kedascaledobjectfallback), from [`deploy/platform/alerts/autoscaling.yaml`](../../deploy/platform/alerts/autoscaling.yaml); the chart's own `KubeHpaMaxedOut` (at its maximum) and `KubeHpaReplicasMismatch` (can't reach what it wants)
+- **Alert(s):** [`KedaScaledObjectFallback`](#kedascaledobjectfallback), from [`deploy/platform/alerts/autoscaling.yaml`](../../deploy/platform/alerts/autoscaling.yaml); the chart's own `KubeHpaMaxedOut` (at its maximum), `KubeHpaReplicasMismatch` (can't reach what it wants) and [`KubeAggregatedAPIDown`](#kubeaggregatedapidown) (the external metrics API is down)
 - **Service:** [`catalog/game.yaml`](../../catalog/game.yaml), and KEDA in `keda` ([`deploy/platform/keda`](../../deploy/platform/keda/values.yaml), ADR 0101)
 - **Severity:** ticket: the game keeps serving on the pods it has
 - **Last fired on purpose:** 2026-12-01, on kind: a NetworkPolicy kept KEDA from Prometheus (after a restart of KEDA's operator, which kept its open connection otherwise); the ScaledObject went into fallback and the alert fired 5 minutes later, and resolved within a minute of the policy's removal. The first try found that KEDA's error counters stop once its fallback takes over (the alert reads the condition instead).
@@ -13,6 +13,8 @@ The Deployment has no `replicas` of its own: the HPA sets it, and Argo CD never 
 
 KEDA watches the `rarebit` namespace only (`watchNamespace`): a ScaledObject anywhere else, a preview's say, is never acted on.
 
+The HPA reads the metric through the external metrics API (`v1beta1.external.metrics.k8s.io`), which KEDA's metrics server serves for the whole cluster. It runs two pods, spread over nodes where there are several, and a PodDisruptionBudget lets a drain take only one at a time (ADR 0112), so a node that Karpenter drains or consolidates doesn't take the API down.
+
 On a new environment the game starts at one pod and stays there until KEDA's HPA exists (about 7 minutes after `plat env up` starts the game, on 2026-12-01), because the chart leaves `replicas` out as soon as autoscaling is on. Nothing to do: the HPA raises it to the minimum of 2 as soon as it's there. A fix would render `replicas: minReplicas` until the cluster serves KEDA's kind.
 
 ### KedaScaledObjectFallback
@@ -20,6 +22,15 @@ On a new environment the game starts at one pod and stays there until KEDA's HPA
 The ScaledObject has been in fallback for 5 minutes: KEDA failed to read its metric 3 times in a row (Prometheus down or slow, a wrong query, or KEDA can't reach it), and the fallback holds the replicas where they are (or raises them to the minimum), so the game keeps its pods and doesn't follow its players.
 
 The signal is the ScaledObject's `Fallback` condition, which kube-state-metrics exports as `kube_keda_scaledobject_condition{condition="Fallback"}`. KEDA's own error counters (`keda_scaled_object_errors_total`) stop counting once the fallback takes over ("Suppressing error, using fallback metrics" in its log), so they show only the outage's first minutes.
+
+### KubeAggregatedAPIDown
+
+The chart's own alert (a ticket; its link goes to the upstream runbook): an aggregated API, here `v1beta1.external.metrics.k8s.io`, KEDA's, has been available less than 85% of the last 10 minutes. Both metrics server pods are down or unreachable, since one alone keeps it up. While it lasts:
+- **the HPA can't read the game's metric** and holds its size (`kubectl -n rarebit describe hpa keda-hpa-game`: `FailedGetExternalMetric`);
+- **namespaces being deleted stay in `Terminating`:** the namespace controller lists every API before it deletes what a namespace holds (`kubectl get ns <name> -o yaml`: the condition `NamespaceDeletionDiscoveryFailure`). They finish by themselves once the API is back;
+- `kubectl` and Argo CD warn `unable to retrieve the complete list of server APIs: external.metrics.k8s.io/v1beta1`.
+
+Diagnose step 4, then the Fix row "APIService unavailable": `kubectl -n keda get pods -l app=keda-operator-metrics-apiserver -o wide` (both pods, their nodes, their restarts), and `kubectl -n keda logs -l app=keda-operator-metrics-apiserver`.
 
 ## Impact on players
 
@@ -59,4 +70,4 @@ To pin the game at a fixed size, turn `autoscaling.enabled` off in the environme
 
 ## Prevention
 
-`make deploy` checks that the game's Deployment has no `replicas` wherever its ScaledObject is, and that the ScaledObject reads Prometheus with a fallback that never scales down.
+`make deploy` checks that the game's Deployment has no `replicas` wherever its ScaledObject is, and that the ScaledObject reads Prometheus with a fallback that never scales down. For KEDA itself, it checks the metrics server's two pods, their spread and their PodDisruptionBudget, and that the `keda` project lists every kind the chart renders.
