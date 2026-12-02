@@ -24,6 +24,24 @@ Operating it: [runbook](../../docs/runbooks/game.md).
   - anything not valid is a strike, and `MAX_STRIKES` eliminates a player, who keeps their points.
 - **End:** after `MAX_ROUNDS`, or when one player is left in the game. The highest total wins, eliminated or not. Ties go to fewer strikes, then it's a shared win.
 
+## How scoring works
+
+`scoreRound` and `applyScores` in `src/rules.ts` score a round. One worked example: category animals, letter כ, and four players (a shared answer needs two players, so one more than the three kinds of answer). `MAX_STRIKES` is 3, and the rarity table gives "כרישון" (a rare answer) a bonus of 4.
+
+| Player | Answer | Verdict | Same key as | Points | Strike |
+|---|---|---|---|---|---|
+| Dana | כלב | valid | Avi | 5 (shared) + 0 | no |
+| Avi | כלב | valid | Dana | 5 (shared) + 0 | no |
+| Noa | כרישון | valid, unique, with a rarity bonus of 4 | – | 10 + 4 = 14 | no |
+| Gil | כסא | invalid (not an animal) | – | 0 | yes |
+
+- Dana and Avi gave the same answer (the validator returns the same comparison key), so each gets 5 instead of 10.
+- Noa's answer is valid and nobody else gave it: 10, plus the rarity bonus (0–5, rounded and clamped; 0 until the rarity table exists).
+- Gil's answer is invalid: no points and a strike. His third strike would eliminate him, and he'd keep his points.
+- An `unknown` answer that the room vote accepts is scored as valid; one that is rejected is a strike.
+
+The round's points are added to each player's total, and the round's strikes to their strikes. Only players still in the game are scored.
+
 ## Protocol
 
 Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/socket.io`). Every client event needs an acknowledgement callback, and gets `{ ok: true, ... }` or `{ ok: false, error: "<code>" }`.
