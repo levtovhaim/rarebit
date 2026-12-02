@@ -79,6 +79,7 @@ module "eks" {
 | node\_instance\_types | The managed node group's instance types, on-demand. c7i-flex.large (2 vCPU, 4 GiB): the smallest the AWS Free plan launches with a t3.medium's memory (the plan refuses t3.medium). | `list(string)` | ```[ "c7i-flex.large" ]``` | no |
 | postgres\_cluster | The CloudNativePG cluster's name: CloudNativePG names its pods' service account after it (deploy/platform/postgres). | `string` | `"rarebit-pg"` | no |
 | postgres\_namespace | The namespace of the CloudNativePG cluster whose pods write the backups. | `string` | `"rarebit"` | no |
+| shared\_parameter\_arns | Parameters outside parameter\_path that External Secrets may read too, each by its exact ARN (no wildcard): ones no environment owns, like Alertmanager's destinations in \_global (ADR 0110). | `list(string)` | `[]` | no |
 | teardown\_role\_arn | The nightly teardown's CI role (infra/modules/github-oidc, ADR 0075), given cluster admin through an access entry, or null for none. | `string` | `null` | no |
 
 ## Outputs

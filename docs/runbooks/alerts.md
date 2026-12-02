@@ -1,7 +1,7 @@
 # Runbook: Alertmanager, where alerts go, and firing one on purpose
 
-- **Alert(s):** the chart's own, about the alerting path itself: `AlertmanagerFailedToSendAlerts`, `AlertmanagerConfigInconsistent`, `PrometheusNotConnectedToAlertmanagers`, `PrometheusRuleFailures` (kube-prometheus-stack's default rules, with their upstream runbook links)
-- **Service:** the platform: kube-prometheus-stack in `monitoring` ([`deploy/platform/kube-prometheus-stack`](../../deploy/platform/kube-prometheus-stack/values.yaml), ADRs 0053, 0100)
+- **Alert(s):** the chart's own, about the alerting path itself: `AlertmanagerFailedToSendAlerts`, `AlertmanagerConfigInconsistent`, `PrometheusNotConnectedToAlertmanagers`, `PrometheusRuleFailures` (kube-prometheus-stack's default rules, with their upstream runbook links); and the heartbeat check's email when `Watchdog`'s pings stop
+- **Service:** the platform: kube-prometheus-stack in `monitoring` ([`deploy/platform/kube-prometheus-stack`](../../deploy/platform/kube-prometheus-stack/values.yaml), ADRs 0053, 0100, 0110), its destinations in SSM ([`infra/live/_global/alerting`](../../infra/live/_global/alerting/terragrunt.hcl)) through External Secrets
 - **Severity:** ticket: alerts still show in Alertmanager and Grafana while delivery is broken
 - **Last fired on purpose:** 2026-12-01, on kind: `AlertmanagerFailedToSendAlerts` (no Slack Secret there, so every notification failed, as this page says), with Alertmanager holding each drill's alert (`amtool alert query`); the NetworkPolicy refused a game pod (timeout) and admitted Grafana (200), and Prometheus kept delivering
 
@@ -13,12 +13,26 @@ Prometheus evaluates the rules (ours in [`deploy/platform/alerts`](../../deploy/
 |---|---|---|
 | `severity: critical` (a page) | the Slack channel | every hour until resolved or silenced |
 | `severity: warning` (a ticket), or no severity | the Slack channel | every 12 hours |
-| `severity: info`, `Watchdog`, `InfoInhibitor` | nowhere (Alertmanager and Grafana only) | |
+| `Watchdog` (always firing, the dead man's switch) | the heartbeat check (healthchecks.io), which emails when the pings stop | every 1 to 2 minutes |
+| `AlertmanagerFailedToSendAlerts` | the heartbeat check's failure path (an email at once) and the Slack channel: whichever still works | every 12 hours |
+| `severity: info`, `InfoInhibitor` | nowhere (Alertmanager and Grafana only) | |
 | anything in a preview's namespace (`pr-<number>`) | nowhere (Alertmanager and Grafana only): a pull request's broken game pages nobody | |
 
 A critical alert hides the warning one of the same name and namespace (inhibit rules), so the SLO's page and ticket don't both post.
 
-The Slack webhook's URL is a secret. Alertmanager reads it from the file `url` in the Secret `alertmanager-slack` (namespace `monitoring`), which is optional: without it, Alertmanager runs, holds every alert, and each notification fails. That's what `AlertmanagerFailedToSendAlerts` reports, so on a cluster without the Secret it fires by design.
+**The URLs are secrets** (ADR 0110). Alertmanager reads each from a file in an optional Secret in `monitoring`:
+- `alertmanager-slack`, file `url`: the Slack incoming webhook;
+- `alertmanager-heartbeat`, files `url` (the check's ping) and `fail-url` (the same plus `/fail`).
+
+In prod, External Secrets makes both from the SSM parameters `/rarebit/global/alerting/slack-webhook-url` and `/rarebit/global/alerting/heartbeat-url`, which a person writes once (Fix: Turn delivery on) and which outlive every teardown. Until a parameter exists, its ExternalSecret makes no Secret and stays Ready (so an up isn't held), and `plat env up` warns about it. Without a Secret, Alertmanager runs, holds every alert, and each notification to that destination fails. That's what `AlertmanagerFailedToSendAlerts` reports, so on a cluster without them (kind, by default) it fires by design.
+
+**The heartbeat check's emails:**
+
+| Email | Means |
+|---|---|
+| "down" while prod is down (about 7 minutes after a teardown or `plat env down`) | Expected: nothing pings it. Each up sends an "up" |
+| "down" while prod is up, with no `/fail` in the check's log | The whole alerting path is down: Prometheus, Alertmanager, the cluster or its way out. Diagnose, step 5 |
+| "down" from a `/fail` ping, then "up" a minute or two later | A delivery failed (often Slack's webhook): the ping's body in the check's log names the integration. Diagnose, step 2 |
 
 Alertmanager's API has no authentication: whatever reaches its port can add a silence or an alert. A NetworkPolicy lets in only Prometheus, Alertmanager's own config reloader and Grafana. kind enforces it; prod's network plugin doesn't enforce NetworkPolicies yet (#72), so there any pod could (ADR 0100).
 
@@ -39,13 +53,34 @@ None directly: the alerting path is how anyone hears about the game's problems. 
    amtool --alertmanager.url=http://127.0.0.1:9093 silence query
    ```
    Or Grafana → Alerting → choose the data source "Alertmanager".
-2. Why a notification failed: `kubectl -n monitoring logs alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager | grep -i 'notify'`. "no such file or directory" for `/etc/alertmanager/slack/url` means no Secret; a 404 or `invalid_token` from Slack means a revoked or wrong webhook.
+2. Why a notification failed: `kubectl -n monitoring logs alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager | grep -i 'notify'`. "no such file or directory" for `/etc/alertmanager/slack/url` or `/etc/alertmanager/heartbeat/url` means no Secret (in prod: step 6); a 404 or `invalid_token` from Slack means a revoked or wrong webhook; a 404 from the heartbeat means a deleted check.
 3. Is Prometheus sending at all: `prometheus_notifications_alertmanagers_discovered` is 1, and `rate(prometheus_notifications_errors_total[5m])` is 0.
 4. A rule that doesn't load: `PrometheusRuleFailures`, and the operator's log (`kubectl -n monitoring logs deploy/kube-prometheus-stack-operator | grep -i rule`). The rules pass `promtool check rules` in `make deploy`, so this points at a CRD or operator problem.
+5. The heartbeat says "down" while prod is up: is anything there? `plat status` (the cluster, its nodes, Argo CD), then `kubectl -n monitoring get pods` (Prometheus and Alertmanager running), then whether Watchdog fires (`amtool ... alert query alertname=Watchdog`). Watchdog firing and pings not arriving: Alertmanager's log (step 2) for the heartbeat's errors.
+6. In prod, a Secret missing: `kubectl -n monitoring get externalsecret alertmanager-slack alertmanager-heartbeat`. `READY` True with reason `SecretDeleted` means its parameter doesn't exist (`aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/rarebit/global/alerting/` lists them, never their values): Fix, Turn delivery on. `READY` False with `AccessDenied` means prod's External Secrets role doesn't name it (`infra/live/prod/eks`, from `shared.hcl`).
 
 ## Fix
 
-**Turn delivery on.** In Slack, create an incoming webhook for the channel (Slack's free plan allows it). Its URL is a credential: anyone who has it can post to the channel. Make the Secret from it without the URL ever reaching a command line (shell history, the process list); it's state-changing, so a human runs it:
+**Turn delivery on, in prod** (once; the parameters outlive every teardown, ADR 0110). Both URLs are credentials: anyone with the webhook can post to the channel, and anyone with the ping URL can keep the heartbeat green while alerting is down.
+
+1. **Slack** (free plan): in the workspace, make a channel for alerts. At https://api.slack.com/apps → **Create New App** → **From scratch**, name it (e.g. "Rarebit Alertmanager") in that workspace → **Incoming Webhooks** → turn on **Activate Incoming Webhooks** → **Add New Webhook to Workspace** → pick the channel → **Allow**. Copy the webhook URL (`https://hooks.slack.com/services/...`).
+2. **The heartbeat** (healthchecks.io, the free Hobbyist plan): sign up at https://healthchecks.io → **Add Check** → name it (e.g. `rarebit-alertmanager`) → **Schedule**: Simple, **Period** 2 minutes, **Grace Time** 5 minutes → **Save**. Under **Integrations** on the check, keep **Email** (the account's address) on. Copy the ping URL (`https://hc-ping.com/<uuid>`).
+3. **SSM**, from WSL at the repo root after `aws login --profile rarebit`. State-changing, so a person runs it (CLAUDE.md rule 2); it costs nothing (two standard-tier parameters, `docs/cost.md`). `read -rs` keeps each URL out of the shell's history and off the screen:
+   ```bash
+   cd infra/live/_global/github-oidc && terragrunt apply   # first time only: the plan role's deny of this unit's state (1 to change)
+   cd ../alerting
+   read -rsp 'Slack webhook URL: ' TF_VAR_slack_webhook_url; echo
+   read -rsp 'Heartbeat ping URL: ' TF_VAR_heartbeat_url; echo
+   export TF_VAR_slack_webhook_url TF_VAR_heartbeat_url
+   terragrunt apply   # the plan: 2 to add, each value "(write-only attribute)"
+   unset TF_VAR_slack_webhook_url TF_VAR_heartbeat_url
+   ```
+   Read back (names and versions, never values): `aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/rarebit/global/alerting/`.
+4. **The next `plat env up`** gives prod's External Secrets role the two ARNs (the eks unit), and External Secrets makes both Secrets within its first sync. On a running cluster, nothing to wait for: force a sync with `kubectl -n monitoring annotate externalsecret alertmanager-slack alertmanager-heartbeat force-sync="$(date +%s)" --overwrite`. Then Verify.
+
+Every plan or apply of `_global/alerting` needs both URLs in the shell, even with no new value: the AWS provider wants a value in the config, though it sends one only when a version changes. For such a run (a tag change, say), export the current values from SSM instead of pasting them, e.g. `export TF_VAR_slack_webhook_url="$(aws ssm get-parameter --name /rarebit/global/alerting/slack-webhook-url --with-decryption --query Parameter.Value --output text)"`, and the same for `heartbeat_url`; `unset` both after.
+
+**On kind** (no External Secrets): the Slack Secret by hand, as below; it dies with the cluster, so again after `make kind-up`. Never the heartbeat's Secret on kind: its pings would keep prod's check green.
 
 ```bash
 read -rs url   # paste the webhook URL, then Enter; nothing is echoed
@@ -54,12 +89,9 @@ printf %s "$url" | kubectl --context kind-rarebit -n monitoring create secret ge
 unset url
 ```
 
-- **kind:** as above. A deleted kind cluster loses it: run it again after `make kind-up`.
-- **prod:** the cluster is rebuilt by `plat env up`, so a Secret made by hand dies with it. Until the URL lives in SSM with an ExternalSecret (a follow-up), make it the same way after each `plat env up`, with `--context rarebit-prod`.
+Alertmanager reads the files at each notification: no restart. The kubelet refreshes a mounted Secret within about a minute.
 
-Alertmanager reads the file at each notification: no restart. The kubelet refreshes a mounted Secret within about a minute.
-
-**Replace the webhook** (it leaked, or someone left): create a new one in Slack, run the same commands with it (`apply` replaces the Secret), fire a test alert and see it arrive (Verify), then **revoke the old webhook in Slack**: until then, the old URL still posts.
+**Replace the webhook** (it leaked, or someone left): create a new one in Slack. In prod: raise `slack_webhook_url_version` by one in `infra/live/_global/alerting/terragrunt.hcl` (a pull request), then the apply above with the new URL; External Secrets picks it up within its hour, or at once with the force-sync above. Fire a test alert and see it arrive (Verify), then **revoke the old webhook in Slack**: until then, the old URL still posts. **Replace the heartbeat** the same way: a new check, `heartbeat_url_version` raised, then delete the old check.
 
 **Silence an alert** while you work on it (expires by itself; Alertmanager keeps silences in its pod's emptyDir, so a restart forgets them):
 ```bash
@@ -67,6 +99,14 @@ amtool --alertmanager.url=http://127.0.0.1:9093 silence add alertname=GameNotRea
 ```
 
 ## Verify
+
+**The Secrets, in prod** (read-only): both ExternalSecrets `READY` True with `SecretSynced`, the Secrets there, and the files in Alertmanager's pod:
+```bash
+kubectl -n monitoring get externalsecret alertmanager-slack alertmanager-heartbeat
+kubectl -n monitoring get secret alertmanager-slack alertmanager-heartbeat
+kubectl -n monitoring exec alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- ls /etc/alertmanager/slack /etc/alertmanager/heartbeat
+```
+`url` in the first folder, `fail-url` and `url` in the second. The heartbeat check turns "up" (green) within about two minutes of Alertmanager starting, and its log shows a POST every minute or two.
 
 **A test alert**, to see delivery work (it resolves by itself after 5 minutes):
 ```bash
@@ -95,4 +135,5 @@ A bad Alertmanager config never reaches a cluster: `make deploy` runs `amtool ch
 ## Prevention
 
 - `deploy/test/alerts.sh` (in `make deploy`): every rule loads and has a unit test where it fires and one where it stays quiet, every alert links its runbook section, and each kind of alert routes where this page says.
-- The heartbeat (`Watchdog`) goes nowhere: nothing outside the cluster notices if the whole alerting path is down. A dead man's switch service would; there's none on a free plan yet.
+- The heartbeat (`Watchdog`) pings a check outside the cluster, which emails when the pings stop, and a delivery failure reaches that check's failure path as well as Slack (ADR 0110). `deploy/test/alerts.sh` checks both routes, that the ping repeats within 5 minutes, and that no webhook or ping URL is in Alertmanager's config or in any file git tracks.
+- `plat env up` warns at its start and its end when either parameter is missing.

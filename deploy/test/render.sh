@@ -711,6 +711,31 @@ assert "platform/env.sh: down deletes every kind the rarebit project allows (${h
 have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/part-of=rarebit' "$root/docs/runbooks/eks.md" | cut -d' ' -f2 | tr ',' '\n' | sort -u | tr '\n' ,)"
 assert "docs/runbooks/eks.md: the manual teardown deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
 
+# Where alerts go (ADR 0110): the parameters infra/live/_global/shared.hcl names are the ones the _global/alerting
+# unit writes and prod's External Secrets role may read, by exact ARN. Under /rarebit/global/, the ExternalSecrets
+# read exactly those, into Secrets Alertmanager mounts (optional), and each stays Ready while its parameter is
+# missing (deletionPolicy Delete with creationPolicy Owner), so an up isn't held on it; and env.sh up warns about
+# each. A renamed parameter on one side only would leave the other reading nothing.
+want="$(sed -n '/^ *alerting_parameters *= *{/,/}/s/^ *[a-z_]* *= *"\(\/[^"]*\)".*/\1/p' "$root/infra/live/_global/shared.hcl" | sort | tr '\n' ' ')"
+assert "infra/live/_global/shared.hcl names two alerting parameters (${want:-none})" test "$(wc -w <<<"$want")" -eq 2
+global_es='select(.kind == "ExternalSecret" and ([.spec.data[]?.remoteRef.key | select(test("^/rarebit/global/"))] | length) > 0)'
+have="$(yq ea -N "$global_es | .spec.data[].remoteRef.key" "$root"/deploy/platform/*/*.yaml 2>/dev/null | sort | tr '\n' ' ')"
+assert "the ExternalSecrets read exactly shared.hcl's alerting parameters under /rarebit/global/ (${have:-none})" test -n "$have" -a "$have" = "$want"
+for f in "$root"/deploy/platform/*/*.yaml; do
+  yq ea -e "$global_es" "$f" >/dev/null 2>&1 || continue
+  id="${f#"$root"/}"
+  assert "$id: in deploy/platform/external-secrets-config, in monitoring, for Alertmanager only" \
+    yq ea -e "$global_es | ((\"$id\" | test(\"^deploy/platform/external-secrets-config/\")) and (.metadata.namespace == \"monitoring\") and (.spec.target.name | test(\"^alertmanager-\")))" "$f"
+  assert "$id: a missing parameter leaves it Ready (deletionPolicy Delete, creationPolicy Owner, no dataFrom)" \
+    yq ea -e "$global_es | ((.spec.target.deletionPolicy == \"Delete\") and (.spec.target.creationPolicy == \"Owner\") and (has(\"dataFrom\") | not))" "$f"
+  secret="$(yq ea -N "$global_es | .spec.target.name" "$f")"
+  assert "$id: Alertmanager mounts its Secret $secret, optional" \
+    yq -e ".alertmanager.alertmanagerSpec.volumes[] | select((.secret.secretName == \"$secret\") and (.secret.optional == true))" "$root/deploy/platform/kube-prometheus-stack/values.yaml"
+done
+for p in $want; do
+  assert "platform/env.sh: up warns when $p is missing" grep -qF "$p" "$root/platform/env.sh"
+done
+
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'
 for id in "${renders[@]}"; do

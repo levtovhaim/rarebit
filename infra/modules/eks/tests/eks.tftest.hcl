@@ -158,6 +158,51 @@ run "refuses_a_parameter_path_with_a_trailing_slash" {
   expect_failures = [var.parameter_path]
 }
 
+run "reads_no_shared_parameter_unless_given" {
+  command = plan
+
+  assert {
+    condition     = [for s in local.external_secrets_statements : s.sid] == ["ReadThisEnvironmentsParameters"]
+    error_message = "Without shared_parameter_arns, External Secrets reads its environment's path only."
+  }
+}
+
+run "reads_exactly_the_shared_parameters_it_is_given" {
+  command = plan
+
+  variables {
+    shared_parameter_arns = [
+      "arn:aws:ssm:eu-central-1:000000000000:parameter/rarebit/global/alerting/slack-webhook-url",
+      "arn:aws:ssm:eu-central-1:000000000000:parameter/rarebit/global/alerting/heartbeat-url",
+    ]
+  }
+
+  assert {
+    # tolist: the variable is a list, a literal is a tuple, and == between the two is always false
+    condition = one([for s in local.external_secrets_statements : s if s.sid == "ReadTheSharedParametersItIsGiven"]).resources == tolist([
+      "arn:aws:ssm:eu-central-1:000000000000:parameter/rarebit/global/alerting/slack-webhook-url",
+      "arn:aws:ssm:eu-central-1:000000000000:parameter/rarebit/global/alerting/heartbeat-url",
+    ])
+    error_message = "External Secrets may read exactly the shared parameters it's given."
+  }
+
+  # By name only: listing a path would read every parameter under it.
+  assert {
+    condition     = one([for s in local.external_secrets_statements : s if s.sid == "ReadTheSharedParametersItIsGiven"]).actions == ["ssm:GetParameter", "ssm:GetParameters"]
+    error_message = "The shared parameters are read by name, never by path."
+  }
+}
+
+run "refuses_a_shared_parameter_wildcard" {
+  command = plan
+
+  variables {
+    shared_parameter_arns = ["arn:aws:ssm:eu-central-1:000000000000:parameter/rarebit/global/*"]
+  }
+
+  expect_failures = [var.shared_parameter_arns]
+}
+
 run "refuses_a_patch_version" {
   command = plan
 
