@@ -81,6 +81,9 @@ PROTECTED_FILES = (
 # Credentials and history in the home directory that no agent may read.
 HOME_SECRET_DIRS = (".aws", ".ssh", ".kube", ".docker", ".gnupg", ".config/gh", ".config/rarebit", ".claude")
 HOME_SECRET_FILES = (".git-credentials", ".netrc", ".gitconfig", ".npmrc", ".pypirc", ".bash_history", ".zsh_history")
+# Plugin binaries in the home directory that make check's tools need and no credential lives in: the AWS ruleset
+# that infra/.tflint.hcl pins.
+PLUGIN_DIRS = (".tflint.d/plugins",)
 # Control and bidirectional characters: they can hide or reorder text in a terminal or on GitHub.
 CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁦-⁩﻿]")
 
@@ -422,12 +425,13 @@ def _overlaps(a: Path, b: Path) -> bool:
 
 
 def tool_read_roots(dirs: list[str], home: Path, hidden: list[str] | tuple[str, ...] = ()) -> list[str]:
-    """The folders a session must be able to read for the tools on its PATH (ADR 0115). Claude Code's sandbox
-    hides the whole home directory (an empty /home, with the clone and a few of its own paths bound back), so
-    the tools mise installs there can't run. Only a version folder of an install tree is re-opened, read-only:
-    for a bin directory under <home>/.../installs/<tool>/<version>/, that version's folder (its lib and share sit
-    next to its bin). Paths are normalized first (no `..` trick); anything else under home, anything outside it
-    (visible anyway), and any folder that is, holds or sits in a hidden path is left out."""
+    """The folders a session must be able to read for the tools on its PATH (ADRs 0115, 0116). Claude Code's
+    sandbox hides the whole home directory (an empty /home, with the clone and a few of its own paths bound
+    back), so the tools mise installs there can't run. Only a tool's folder of an install tree is re-opened,
+    read-only: for a bin directory under <home>/.../installs/<tool>/<version>/, <home>/.../installs/<tool>. The
+    version aliases next to the versions (python/3.14) come with it: yamllint's interpreter is one. Paths are
+    normalized first (no `..` trick); anything else under home, anything outside it (visible anyway), and any
+    folder that is, holds or sits in a hidden path is left out."""
     roots: set[str] = set()
     for d in dirs:
         path = Path(os.path.normpath(d))
@@ -439,11 +443,22 @@ def tool_read_roots(dirs: list[str], home: Path, hidden: list[str] | tuple[str, 
         i = len(parts) - 1 - parts[::-1].index("installs")
         if len(parts) < i + 3:
             continue
-        root = Path(*parts[: i + 3])
+        root = Path(*parts[: i + 2])
         if any(_overlaps(root, Path(h)) for h in hidden):
             continue
         roots.add(str(root))
     return sorted(roots)
+
+
+def plugin_read_roots(home: Path, hidden: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Plugins a tool keeps outside its install (PLUGIN_DIRS), re-opened read-only when the operator has them:
+    without them the tool downloads them again, from a host the sandbox doesn't allow (ADR 0116)."""
+    roots = []
+    for name in PLUGIN_DIRS:
+        path = home / name
+        if path.is_dir() and path.resolve() == path and not any(_overlaps(path, Path(h)) for h in hidden):
+            roots.append(str(path))
+    return roots
 
 
 def agent_settings(layout: Layout, number: int, home: Path, tool_dirs: list[str] | tuple[str, ...] = ()) -> dict:
@@ -503,8 +518,8 @@ def agent_settings(layout: Layout, number: int, home: Path, tool_dirs: list[str]
             },
             "filesystem": {
                 "denyRead": hidden,
-                # The pinned tools' installs, read-only: the sandbox hides the home directory they live in.
-                "allowRead": tool_read_roots(list(tool_dirs), home, hidden),
+                # The pinned tools' installs and plugins, read-only: the sandbox hides the home directory they live in.
+                "allowRead": tool_read_roots(list(tool_dirs), home, hidden) + plugin_read_roots(home, hidden),
                 # The clone is writable by default; besides it, only this agent's own caches.
                 "allowWrite": [str(cache)],
             },

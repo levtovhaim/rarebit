@@ -10,6 +10,9 @@ repos:
       - id: trailing-whitespace
         args: [--markdown-linebreak-ext=md]
       - id: end-of-file-fixer
+        # It opens every file for writing, and Claude Code's sandbox mounts .claude/ read-only (ADR 0116):
+        # the claude-end-of-file hook below checks that folder by the same rule, without writing.
+        exclude: ^\.claude/
       - id: mixed-line-ending
         args: [--fix=lf]
       - id: check-merge-conflict
@@ -25,6 +28,14 @@ repos:
 
   - repo: local
     hooks:
+      - id: claude-end-of-file
+        name: end of files in .claude/ (one newline, checked without writing)
+        # A match is a problem: no newline at the end, more than one, or nothing but a newline.
+        language: pygrep
+        entry: '[^\n]\Z|\n\n\Z|\A\n\Z'
+        args: [--multiline]
+        types: [text]
+        files: ^\.claude/
       - id: gitleaks
         name: gitleaks (branch commits, uncommitted changes, new files)
         # Scans everything this branch would add, staged or not:

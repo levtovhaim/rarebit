@@ -102,7 +102,7 @@ The hypothesis: on `github` the bottleneck is GitHub's 20-job cap (and the 5 mac
 - **plat refused to publish its `.github/` and `platform/` commit.**
 - **The agent's pull request (#247) passed CI,** `make check` and `ci-ok` included. It waits for a person's approval under the `main` ruleset.
 
-**`make check` inside a session:** the proxy finding was git's proxy authentication. Claude Code tells git to send it up front through `GIT_CONFIG_PARAMETERS`, which pre-commit strips; plat now sets `GIT_HTTP_PROXY_AUTHMETHOD=basic`, which pre-commit keeps. With that, pre-commit fetches its hooks, and 24 of 27 hooks pass in a session. `end-of-file-fixer` (read-only `.claude/`), `yamllint` (a version-alias symlink) and `tflint` (its plugins) still fail there; CI runs all of them.
+**`make check` inside a session:** the proxy finding was git's proxy authentication, which Claude Code passes in a variable pre-commit strips; plat now sends it in one pre-commit keeps. With that, a session passed 23 of 26 hooks. `end-of-file-fixer` (read-only `.claude/`), `yamllint` (a version alias) and `tflint` (its plugin) failed there. Their fixes (ADR 0116) pass 27 of 27 hooks in a bubblewrap replay of a session's mounts, with and without the network; the same replay with the old settings fails on exactly those three. A live session has yet to confirm it.
 
 ### Bursts, first pass (`plat bench agents --stand-in`, 2026-12-01)
 
