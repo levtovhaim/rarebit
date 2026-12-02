@@ -9,11 +9,11 @@
 
 KEDA scales the game on its players (ADR 0101). The shared chart renders a ScaledObject for it (`autoscaling` in `deploy/envs/<env>/game/values.yaml`): every 15 s KEDA's operator asks Prometheus for `sum(game_players_connected{namespace, service="game"})`, and the HPA it owns keeps that at `targetPerPod` per pod, between `minReplicas` and `maxReplicas`. Up at once, 2 pods every 30 s; down after 5 minutes of fewer players, one pod every 2 minutes, since each pod removed drains and its players reconnect to another.
 
-The Deployment has no `replicas` of its own: the HPA sets it, and Argo CD never puts a number back.
+The Deployment has no `replicas` of its own wherever KEDA runs: the HPA sets it, and Argo CD never puts a number back.
 
 KEDA watches the `rarebit` namespace only (`watchNamespace`): a ScaledObject anywhere else, a preview's say, is never acted on.
 
-On a new environment the game starts at one pod and stays there until KEDA's HPA exists (about 7 minutes after `plat env up` starts the game, on 2026-12-01), because the chart leaves `replicas` out as soon as autoscaling is on. Nothing to do: the HPA raises it to the minimum of 2 as soon as it's there. A fix would render `replicas: minReplicas` until the cluster serves KEDA's kind.
+On a new environment the game comes up before KEDA's CRDs are in. Until the cluster serves KEDA's kind, the chart renders no ScaledObject and gives the Deployment `replicas: minReplicas` of its own (2), so the game starts at its minimum; once the kind is served, Argo CD adds the ScaledObject and drops `replicas`, and KEDA's HPA takes over (ADR 0107). Before that change the game ran at one pod for about 7 minutes after `plat env up` started it.
 
 ### KedaScaledObjectFallback
 
@@ -58,4 +58,4 @@ To pin the game at a fixed size, turn `autoscaling.enabled` off in the environme
 
 ## Prevention
 
-`make deploy` checks that the game's Deployment has no `replicas` wherever its ScaledObject is, and that the ScaledObject reads Prometheus with a fallback that never scales down.
+`make deploy` checks that the game's Deployment has no `replicas` wherever its ScaledObject is, that the same render without KEDA's kind (a new cluster) gives it `replicas: minReplicas` and no ScaledObject, and that the ScaledObject reads Prometheus with a fallback that never scales down.

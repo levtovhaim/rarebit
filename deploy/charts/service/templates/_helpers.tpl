@@ -3,6 +3,12 @@
 {{- default .Release.Name .Values.nameOverride | trunc 50 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* "true" when KEDA scales the Deployment: autoscaling is on, and the cluster serves KEDA's ScaledObject kind
+(ADRs 0101, 0107). The ScaledObject is rendered, and the Deployment's replicas left out, on this one condition. */}}
+{{- define "service.kedaScales" -}}
+{{- if and (eq .Values.mode "deployment") .Values.autoscaling.enabled (.Capabilities.APIVersions.Has "keda.sh/v1alpha1/ScaledObject") }}true{{ end -}}
+{{- end -}}
+
 {{- define "service.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "service.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
