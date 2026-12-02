@@ -7,8 +7,10 @@ metadata:
   labels:
     {{- include "service.labels" . | nindent 4 }}
 spec:
-  {{- if not .Values.autoscaling.enabled }}
-  replicas: {{ .Values.replicas }}
+  {{- if not (include "service.kedaScales" .) }}
+  # KEDA's HPA sets the count once its ScaledObject is there. Before the cluster serves that kind (a new cluster,
+  # KEDA still installing), an autoscaled service runs its minimum, not Kubernetes' default of one (ADR 0107).
+  replicas: {{ .Values.autoscaling.enabled | ternary .Values.autoscaling.minReplicas .Values.replicas }}
   {{- end }}
   revisionHistoryLimit: 5
   selector:

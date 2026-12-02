@@ -34,7 +34,7 @@ In prod, External Secrets makes both from the SSM parameters `/rarebit/global/al
 | "down" while prod is up, with no `/fail` in the check's log | The whole alerting path is down: Prometheus, Alertmanager, the cluster or its way out. Diagnose, step 5 |
 | "down" from a `/fail` ping, then "up" a minute or two later | A delivery failed (often Slack's webhook): the ping's body in the check's log names the integration. Diagnose, step 2 |
 
-Alertmanager's API has no authentication: whatever reaches its port can add a silence or an alert. A NetworkPolicy lets in only Prometheus, Alertmanager's own config reloader and Grafana. kind enforces it; prod's network plugin doesn't enforce NetworkPolicies yet (#72), so there any pod could (ADR 0100).
+Alertmanager's API has no authentication: whatever reaches its port can add a silence or an alert. A NetworkPolicy lets in only Prometheus, Alertmanager's own config reloader and Grafana. kind enforces it, and so does prod's VPC CNI since ADR 0108 (`docs/runbooks/eks.md` → Verify proves it at each `up`).
 
 **Known noise on kind** (the chart's rules, firing on a laptop cluster, not in prod): `AlertmanagerClusterCrashlooping`, because `process_start_time_seconds` is computed from the node's boot time, which drifts with WSL's clock (about a second every 30 s on 2026-12-01), so the start time "changes" without any restart; and `KubeAPIErrorBudgetBurn` for kind's own API server. Silence them on kind (Fix, below) rather than disabling rules prod needs.
 

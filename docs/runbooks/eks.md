@@ -120,6 +120,26 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
 - **Where alerts go:** `kubectl -n monitoring get externalsecret alertmanager-slack alertmanager-heartbeat` both `SecretSynced` (or `SecretDeleted` while a parameter doesn't exist), the heartbeat check "up" within a few minutes, and a test alert in Slack (`docs/runbooks/alerts.md` → Verify).
 - **Grafana:** `kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80`, then http://127.0.0.1:8092 as `admin`, with `aws ssm get-parameter --name /rarebit/prod/grafana-admin-password --with-decryption --query Parameter.Value --output text`.
 - **Argo CD:** `kubectl -n argocd port-forward svc/argocd-server 8091:80`, then http://127.0.0.1:8091 as `admin` (`argocd-initial-admin-secret`).
+- **NetworkPolicies are enforced** (ADR 0108). Each line, then what it must show:
+
+  ```bash
+  kubectl get nodes -o wide                    # KERNEL-VERSION 5.10 or later on every node
+  kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'   # aws-node aws-eks-nodeagent
+  kubectl get networkpolicies -A               # 7: Alertmanager's and Argo CD's six
+  kubectl get policyendpoints -A               # one or more per NetworkPolicy: the policies reached the nodes
+  # A pod no policy admits, refused (the request times out; before enforcement it printed 200):
+  kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://kube-prometheus-stack-alertmanager.monitoring:9093/-/ready',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # TimeoutError
+  # Grafana's pod, admitted (from its dashboard sidecar: Grafana's own image has no shell or HTTP tool, and the policy admits the pod):
+  kubectl -n monitoring exec deploy/kube-prometheus-stack-grafana -c grafana-sc-dashboard -- python -c "import urllib.request;print(urllib.request.urlopen('http://kube-prometheus-stack-alertmanager:9093/-/ready',timeout=5).status)"   # 200
+  # Prometheus, admitted (Watchdog arrives only through Prometheus):
+  kubectl -n monitoring exec alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool --alertmanager.url=http://localhost:9093 alert query alertname=Watchdog   # one Watchdog
+  # The paths no policy selects, still open: KEDA's metrics API (the API server calls it), the game's scaler, Argo CD's components
+  kubectl get apiservice v1beta1.external.metrics.k8s.io   # AVAILABLE True
+  kubectl -n rarebit get scaledobject game                 # READY True
+  kubectl -n argocd get applications                       # every one Synced and Healthy
+  ```
+
+  And the bots' game through the ALB (above) is `ok`: the game, the validator, Redis, Postgres and the ALB's health checks have no policy, so nothing changed for them. If a check fails, the add-on's node agent logs why: `kubectl -n kube-system logs ds/aws-node -c aws-eks-nodeagent`. To turn enforcement off again: `enableNetworkPolicy = "false"` in `infra/modules/eks`, then apply `prod/eks` (rule 2).
 - **The link is plain HTTP for now** (no domain or TLS yet, #45). Resume tokens and answers travel unencrypted, so share it only for testing.
 
 ## Tear down

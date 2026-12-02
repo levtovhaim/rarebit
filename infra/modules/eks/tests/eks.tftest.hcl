@@ -65,6 +65,26 @@ run "plans" {
   }
 }
 
+# ADR 0108: without enableNetworkPolicy, the cluster accepts every NetworkPolicy and enforces none.
+run "enforces_network_policies" {
+  command = plan
+
+  assert {
+    condition     = local.vpc_cni_configuration.enableNetworkPolicy == "true"
+    error_message = "The VPC CNI add-on enforces NetworkPolicies (enableNetworkPolicy = \"true\")."
+  }
+
+  assert {
+    condition     = local.vpc_cni_configuration.env.NETWORK_POLICY_ENFORCING_MODE == "standard"
+    error_message = "Standard mode: strict would start every pod closed, and rarebit's pods have no policy of their own."
+  }
+
+  assert {
+    condition     = local.vpc_cni_configuration.env.ENABLE_PREFIX_DELEGATION == "true"
+    error_message = "Prefix delegation stays on: the nodes' pod density depends on it."
+  }
+}
+
 run "refuses_an_api_open_to_the_world" {
   command = plan
 

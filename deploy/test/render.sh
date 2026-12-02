@@ -83,8 +83,9 @@ render() {
     # Where the environment runs the Prometheus Operator, its cluster serves ServiceMonitors, as Argo CD
     # tells Helm there.
     has_prometheus "$env" && sets+=(--api-versions monitoring.coreos.com/v1/ServiceMonitor)
-    # And where it runs KEDA, ScaledObjects (ADR 0101)
-    has_keda "$env" && sets+=(--api-versions keda.sh/v1alpha1/ScaledObject)
+    # And where it runs KEDA, ScaledObjects (ADR 0101), unless before_keda is set: the same cluster while KEDA's
+    # CRDs aren't in yet (ADR 0107)
+    has_keda "$env" && [ -z "${before_keda:-}" ] && sets+=(--api-versions keda.sh/v1alpha1/ScaledObject)
   fi
   # Our images' registry, as the services ApplicationSet passes it (global.registry, ADR 0070)
   ours "$svc" && sets+=(--set "global.registry=$fake_registry")
@@ -307,6 +308,15 @@ for env in "${environments[@]}"; do
         assert "$env/$svc: its ScaledObject scales its own Deployment, never below 1, on Prometheus, holding replicas when it can't read it" \
           test "$(yq ea -N "select(.kind == \"ScaledObject\") | ((.spec.scaleTargetRef.name == \"$svc\") and (.spec.minReplicaCount >= 1) and (.spec.maxReplicaCount >= .spec.minReplicaCount)
             and ((.spec.triggers | length) == 1) and (.spec.triggers[0].type == \"prometheus\") and (.spec.fallback.behavior == \"currentReplicasIfHigher\"))" "$f")" = true
+        # The same cluster before it serves KEDA's kind (a new environment, KEDA still installing): no ScaledObject
+        # yet, and the Deployment runs the ScaledObject's minimum of its own, not Kubernetes' default of one pod
+        # (ADR 0107). Argo CD drops the replicas once the kind is served.
+        early="$tmp/before-keda_${env}_${svc}.yaml"
+        before_keda=1 render "$svc" "$env" >"$early" 2>/dev/null
+        min="$(yq ea -N 'select(.kind == "ScaledObject") | .spec.minReplicaCount' "$f")"
+        got="$(yq ea -N '[select(.kind == "ScaledObject")] | length' "$early") $(yq ea -N 'select(.kind == "Deployment") | .spec.replicas' "$early")"
+        assert "$env/$svc: before the cluster serves KEDA's kind, no ScaledObject and the Deployment at its minimum, $min (is: ${got:-nothing rendered})" \
+          test "$got" = "0 $min"
         # Its players hold WebSockets (an Ingress for /socket.io, ADR 0020): a rollout starts every new pod at once, so a
         # player drained from an old pod lands on a new one, never on an old pod that drains next. A count would cover
         # only some of the pods KEDA started (ADR 0106).
