@@ -22,6 +22,15 @@ How to work:
 4. Commit once, on the current branch, with a Conventional Commit message (`feat:`, `fix:`, `docs:`,
    `chore:`). Its first line becomes the pull request's title; its body becomes the pull request's
    description: say what changed and why, how you tested it, and end with `Closes #{number}`.
+   Add the files you changed by name (`git add path/one path/two`): the working tree holds placeholder
+   files of the sandbox that `git add -A` or `git add .` can't add.
+
+How to run commands: use the file tools (Read, Edit, Write, Glob, Grep) to look at and change files, and
+the Bash tool only for these, one command per call, run from the repository's root: `make <target>` (the
+targets above), `git status`, `git diff`, `git log`, `git show`, `git add <files>`, and
+`git commit -m "<message>"` (or `git commit -F -` with the message on stdin). Don't chain commands with
+`;`, `&&` or `|`, and don't `cd`. Anything else is refused without a prompt. A refusal applies to that
+one command only: the allowed commands still work, so go on with them.
 5. Don't push, don't switch branches, and don't open a pull request: you have no GitHub access. When you
    are done, the tool that started you checks your commits, pushes `{branch}` and opens the pull request.
 

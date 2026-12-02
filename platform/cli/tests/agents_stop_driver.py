@@ -41,7 +41,7 @@ agents.installation_token = lambda repo, jwt: agents.Token("t", "x", "slug")
 agents.github = lambda *a, **k: {"id": 1}
 agents.revoke = lambda *a, **k: None
 agents.ensure_mirror = lambda layout, repo: None
-agents.tool_dirs = lambda layout: []
+agents.tool_dirs = lambda layout: ["/opt/fake-tools/bin"]
 agents.git = lambda args, cwd, env=None: "{number}"
 
 
@@ -52,7 +52,14 @@ def make_clone(layout, number, home):
 
 
 agents.make_clone = make_clone
-agents.agent_settings = lambda *a: {}
+
+
+def agent_settings(layout, number, home, tool_dirs=()):
+    (work / f"tool-dirs-{number}").write_text(" ".join(tool_dirs), encoding="utf-8")  # what run_agents passed
+    return {}
+
+
+agents.agent_settings = agent_settings
 seconds = "0" if scenario == "publish" else "60"
 agents.agent_command = lambda *a: [sys.executable, "-c", f"import time; time.sleep({seconds})", marker]
 agents.agent_env = lambda *a, **k: dict(os.environ)

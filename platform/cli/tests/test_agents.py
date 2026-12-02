@@ -288,6 +288,32 @@ def test_sandbox_settings(layout):
     assert "/mnt" in box["filesystem"]["denyRead"]
     assert "blockReadsOutsideWorkingDirectories" not in s  # a top-level key does nothing
     assert s["permissions"]["blockReadsOutsideWorkingDirectories"] is True
+    assert box["filesystem"]["allowRead"] == []  # no tools given, nothing re-opened
+
+
+def test_the_sandbox_reopens_only_the_tools_installs(layout):
+    home = Path("/home/u")
+    mise = "/home/u/.local/share/mise/installs"
+    dirs = [f"{mise}/python/3.14.10/bin", f"{mise}/helm/4.3.2/linux-amd64", f"{mise}/uv/0.13.8/.mise-bins",
+            f"{mise}/pre-commit/4.7.0", f"{mise}/pre-commit/4.7.0", "/usr/local/bin", "/home/u/tools/bin", "/home/u",
+            "relative/bin", "/home/other/bin"]
+    roots = agents.tool_read_roots(dirs, home)
+    # each tool's version folder (python's lib sits next to its bin), a plain dir under home as itself,
+    # nothing outside home, never home itself, nothing relative
+    assert roots == [f"{mise}/helm/4.3.2", f"{mise}/pre-commit/4.7.0", f"{mise}/python/3.14.10", f"{mise}/uv/0.13.8",
+                     "/home/u/tools/bin"]
+    box = agents.agent_settings(layout, 3, home, dirs)["sandbox"]["filesystem"]
+    assert box["allowRead"] == roots
+    assert not any(r == str(home) or str(home).startswith(r + "/") for r in box["allowRead"])
+    # what's hidden stays hidden: no re-opened folder lies inside a hidden one, or contains one
+    for r in box["allowRead"]:
+        assert not any(r == h or r.startswith(h + "/") or h.startswith(r + "/") for h in box["denyRead"]), r
+
+
+def test_the_prompt_tells_agents_how_to_run_commands():
+    text = (ROOT / agents.PROMPT_FILE).read_text(encoding="utf-8")
+    assert "one command per call" in text and "A refusal applies to that" in text
+    assert "`git add -A`" in text  # the sandbox's placeholders: add files by name
 
 
 NEVER = ["Bash(git push *)", "Bash(gh *)", "Bash(aws *)", "Bash(kubectl *)", "Bash(terraform *)", "Bash(terragrunt *)",
@@ -446,6 +472,31 @@ def test_borrowed_objects_or_a_replaced_git_dir_are_refused(repo_pair):
     (wt / ".git" / "objects" / "info" / "alternates").write_text("/elsewhere/objects\n")
     with pytest.raises(agents.AgentError, match="alternates"):
         agents.fetch_agent_branch(lay, 3)
+
+
+def test_the_sandboxs_empty_alternates_placeholder_borrows_nothing(repo_pair):
+    lay, wt = repo_pair
+    agent_commit(wt, "apps/x.ts", "x\n")
+    info = wt / ".git" / "objects" / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "alternates").write_bytes(b"")  # what Claude Code's sandbox leaves in every clone
+    (info / ".claude-sandbox-noreplace").mkdir()
+    assert len(agents.fetch_agent_branch(lay, 3)) == 40
+
+
+@pytest.mark.parametrize("kind", ["path", "relative", "whitespace", "dir", "symlink"])
+def test_anything_but_an_empty_alternates_file_borrows(tmp_path, kind):
+    if kind == "symlink" and not POSIX:
+        pytest.skip("symlinks need POSIX")
+    alternates = tmp_path / "alternates"
+    assert agents.borrows_objects(alternates) is False  # none at all
+    {"path": lambda: alternates.write_text("/elsewhere/objects\n"),
+     "relative": lambda: alternates.write_text("\n../../other/.git/objects"),
+     "whitespace": lambda: alternates.write_bytes(b" "),
+     "dir": lambda: alternates.mkdir(),
+     # a symlink to an empty file passes every other test, and its target can change after the check
+     "symlink": lambda: ((tmp_path / "empty").write_bytes(b""), alternates.symlink_to(tmp_path / "empty"))}[kind]()
+    assert agents.borrows_objects(alternates) is True
 
 
 def test_a_missing_branch_is_refused(repo_pair):
@@ -763,6 +814,8 @@ def test_a_failed_publish_is_that_agents_alone(tmp_path):
     errors = {a["issue"]: a["error"] for a in run["agents"]}
     assert errors[1].startswith("not published") and errors[2] == errors[3] == ""
     assert sorted(p.name for p in work.glob("published-*")) == ["published-2", "published-3"]
+    # every agent's settings got the tools on its PATH, so its sandbox can read their installs
+    assert [(work / f"tool-dirs-{n}").read_text() for n in (1, 2, 3)] == ["/opt/fake-tools/bin"] * 3
 
 
 @pytest.fixture

@@ -416,11 +416,34 @@ def hidden_paths(layout: Layout, number: int, home: Path) -> list[str]:
     return hidden
 
 
-def agent_settings(layout: Layout, number: int, home: Path) -> dict:
+def tool_read_roots(dirs: list[str], home: Path) -> list[str]:
+    """The folders a session must be able to read for the tools on its PATH (ADR 0115). Claude Code's sandbox
+    hides the whole home directory (an empty /home, with the clone and a few of its own paths bound back), so
+    the tools mise installs there can't run. Each one is re-opened read-only, as narrowly as it works: for a
+    bin directory under .../installs/<tool>/<version>/, that version's folder (its lib and share sit next to
+    its bin); for any other directory under home, the directory itself. Nothing outside home (it's visible
+    anyway), and never home itself."""
+    roots: set[str] = set()
+    for d in dirs:
+        path = Path(d)
+        if not path.is_absolute() or path == home or not path.is_relative_to(home):
+            continue
+        parts = path.parts
+        if "installs" in parts:
+            i = len(parts) - 1 - parts[::-1].index("installs")
+            if len(parts) >= i + 3:
+                roots.add(str(Path(*parts[: i + 3])))
+                continue
+        roots.add(str(path))
+    return sorted(roots)
+
+
+def agent_settings(layout: Layout, number: int, home: Path, tool_dirs: list[str] | tuple[str, ...] = ()) -> dict:
     """The settings every agent runs with (passed with --settings; ADR 0091). Two layers:
     Claude Code's permission rules decide which tools and commands run at all (anything not allowed is
     denied: dontAsk, no prompts), and the OS sandbox (bubblewrap) confines what those commands can read,
-    write and reach, because `make check` runs code from the clone that the agent may have edited."""
+    write and reach, because `make check` runs code from the clone that the agent may have edited.
+    `tool_dirs` are the bin directories on the session's PATH: the sandbox lets it read their installs."""
     wt, cache = layout.clone(number), layout.cache(number)
     permissions: dict = {
         "defaultMode": "dontAsk",  # headless: anything not allowed below is denied, with no prompt
@@ -471,6 +494,8 @@ def agent_settings(layout: Layout, number: int, home: Path) -> dict:
             },
             "filesystem": {
                 "denyRead": hidden_paths(layout, number, home),
+                # The pinned tools' installs, read-only: the sandbox hides the home directory they live in.
+                "allowRead": tool_read_roots(list(tool_dirs), home),
                 # The clone is writable by default; besides it, only this agent's own caches.
                 "allowWrite": [str(cache)],
             },
@@ -606,12 +631,23 @@ def staging_ref(layout: Layout, number: int) -> str:
     return f"refs/agents/{layout.run_id}/issue-{number}"
 
 
+def borrows_objects(alternates: Path) -> bool:
+    """Whether a clone's objects/info/alternates points git at another object store. Claude Code's sandbox
+    leaves an empty one in every clone, as a guard against a session writing a real one; an empty regular
+    file borrows nothing. A symlink, anything but a regular file, or a single byte of content counts."""
+    if not alternates.exists() and not alternates.is_symlink():
+        return False
+    if alternates.is_symlink() or not alternates.is_file():
+        return True
+    return alternates.stat().st_size > 0
+
+
 def fetch_agent_branch(layout: Layout, number: int) -> str:
     """The agent's branch, fetched into the mirror. plat never pushes from the agent's own repository."""
     gitdir = layout.clone(number) / ".git"
     if gitdir.is_symlink() or not gitdir.is_dir():
         raise AgentError(f"{gitdir} isn't the clone's own .git directory any more")
-    if (gitdir / "objects" / "info" / "alternates").exists():
+    if borrows_objects(gitdir / "objects" / "info" / "alternates"):
         raise AgentError(f"{gitdir} borrows objects from elsewhere (objects/info/alternates)")
     ref = staging_ref(layout, number)
     try:
@@ -1060,7 +1096,7 @@ def run_agents(opts: RunOptions, echo, confirm) -> tuple[Path | None, list[Agent
         reserved = False
         try:
             settings = layout.run_dir / f"settings-{rec.issue}.json"
-            settings.write_text(json.dumps(agent_settings(layout, rec.issue, home), indent=2), encoding="utf-8")
+            settings.write_text(json.dumps(agent_settings(layout, rec.issue, home, dirs), indent=2), encoding="utf-8")
             cmd = backstop(agent_command(render_prompt(template, issue, fence), settings, opts.model, opts.budget_usd,
                                          opts.max_turns), opts.timeout_min * 60)
             log = layout.run_dir / f"issue-{rec.issue}.jsonl"
