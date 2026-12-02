@@ -9,6 +9,16 @@
 # Every image is pinned by digest, as everywhere (CLAUDE.md rule 4): the charts add "@sha256:" to each sha
 # (kube-state-metrics only "@"), and deploy/test/render.sh checks every rendered image.
 
+# Two of the chart's default rules assume a fixed set of nodes: KubeCPUOvercommit and KubeMemoryOvercommit
+# fire when the pods' requests wouldn't fit after losing one node. In prod, Karpenter adds a node whenever
+# pods don't fit (deploy/platform/karpenter-nodes), so both fire on every up and point at nothing to do; kind
+# is a dev cluster on one machine. Off in both. A pod that really can't be placed still shows, through the
+# chart's KubePodNotReady and KubeDeploymentReplicasMismatch.
+defaultRules:
+  disabled:
+    KubeCPUOvercommit: true
+    KubeMemoryOvercommit: true
+
 # Alertmanager (ADR 0100). Every alert goes to one Slack channel through an incoming webhook (Slack's free
 # plan), except the chart's Watchdog and InfoInhibitor, which exist to always fire and go nowhere. The
 # webhook's URL is a secret: it's read from the Secret alertmanager-slack (key url), never from git, and the

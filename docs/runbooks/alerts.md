@@ -24,6 +24,8 @@ Alertmanager's API has no authentication: whatever reaches its port can add a si
 
 **Known noise on kind** (the chart's rules, firing on a laptop cluster, not in prod): `AlertmanagerClusterCrashlooping`, because `process_start_time_seconds` is computed from the node's boot time, which drifts with WSL's clock (about a second every 30 s on 2026-12-01), so the start time "changes" without any restart; and `KubeAPIErrorBudgetBurn` for kind's own API server. Silence them on kind (Fix, below) rather than disabling rules prod needs.
 
+**Turned off in both:** the chart's `KubeCPUOvercommit` and `KubeMemoryOvercommit` (`defaultRules.disabled` in the values). They fire when the pods' requests wouldn't fit after losing one node, which assumes a fixed set of nodes; Karpenter adds a node whenever pods don't fit, so in prod they fired on every up (seen 2026-12-02) and pointed at nothing to do. A pod that really can't be placed still fires the chart's `KubePodNotReady` and `KubeDeploymentReplicasMismatch`.
+
 ## Impact on players
 
 None directly: the alerting path is how anyone hears about the game's problems. While it's broken, Grafana and Alertmanager still show every alert; nobody is pushed.
