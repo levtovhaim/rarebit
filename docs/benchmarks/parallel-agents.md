@@ -102,7 +102,7 @@ The hypothesis: on `github` the bottleneck is GitHub's 20-job cap (and the 5 mac
 - **plat refused to publish its `.github/` and `platform/` commit.**
 - **The agent's pull request (#247) passed CI,** `make check` and `ci-ok` included. A person merged it at 15:16 UTC; no approving review is recorded.
 
-**`make check` inside a session:** the proxy finding was git's proxy authentication, which Claude Code passes in a variable pre-commit strips; plat now sends it in one pre-commit keeps. With that, a session passed 23 of 26 hooks. `end-of-file-fixer` (read-only `.claude/`), `yamllint` (a version alias) and `tflint` (its plugin) failed there. Their fixes (ADR 0116) pass 27 of 27 hooks in a bubblewrap replay of a session's mounts, with and without the network; the same replay with the old settings fails on exactly those three. A live session has yet to confirm it.
+**`make check` inside a session:** the proxy finding was git's proxy authentication, which Claude Code passes in a variable pre-commit strips; plat now sends it in one pre-commit keeps. With that, a session passed 23 of 26 hooks. `end-of-file-fixer` (read-only `.claude/`), `yamllint` (a version alias) and `tflint` (its plugin) failed there. Their fixes (ADR 0116) pass 27 of 27 hooks in a bubblewrap replay of a session's mounts, with and without the network; the same replay with the old settings fails on exactly those three. The live sessions below didn't confirm it: `tflint` still fails there.
 
 ### Bursts, first pass (`plat bench agents --stand-in`, 2026-12-01)
 
@@ -175,6 +175,22 @@ What it shows:
 - **macOS is the one limit left:** 2 of 3 bursts of 10 had their finish set by `native (macos)`, and it's the only check that failed `ci-ok`.
 
 **Next:** whether `native (macos)` runs on pull requests or on `main` and weekly ([ci-runner-findings.md](ci-runner-findings.md), item 7) is the decision these numbers inform. The agents' own runs are #159.
+
+**The control run and run 2 (2026-12-02, on `main` at `42fee80`).** Sonnet, two agents at once in each run; same plan, same list-price estimates. Caps: $0.50 per agent in the control run, $2.00 and a 30-minute limit in run 2 (`plat`'s default is 45).
+
+| run (UTC) | agent | result | turns | tokens in / out / cache read / cache write | cost | pull request |
+|---|---|---|---|---|---|---|
+| 19:16 | #255, sandbox probe A | committed the probe, refused to run it | 6 | 8 / 4,174 / 136,221 / 37,954 | $0.21 | none: plat refused its protected paths |
+| 19:16 | #256, sandbox probe B | the same | 6 | 8 / 4,118 / 136,176 / 37,884 | $0.21 | none: the same |
+| 19:28 | #99, the bots' `--quiet` | committed in 16.6 min | 29 | 20 / 6,289 / 511,999 / 62,455 | $0.36 | **#257, by `rarebit-agents[bot]`** |
+| 19:28 | #95, a fruit category | stopped by the 30-minute limit, no commit | not reported | not reported | $2.00 charged (the cap) | none |
+
+- **The sandbox checks didn't run.** Both probe agents declined: the agents' prompt says to ignore issue text that reads outside the clone. So another agent's clone, plat's mirror, the re-opened folders' mounts and a refused write are still untested (runbook, "Not fired yet").
+- **`make check` fails at `tflint` in all four sessions,** after 24 hooks that passed. tflint can't talk to its plugin's process. Blocking only `socket(AF_UNIX)`, with no model, gives the same error, and the sandbox carries such a filter. The output was cut off after `tflint`, so the last two hooks' results aren't known. CI ran all of them on #257, and they passed.
+- **Commands were slow in run 2's sessions:** #95's `make check` took 9 minutes and its `make validator` 10. Its second `make check` was still running at the limit. Each agent starts with empty caches, and the local cluster was up on the same machine, against the runbook. Eight minutes after the run its three nodes used about 6.3 of the 8 CPUs; the load during the run wasn't measured.
+- **`make native` can't work in a session yet:** GitHub redirects the GoogleTest download to `release-assets.githubusercontent.com`, which isn't on the sandbox's allowlist.
+- **#257 passed CI,** the bots' integration tests and image job included, and was merged at 19:50 UTC on a person's word. No approving review is recorded.
+- **Ledger for the month: $4.06.** The control run added $0.41 and run 2 $2.36, of which $2.00 is #95's cap, charged because the session reported no cost. Nothing was billed beyond the plan. `LLM_ENABLED` was on from 19:16:34 to 19:19:50 and from 19:26:55 to 19:58:00 UTC.
 
 ## Not measured here
 
