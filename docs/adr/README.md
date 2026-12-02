@@ -75,7 +75,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0071](0071-secrets-from-ssm-through-external-secrets.md) | The cluster's secrets come from SSM Parameter Store through External Secrets; Terraform makes them write-only | accepted |
 | [0072](0072-karpenter-nodes-spot-first.md) | Karpenter starts the nodes, spot first, on the instance types the account's plan allows; one managed node holds the system pods | accepted |
 | [0073](0073-postgres-backups-by-cluster-generation.md) | Postgres backs up to S3 continuously, each cluster to its own generation's folder, and a new cluster restores from the last one | accepted |
-| [0075](0075-nightly-teardown-from-ci.md) | A nightly CI job takes prod down unless KEEP_ALIVE_UNTIL says otherwise, with a role that may remove only what's tagged prod | accepted |
+| [0075](0075-nightly-teardown-from-ci.md) | A nightly CI job takes prod down unless KEEP_ALIVE_UNTIL says otherwise, with a role that may remove only what's tagged prod | accepted; `IfExists` for IAM and the network superseded by 0109 |
 | [0080](0080-a-hostname-per-preview.md) | Each preview has a hostname of its own, under a preview domain that never serves production | accepted |
 | [0081](0081-a-preview-per-pull-request.md) | A preview per pull request: two Applications in its own namespace, the base from the cluster's branch and the services from the pull request | accepted |
 | [0082](0082-preview-state-from-ci-by-digest.md) | CI publishes what each preview runs, its commit and its images by digest, on a previews branch, once the images are pushed | accepted |
@@ -89,3 +89,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0100](0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) | Alerts come from git as PrometheusRules, are unit-tested offline, and go through Alertmanager to one Slack channel; the game's first SLO alerts on its budget burn | accepted |
 | [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted |
 | [0103](0103-macos-builds-on-main-not-on-pull-requests.md) | The macOS build runs on `main` and in manual runs, not on pull requests: GitHub's macOS pool drops jobs, and a red build on `main` opens an issue | accepted |
+| [0109](0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) | The teardown role removes IAM only by the environment's name and tag, and the VPC, subnets and internet gateway only when they're tagged | accepted |

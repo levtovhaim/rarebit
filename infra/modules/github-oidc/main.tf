@@ -158,26 +158,22 @@ locals {
   ]
 
   # What the teardown takes down: every resource of the environment, as Terraform's destroy and the
-  # controllers' cleanup need, and nothing tagged as anything else (ADR 0075). The verbs only remove;
-  # none creates, attaches, passes a role or writes data. IfExists: a resource with no Env tag at all
-  # (a route table association, a rule inside a tagged security group) passes, so the destroy doesn't
-  # stop half way, while everything tagged for _global (the CI roles, the registries) or another
-  # environment is refused.
+  # controllers' cleanup need, and nothing tagged as anything else (ADRs 0075, 0109). The verbs only
+  # remove; none creates, attaches, passes a role or writes data. IfExists: a resource with no Env tag at
+  # all (a route table association, a rule inside a tagged security group, a network interface the VPC
+  # CNI made) passes, so the destroy doesn't stop half way, while everything tagged for _global (the CI
+  # roles, the registries) or another environment is refused.
   teardown_verbs = [
     "autoscaling:DeleteAutoScalingGroup",
     "autoscaling:DeleteLifecycleHook",
     "autoscaling:DeleteTags",
-    "ec2:DeleteInternetGateway",
     "ec2:DeleteLaunchTemplate",
     "ec2:DeleteNetworkInterface",
     "ec2:DeleteRoute",
     "ec2:DeleteRouteTable",
     "ec2:DeleteSecurityGroup",
-    "ec2:DeleteSubnet",
     "ec2:DeleteTags",
-    "ec2:DeleteVpc",
     "ec2:DeleteVpcEndpoints",
-    "ec2:DetachInternetGateway",
     "ec2:DetachNetworkInterface",
     "ec2:DisassociateAddress",
     "ec2:DisassociateRouteTable",
@@ -199,7 +195,27 @@ locals {
     "ssm:DeleteParameters",
   ]
 
-  # IAM's part of the teardown, apart: IAM is global, so its calls carry no region to check.
+  # The network itself: the VPC, its subnets and its internet gateway. The environment's network unit
+  # tags each one (provider default_tags), so these need the Env tag, not IfExists: an untagged VPC (a
+  # region's default VPC) or subnet is out of reach (ADR 0109).
+  teardown_network_verbs = [
+    "ec2:DeleteInternetGateway",
+    "ec2:DeleteSubnet",
+    "ec2:DeleteVpc",
+    "ec2:DetachInternetGateway",
+  ]
+
+  # IAM's part of the teardown, apart: IAM is global, so its calls carry no region to check. They need
+  # the environment's name as well as its tag (ADR 0109): every role, policy and instance profile its
+  # units make is named <name>-... at IAM's root path, and Karpenter puts the instance profiles it makes
+  # under /karpenter/<region>/<cluster>/. The account's other roles (the CI roles, AWS's service roles)
+  # are out of reach by name, tagged or not.
+  teardown_iam_resources = [
+    "arn:aws:iam::${var.account_id}:role/${var.teardown_name}-*",
+    "arn:aws:iam::${var.account_id}:policy/${var.teardown_name}-*",
+    "arn:aws:iam::${var.account_id}:instance-profile/${var.teardown_name}-*",
+    "arn:aws:iam::${var.account_id}:instance-profile/karpenter/${var.region}/${var.teardown_name}/*",
+  ]
   teardown_iam_verbs = [
     "iam:DeleteInstanceProfile",
     "iam:DeletePolicy",
@@ -274,7 +290,8 @@ locals {
     # The nightly teardown (ADR 0075) reads through ReadOnlyAccess too, with the same denies but the
     # cluster's description and access entries: it masks the addresses and names they hold in its log
     # before anything else runs (.github/workflows/teardown.yml). It writes only its environment's
-    # state, and removes only what that environment's tags mark as its own.
+    # state, and removes only what that environment's tags mark as its own: in IAM, only what also
+    # carries the environment's name.
     teardown = jsonencode({
       Version = "2012-10-17"
       Statement = concat(
@@ -314,11 +331,23 @@ locals {
             }
           },
           {
+            Sid      = "RemoveItsEnvironmentsNetwork"
+            Effect   = "Allow"
+            Action   = local.teardown_network_verbs
+            Resource = "*"
+            Condition = {
+              StringEquals = {
+                "aws:ResourceTag/Env" = var.teardown_env
+                "aws:RequestedRegion" = var.region
+              }
+            }
+          },
+          {
             Sid       = "RemoveItsEnvironmentsRoles"
             Effect    = "Allow"
             Action    = local.teardown_iam_verbs
-            Resource  = "*"
-            Condition = { StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env } }
+            Resource  = local.teardown_iam_resources
+            Condition = { StringEquals = { "aws:ResourceTag/Env" = var.teardown_env } }
           },
           {
             # Terraform empties an Auto Scaling group (the NAT instance's) before it deletes it: only ever to

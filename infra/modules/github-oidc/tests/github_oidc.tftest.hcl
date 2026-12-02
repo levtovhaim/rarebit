@@ -263,9 +263,10 @@ run "the_teardown_role_only_removes_what_its_environment_tags_as_its_own" {
   assert {
     condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
-      s.Effect == "Deny" || try(s.Sid, "") == "ItsEnvironmentsState" || try(s.Condition.StringEqualsIfExists["aws:ResourceTag/Env"], "") == "prod"
+      s.Effect == "Deny" || try(s.Sid, "") == "ItsEnvironmentsState" ||
+      try(s.Condition.StringEqualsIfExists["aws:ResourceTag/Env"], "") == "prod" || try(s.Condition.StringEquals["aws:ResourceTag/Env"], "") == "prod"
     ])
-    error_message = "Every removal is limited to resources tagged Env=prod (or untagged ones inside them)."
+    error_message = "Every removal is limited to resources tagged Env=prod (or, where IfExists, untagged ones inside them)."
   }
 
   assert {
@@ -299,6 +300,109 @@ run "the_teardown_role_only_removes_what_its_environment_tags_as_its_own" {
     ])
     error_message = "The teardown role can't read secret values."
   }
+}
+
+# ADR 0109: with StringEqualsIfExists alone, an untagged role or policy anywhere in the account, or an
+# untagged VPC in the region (its default VPC), was in reach.
+run "the_teardown_role_removes_iam_only_by_its_environments_name_and_tag" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : [
+        for a in flatten([s.Action]) : s.Resource == [
+          "arn:aws:iam::000000000000:role/rarebit-prod-*",
+          "arn:aws:iam::000000000000:policy/rarebit-prod-*",
+          "arn:aws:iam::000000000000:instance-profile/rarebit-prod-*",
+          "arn:aws:iam::000000000000:instance-profile/karpenter/eu-central-1/rarebit-prod/*",
+        ] if s.Effect == "Allow" && startswith(a, "iam:")
+      ]
+    ]))
+    error_message = "Every IAM removal names its resources: the environment's roles, policies and instance profiles (rarebit-prod-*) and Karpenter's instance profiles for its cluster, never *."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      keys(s.Condition) == ["StringEquals"] && s.Condition.StringEquals == { "aws:ResourceTag/Env" = "prod" }
+      if s.Effect == "Allow" && anytrue([for a in flatten([s.Action]) : startswith(a, "iam:")])
+    ])
+    error_message = "IAM removals need the Env=prod tag too (StringEquals, not IfExists): a role named like prod but tagged as another environment is refused."
+  }
+
+  assert {
+    condition = length(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      [for a in flatten([s.Action]) : a if startswith(a, "iam:")] if s.Effect == "Allow"
+    ])) == 7
+    error_message = "All seven IAM removal verbs are still allowed (the destroy of prod/eks and prod/network needs them)."
+  }
+}
+
+run "the_teardown_role_removes_the_network_only_when_its_tagged" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : [
+        for a in ["ec2:DeleteVpc", "ec2:DeleteSubnet", "ec2:DeleteInternetGateway", "ec2:DetachInternetGateway"] :
+        !contains(keys(try(s.Condition, {})), "StringEqualsIfExists") &&
+        try(s.Condition.StringEquals["aws:ResourceTag/Env"], "") == "prod" &&
+        try(s.Condition.StringEquals["aws:RequestedRegion"], "") == "eu-central-1"
+        if s.Effect == "Allow" && contains(flatten([s.Action]), a)
+      ]
+    ]))
+    error_message = "A VPC, subnet or internet gateway is removed only if it's tagged Env=prod (StringEquals, not IfExists), in the environment's region: never the region's untagged default VPC."
+  }
+
+  assert {
+    condition = length(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : [
+        for a in flatten([s.Action]) : a if contains(["ec2:DeleteVpc", "ec2:DeleteSubnet", "ec2:DeleteInternetGateway", "ec2:DetachInternetGateway"], a)
+      ] if s.Effect == "Allow"
+    ])) == 4
+    error_message = "The four network removals are each allowed once (the destroy of prod/network needs them)."
+  }
+}
+
+run "the_teardown_role_follows_its_environments_name" {
+  command = plan
+
+  variables {
+    teardown_env  = "dev"
+    teardown_name = "rarebit-dev"
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Sid, "") == "RemoveItsEnvironmentsRoles" &&
+      contains(s.Resource, "arn:aws:iam::000000000000:role/rarebit-dev-*") &&
+      contains(s.Resource, "arn:aws:iam::000000000000:instance-profile/karpenter/eu-central-1/rarebit-dev/*") &&
+      s.Condition.StringEquals["aws:ResourceTag/Env"] == "dev"
+    ])
+    error_message = "The IAM removals follow teardown_name and teardown_env."
+  }
+}
+
+run "rejects_a_teardown_name_with_a_wildcard" {
+  command = plan
+
+  variables {
+    teardown_name = "rarebit-*-prod"
+  }
+
+  expect_failures = [var.teardown_name]
+}
+
+run "rejects_a_teardown_name_of_another_environment" {
+  command = plan
+
+  variables {
+    teardown_name = "rarebit-dev"
+  }
+
+  expect_failures = [var.teardown_name]
 }
 
 run "the_teardown_role_never_takes_down_global" {

@@ -90,6 +90,7 @@ inputs = {
 | role\_path | The IAM path for the roles, e.g. /ci/; repository policies match the roles by their ARN, which includes it. | `string` | `"/ci/"` | no |
 | teardown\_env | The environment the teardown role takes down: the Env tag it may remove, and its units' state folder (infra/live/<env>). | `string` | `"prod"` | no |
 | teardown\_github\_environment | The GitHub environment whose jobs may take the teardown role. Its deployment rule (a repository setting) must admit main only. | `string` | `"teardown"` | no |
+| teardown\_name | The name the environment's resources are called by (infra/live/<env>'s name input, e.g. rarebit-prod): the teardown role may remove only the IAM roles, policies and instance profiles named <name>-..., and Karpenter's instance profiles for the cluster of that name. | `string` | `"rarebit-prod"` | no |
 
 ## Outputs
 
