@@ -46,7 +46,10 @@ mkdir -m 700 "$login"
 aws ecr get-login-password --region "$region" |
   DOCKER_CONFIG="$login" docker login --username AWS --password-stdin "$registry" >/dev/null
 
-for svc in validator game web; do
+# Each image the services in deploy/apps run, as that commit has them (ci/services.sh, ADR 0102)
+images="$(bash "$build/src/ci/services.sh" preview-images)" || die "couldn't list the images at $sha"
+deployed="$(bash "$build/src/ci/services.sh" deployed)"
+for svc in $images; do
   local_image="rarebit-$svc:main-$sha"
   remote="$registry/rarebit/$svc:main-$sha"
   # Tags are immutable: on a re-run (after a failure part way), an image already pushed for this
@@ -64,11 +67,11 @@ for svc in validator game web; do
     [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "no digest for $remote"
     echo "pushed $remote@$digest"
   fi
-  mkdir -p "$root/deploy/envs/$env/$svc"
-  printf '# Written by deploy/push-images.sh: %s, built from %s.\nimage:\n  tag: main-%s@%s\n' \
-    "$svc" "$commit" "$sha" "$digest" >"$root/deploy/envs/$env/$svc/image-tags.yaml"
-  # The migrate Job always runs the validator's own image (deploy/test/render.sh checks it).
-  if [ "$svc" = validator ]; then
-    cp "$root/deploy/envs/$env/validator/image-tags.yaml" "$root/deploy/envs/$env/validator-migrate/image-tags.yaml"
-  fi
+  # The pin of every service that runs this image: the migrate Job runs the validator's own (render.sh checks it).
+  while read -r user image; do
+    [ "$image" = "$svc" ] || continue
+    mkdir -p "$root/deploy/envs/$env/$user"
+    printf '# Written by deploy/push-images.sh: %s, built from %s.\nimage:\n  tag: main-%s@%s\n' \
+      "$user" "$commit" "$sha" "$digest" >"$root/deploy/envs/$env/$user/image-tags.yaml"
+  done <<<"$deployed"
 done

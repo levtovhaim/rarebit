@@ -274,10 +274,15 @@ done
 # A ServiceMonitor's kind comes from the Prometheus Operator's CRDs (ADR 0053): only an environment that runs
 # kube-prometheus-stack has one. The chart renders one only where the cluster serves the kind, so elsewhere
 # the check renders as if it did: what it tests is that no other environment's values ask for one.
+# Where it runs, each of our services that serves (a Deployment of one of our images, ci/services.sh) has one.
+served="$(bash "$root/ci/services.sh" deployed | while read -r svc _; do
+  [ "$(yq '.mode // "deployment"' "$apps/$svc/values.yaml")" = deployment ] && echo "$svc"
+done | sort | paste -sd, -)"
 for env in "${environments[@]}"; do
   if has_prometheus "$env"; then
     monitors="$(cat "$tmp/${env}"_*.yaml 2>/dev/null | yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
-    assert "$env: game, validator and web have a ServiceMonitor" test "$monitors" = game,validator,web
+    assert "$env: each of our services that serves (${served:-none}) has a ServiceMonitor${monitors:+ (have: $monitors)}" \
+      test -n "$served" -a "$monitors" = "$served"
   else
     monitors="$(for svc in "${services[@]}"; do render "$svc" "$env" --api-versions monitoring.coreos.com/v1/ServiceMonitor 2>/dev/null; done |
       yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
