@@ -1,17 +1,15 @@
 # Names that more than one _global unit needs, so they're written once.
 locals {
-  # The image repositories, name => kind (ADR 0036). The ecr unit creates them; the github-oidc unit
-  # gives the CI roles push rights on them.
-  ecr_repositories = {
-    "rarebit/validator"    = "main"
-    "rarebit/game"         = "main"
-    "rarebit/web"          = "main"
-    "rarebit/bots"         = "main"
-    "rarebit/pr/validator" = "pr"
-    "rarebit/pr/game"      = "pr"
-    "rarebit/pr/web"       = "pr"
-    "rarebit/pr/bots"      = "pr"
-  }
+  # The services CI builds an image of (apps/<name>/Dockerfile; ci/test-changed-checks.sh checks each one is
+  # here). plat new-service --repositories-only adds a new one, before its Dockerfile exists (ADR 0102).
+  image_services = ["validator", "game", "web", "bots"]
+
+  # Their image repositories, name => kind: rarebit/<name> for main's images, rarebit/pr/<name> for pull
+  # requests' (ADR 0036). The ecr unit creates them; the github-oidc unit gives the CI roles push rights on them.
+  ecr_repositories = merge(
+    { for name in local.image_services : "rarebit/${name}" => "main" },
+    { for name in local.image_services : "rarebit/pr/${name}" => "pr" },
+  )
 
   # The CI roles (ADR 0038), under one IAM path. The github-oidc unit creates them; the ecr unit's
   # repository policies name them.
@@ -23,13 +21,23 @@ locals {
     teardown = "gha-teardown" # environment teardown: take prod down at night (ADR 0075)
   }
 
-  # Units whose state holds personal data: the pull request plan role may not read their state, and the
-  # plan workflow must skip them (ADR 0042, #62). List a unit here and apply github-oidc before the
-  # unit's first apply.
+  # Units whose state holds personal data, or whose plan reads what the pull request plan role is denied:
+  # that role may not read their state, and the plan workflow must skip them (ADR 0042, #62). List a unit
+  # here and apply github-oidc before the unit's first apply.
+  #   _global/alerting: its plan reads the parameters' values to refresh them (denied to the role), and
+  #     needs the URLs themselves, which only the person applying has (ADR 0110)
   #   _global/cost-alerts: the alert address
   #   prod/eks: the operator's home address (the API's allowed /32) and IAM user (its access entry)
   #   prod/gitops: its plan reads the cluster's description and prod/eks's outputs (ADR 0070)
-  private_state_units = ["_global/cost-alerts", "prod/eks", "prod/gitops"]
+  private_state_units = ["_global/alerting", "_global/cost-alerts", "prod/eks", "prod/gitops"]
+
+  # Where Alertmanager's notifications go (ADR 0110): SecureString parameters that the _global/alerting
+  # unit writes, prod's External Secrets role may read by these exact names (prod/eks), and the
+  # ExternalSecrets in deploy/platform/external-secrets-config name (deploy/test/render.sh checks they match).
+  alerting_parameters = {
+    slack_webhook_url = "/rarebit/global/alerting/slack-webhook-url"
+    heartbeat_url     = "/rarebit/global/alerting/heartbeat-url"
+  }
 
   # The repository on GitHub whose workflows may take these roles, with the numeric IDs GitHub puts
   # in its tokens' sub (immutable subject, ADR 0038). They're public: gh api repos/levtovhaim/rarebit

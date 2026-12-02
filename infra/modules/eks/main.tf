@@ -154,9 +154,26 @@ module "karpenter" {
 # Pod Identity roles for what reads or writes AWS from inside the cluster. Each module names its policy
 # <name>-..., not the module's default AmazonEKS_ (ADR 0075).
 
-# External Secrets reads this environment's parameters from SSM Parameter Store (ADR 0071). No KMS
+# External Secrets reads this environment's parameters from SSM Parameter Store (ADR 0071), and the shared
+# ones it's given by exact ARN, one by one, like Alertmanager's destinations in _global (ADR 0110). No KMS
 # permission: the parameters are encrypted with AWS's own key for SSM, whose key policy lets any role
 # allowed to read them decrypt through SSM.
+locals {
+  external_secrets_statements = concat([
+    {
+      sid       = "ReadThisEnvironmentsParameters"
+      actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+      resources = ["arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${var.parameter_path}/*"]
+    },
+    ], length(var.shared_parameter_arns) == 0 ? [] : [
+    {
+      sid       = "ReadTheSharedParametersItIsGiven"
+      actions   = ["ssm:GetParameter", "ssm:GetParameters"]
+      resources = var.shared_parameter_arns
+    },
+  ])
+}
+
 module "external_secrets_pod_identity" {
   source  = "terraform-aws-modules/eks-pod-identity/aws"
   version = "2.11.0"
@@ -166,13 +183,7 @@ module "external_secrets_pod_identity" {
   policy_name_prefix = "${var.name}-"
 
   attach_custom_policy = true
-  policy_statements = [
-    {
-      sid       = "ReadThisEnvironmentsParameters"
-      actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
-      resources = ["arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${var.parameter_path}/*"]
-    },
-  ]
+  policy_statements    = local.external_secrets_statements
 
   associations = {
     controller = {

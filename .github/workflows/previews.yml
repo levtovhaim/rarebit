@@ -36,13 +36,17 @@ jobs:
       contents: write # the previews branch
       pull-requests: write # the label and its comment
     steps:
-      # A closed pull request's merge commit may be gone: its head is always there.
+      # The default branch's ci/, never the closed pull request's: this job writes the previews branch and labels
+      # (ci/test-write-jobs.sh). A closed pull request's merge commit may be gone, so there's no HEAD^1 to take the
+      # base's copy from, as ci.yml does; the default branch is reviewed code. (An event that doesn't name the
+      # repository leaves the ref empty, and the checkout takes the run's own commit: for a schedule, the default
+      # branch's.)
       - name: Check out ci/
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: ci
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.repository.default_branch }}
       - name: Clean up
         env:
           GH_TOKEN: ${{ github.token }}

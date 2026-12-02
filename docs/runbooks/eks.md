@@ -4,7 +4,8 @@
 - **Service:** prod (ADRs 0046, 0047, 0070–0075):
   - `infra/live/prod/network`, `infra/live/prod/eks` and `infra/live/prod/gitops` (Argo CD and the root);
   - from git, through Argo CD: the add-ons in `deploy/envs/prod/platform` and the services in `deploy/apps` with `deploy/envs/prod`;
-  - `infra/live/_global/backups`, where Postgres waits while prod is down (ADR 0073).
+  - `infra/live/_global/backups`, where Postgres waits while prod is down (ADR 0073);
+  - `infra/live/_global/alerting`, where Alertmanager's notifications go: the Slack webhook and the heartbeat check, read by External Secrets on every up (ADR 0110).
 - **Severity:** page while players are on it, ticket otherwise
 - **Last fired on purpose:** 2026-11-27, by hand with Helm (before Argo CD): the game played on a phone and by the bots, and torn down with a clean leak check. On Argo CD: see the sprint's pull request.
 
@@ -45,6 +46,8 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | Pods stuck `Pending`, and no new node | Karpenter: `kubectl -n karpenter logs deploy/karpenter`. The NodePool's limits, an instance type the account's plan refuses (`not eligible for Free Tier`), or no spot capacity |
 | A node from Karpenter never becomes Ready | Its role's access entry or its security group: `kubectl get nodeclaims`, then the instance's console output in the EC2 console |
 | `redis` or `grafana-admin` Secret missing | External Secrets: `kubectl get externalsecret -A` (the `READY` column and its message). `AccessDenied` means the Pod Identity association or the parameter's path |
+| `env.sh up` warns that `/rarebit/global/alerting/...` is missing | Nobody has written that destination yet: alerts reach no one there, and `AlertmanagerFailedToSendAlerts` fires. `docs/runbooks/alerts.md` → Turn delivery on. The up goes on: its ExternalSecret stays Ready with no Secret (ADR 0110) |
+| A "down" email from the heartbeat check | Expected about 7 minutes after every teardown. While prod is up, the alerting path is down: `docs/runbooks/alerts.md` |
 | Postgres stays `Setting up primary` after `up` | Its restore: `kubectl -n rarebit logs -l cnpg.io/jobRole=full-recovery`. A generation with no good base backup: set `RAREBIT_PG_RESTORE_FROM` to an older one (`aws s3 ls s3://rarebit-backups-<account>-eu-central-1/prod/`), or `none` to start empty, then tear down and bring up again |
 | A backup stays `pending`; the operator logs `A backup is already in progress or waiting to be started` | An earlier backup is stuck in `walArchivingFailing` (it ran while the WAL archive was failing): it never started, holds nothing, and blocks every later one. `env.sh down` deletes such backups before its own; by hand: `kubectl -n rarebit delete backup <name>` |
 | `env.sh down` stops at `Postgres's last backup` | `kubectl -n rarebit describe backup <name>`. Fix it and run again, or run `down --yes`: it goes on when this generation has an earlier base backup (the WAL archive holds all but the last few minutes), and keeps the volume when it has none |
@@ -70,6 +73,8 @@ When it's down, there's no game at the link. A Redis restart ends the games in p
    cd infra/live/_global/github-oidc && terragrunt apply && cd -
    cd infra/live/_global/backups && terragrunt apply && cd -
    ```
+
+   - and where alerts go, `_global/alerting` with the Slack webhook's and the heartbeat check's URLs from your shell: the steps are in `docs/runbooks/alerts.md` → Turn delivery on. Optional: without it prod comes up, Alertmanager holds every alert and reaches no one, and `env.sh up` warns at its start and its end.
 
    And every time, check who you are: `aws sts get-caller-identity` must show your user in the project account.
 
@@ -112,6 +117,7 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
 - The bots' verdict is `ok`. Open `http://$alb` on a phone and play a round.
 - **Postgres restored:** `kubectl -n rarebit exec rarebit-pg-1 -c postgres -- psql -d app -c 'select count(*) from <table>'` matches what it was before the last `down`.
 - **Its backups:** `kubectl -n rarebit get backups` shows the first one `completed` within minutes of `up`.
+- **Where alerts go:** `kubectl -n monitoring get externalsecret alertmanager-slack alertmanager-heartbeat` both `SecretSynced` (or `SecretDeleted` while a parameter doesn't exist), the heartbeat check "up" within a few minutes, and a test alert in Slack (`docs/runbooks/alerts.md` → Verify).
 - **Grafana:** `kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80`, then http://127.0.0.1:8092 as `admin`, with `aws ssm get-parameter --name /rarebit/prod/grafana-admin-password --with-decryption --query Parameter.Value --output text`.
 - **Argo CD:** `kubectl -n argocd port-forward svc/argocd-server 8091:80`, then http://127.0.0.1:8091 as `admin` (`argocd-initial-admin-secret`).
 - **The link is plain HTTP for now** (no domain or TLS yet, #45). Resume tokens and answers travel unencrypted, so share it only for testing.

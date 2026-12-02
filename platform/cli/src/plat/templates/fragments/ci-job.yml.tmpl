@@ -1,0 +1,12 @@
+  __SERVICE__:
+    needs: [runners, changes]
+    if: contains(fromJSON(needs.changes.outputs.checks), '__SERVICE__')
+    uses: ./.github/workflows/_make.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner-labels: ${{ needs.runners.outputs.labels }}
+      class: light
+      tools: go
+      # Made by plat new-service (ADR 0102): the tests, then the image's contract, run as Kubernetes runs it.
+      targets: __SERVICE__ __SERVICE__-image-smoke

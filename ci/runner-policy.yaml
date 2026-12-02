@@ -40,7 +40,10 @@ github_only:
 
 # Which fleet each job class uses on each OS (ADR 0005).
 classes:
-  heavy-build: # long C/C++ compiles: worth the start-up (about 2.5-3.5 min in the spike) on Linux
+  # heavy-build: compile-bound checks whose median run on GitHub-hosted Linux is over about 90 s, the
+  # break-even with an Incredibuild machine's start-up (ADR 0104). On 2026-12-01: validator, 101 s there and
+  # 35 s on Incredibuild. native's build and tests (29 s) fell short of it and moved to light.
+  heavy-build:
     linux: incredibuild
     windows: github # MSVC needs memory: 16 GB here, 8 GB on Incredibuild
     macos: github # no Incredibuild runner
@@ -54,7 +57,7 @@ classes:
     linux: github
   gate: # picks the checks and decides ci-ok (ADR 0043): seconds of work, never on a vendor's runner
     linux: github
-  light: # lint, unit tests, the resolver's callers: start-up would dominate
+  light: # lint, unit tests, native's builds (ADR 0104), the resolver's callers: start-up would dominate
     linux: github
     windows: github
     macos: github

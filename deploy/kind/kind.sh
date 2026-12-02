@@ -188,7 +188,8 @@ wait_synced() {
 }
 
 up() {
-  local revision svc tags=() apps=() f previews=false ecr=""
+  local revision svc img apps=() f previews=false ecr=""
+  local -A built=()
   revision="$(revision_to_deploy)"
 
   step "Registry"
@@ -205,11 +206,15 @@ up() {
     start_ecr_mirror "$ecr"
   fi
 
-  # Images before Argo CD: its first sync needs every tag. Each tag names the commit it's built from, read
-  # just before its build, as the image's own label is (the Makefile's IMAGE_SHA).
-  for svc in validator game web; do
-    step "Image: $svc"
-    tags+=("$svc=$(build_and_push "$svc" "local-$(source_tag)")")
+  # Images before Argo CD: its first sync needs every tag. One per image the services in deploy/apps run
+  # (ci/services.sh, ADR 0102). Each tag names the commit it's built from, read just before its build, as the
+  # image's own label is (the Makefile's IMAGE_SHA).
+  local images deployed
+  images="$(bash ci/services.sh preview-images)" || die "couldn't list the images (ci/services.sh)"
+  deployed="$(bash ci/services.sh deployed)" || die "couldn't list the services (ci/services.sh)"
+  for img in $images; do
+    step "Image: $img"
+    built[$img]="$(build_and_push "$img" "local-$(source_tag)")"
   done
 
   step "Argo CD"
@@ -257,13 +262,12 @@ EOF
     rarebit/preview-registry: \"$ecr\"
     rarebit/preview-ingress-class: traefik"
   fi
-  for f in "${tags[@]}"; do
+  # Each service's tag is its image's: the migrate Job runs the validator's own.
+  while read -r svc img; do
+    [ -n "${built[$img]:-}" ] || die "deploy/apps/$svc runs rarebit/$img, which wasn't built"
     annotations+="
-    rarebit/image-${f%%=*}: \"${f#*=}\""
-    # The migrate Job runs the validator's own image.
-    [ "${f%%=*}" != validator ] || annotations+="
-    rarebit/image-validator-migrate: \"${f#*=}\""
-  done
+    rarebit/image-$svc: \"${built[$img]}\""
+  done <<<"$deployed"
   kc apply -f - <<EOF
 apiVersion: v1
 kind: Secret

@@ -11,7 +11,7 @@
 
 1. a registry container, `kind-registry`, on 127.0.0.1:5001;
 2. a kind cluster, `rarebit`: one control plane and two workers, Kubernetes 1.37 (`deploy/kind/cluster.yaml`);
-3. the validator, game and web images, built from your checkout and pushed to that registry as `local-<sha7>` (with `-dirty` when the working tree has changes);
+3. the image of every service in `deploy/apps` that runs one of ours (`ci/services.sh`: today the validator, game and web), built from your checkout and pushed to that registry as `local-<sha7>` (with `-dirty` when the working tree has changes);
 4. Argo CD, the only thing installed by hand (`deploy/argocd/values.yaml`);
 5. the `rarebit` and `monitoring` namespaces, the Redis password and Grafana's admin password;
 6. this cluster's settings for Argo CD: the Secret `in-cluster` in `argocd`, with the branch to deploy and the images just built;
