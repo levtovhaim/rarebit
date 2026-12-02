@@ -420,6 +420,34 @@ for out in "$tmp"/addon_*_keda.yaml; do
     "v1beta1.external.metrics.k8s.io keda/keda-operator-metrics-apiserver false"
   groups="$(yq ea -N 'select(.kind == "ValidatingWebhookConfiguration") | .webhooks[].rules[].apiGroups[]' "$out" | sort -u | tr '\n' ' ')"
   assert "$env/keda: its webhooks check KEDA's own API groups only (${groups:-none})" test "$groups" = "eventing.keda.sh keda.sh "
+  # The external metrics API stays up while a node is drained (ADR 0112): two metrics server pods, spread over
+  # nodes, and a PodDisruptionBudget over those pods that keeps one.
+  ms='select(.kind == "Deployment" and .metadata.name == "keda-operator-metrics-apiserver")'
+  assert "$env/keda: its metrics server runs 2 pods, spread over nodes by their own label" yq ea -e "$ms | ((.spec.replicas == 2) and
+    (.spec.template.spec.topologySpreadConstraints[0].topologyKey == \"kubernetes.io/hostname\") and
+    (.spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels.app == .spec.template.metadata.labels.app))" "$out"
+  pdb="$(yq ea -N "select(.kind == \"PodDisruptionBudget\") | .metadata.name + \" \" + (.spec.minAvailable // \"-\" | tostring) + \" \" + .spec.selector.matchLabels.app" "$out")"
+  assert "$env/keda: one PodDisruptionBudget, which keeps 1 metrics server pod (${pdb:-none})" \
+    test "$pdb" = "keda-operator-metrics-apiserver 1 keda-operator-metrics-apiserver"
+  # Argo CD syncs only the kinds a project lists: each kind KEDA renders, namespaced or cluster-wide, is in the keda
+  # project's lists. (A kind missing there passes every check above and fails the sync.)
+  allowed="$(yq 'select(.metadata.name == "keda") | (.spec.namespaceResourceWhitelist[] | "namespaced " + .group + "/" + .kind),
+    (.spec.clusterResourceWhitelist[] | "cluster " + .group + "/" + .kind)' "$projects")"
+  # "<scope> <group>/<kind>" for each kind it renders. A chart may leave a namespaced object's namespace out (Argo CD
+  # puts it in the Application's), so the scope comes from Kubernetes' cluster-scoped kinds, not from the object.
+  # Read on its own first: an empty list would pass as "nothing unlisted". (yq, not yq ea: with every document at
+  # once, "+" pairs each one's fields with every other's.)
+  cluster_kinds=" APIService ClusterRole ClusterRoleBinding CustomResourceDefinition IngressClass MutatingWebhookConfiguration Namespace PersistentVolume PriorityClass StorageClass ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding ValidatingWebhookConfiguration "
+  kinds="$(yq -N 'select(.kind != null) | (.apiVersion + " " + .kind)' "$out" |
+    while read -r api kind; do
+      group=""
+      [[ $api == */* ]] && group="${api%/*}"
+      if [[ $cluster_kinds == *" $kind "* ]]; then echo "cluster $group/$kind"; else echo "namespaced $group/$kind"; fi
+    done | sort -u)"
+  unlisted="$(grep -vxF -f <(printf '%s\n' "$allowed") <<<"$kinds")"
+  # shellcheck disable=SC2016 # the inner bash's own $1 and $2, not this shell's
+  assert "$env/keda: its project lists every kind it renders ($(grep -c . <<<"$kinds") kinds)${unlisted:+ (not: $(tr '\n' ';' <<<"$unlisted"))}" \
+    bash -c '[ -n "$1" ] && [ -z "$2" ]' _ "$kinds" "$unlisted"
 done
 for env in "${environments[@]}"; do
   has_keda "$env" && assert "$env: KEDA rendered and checked" test -e "$tmp/addon_${env}_keda.yaml"

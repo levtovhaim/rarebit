@@ -87,6 +87,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0091](0091-agents-run-under-an-allowlist-and-an-os-sandbox.md) | Agents run in their own clones in the Linux home, under a permission allowlist and an OS sandbox | accepted |
 | [0092](0092-agent-load-on-ci-measured-by-replaying-their-commits.md) | What many agents do to CI is measured by replaying their commits as bursts of pull requests, the same commits on every fleet | accepted |
 | [0100](0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) | Alerts come from git as PrometheusRules, are unit-tested offline, and go through Alertmanager to one Slack channel; the game's first SLO alerts on its budget burn | accepted |
-| [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted |
+| [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted; the metrics server as one pod superseded by 0112 |
 | [0103](0103-macos-builds-on-main-not-on-pull-requests.md) | The macOS build runs on `main` and in manual runs, not on pull requests: GitHub's macOS pool drops jobs, and a red build on `main` opens an issue | accepted |
 | [0104](0104-incredibuild-for-checks-past-the-break-even.md) | A Linux check runs on Incredibuild when its median on GitHub-hosted runners is past the break-even (about 90 s): `validator` stays, `native` moves to GitHub-hosted | accepted |
+| [0112](0112-keda-metrics-server-runs-two-pods.md) | KEDA's metrics server runs two pods, spread over nodes, with a PodDisruptionBudget that keeps one | accepted |
