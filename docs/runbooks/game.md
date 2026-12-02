@@ -32,6 +32,7 @@
 - **No ready pod:** nobody can join, and connected players' actions fail with `unavailable`.
 - **A stalled room:** its countdown reaches zero and nothing happens. Clients ask with `room:sync` after 1.5 s.
 - **Validator down:** every answer needs a vote, so rounds are slower but still scored. New rounds start as long as some pod has the categories cached or shared.
+- **A rollout:** every new pod starts at once (`maxSurge: "100%"`, ADR 0106), the old ones drain together once the new ones are ready, and each player reconnects once, onto a new pod: a pause of the client's 0–2 s jitter plus the reconnect (the old pod keeps serving its players through the drain delay). The bots count it (`players_by_reconnects` in a run's summary; `docs/benchmarks/game-load.md`).
 
 ## Diagnose (first 5 minutes)
 

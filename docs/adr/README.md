@@ -91,4 +91,5 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0102](0102-new-services-from-one-template-found-by-their-folders.md) | New services come from one template with `plat new-service`, and the platform finds services by their folders | accepted |
 | [0103](0103-macos-builds-on-main-not-on-pull-requests.md) | The macOS build runs on `main` and in manual runs, not on pull requests: GitHub's macOS pool drops jobs, and a red build on `main` opens an issue | accepted |
 | [0104](0104-incredibuild-for-checks-past-the-break-even.md) | A Linux check runs on Incredibuild when its median on GitHub-hosted runners is past the break-even (about 90 s): `validator` stays, `native` moves to GitHub-hosted | accepted |
+| [0106](0106-autoscaled-websocket-services-surge-every-pod-at-once.md) | An autoscaled WebSocket service rolls out every new pod at once (maxSurge 100%) | accepted |
 | [0110](0110-alert-destinations-in-ssm-and-a-heartbeat-for-watchdog.md) | Prod's alerts reach a person: the Slack webhook and a heartbeat check live in SSM for External Secrets, and Watchdog pings the heartbeat | accepted |
