@@ -1,0 +1,87 @@
+# KEDA's operator's fence (ADR 0105). KEDA's chart gives its operator more than it uses (deploy/platform/keda):
+# patch and update on every APIService and every ValidatingWebhookConfiguration in the cluster, so that it can put
+# its own certificate's CA into its APIService and its webhook; and, in rarebit and keda, Jobs (for ScaledJobs) and
+# the scale of every Deployment. The API server itself checks what the operator writes:
+#   - only its own two objects: the APIService v1beta1.external.metrics.k8s.io and the webhook configuration
+#     keda-admission, and in them only the CA (spec.caBundle; each webhook's clientConfig.caBundle). Everything else,
+#     metadata included, stays as it was; no other APIService or webhook configuration, mutating ones included;
+#   - no Job or CronJob anywhere: we run no ScaledJob, and a Job could mount every Secret of its namespace.
+# Native, like the previews' fence (ADR 0086): no webhook to fail open. It matches the operator's service account only
+# (keda/keda-operator; make deploy checks the chart still runs the operator as that), so Argo CD's own sync of these
+# objects is never checked. Reads aren't admission requests: the operator still lists and watches them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: keda-operator-fence
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apiregistration.k8s.io"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: ["apiservices", "apiservices/*"]
+      - apiGroups: ["admissionregistration.k8s.io"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: ["validatingwebhookconfigurations", "mutatingwebhookconfigurations"]
+      - apiGroups: ["batch"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: ["jobs", "jobs/*", "cronjobs", "cronjobs/*"]
+  matchConditions:
+    - name: keda-operator
+      expression: request.userInfo.username == "system:serviceaccount:keda:keda-operator"
+  variables:
+    # Its own two: the external metrics API its metrics server serves, and its admission webhooks
+    - name: own
+      expression: >-
+        (request.resource.resource == "apiservices" && request.name == "v1beta1.external.metrics.k8s.io") ||
+        (request.resource.resource == "validatingwebhookconfigurations" && request.name == "keda-admission")
+    # A write to a subresource (status), or "" for the object itself: the request has no subResource key then
+    - name: subresource
+      expression: 'has(request.subResource) ? request.subResource : ""'
+    # An update of one of them, which the rules below compare with what was there
+    - name: update
+      expression: variables.own && request.operation == "UPDATE" && variables.subresource == ""
+    # Metadata the API server keeps itself on every update
+    - name: bookkeeping
+      expression: '["resourceVersion", "managedFields", "generation"]'
+  validations:
+    - expression: request.resource.group != "batch"
+      message: KEDA's operator writes no Job or CronJob (no ScaledJob runs here; ADR 0105)
+    - expression: request.resource.group == "batch" || variables.update
+      messageExpression: >-
+        "KEDA's operator may only update the APIService v1beta1.external.metrics.k8s.io and the webhook " +
+        "configuration keda-admission, not " + request.operation + " " + request.resource.resource +
+        (variables.subresource == "" ? "" : "/" + variables.subresource) + " " + request.name + " (ADR 0105)"
+    - expression: >-
+        !variables.update ||
+        (object.metadata.all(k, k in variables.bookkeeping ||
+          (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
+        oldObject.metadata.all(k, k in variables.bookkeeping || k in object.metadata))
+      messageExpression: >-
+        "KEDA's operator may change only the CA of " + request.name + ", not its metadata (ADR 0105)"
+    - expression: >-
+        !variables.update || request.resource.resource != "apiservices" ||
+        (object.spec.all(k, k == "caBundle" || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+        oldObject.spec.all(k, k == "caBundle" || k in object.spec))
+      message: KEDA's operator may change only spec.caBundle of its APIService (ADR 0105)
+    # Each webhook paired with the one of the same name before (names are unique in a configuration), and equal to it
+    # but for clientConfig.caBundle
+    - expression: >-
+        !variables.update || request.resource.resource != "validatingwebhookconfigurations" ||
+        (size(object.webhooks) == size(oldObject.webhooks) &&
+        object.webhooks.all(w, oldObject.webhooks.exists_one(o, o.name == w.name &&
+          w.all(k, k == "clientConfig" || (k in o && w[k] == o[k])) && o.all(k, k == "clientConfig" || k in w) &&
+          w.clientConfig.all(k, k == "caBundle" || (k in o.clientConfig && w.clientConfig[k] == o.clientConfig[k])) &&
+          o.clientConfig.all(k, k == "caBundle" || k in w.clientConfig))))
+      message: KEDA's operator may change only each webhook's clientConfig.caBundle in keda-admission (ADR 0105)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: keda-operator-fence
+spec:
+  policyName: keda-operator-fence
+  validationActions: [Deny]

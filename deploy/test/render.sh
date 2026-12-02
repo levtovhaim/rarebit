@@ -438,9 +438,15 @@ for out in "$tmp"/addon_*_keda.yaml; do
   # and mints no service account tokens.
   wide="$(yq ea -N 'select(.kind == "ClusterRole") | .rules[].resources[]?' "$out" | grep -xE 'secrets|\*|\*/scale|serviceaccounts/token' | sort -u)"
   assert "$env/keda: no ClusterRole of its grants Secrets, every kind's scale or tokens${wide:+ (does: $(tr '\n' ' ' <<<"$wide"))}" test -z "$wide"
+  # The operator runs as the service account its fence names (platform/policies/keda-operator-fence.yaml, ADR 0105):
+  # a chart that renamed it would leave the fence matching nobody.
+  operator_sa="$(yq ea -N 'select(.kind == "Deployment" and .metadata.name == "keda-operator") | .metadata.namespace + ":" + .spec.template.spec.serviceAccountName' "$out")"
+  assert "$env/keda: the operator runs as keda/keda-operator, the account its fence matches (is: ${operator_sa:-none})" \
+    yq ea -e "select(.kind == \"ValidatingAdmissionPolicy\") | [.spec.matchConditions[].expression] | any_c(. == \"request.userInfo.username == \\\"system:serviceaccount:${operator_sa}\\\"\")" \
+    "$root/platform/policies/keda-operator-fence.yaml"
   # The one APIService is the external metrics API, served by its metrics server over verified TLS, and its webhooks
-  # check KEDA's own kinds only. (Its operator may patch every APIService and webhook, to inject its certificate:
-  # accepted in ADR 0101.)
+  # check KEDA's own kinds only. (Its operator may patch every APIService and webhook, by its ClusterRole, to inject
+  # its certificate; the fence lets it change only the CA of these two, ADR 0105.)
   assert "$env/keda: one APIService, external.metrics.k8s.io, from keda/keda-operator-metrics-apiserver, TLS verified" \
     test "$(yq ea -N 'select(.kind == "APIService") | .metadata.name + " " + .spec.service.namespace + "/" + .spec.service.name + " " + ((.spec.insecureSkipTLSVerify // false) | tostring)' "$out")" = \
     "v1beta1.external.metrics.k8s.io keda/keda-operator-metrics-apiserver false"
@@ -537,6 +543,25 @@ assert "platform/policies/preview-fence.yaml: namespaced objects only (scope Nam
     ([.spec.matchConditions[].expression] | any_c(. == "has(request.namespace) && request.namespace != \"\""))' "$fence"
 assert "platform/policies/preview-fence.yaml: the preview's own Applications, ClusterIP, no cnpg.io/ label, PR images by digest" \
   test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$fence")" = 4
+# KEDA's operator's fence (ADR 0105): refuses (Deny, and Fail when it can't decide) every create, update and delete of
+# an APIService, a webhook configuration or a Job by the operator, but an update of its own two's CA. The account it
+# matches is checked against KEDA's render above.
+kfence="$policies/keda-operator-fence.yaml"
+assert "platform/policies/keda-operator-fence.yaml: Deny, failing closed" \
+  yq ea -e '[select(.kind == "ValidatingAdmissionPolicyBinding") | ((.spec.policyName == "keda-operator-fence") and ((.spec.validationActions | join(",")) == "Deny"))] +
+    [select(.kind == "ValidatingAdmissionPolicy") | ((.metadata.name == "keda-operator-fence") and (.spec.failurePolicy == "Fail"))] | [length == 2, all] | all' "$kfence"
+kfence_rules="$(yq ea -N 'select(.kind == "ValidatingAdmissionPolicy") | .spec.matchConstraints.resourceRules[] |
+  (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.operations | sort | join(",")) + " " + (.scope // "*")' "$kfence")"
+assert "platform/policies/keda-operator-fence.yaml: create, update and delete of APIServices, webhook configurations, Jobs and CronJobs, whatever their version (${kfence_rules//$'\n'/; })" \
+  test "$kfence_rules" = "apiregistration.k8s.io apiservices,apiservices/* CREATE,DELETE,UPDATE *
+admissionregistration.k8s.io validatingwebhookconfigurations,mutatingwebhookconfigurations CREATE,DELETE,UPDATE *
+batch jobs,jobs/*,cronjobs,cronjobs/* CREATE,DELETE,UPDATE *"
+assert "platform/policies/keda-operator-fence.yaml: every version of each group" \
+  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.matchConstraints.resourceRules[].apiVersions | join(",")] | all_c(. == "*")' "$kfence"
+assert "platform/policies/keda-operator-fence.yaml: no namespace or object selector (it fences cluster-wide objects)" \
+  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | (.spec.matchConstraints.namespaceSelector == null) and (.spec.matchConstraints.objectSelector == null)' "$kfence"
+assert "platform/policies/keda-operator-fence.yaml: no Jobs, own objects only, metadata, the APIService's spec, the webhooks" \
+  test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$kfence")" = 5
 
 # Argo CD's own chart and manifests (deploy/argocd, ADR 0051). Each bootstrap (kind's, infra/modules/gitops) installs the
 # chart deploy/argocd/chart.yaml pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.

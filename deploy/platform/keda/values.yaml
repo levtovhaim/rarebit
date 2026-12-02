@@ -52,6 +52,10 @@ podDisruptionBudget:
 # can run a Job in kube-system. Previews don't autoscale.
 watchNamespace: rarebit
 
+# The operator's ClusterRoles still let it patch every APIService and webhook configuration (to write its CA) and
+# create Jobs (for ScaledJobs); the chart has no setting to narrow them. A native admission policy lets it change only
+# the CA of its own APIService and webhook, and write no Job (platform/policies/keda-operator-fence.yaml, ADR 0105).
+#
 # Scale only Deployments and StatefulSets, which KEDA supports out of the box. The chart's default grants the
 # scale subresource of every kind in the cluster ("*").
 rbac:
