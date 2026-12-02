@@ -82,7 +82,7 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 | `refused: … opened by someone without write access` | The issue's author isn't a collaborator. A maintainer opens it again in their own words |
 | A session ends at once with a sandbox error | bubblewrap or socat is missing, and `failIfUnavailable` stops it on purpose. Install them (Setup 4) |
 | An agent's result is `error_max_budget_usd` or `error_max_turns` | It hit its cap. Its partial work is in its clone; the issue may be too big for one agent |
-| `not published: protected paths …` | The agent changed what a person must change: CI, tool pins, the Makefile, `infra/`, `platform/`, `CLAUDE.md`, GitOps, the previews' guardrails (ADR 0090). A person takes it from the clone, or splits the issue |
+| `not published: protected paths …` | The agent changed what a person must change: CI, tool pins, the Makefile, `infra/`, `platform/`, `CLAUDE.md`, GitOps, the add-ons' values (`deploy/platform/`, but for Grafana's dashboards) and the shared chart, the tests that guard them (`deploy/test/`), `deploy/kind/`, `catalog/`, the previews' guardrails (ADR 0090). A person takes it from the clone, or splits the issue |
 | `not published: a commit not made by the agent` / `not based on main` / `merge commit` | The branch holds work that isn't the agent's own commits on `main`. Read its log before anything else |
 | `not published: gitleaks found …` | A secret-looking string in the agent's commits. Read it (redacted in the message) in the clone; never push it |
 | `not published: no branch agent/issue-<n>` | The agent didn't commit on its branch. Its log's last message says why |

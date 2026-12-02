@@ -52,10 +52,18 @@ TOKEN_PERMISSIONS = {"contents": "write", "pull_requests": "write"}
 PROMPT_FILE = "platform/agents/prompt.md"
 # Paths an agent commit may not touch: what credentialed CI jobs run (workflows, composite actions, the
 # check scripts, the tool pins, the Makefile, infra/ for the plan), the rules for contributors, plat itself,
-# what GitOps deploys from, and the preview environments' guardrails. A person makes those changes (ADR 0090).
+# what GitOps deploys from (the add-ons' values, the shared chart, the services' owners and tiers in
+# catalog/), the tests that guard it (deploy/test/), the local cluster's setup, and the preview environments'
+# guardrails: otherwise one commit could change a value and the check on it together. A person makes those
+# changes (ADR 0090).
 PROTECTED_DIRS = (
-    ".github/", "ci/", "infra/", ".claude/", ".mise/", "platform/", "deploy/argocd/", "deploy/envs/", "deploy/preview/",
+    ".github/", "ci/", "infra/", ".claude/", ".mise/", "platform/", "catalog/",
+    "deploy/argocd/", "deploy/envs/", "deploy/preview/", "deploy/platform/", "deploy/charts/", "deploy/test/",
+    "deploy/kind/",
 )
+# Inside a protected folder, what an agent may still change: Grafana's dashboards only change what a person
+# sees (an agent-task issue adds a panel).
+UNPROTECTED_DIRS = ("deploy/platform/dashboards/",)
 PROTECTED_FILES = (
     ".mise.toml", "mise.toml", "Makefile", ".pre-commit-config.yaml", "renovate.json", "CLAUDE.md",
     ".gitattributes", ".gitignore", ".gitleaks.toml", ".gitleaksignore", ".trivyignore", "zizmor.yml",
@@ -558,7 +566,7 @@ def fetch_agent_branch(layout: Layout, number: int) -> str:
 
 
 def protected(path: str) -> bool:
-    return path in PROTECTED_FILES or path.startswith(PROTECTED_DIRS)
+    return path in PROTECTED_FILES or (path.startswith(PROTECTED_DIRS) and not path.startswith(UNPROTECTED_DIRS))
 
 
 def commit_problems(on_main: bool, merges: list[str], commits: list[tuple[str, str, str, str, int]],
