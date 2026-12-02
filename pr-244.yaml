@@ -1,0 +1,8 @@
+# Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #244 runs
+# this commit, with these images (ADR 0082).
+preview:
+  sha: 380177934c5650721c0896c71cdb380fc619f181
+  images:
+    game: pr-244-3801779@sha256:a8c801e27e6087e7669c89727e4ee6d531921751840c72fc836bab04489f8184
+    validator: pr-244-3801779@sha256:c19c520becc36ae121cc5ed8573bbd6111f577108c25b921739a4594ef12f249
+    web: pr-244-3801779@sha256:bb41b03b5577b6d54ef52e171f7d30942cb5982d6a39781f1caf49b2ba42df85
