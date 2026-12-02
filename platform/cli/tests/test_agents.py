@@ -488,10 +488,17 @@ def _ends_in(seconds: float):
     """A session that ends on its own after `seconds`, so a watch that misses the switch returns "" (and the
     test fails) instead of waiting forever."""
     import threading
-    from concurrent.futures import Future
+    from concurrent.futures import Future, InvalidStateError
 
     future = Future()
-    timer = threading.Timer(seconds, future.set_result, [None])
+
+    def end() -> None:
+        try:
+            future.set_result(None)
+        except InvalidStateError:  # a FakeStopper ended it first
+            pass
+
+    timer = threading.Timer(seconds, end)
     timer.daemon = True
     timer.start()
     return future
@@ -506,9 +513,13 @@ class FakeStopper(agents.Stopper):
 
     def stop(self, reason):
         super().stop(reason)
+        from concurrent.futures import InvalidStateError
+
         for future in self.futures:
-            if not future.done():
+            try:
                 future.set_result(None)
+            except InvalidStateError:  # it had ended on its own
+                pass
 
 
 def test_watch_returns_once_every_session_ended():
