@@ -84,11 +84,11 @@ The hypothesis: on `github` the bottleneck is GitHub's 20-job cap (and the 5 mac
 | 13:53 | #245, sandbox probe | committed, probes never ran | 11 | 18 / 4,319 / 323,966 / 30,474 | $0.20 | none: plat refused the clone |
 | 14:26 | #104 | committed in 39 s | 10 | 16 / 2,618 / 286,232 / 33,314 | $0.19 | **#247, by `rarebit-agents[bot]`** |
 | 14:26 | #245 | didn't commit | 7 | 10 / 2,036 / 153,759 / 28,811 | $0.15 | none |
-| 15:11 | #245, on `main` after #248 | committed; its probe tests ran under `make cli` (238 passed, 1 failed: the probe's own wrong expectation) | 14 | 20 / 3,538 / 401,750 / 35,741 | $0.22 | none: plat refused its protected paths, as it must |
+| 15:11 | #245, on `main` after #248 | committed; its probe tests ran under `make cli` (238 passed, 1 failed) | 14 | 20 / 3,538 / 401,750 / 35,741 | $0.22 | none: plat refused its protected paths, as it must |
 
-- **Each agent took 30–65 s,** almost all of it reading. About 95% of the input tokens were cache reads.
-- **Plan usage:** the 5-hour window went from 42% to 45%, and the 7-day window stayed at 9%. That's read from Claude Code's `rate_limit_event`s, and it includes the operator's other sessions. No limit was hit, and the 9.4 GiB of free memory never ran short with two sessions.
-- **plat's ledger for the day: $1.25.** It counts the agents' reported costs ($0.91), the stopped session's $0.30 cap, and six short sessions on Haiku ($0.04): one for the permission controls, five to find the sandbox's hidden home.
+- **Each agent took 28–79 s.** Cache reads were 83–92% of the input tokens.
+- **Plan usage:** the 5-hour window went from 42% to 45%, and the 7-day window stayed at 9%. That's read from Claude Code's `rate_limit_event`s, and it includes the operator's other sessions. No limit was hit. WSL had 9.4 GiB available right after the runs; it wasn't measured during them.
+- **plat's ledger for the day: $1.28.** It counts the agents' reported costs ($0.91), the stopped session's $0.30 cap, and twelve short sessions on Haiku ($0.07): one for the permission controls, five to find the sandbox's hidden home, six for the proxy and the hooks. The Haiku sessions ran from scripts, outside `plat agents run`'s caps and switch watcher.
 
 **What the runs found, and their fixes (ADR 0115):**
 
@@ -98,9 +98,9 @@ The hypothesis: on `github` the bottleneck is GitHub's 20-job cap (and the 5 mac
 4. **Agents chained commands, and one refusal made them stop.** The prompt now says how to run commands. It's read from `main`, so the second run still had the old one: #245 stopped again.
 
 **After the fixes, on `main` (15:11):**
-- **The probe (#245) ran inside a session.** The sandbox refused, as intended, reads of `/mnt/c`, `~/.aws`, `~/.gitconfig`, the gh login, another agent's clone and plat's mirror; the Docker socket; `cmd.exe`; and example.com. It let the npm registry through.
+- **The probe (#245) ran inside a session.** The sandbox refused, as intended, reads of `/mnt/c`, `~/.aws`, `~/.gitconfig`, and the gh login; the Docker socket; `cmd.exe`; and example.com. It let the npm registry through. Its tests for another agent's clone and plat's mirror tested nothing (runbook, "Not fired yet").
 - **plat refused to publish its `.github/` and `platform/` commit.**
-- **The agent's pull request (#247) passed CI,** `make check` and `ci-ok` included. It waits for a person's approval under the `main` ruleset.
+- **The agent's pull request (#247) passed CI,** `make check` and `ci-ok` included. A person merged it at 15:16 UTC; no approving review is recorded.
 
 **`make check` inside a session:** the proxy finding was git's proxy authentication, which Claude Code passes in a variable pre-commit strips; plat now sends it in one pre-commit keeps. With that, a session passed 23 of 26 hooks. `end-of-file-fixer` (read-only `.claude/`), `yamllint` (a version alias) and `tflint` (its plugin) failed there. Their fixes (ADR 0116) pass 27 of 27 hooks in a bubblewrap replay of a session's mounts, with and without the network; the same replay with the old settings fails on exactly those three. A live session has yet to confirm it.
 

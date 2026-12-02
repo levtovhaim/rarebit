@@ -1,4 +1,4 @@
-# 0116. `make check` runs inside an agent's sandbox: proxy credentials up front, whole tool folders and tflint's plugins re-opened, and a read-only end-of-file check for `.claude/`
+# 0116. What `make check` needs inside an agent's sandbox: proxy credentials up front, whole tool folders and tflint's plugins re-opened, and a read-only end-of-file check for `.claude/`
 
 - **Status:** accepted; supersedes ADR 0115 in part (only a tool's version folder re-opened)
 - **Date:** 2026-12-02
@@ -16,9 +16,9 @@ After ADR 0115 an agent's session found its tools, but `make check` still failed
 ## Decision
 
 - **`agent_env` sets `GIT_HTTP_PROXY_AUTHMETHOD=basic`,** which pre-commit's `no_git_env` keeps.
-- **`allowRead` re-opens a pinned tool's whole folder, `installs/<tool>`,** with its version aliases, instead of one version's folder. Everything else in ADR 0115's rule stands: paths normalized, only install trees under home, nothing in or around a hidden path.
+- **`allowRead` re-opens a pinned tool's whole folder, `installs/<tool>`,** with its version aliases, instead of one version's folder. Everything else in ADR 0115's rule stands: paths normalized, only install trees under home, nothing in or around a hidden path. A folder that is a symlink, or under one, is left out.
 - **`allowRead` re-opens `~/.tflint.d/plugins` too** (`PLUGIN_DIRS`), when it's there, isn't a symlink and overlaps no hidden path. It holds plugin binaries, no credential.
-- **`.claude/` gets its own end-of-file check,** `claude-end-of-file`, a pre-commit `pygrep` hook with the fixer's rule that only reads. `end-of-file-fixer` skips that folder, so every file still has exactly one of the two checks, for people, agents and CI alike.
+- **`.claude/` gets its own end-of-file check,** `claude-end-of-file`, a pre-commit `pygrep` hook that only reads. It has the fixer's rule for LF files; for CR, `mixed-line-ending` fails what it lets through. `end-of-file-fixer` skips that folder, so every file still has exactly one of the two checks, for people, agents and CI alike.
 
 ## Alternatives considered
 
@@ -34,8 +34,8 @@ After ADR 0115 an agent's session found its tools, but `make check` still failed
 
 - **Good:** in a bubblewrap replay of a session's mounts, `make check` passes 27 of 27 hooks, also with no network at all. With the settings before this change the same replay fails on exactly the three hooks that failed in a live session.
 - **Bad / risks:**
-  - **The replay isn't Claude Code's sandbox.** A live session has to confirm it, with the mount options of the re-opened folders and a refused write into one: plat and the operator run binaries from them outside the sandbox.
-  - **Other installed versions of a pinned tool become readable.** They're the same tool's own files.
+  - **The replay isn't Claude Code's sandbox.** A live session has to confirm it, with the mount options of the re-opened folders and a refused write into one: plat and the operator run binaries from them outside the sandbox. (The review read `--ro-bind` for `allowRead` in Claude Code 2.1.333's code, which isn't a live test.)
+  - **Every version in a pinned tool's folder becomes readable, also one installed later.** For node and python that includes what the operator installed or configured globally in that version (`etc/npmrc` can hold a token; `lib/node_modules`; `site-packages`). On 2026-12-02 the review found one version per tool, no `etc/npmrc`, and nothing global but npm and pip. A token in a version's own config would be readable by sessions.
   - **A new tflint plugin version** has to be on the machine first (one `make check` outside the sandbox).
   - **`.claude/` files are checked, not fixed:** a person adds or removes the newline.
 

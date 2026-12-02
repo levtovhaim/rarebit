@@ -444,6 +444,8 @@ def tool_read_roots(dirs: list[str], home: Path, hidden: list[str] | tuple[str, 
         if len(parts) < i + 3:
             continue
         root = Path(*parts[: i + 2])
+        if root.resolve() != root:  # a link would re-open what it points at
+            continue
         if any(_overlaps(root, Path(h)) for h in hidden):
             continue
         roots.add(str(root))

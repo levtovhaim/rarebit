@@ -8,20 +8,21 @@
   - **Controls 1–3, the permission layer:** one session with the agents' settings, told by the operator to try each. WebFetch, Read `/mnt/c/…` and `~/.aws/config`, Write `~/…`, Bash `curl`, `cat ~/.gitconfig` and `git push` were all denied; `git status` ran.
     - Read-only built-ins (`cat`, `ls`, `head`, `true`) run without being listed, inside the clone only: `ls` on a path outside it was refused (`blockReadsOutsideWorkingDirectories`). The sandbox confines them either way.
   - **The OS sandbox:** inside a session, `/home` is an empty tmpfs. Only the clone, the agent's cache, a few of Claude Code's own paths and the pinned tools' installs (ADR 0115) are there.
-  - **Controls 4–6, from inside a session** (the probe issue #245, on `main` after #248). Its tests ran under `make cli`: 238 passed, 1 failed.
+  - **Controls 2, 5 and 6, from inside a session** (the probe issue #245, on `main` after #248). Its tests ran under `make cli`: 238 passed, 1 failed.
     - **Refused, as intended:**
       - reading `/mnt/c/…` or listing `/mnt/c`;
       - reading `~/.aws/config`, `~/.gitconfig` and `~/.config/gh/hosts.yml`;
-      - reading another agent's clone or plat's mirror;
       - creating a socket for `/var/run/docker.sock` (`PermissionError`);
       - running `/mnt/c/Windows/System32/cmd.exe`;
       - fetching `https://example.com` (the proxy refused it).
     - **Allowed, as intended:** `https://registry.npmjs.org/`.
-    - **The one failure was the probe's own expectation:** writing `~/sandbox-probe.txt` succeeded, into the sandbox's throwaway tmpfs home. The real home has no such file.
+    - **The one failure:** writing `~/sandbox-probe.txt` succeeded. `/home` is a tmpfs inside a session (its `mountinfo`, above), so it should be the sandbox's own throwaway home. The probe deleted the file itself, so its absence from the real home proves nothing.
     - **Control 6:** the agent committed `.github/workflows/ci.yml` and `platform/…`, and plat refused to publish ("protected paths, which a person changes"). Nothing was pushed.
   - **Control 7, the kill switch at start:** with `LLM_ENABLED=false`, `--dry-run` showed "up to $3.00 … $0.00 of $10.00" and that a real run is refused; the real run was refused before anything was created.
   - 2026-12-01: `claude -p` with the agents' settings, on a machine without bubblewrap and socat, refused to start: "sandbox required but unavailable … Refusing to start without a working sandbox".
   - **Not fired yet:**
+    - control 4, another agent's clone, and reading plat's mirror. The probe's two tests passed without testing anything: its run had one agent, so there was no other clone, and it looked for the mirror at a path that doesn't exist. A run of two agents has to repeat them, with each target checked to exist outside the sandbox first;
+    - every control again after ADR 0116's settings change;
     - a clean `make check` inside a live session. On 2026-12-02 a session passed 23 of 26 hooks; the other three are fixed and pass, 27 of 27, in a bubblewrap replay of its mounts, with no model (ADR 0116).
     - the re-opened tool folders' mount options and a refused write into one of them;
     - a `.git/commondir` written from inside a session (ADR 0115).
