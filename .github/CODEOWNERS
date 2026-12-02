@@ -1,13 +1,16 @@
 # Code owners: who reviews changes to which paths.
-# GitHub requests a review from the owners of every path a PR touches. Required code-owner
-# approval is switched on later in the ruleset; until then this file routes review requests.
+# GitHub requests a review from the owners of every path a PR touches, and the main ruleset
+# requires a code owner's approval (ADR 0117). The ruleset is a repository setting, not a file.
 # The LAST matching pattern wins: put broad rules first and specific paths after them.
 # Syntax: <pattern> <@user or @org/team>...  A leading "/" anchors to the repo root, and a
 # trailing "/" matches a directory.
 #
-# Platform and process: whatever changes how code is built, deployed, secured or reviewed.
-# No catch-all owner: app code (apps/, native/), data/ and most of docs/ flow without a review
-# request, so a request from this file always means "this touches the platform".
+# The catch-all: every path has an owner, so a new folder is never unowned by default. The only
+# paths without one are the promotion's image-tag files (below).
+*                          @haimlevtov
+
+# The rest names the platform's own paths: whatever changes how code is built, deployed, secured
+# or reviewed. They're owned by the catch-all too; listing them keeps them owned if it ever goes.
 
 # CI/CD, repository config, and this file itself
 /.github/                  @haimlevtov
@@ -21,6 +24,7 @@
 # GitOps: Argo CD apps, cluster addons, per-environment values and the shared chart
 /deploy/                   @haimlevtov
 # ...except the image-tag files: promotion PRs change only these and must merge without a human
+# (ADRs 0084, 0117). These are the only paths in the repository without an owner.
 /deploy/envs/**/image-tags.yaml
 # ...but never in an environment's add-ons: every file there can install cluster-wide objects
 /deploy/envs/*/platform/   @haimlevtov

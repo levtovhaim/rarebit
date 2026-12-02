@@ -63,7 +63,7 @@ The second writes a Go HTTP service with the runtime contract, its image and tes
 
 ## Contributing
 
-Read [CLAUDE.md](CLAUDE.md) first. It holds the rules every contributor follows, the architecture and the documentation map. Every change goes through a pull request. Run `make check` before every commit. Changes to platform paths (CI and the runner policy, infrastructure, GitOps including per-environment values, the `plat` CLI and policies, ADRs, quality gates, tool and scanner config, agent rules and the service catalog) request a review from their code owners ([CODEOWNERS](.github/CODEOWNERS)). Decisions are recorded as ADRs in `docs/adr/`.
+Read [CLAUDE.md](CLAUDE.md) first. It holds the rules every contributor follows, the architecture and the documentation map. Every change goes through a pull request. Run `make check` before every commit. Every change needs a code owner's approval ([CODEOWNERS](.github/CODEOWNERS)), except the promotion pull requests, which change only image tags and merge once CI passes. Decisions are recorded as ADRs in `docs/adr/`.
 
 ## License
 
