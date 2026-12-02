@@ -1,0 +1,31 @@
+# The heartbeat check's URLs for Alertmanager (deploy/platform/kube-prometheus-stack mounts the Secret
+# alertmanager-heartbeat, optional), from the parameter infra/live/_global/alerting writes (ADR 0110):
+#   url       Watchdog's ping, about every minute while Alertmanager runs: the check emails when it stops
+#   fail-url  the same check's failure path (healthchecks.io: the ping URL plus /fail), for
+#             AlertmanagerFailedToSendAlerts, so a broken Slack webhook reaches someone by email
+# Optional, like alertmanager-slack: a missing parameter leaves no Secret and the ExternalSecret Ready.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: alertmanager-heartbeat
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: ssm
+  target:
+    name: alertmanager-heartbeat
+    creationPolicy: Owner
+    deletionPolicy: Delete
+    # Only these two keys: the template replaces the fetched data (mergePolicy Replace, the default).
+    template:
+      data:
+        url: '{{ .url | trim }}'
+        fail-url: '{{ .url | trim }}/fail'
+  data:
+    - secretKey: url
+      remoteRef:
+        key: /rarebit/global/alerting/heartbeat-url

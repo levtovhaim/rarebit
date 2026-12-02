@@ -53,4 +53,9 @@ inputs = {
   backup_prefix     = "prod"
   # prod's secrets in SSM Parameter Store, which External Secrets reads (ADR 0071)
   parameter_path = "/rarebit/prod"
+  # And, by exact name, where Alertmanager's notifications go: the _global/alerting unit's parameters,
+  # named in shared.hcl (ADR 0110). Allowed whether or not they exist yet: a missing one reads as missing.
+  shared_parameter_arns = [for name in values(local.shared.alerting_parameters) :
+    "arn:aws:ssm:${include.root.locals.region}:${include.root.locals.account_id}:parameter${name}"
+  ]
 }
