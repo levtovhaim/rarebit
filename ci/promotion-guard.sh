@@ -5,13 +5,16 @@
 #                                      promoter App, with the base commit's own copy of this script
 #   bash ci/promotion-guard.sh --stdin the changed paths one per line on stdin: ci/promote.sh, from main's own copy,
 #                                      on GitHub's compare of a promotion branch with main (paths only)
+#   bash ci/promotion-guard.sh --file <path>  one file's content: the deploy check (deploy/test/render.sh), on every
+#                                      environment's pins
 #
 # The promoter GitHub App opens those pull requests and turns on auto-merge, the files they change have no code owner
 # (.github/CODEOWNERS), and no approval is required: they merge once ci-ok passes. This keeps that lane narrow:
 #   - every path the branch adds, changes, deletes or renames is a deploy/envs/<env>/<service>/image-tags.yaml for a
 #     service in deploy/apps (an environment's add-ons are never one), and still exists;
 #   - each holds image.tag and nothing else, a main build by digest: main-<sha7>@sha256:<64 hex>. The repository
-#     isn't the file's to say (deploy/apps/<service> names the main one), so it's always a main image.
+#     isn't the file's to say (deploy/apps/<service> names the main one), so it's always a main image. The check
+#     matches the file's text, not what a parser makes of it: yq -o=json drops a merge key (<<) that Helm applies.
 # ci-ok runs the BASE commit's copy, not the pull request's: the App may write any file but a workflow, so a branch
 # that also rewrote this script, or ci-ok.sh, still fails here.
 #
@@ -23,9 +26,27 @@ die() {
   exit 2
 }
 
-pin='^main-[0-9a-f]{7}@sha256:[0-9a-f]{64}$'
+# The whole file: comment lines in printable ASCII (a lone CR or a Unicode line break would end the comment for a
+# YAML parser), then exactly these two lines, as ci/promote.sh and deploy/push-images.sh write them.
+pin=$'^(#[ -~]*\n)*image:\n  tag: main-[0-9a-f]{7}@sha256:[0-9a-f]{64}\n$'
 
-[ $# -eq 1 ] || die "usage: bash ci/promotion-guard.sh <base> | --stdin"
+# pin_only <file>: a regular file (no symlink) that holds an image pin and nothing else
+pin_only() {
+  local LC_ALL=C text
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  # read succeeds only when it meets a NUL byte; without one it reads the whole file and fails at the end.
+  if IFS= read -r -d '' text <"$1"; then return 1; fi
+  [[ $text =~ $pin ]]
+}
+
+if [ "${1:-}" = --file ]; then
+  [ $# -eq 2 ] || die "usage: bash ci/promotion-guard.sh --file <path>"
+  pin_only "$2" && exit 0
+  printf 'promotion-guard: %q must hold image.tag and nothing else, a main build by digest\n' "$2" >&2
+  exit 1
+fi
+
+[ $# -eq 1 ] || die "usage: bash ci/promotion-guard.sh <base> | --stdin | --file <path>"
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "run it inside the repository"
 contents=false
 if [ "$1" = --stdin ]; then
@@ -33,8 +54,6 @@ if [ "$1" = --stdin ]; then
 else
   base=$1
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || die "no commit $base"
-  yq --version 2>/dev/null | grep -qE 'version v?4\.' || die "needs mikefarah yq v4"
-  command -v jq >/dev/null || die "needs jq"
   contents=true
   # Both sides of a rename count: -z keeps any name intact, --no-renames lists each side as its own path.
   mapfile -d '' paths < <(git diff --name-only --no-renames -z "$base" HEAD)
@@ -51,12 +70,11 @@ for p in "${paths[@]}"; do
     continue
   fi
   [ "$contents" = true ] || continue
-  if [ ! -f "$root/$p" ]; then
+  if [ ! -e "$root/$p" ] && [ ! -L "$root/$p" ]; then
     printf 'promotion-guard: %q is deleted: a promotion changes a pin, never removes one\n' "$p" >&2
     bad=1
-  elif ! yq -o=json '.' "$root/$p" 2>/dev/null | jq -e --arg pin "$pin" 'type == "object" and keys == ["image"] and
-      (.image | type == "object" and keys == ["tag"]) and (.image.tag | type == "string" and test($pin))' >/dev/null 2>&1; then
-    printf 'promotion-guard: %q must hold image.tag and nothing else, a main build by digest (main-<sha7>@sha256:<digest>)\n' "$p" >&2
+  elif ! pin_only "$root/$p"; then
+    printf 'promotion-guard: %q must hold image.tag and nothing else, a main build by digest (main-<sha7>@sha256:<digest>), as ci/promote.sh writes it\n' "$p" >&2
     bad=1
   fi
 done

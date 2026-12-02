@@ -22,6 +22,10 @@ digest="$(printf 'a%.0s' $(seq 64))"
 old="main-0000000@sha256:$digest"
 new="main-1234567@sha256:$digest"
 export digest old new
+# pin <tag>: the file's content, as ci/promote.sh writes it
+pin() { printf 'image:\n  tag: %s\n' "$1"; }
+game=deploy/envs/prod/game/image-tags.yaml
+export game
 
 # case <name> <expected exit> <commands run in the repository after the base commit>
 case_() {
@@ -35,8 +39,8 @@ case_() {
     mkdir -p deploy/apps/game deploy/apps/web deploy/envs/prod/game deploy/envs/prod/web deploy/envs/prod/platform
     echo 'image: {repository: rarebit/game}' >deploy/apps/game/values.yaml
     echo 'image: {repository: rarebit/web}' >deploy/apps/web/values.yaml
-    echo "image: {tag: $old}" >deploy/envs/prod/game/image-tags.yaml
-    echo "image: {tag: $old}" >deploy/envs/prod/web/image-tags.yaml
+    pin "$old" >"$game"
+    pin "$old" >deploy/envs/prod/web/image-tags.yaml
     echo 'addon: x' >deploy/envs/prod/platform/x.yaml
     echo 'x' >README.md
     git add -A && git commit -qm base
@@ -52,20 +56,36 @@ case_() {
   fi
 }
 
-case_ "one image tag" 0 'echo "image: {tag: $new}" >deploy/envs/prod/game/image-tags.yaml'
-case_ "two image tags, with a comment" 0 'printf "# promoted\nimage:\n  tag: %s\n" "$new" >deploy/envs/prod/game/image-tags.yaml; echo "image: {tag: $new}" >deploy/envs/prod/web/image-tags.yaml'
-case_ "a new image-tags file for a service" 0 'mkdir -p deploy/envs/staging/game; echo "image: {tag: $new}" >deploy/envs/staging/game/image-tags.yaml'
-case_ "an image tag and a workflow" 1 'echo "image: {tag: $new}" >deploy/envs/prod/game/image-tags.yaml; mkdir -p .github/workflows; echo x >.github/workflows/x.yml'
-case_ "an image tag and this guard, rewritten" 1 'echo "image: {tag: $new}" >deploy/envs/prod/game/image-tags.yaml; mkdir -p ci; echo "exit 0" >ci/promotion-guard.sh'
+case_ "one image tag" 0 'pin "$new" >deploy/envs/prod/game/image-tags.yaml'
+case_ "two image tags, with a comment" 0 'printf "# promoted\nimage:\n  tag: %s\n" "$new" >deploy/envs/prod/game/image-tags.yaml; pin "$new" >deploy/envs/prod/web/image-tags.yaml'
+case_ "a new image-tags file for a service" 0 'mkdir -p deploy/envs/staging/game; pin "$new" >deploy/envs/staging/game/image-tags.yaml'
+case_ "an image tag and a workflow" 1 'pin "$new" >deploy/envs/prod/game/image-tags.yaml; mkdir -p .github/workflows; echo x >.github/workflows/x.yml'
+case_ "an image tag and this guard, rewritten" 1 'pin "$new" >deploy/envs/prod/game/image-tags.yaml; mkdir -p ci; echo "exit 0" >ci/promotion-guard.sh'
 # What each file holds: image.tag only, a main build by digest
-case_ "a tag without a digest" 1 'echo "image: {tag: main-1234567}" >deploy/envs/prod/game/image-tags.yaml'
-case_ "a pull request build" 1 'echo "image: {tag: pr-12-1234567@sha256:$digest}" >deploy/envs/prod/game/image-tags.yaml'
-case_ "a short digest" 1 'echo "image: {tag: main-1234567@sha256:abc}" >deploy/envs/prod/game/image-tags.yaml'
-case_ "a repository beside the tag" 1 'echo "image: {tag: $new, repository: someone/game}" >deploy/envs/prod/game/image-tags.yaml'
-case_ "a registry beside the tag" 1 'echo "image: {tag: $new, registry: docker.io}" >deploy/envs/prod/game/image-tags.yaml'
-case_ "another key beside image" 1 'printf "image: {tag: %s}\nreplicas: 9\n" "$new" >deploy/envs/prod/game/image-tags.yaml'
-case_ "a tag that isn't a string" 1 'echo "image: {tag: [$new]}" >deploy/envs/prod/game/image-tags.yaml'
-case_ "a file that isn't YAML" 1 'echo "image: {tag: " >deploy/envs/prod/game/image-tags.yaml'
+case_ "a tag without a digest" 1 'pin main-1234567 >"$game"'
+case_ "a pull request build" 1 'pin "pr-12-1234567@sha256:$digest" >"$game"'
+case_ "a short digest" 1 'pin main-1234567@sha256:abc >"$game"'
+case_ "a repository beside the tag" 1 '(pin "$new"; echo "  repository: someone/game") >"$game"'
+case_ "a registry beside the tag" 1 '(pin "$new"; echo "  registry: docker.io") >"$game"'
+case_ "another key beside image" 1 '(pin "$new"; echo "replicas: 9") >"$game"'
+case_ "a tag that isn't a string" 1 'pin "[$new]" >"$game"'
+case_ "a file that isn't YAML" 1 'pin "{" >"$game"'
+# What a YAML parser or Helm would read differently from the text: the check matches the text
+case_ "a merge key at the top level" 1 '(echo "<<: {env: [{name: X, value: y}]}"; pin "$new") >"$game"'
+case_ "a merge key after the tag" 1 '(pin "$new"; echo "<<: {env: [{name: X, value: y}]}") >"$game"'
+case_ "a merge key inside image" 1 '(pin "$new"; echo "  <<: {registry: docker.io}") >"$game"'
+case_ "an anchor on the tag" 1 'pin "&a $new" >"$game"'
+case_ "the same pin in flow style" 1 'echo "image: {tag: $new}" >"$game"'
+case_ "a second document" 1 '(pin "$new"; echo ---; echo "replicas: 9") >"$game"'
+case_ "a first document before it" 1 '(echo "replicas: 9"; echo ---; pin "$new") >"$game"'
+case_ "a second image key" 1 '(pin "$new"; pin "$old") >"$game"'
+case_ "a comment after the pin" 1 '(pin "$new"; echo "# x") >"$game"'
+case_ "a carriage return that ends a comment" 1 '(printf "# x\rreplicas: 9\n"; pin "$new") >"$game"'
+case_ "a Unicode line break that ends a comment" 1 '(printf "# x\xe2\x80\xa8replicas: 9\n"; pin "$new") >"$game"'
+case_ "CRLF line endings" 1 'pin "$new" | sed "s/\$/\r/" >"$game"'
+case_ "a NUL byte" 1 '(pin "$new"; printf "\0") >"$game"'
+case_ "an empty file" 1 ': >"$game"'
+case_ "a symlink to a pin" 1 'pin "$new" >pin.yaml; git add pin.yaml; git commit -qm target; ln -sf ../../../../pin.yaml "$game"; git rm -q --cached pin.yaml'
 case_ "a deleted image-tags file" 1 'git rm -q deploy/envs/prod/web/image-tags.yaml'
 case_ "an environment's values" 1 'echo "replicas: 9" >deploy/envs/prod/game/values.yaml'
 case_ "an add-on named image-tags.yaml" 1 'echo "addon: image-tags" >deploy/envs/prod/platform/image-tags.yaml'
@@ -93,6 +113,20 @@ stdin_case "a renamed file's old name outside the lane" 1 $'deploy/envs/prod/gam
 stdin_case "a service not in deploy/apps" 1 $'deploy/envs/prod/evil/image-tags.yaml\n'
 stdin_case "nothing" 2 ''
 stdin_case "an empty line" 2 $'\n'
+
+# --file: the deploy check's use, on one file (no repository needed)
+file_case() { # file_case <name> <expected exit> <file>
+  local rc=0
+  bash "$guard" --file "$3" >"$tmp/out" 2>&1 || rc=$?
+  if [ "$rc" = "$2" ]; then pass=$((pass + 1)); else bad "--file, $1: exit $rc, want $2"; sed 's/^/    /' "$tmp/out" >&2; fi
+}
+(echo "# promoted"; pin "$new") >"$tmp/good.yaml"
+(echo "<<: {replicas: 9}"; pin "$new") >"$tmp/merge.yaml"
+ln -s good.yaml "$tmp/link.yaml"
+file_case "a pin" 0 "$tmp/good.yaml"
+file_case "a merge key" 1 "$tmp/merge.yaml"
+file_case "a symlink to a pin" 1 "$tmp/link.yaml"
+file_case "no such file" 1 "$tmp/none.yaml"
 
 echo "promotion-guard tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

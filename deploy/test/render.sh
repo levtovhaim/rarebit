@@ -51,8 +51,6 @@ fake_registry=000000000000.dkr.ecr.eu-central-1.amazonaws.com
 zeros="$(printf '0%.0s' $(seq 64))"
 fake_tag="main-0000000@sha256:$zeros"
 fake_pr_tag="pr-1-0000000@sha256:$zeros"
-# Our own images' tags (CLAUDE.md → Conventions): an environment pins main builds by digest.
-main_tag='^main-[0-9a-f]{7}@sha256:[0-9a-f]{64}$'
 
 ours() { [ -z "$(yq '.image.registry // ""' "$apps/$1/values.yaml")" ]; }
 # has_prometheus <env>: the environment runs kube-prometheus-stack (an add-on file of that chart)
@@ -212,12 +210,10 @@ for env in "${environments[@]}"; do
       assert "preview/$svc: no image-tags.yaml (a preview's images are its pull request's)" test ! -e "$tags"
     elif ours "$svc"; then
       # A promotion changes only this file (CLAUDE.md → Conventions), and it has no code owner: it may
-      # hold an image tag and nothing else.
-      if [ -f "$tags" ]; then
-        assert "$env/$svc: image-tags.yaml holds image.tag and nothing else" \
-          bash -c "yq -o=json '.' '$tags' | jq -e 'keys == [\"image\"] and (.image | keys) == [\"tag\"]'"
-        assert "$env/$svc: the tag is a main build, by digest" \
-          bash -c "[[ \"\$(yq '.image.tag' '$tags')\" =~ $main_tag ]]"
+      # hold an image tag and nothing else. Its text is matched, not parsed: yq drops a merge key Helm applies.
+      if [ -e "$tags" ] || [ -L "$tags" ]; then
+        assert "$env/$svc: image-tags.yaml holds image.tag and nothing else, a main build by digest" \
+          bash "$root/ci/promotion-guard.sh" --file "$tags"
       else
         echo "note: $env/$svc has no image-tags.yaml yet (deploy/push-images.sh writes it); rendered with a placeholder tag" >&2
       fi
