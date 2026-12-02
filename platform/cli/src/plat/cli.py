@@ -167,11 +167,12 @@ def agents_run(
     budget_usd: float = typer.Option(3.0, min=0.1, max=20, help="Each agent's dollar cap at list price (--max-budget-usd)"),
     max_turns: int = typer.Option(80, min=5, max=300, help="Each agent's turn cap"),
     timeout_min: int = typer.Option(45, min=5, max=240, help="Each agent is stopped after this long"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Pick the issues and show the cost, start nothing"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Pick the issues and show the worst-case cost, start nothing (works while LLM_ENABLED is off)"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before starting the agents"),
 ) -> None:
     """N agents at once, each in its own worktree beside the checkout, each ending in a pull request opened by
-    the agent App. Refused while LLM_ENABLED isn't true, or when the worst case passes the monthly cap."""
+    the agent App. Refused while LLM_ENABLED isn't true, or when the worst case passes the monthly cap; stopped
+    when LLM_ENABLED turns off mid-run, on Ctrl-C, SIGTERM or SIGHUP."""
     opts = agents_lib.RunOptions(count=len(issue) or count, model=model, budget_usd=budget_usd, max_turns=max_turns,
                                  timeout_min=timeout_min, issues=tuple(issue), dry_run=dry_run)
     try:
@@ -182,7 +183,8 @@ def agents_run(
         return
     opened = [r for r in records if r.pr]
     typer.echo(f"\nrun {run_dir.name}: {len(opened)} of {len(records)} agents opened a pull request "
-               f"(${sum(r.cost_usd for r in records):.2f} at list price). Logs: {run_dir}")
+               f"(${sum(r.cost_usd for r in records):.2f} at list price as reported, ${sum(r.charged_usd for r in records):.2f} "
+               f"in the ledger). Logs: {run_dir}")
     raise typer.Exit(0 if len(opened) == len(records) else 1)
 
 

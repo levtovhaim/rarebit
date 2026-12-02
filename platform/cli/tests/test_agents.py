@@ -145,6 +145,40 @@ def test_budget_refuses_a_run_past_the_monthly_cap():
         agents.check_budget(10, 3.0, 5.0, 30.0)
 
 
+def test_the_default_monthly_cap_is_the_llm_budget():
+    # ADR 0004: LLM spend about $10 a month. Two small runs fit, a third of the same size doesn't.
+    cap = agents.DEFAULT_MONTHLY_USD
+    assert cap == 10.0
+    assert agents.check_budget(2, 1.5, 0.0, cap) == 3.0
+    assert agents.check_budget(2, 2.0, 3.0, cap) == 4.0
+    with pytest.raises(agents.AgentError, match=r"passes the monthly cap of \$10.00"):
+        agents.check_budget(2, 2.0, 7.0, cap)
+
+
+@pytest.mark.parametrize("reads,stops", [
+    (["true", "true"], [False, False]),
+    (["true", "false"], [False, True]),  # an explicit off stops at once
+    (["TRUE", ""], [False, True]),  # an emptied variable is off
+    ([None, None, None], [False, False, True]),  # unreadable three times in a row is off
+    ([None, None, "true", None, None], [False, False, False, False, False]),  # a good read resets the count
+])
+def test_switch_read_while_running(reads, stops):
+    switch = agents.Switch()
+    assert [switch.says_stop(v) for v in reads] == stops
+
+
+@pytest.mark.parametrize("result,reported,charged", [
+    ("success", 0.42, 0.42),
+    ("error_max_budget_usd", 1.61, 1.61),  # a session can pass its cap by a turn: the real figure counts
+    ("missing", 0.0, 1.5),  # killed or crashed before a result: its whole cap
+    ("", 0.3, 1.5),
+    ("missing", 2.0, 2.0),
+    ("success", -5, 0.0),
+])
+def test_ledger_charges_the_whole_cap_without_a_result(result, reported, charged):
+    assert agents.ledger_cost(result, reported, 1.5) == charged
+
+
 def test_claude_version_floor():
     agents.check_claude_version("2.1.330 (Claude Code)\n")
     agents.check_claude_version("2.2.0 (Claude Code)")
@@ -444,3 +478,127 @@ def test_parse_result_takes_the_last_result_event():
     empty = agents.AgentRecord(1, "t", "b", "/w", "m")
     agents.apply_result(empty, agents.parse_result("crash"))
     assert empty.result == "missing"
+
+
+# ---------------------------------------------------------------- stopping a run
+
+
+def test_watch_returns_once_every_session_ended():
+    from concurrent.futures import Future
+
+    done = Future()
+    done.set_result(None)
+    assert agents.watch([done], lambda: "true", poll_s=0.01) == ""
+
+
+def _ends_in(seconds: float):
+    """A session that ends on its own after `seconds`, so a watch that misses the switch returns "" (and the
+    test fails) instead of waiting forever."""
+    import threading
+    from concurrent.futures import Future
+
+    future = Future()
+    timer = threading.Timer(seconds, future.set_result, [None])
+    timer.daemon = True
+    timer.start()
+    return future
+
+
+def test_watch_stops_when_the_switch_turns_off_mid_run():
+    reads = iter(["true", "true", "false"] + ["false"] * 1000)
+    assert agents.watch([_ends_in(3)], lambda: next(reads), poll_s=0.01) == "LLM_ENABLED is not true any more"
+
+
+def test_watch_stops_when_the_switch_cant_be_read():
+    assert agents.watch([_ends_in(3)], lambda: None, poll_s=0.01) == "LLM_ENABLED is not true any more"
+
+
+def test_watch_raises_an_agents_error():
+    from concurrent.futures import Future
+
+    broken, running = Future(), Future()
+    broken.set_exception(OSError("disk full"))
+    with pytest.raises(OSError, match="disk full"):
+        agents.watch([broken, running], lambda: "true", poll_s=0.01)
+
+
+@pytest.mark.skipif(not POSIX or shutil.which("sleep") is None, reason="process groups are POSIX")
+def test_a_session_started_after_the_stop_kills_itself(tmp_path):
+    import threading
+    import time
+
+    stop = threading.Event()
+    stop.set()
+    procs: dict = {}
+    t0 = time.monotonic()
+    code, timed_out = agents.run_agent(["sleep", "30"], tmp_path, dict(os.environ), tmp_path / "log", 60, procs, stop)
+    assert time.monotonic() - t0 < 10 and code != 0 and not timed_out and procs == {}
+
+
+@pytest.mark.skipif(not POSIX, reason="SIGHUP is POSIX")
+def test_sigterm_and_sighup_stop_plat_like_ctrl_c():
+    import signal
+
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    handlers = agents._stop_signals_interrupt()
+    try:
+        assert sorted(s for s, _ in handlers) == sorted(before)
+        for sig in before:
+            with pytest.raises(KeyboardInterrupt):
+                signal.getsignal(sig)(sig, None)
+    finally:
+        agents._restore_signals(handlers)
+    assert {s: signal.getsignal(s) for s in before} == before
+
+
+@pytest.fixture
+def offline(monkeypatch, tmp_path):
+    """run_agents with GitHub and Claude faked: the switch's value, two open issues, `claude --version`."""
+    state = {"switch": "false", "calls": [], "confirm": []}
+    monkeypatch.setattr(agents, "gh_variable", lambda name, repo: state["switch"] if name == "LLM_ENABLED" else None)
+    monkeypatch.setattr(agents, "open_tasks", lambda repo: [agents.Issue(104, "game README", ""),
+                                                            agents.Issue(160, "controls", "")])
+
+    def run(args, **kwargs):
+        state["calls"].append(args[0])
+        return subprocess.CompletedProcess(args, 0, stdout={"claude": "2.1.333 (Claude Code)\n"}.get(args[0], ""), stderr="")
+
+    monkeypatch.setattr(agents.subprocess, "run", run)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("RAREBIT_AGENTS_HOME", str(tmp_path / "agents"))
+    monkeypatch.delenv("RAREBIT_AGENTS_MONTHLY_USD", raising=False)
+    return state
+
+
+def _opts(dry_run: bool) -> agents.RunOptions:
+    return agents.RunOptions(count=2, model="sonnet", budget_usd=1.5, max_turns=40, timeout_min=45, issues=(104, 160),
+                             dry_run=dry_run)
+
+
+def test_a_dry_run_shows_the_worst_case_while_the_switch_is_off(offline, tmp_path):
+    out: list[str] = []
+    assert agents.run_agents(_opts(True), out.append, offline["confirm"].append) == (None, [])
+    text = "\n".join(out)
+    assert "up to $3.00 at list price" in text and "$0.00 of $10.00" in text
+    assert "a real run is refused" in text
+    assert offline["confirm"] == [] and not (tmp_path / "agents").exists()
+
+
+def test_a_real_run_is_refused_before_anything_while_the_switch_is_off(offline, tmp_path):
+    with pytest.raises(agents.AgentError, match="kill switch"):
+        agents.run_agents(_opts(False), print, offline["confirm"].append)
+    assert offline["calls"] == [] and offline["confirm"] == [] and not (tmp_path / "agents").exists()
+
+
+def test_an_unreadable_switch_counts_as_off_and_says_why(offline, tmp_path):
+    offline["switch"] = None
+    with pytest.raises(agents.AgentError, match="can't read the repository variable LLM_ENABLED"):
+        agents.run_agents(_opts(False), print, offline["confirm"].append)
+    assert offline["calls"] == [] and not (tmp_path / "agents").exists()
+
+
+def test_a_dry_run_with_the_switch_on_says_nothing_about_a_refusal(offline):
+    offline["switch"] = "true"
+    out: list[str] = []
+    agents.run_agents(_opts(True), out.append, offline["confirm"].append)
+    assert not any("refused" in line for line in out)

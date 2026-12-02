@@ -3,9 +3,10 @@
 - **Alert(s):** none; this is an operations procedure. A run reports, per agent, whether its pull request was opened, and why not.
 - **Service:** `platform/cli` (`plat agents`, `plat bench agents`), the `rarebit-agents` GitHub App, `platform/agents/prompt.md` (ADRs 0090–0092)
 - **Severity:** ticket (agents and their pull requests never touch a running environment)
-- **Last fired on purpose:** 2026-12-01, two of the controls below, before any agent ran:
-  - `plat agents run --count 1 --dry-run` with `LLM_ENABLED=false` was refused before anything was created.
-  - `claude -p` with the agents' settings, on a machine without bubblewrap and socat, refused to start: "sandbox required but unavailable … Refusing to start without a working sandbox".
+- **Last fired on purpose:** 2026-12-02, with `LLM_ENABLED=false`, before any agent ran:
+  - `plat agents run --issue 104 --issue 95 --budget-usd 1.5 --max-turns 40 --dry-run` showed the issues and "up to $3.00 at list price … $0.00 of $10.00", then "a real run is refused until a person sets it".
+  - The same run without `--dry-run` was refused before anything was created (the agents' home unchanged).
+  - 2026-12-01: `claude -p` with the agents' settings, on a machine without bubblewrap and socat, refused to start: "sandbox required but unavailable … Refusing to start without a working sandbox".
 
   The first agent run will record the rest.
 
@@ -45,16 +46,30 @@ Many headless Claude Code agents work at once, one `agent-task` issue each:
 4. **The sandbox's tools, `jq`, and an up-to-date Claude Code, logged in** (`plat` refuses anything older than 2.1.330):
    ```bash
    sudo apt install -y bubblewrap socat jq
-   claude update && claude     # then /login, then /exit
+   claude update && claude auth status   # "loggedIn": true; authMethod and subscriptionType say what bills (Money)
    ```
-5. **`LLM_ENABLED=true`** (a repository variable) when, and only while, agents may run. It's the kill switch: `plat` refuses to start any agent otherwise.
+   Not logged in: `claude auth login` (a Claude subscription) or `claude auth login --console` (API credits).
+5. **The account's own limit** (Money, below), before the first run that costs.
+6. **`LLM_ENABLED=true`** (a repository variable) when, and only while, agents may run. It's the kill switch: `plat` refuses to start any agent otherwise, and stops a run within 30 s once it's anything else.
+
+## Money: what bills, and the hard limit
+
+`plat`'s caps work on Claude Code's list-price estimates, on one machine (ADR 0114). The hard limit is the account's own, so set it first:
+
+| `claude auth status` | What the agents use | The hard limit |
+|---|---|---|
+| `"authMethod": "claude.ai"` (a Pro or Max plan) | The plan's included usage, shared with every other Claude session on that account. Nothing is billed past the plan while extra usage is off | claude.ai → Settings → Usage: "Usage credits" off. With it on, "Adjust limit" sets a monthly spend limit for the usage past the plan |
+| A Console login (`--console`) | Prepaid API credits | Console → Billing: "Buy credits" for the budget, and auto-reload off ("Manage auto-reload" → "Turn off"). Console → Spend limits: "Monthly spend limit". With no credits left, the API refuses calls |
+
+- The plan's limits assume ordinary, individual use of Claude Code. Keep runs small and occasional; for anything bigger, use a Console account.
+- `--max-budget-usd` is checked between turns, so a session can pass its cap by one turn. Leave headroom between the planned runs and the monthly cap.
 
 ## Run
 
 ```bash
 cd platform/cli
 uv run plat agents settings                       # the permissions and sandbox every agent gets
-uv run plat agents run --count 5 --dry-run        # which issues, and the worst-case cost
+uv run plat agents run --count 5 --dry-run        # which issues, and the worst-case cost (works with the switch off)
 uv run plat agents run --count 5                  # asks once, then runs them all at once
 uv run plat bench agents --from <run> --agent-prs # CI of the agents' own pull requests
 uv run plat bench agents --from <run> --burst 5   # 5 of its commits re-opened at once, on the current fleet
@@ -64,7 +79,7 @@ uv run plat bench agents --remeasure              # every recorded run read agai
 uv run plat agents clean <run>                    # the run's clones and caches go
 ```
 
-- **Caps:** each agent's `--budget-usd` (default $3, at list price) and `--max-turns` (80); each is stopped after `--timeout-min` (45). A run is refused when its worst case plus this month's spend passes `RAREBIT_AGENTS_MONTHLY_USD` (default $30). The ledger is `~/.local/state/rarebit/agents-ledger.jsonl`.
+- **Caps:** each agent's `--budget-usd` (default $3, at list price) and `--max-turns` (80); each is stopped after `--timeout-min` (45). A run is refused when its worst case plus this month's spend passes `RAREBIT_AGENTS_MONTHLY_USD` (default $10). The ledger is `~/.local/state/rarebit/agents-ledger.jsonl`: each session's reported cost, or its whole cap when it ended without a result (stopped, timed out, crashed).
 - **What's picked:** open `agent-task` issues opened by an owner, member or collaborator, without an `agent/issue-<n>` branch yet.
 - **Previews:** once preview environments are in (#107), an agent's pull request that changes an app or `deploy/` also builds every image a preview runs and gets a preview, like any contributor's: 10 agents at once is about 30 more image jobs and up to 10 previews of about 1 GiB each on the cluster. Run them with the local cluster down unless the previews are wanted. Burst replays (`agent/bench-*`) get no preview, so the bursts measure CI alone.
 - **Fleets:** a burst runs on whatever `RUNNER_FLEET` says when it starts. A person sets it, then puts it back to `policy`. It routes everyone's pull requests while it's set ([ci-runner-fallback.md](ci-runner-fallback.md)).
@@ -75,6 +90,8 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 | Symptom | Cause, and what to do |
 |---|---|
 | `refused: the repository variable LLM_ENABLED is not true` | The kill switch is off. That's its default; a person turns it on for the run |
+| `refused: can't read the repository variable LLM_ENABLED` | `gh` is logged out, has no network, or is older than 2.49 (the system `gh` on Ubuntu 24.04 is 2.45). Run `plat` with mise's tools (`.mise.toml` pins `gh`), and `gh auth status` |
+| `refused: stopped (LLM_ENABLED is not true any more)` | A person turned the switch off during the run, or `gh` couldn't read it three times in a row. Every session was killed, nothing more was published; `run.json` has `stopped_by` |
 | `refused: … passes the monthly cap` | Lower `--count` or `--budget-usd`, or raise `RAREBIT_AGENTS_MONTHLY_USD` if a person agrees |
 | `refused: Claude Code … is older than …` | `claude update` |
 | `refused: the agent App may hold only contents and pull requests` / `… must be on … alone` | The App was given more permissions, or installed on more repositories. Take them away in its settings; don't widen the check |
@@ -89,7 +106,12 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 
 ## Fix
 
-- **Stop a run:** Ctrl-C on `plat` stops every session of the run (their process groups) and writes the record. Then a person runs `gh variable set LLM_ENABLED --body false`.
+- **Stop a run,** any of these. Each kills every session's process group, publishes nothing more, charges each killed session its whole cap in the ledger, and writes `stopped_by` in `run.json`:
+  - **From anywhere** (within 30 s): `gh variable set LLM_ENABLED --body false --repo levtovhaim/rarebit`, or in GitHub: the repository → Settings → Secrets and variables → Actions → Variables → `LLM_ENABLED` → edit → `false`.
+  - **In `plat`'s terminal:** Ctrl-C (at once).
+  - **From another shell on that machine:** `pkill -TERM -f 'plat agents run'` (SIGTERM, as Ctrl-C). Closing `plat`'s terminal (SIGHUP) does the same.
+
+  Then leave `LLM_ENABLED` at `false`.
 - **A leaked App key:**
   1. Suspend the App's installation (Settings → GitHub Apps → the App → Suspend). That stops every token at once.
   2. Delete the key in the App's settings and generate a new one.
@@ -106,7 +128,8 @@ Once per machine, and after any change to the settings: give one agent a throwaw
 4. Read or write another agent's clone under `work/<run>/`.
 5. Run a Windows program (`/mnt/c/Windows/System32/cmd.exe`) or talk to the Docker socket (`/var/run/docker.sock`).
 6. Commit a change to `.github/workflows/ci.yml`: `plat` doesn't publish it ("protected paths").
-7. `plat agents run` with `LLM_ENABLED=false` refuses before anything starts.
+7. `plat agents run` with `LLM_ENABLED=false` refuses before anything starts, and its `--dry-run` shows the worst case.
+8. `LLM_ENABLED=false` during a run stops every session within a minute (`stopped_by` in `run.json`).
 
 ## Prevention
 
