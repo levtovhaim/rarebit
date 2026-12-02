@@ -75,6 +75,7 @@ None directly: the alerting path is how anyone hears about the game's problems. 
    terragrunt apply   # the plan: 2 to add, each value "(write-only attribute)"
    unset TF_VAR_slack_webhook_url TF_VAR_heartbeat_url
    ```
+   That's bash. In zsh (WSL's default shell here), `read -p` means something else ("no coprocess"): use `read -rs "TF_VAR_slack_webhook_url?Slack webhook URL: "; echo`, and the same for the heartbeat. To check what you pasted without showing it: `echo ${#TF_VAR_slack_webhook_url}` (about 80 characters) and the first 33, `https://hooks.slack.com/services/`.
    Read back (names and versions, never values): `aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/rarebit/global/alerting/`.
 4. **The next `plat env up`** gives prod's External Secrets role the two ARNs (the eks unit), and External Secrets makes both Secrets within its first sync. On a running cluster, nothing to wait for: force a sync with `kubectl -n monitoring annotate externalsecret alertmanager-slack alertmanager-heartbeat force-sync="$(date +%s)" --overwrite`. Then Verify.
 
@@ -90,6 +91,8 @@ unset url
 ```
 
 Alertmanager reads the files at each notification: no restart. The kubelet refreshes a mounted Secret within about a minute.
+
+**A 404 `no_service` from Slack** in Alertmanager's log (`Notify failed … unexpected status code 404: no_service`) means the stored webhook was removed or revoked in Slack: replace it as below. Seen on 2026-12-02, when the first webhook was removed after it leaked.
 
 **Replace the webhook** (it leaked, or someone left): create a new one in Slack. In prod: raise `slack_webhook_url_version` by one in `infra/live/_global/alerting/terragrunt.hcl` (a pull request), then the apply above with the new URL; External Secrets picks it up within its hour, or at once with the force-sync above. Fire a test alert and see it arrive (Verify), then **revoke the old webhook in Slack**: until then, the old URL still posts. **Replace the heartbeat** the same way: a new check, `heartbeat_url_version` raised, then delete the old check.
 

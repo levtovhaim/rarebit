@@ -32,6 +32,6 @@ inputs = {
   parameter_names = local.listed_private == "listed" ? local.shared.alerting_parameters : null
 
   # Raise one by one, with its new URL in the shell, to replace that value (runbook: Replace the webhook).
-  slack_webhook_url_version = 1
+  slack_webhook_url_version = 2
   heartbeat_url_version     = 1
 }
