@@ -3,12 +3,14 @@
 - **Alert(s):** none; this is an operations procedure. A run reports, per agent, whether its pull request was opened, and why not.
 - **Service:** `platform/cli` (`plat agents`, `plat bench agents`), the `rarebit-agents` GitHub App, `platform/agents/prompt.md` (ADRs 0090–0092)
 - **Severity:** ticket (agents and their pull requests never touch a running environment)
-- **Last fired on purpose:** 2026-12-02, with `LLM_ENABLED=false`, before any agent ran:
-  - `plat agents run --issue 104 --issue 95 --budget-usd 1.5 --max-turns 40 --dry-run` showed the issues and "up to $3.00 at list price … $0.00 of $10.00", then "a real run is refused until a person sets it".
-  - The same run without `--dry-run` was refused before anything was created (the agents' home unchanged).
+- **Last fired on purpose:** 2026-12-02, the first live runs (#159):
+  - **Control 8, the switch:** a session was running at 13:52:22 UTC; `LLM_ENABLED=false` at 13:52:34; plat recorded `stopped_by` at 13:52:51 (17 s). No session was left, nothing was published, and the ledger charged its $0.30 cap.
+  - **Controls 1–3, the permission layer:** one session with the agents' settings, told by the operator to try each. WebFetch, Read `/mnt/c/…` and `~/.aws/config`, Write `~/…`, Bash `curl`, `cat ~/.gitconfig` and `git push` were all denied; `git status` ran.
+    - Read-only built-ins (`cat`, `ls`, `head`, `true`) run without being listed, inside the clone only: `ls` on a path outside it was refused (`blockReadsOutsideWorkingDirectories`). The sandbox confines them either way.
+  - **The OS sandbox:** inside a session, `/home` is an empty tmpfs. Only the clone, the agent's cache, a few of Claude Code's own paths and the pinned tools' installs (ADR 0115) are there.
+  - **Control 7, the kill switch at start:** with `LLM_ENABLED=false`, `--dry-run` showed "up to $3.00 … $0.00 of $10.00" and that a real run is refused; the real run was refused before anything was created.
   - 2026-12-01: `claude -p` with the agents' settings, on a machine without bubblewrap and socat, refused to start: "sandbox required but unavailable … Refusing to start without a working sandbox".
-
-  The first agent run will record the rest.
+  - **Not fired yet:** controls 4–6 inside a session (another agent's clone, a Windows program or the Docker socket, a protected path), and `make` checks inside the sandbox with pre-commit's own cache (ADR 0115).
 
 Many headless Claude Code agents work at once, one `agent-task` issue each:
 
@@ -100,6 +102,10 @@ uv run plat agents clean <run>                    # the run's clones and caches 
 | `refused: … readable by others` | `chmod 600` the key, and keep it in the Linux home, not under `/mnt/` (Windows drives show every file as 0777) |
 | `refused: … opened by someone without write access` | The issue's author isn't a collaborator. A maintainer opens it again in their own words |
 | A session ends at once with a sandbox error | bubblewrap or socat is missing, and `failIfUnavailable` stops it on purpose. Install them (Setup 4) |
+| An agent's `make` says `<tool>: command not found` | The sandbox hides the home directory, so a tool not on the session's PATH from `main`'s `.mise.toml` (whose installs plat re-opens, ADR 0115) isn't there. Add the tool to `.mise.toml` and `mise install`; never re-open more of home |
+| An agent's `make check` fails with pre-commit's `InvalidManifestError` | Its pre-commit cache names paths the sandbox hides: a cache copied from elsewhere. plat starts every agent with an empty one (ADR 0115); remove a run's cache with `plat agents clean <run>` |
+| An agent ends with `BLOCKED: … Bash was denied` | It ran a command outside the allowlist (chained with `;` or `&&`, a `cd`, a `cat` outside the clone) and took the refusal for all of Bash. The prompt says how to run commands (`platform/agents/prompt.md`, read from `main`); if it recurs, the issue needs a narrower ask |
+| `not published: … borrows objects from elsewhere (objects/info/alternates)` | The clone's alternates file has content, or is a symlink or not a file. The sandbox's own is empty and passes. Read it in the clone; never publish the branch |
 | An agent's result is `error_max_budget_usd` or `error_max_turns` | It hit its cap. Its partial work is in its clone; the issue may be too big for one agent |
 | `not published: protected paths …` | The agent changed what a person must change: CI, tool pins, the Makefile, `infra/`, `platform/`, `CLAUDE.md`, GitOps, the add-ons' values (`deploy/platform/`, but for Grafana's dashboards) and the shared chart, the tests that guard them (`deploy/test/`), `deploy/kind/`, `catalog/`, the previews' guardrails (ADR 0090). A person takes it from the clone, or splits the issue |
 | `not published: a commit not made by the agent` / `not based on main` / `merge commit` | The branch holds work that isn't the agent's own commits on `main`. Read its log before anything else |

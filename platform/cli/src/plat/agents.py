@@ -615,15 +615,15 @@ def tool_dirs(layout: Layout) -> list[str]:
 
 
 def make_clone(layout: Layout, number: int, home: Path) -> Path:
+    """The agent's clone on its branch, and its empty cache. pre-commit fills its own cache inside the sandbox
+    (ADR 0115): a copy of the operator's names the operator's paths, which the sandbox hides, in its database
+    and in its hook environments."""
     wt, cache = layout.clone(number), layout.cache(number)
     wt.parent.mkdir(parents=True, exist_ok=True)
     git(["clone", "--quiet", "--no-hardlinks", "--single-branch", "--branch", "main", str(layout.mirror), str(wt)],
         layout.home)
     git(["switch", "--quiet", "-c", branch_for(number)], wt)
     cache.mkdir(parents=True, exist_ok=True)
-    seed = home / ".cache" / "pre-commit"  # a private copy: the agent's writes never reach the operator's
-    if seed.is_dir() and not (cache / "pre-commit").exists():
-        shutil.copytree(seed, cache / "pre-commit", symlinks=True)
     return wt
 
 

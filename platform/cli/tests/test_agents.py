@@ -474,6 +474,16 @@ def test_borrowed_objects_or_a_replaced_git_dir_are_refused(repo_pair):
         agents.fetch_agent_branch(lay, 3)
 
 
+def test_a_clone_gets_an_empty_cache_not_a_copy_of_the_operators(repo_pair, tmp_path):
+    lay, _ = repo_pair
+    operator = tmp_path / "operator-home"
+    (operator / ".cache" / "pre-commit").mkdir(parents=True)
+    (operator / ".cache" / "pre-commit" / "db.db").write_text("paths under the operator's home")
+    wt = agents.make_clone(lay, 7, operator)
+    assert (wt / "README.md").is_file()
+    assert lay.cache(7).is_dir() and list(lay.cache(7).iterdir()) == []
+
+
 def test_the_sandboxs_empty_alternates_placeholder_borrows_nothing(repo_pair):
     lay, wt = repo_pair
     agent_commit(wt, "apps/x.ts", "x\n")

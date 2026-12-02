@@ -1,6 +1,6 @@
 # Many agents at once: what it does to CI
 
-**Status (2026-12-01):** the baseline, the limits and two passes of bursts with stand-in commits (no model) are measured. The first pass found four problems; the second, on `main` with their fixes, has no Linux or Windows failure in 9 bursts. It found that the GoogleTest retry from the first fix didn't retry, which is fixed in the change that adds pass 2. The agents' own runs wait for #159.
+**Status (2026-12-01):** the baseline, the limits and two passes of bursts with stand-in commits (no model) are measured. The first pass found four problems; the second, on `main` with their fixes, has no Linux or Windows failure in 9 bursts. It found that the GoogleTest retry from the first fix didn't retry, which is fixed in the change that adds pass 2. The agents' first live runs (2026-12-02, #159) opened their first pull request and found four problems between plat and Claude Code's sandbox (Results → Agents).
 
 The question: when N agents open pull requests at about the same time, where does CI slow down, on each runner fleet (`RUNNER_FLEET=github`, `incredibuild`, `policy`; ADR 0005), at N = 1, 5 and 10? How it's measured is ADR 0092. How the agents run is ADRs 0090 and 0091 and [docs/runbooks/agents.md](../runbooks/agents.md).
 
@@ -76,10 +76,32 @@ The hypothesis: on `github` the bottleneck is GitHub's 20-job cap (and the 5 mac
 
 ### Agents (`plat agents run`)
 
-Not run yet: their model use is the one part that costs, and it waits for #159 (the safety checks in a live session, two small runs, and their own pull requests' CI).
+**The first live runs (#159, 2026-12-02).** Sonnet, two agents at once, $1.20 and 40 turns each. The billing was a Claude Max plan with usage credits off, so nothing was billed beyond the plan. The figures are Claude Code's list-price estimates.
 
-| agents at once | opened a pull request | median time to commit | tokens (in / out / cache read) | cost at list price | limits hit |
-|---|---|---|---|---|---|
+| run (UTC) | agent | result | turns | tokens in / out / cache read / cache write | cost | pull request |
+|---|---|---|---|---|---|---|
+| 13:53 | #104, game README | wrote the section, didn't commit | 6 | 10 / 1,944 / 151,549 / 30,518 | $0.16 | none: plat refused the clone (below) |
+| 13:53 | #245, sandbox probe | committed, probes never ran | 11 | 18 / 4,319 / 323,966 / 30,474 | $0.20 | none: plat refused the clone |
+| 14:26 | #104 | committed in 39 s | 10 | 16 / 2,618 / 286,232 / 33,314 | $0.19 | **#247, by `rarebit-agents[bot]`** |
+| 14:26 | #245 | didn't commit | 7 | 10 / 2,036 / 153,759 / 28,811 | $0.15 | none |
+
+- **Each agent took 30–65 s,** almost all of it reading. About 95% of the input tokens were cache reads.
+- **Plan usage:** the 5-hour window went from 42% to 45%, and the 7-day window stayed at 9%. That's read from Claude Code's `rate_limit_event`s, and it includes the operator's other sessions. No limit was hit, and the 9.4 GiB of free memory never ran short with two sessions.
+- **plat's ledger for the day: $1.03.** It counts the agents' reported costs ($0.69), the stopped session's $0.30 cap, and six short sessions on Haiku ($0.04): one for the permission controls, five to find the sandbox's hidden home.
+
+**What the runs found, and their fixes (ADR 0115):**
+
+1. **The sandbox hides the whole home directory**, so every tool mise installs there was missing (`pre-commit: command not found`). plat now re-opens, read-only, the pinned tools' install folders.
+2. **The sandbox leaves an empty `.git/objects/info/alternates` in every clone,** and plat refused every clone for it. Only a non-empty one, a symlink or a non-file refuses now.
+3. **A copied pre-commit cache names paths the sandbox hides** (`InvalidManifestError`). Each agent's cache now starts empty.
+4. **Agents chained commands, and one refusal made them stop.** The prompt now says how to run commands. It's read from `main`, so the second run still had the old one: #245 stopped again.
+
+What's still open:
+- The sandbox probe (#245) inside a session, and controls 4–6;
+- `make check` passing inside a session with pre-commit's own cache;
+- the agents' pull requests' CI.
+
+These run once the fixes are on `main`.
 
 ### Bursts, first pass (`plat bench agents --stand-in`, 2026-12-01)
 
