@@ -555,6 +555,10 @@ def agent_env(base: dict[str, str], tool_dirs: list[str], cache: Path, name: str
         "PATH": os.pathsep.join([*tool_dirs, base.get("PATH", "/usr/bin:/bin")]),
         "TERM": "dumb",
         "GIT_TERMINAL_PROMPT": "0",
+        # The sandbox's proxy needs its credentials on the first CONNECT: after a 407 it drops the connection.
+        # Claude Code tells git so through GIT_CONFIG_PARAMETERS, which pre-commit strips before it runs git
+        # (`make check` then fails with "Proxy CONNECT aborted"); this variable is one pre-commit keeps.
+        "GIT_HTTP_PROXY_AUTHMETHOD": "basic",
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_AUTHOR_NAME": name,

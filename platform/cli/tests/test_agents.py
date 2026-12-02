@@ -266,6 +266,19 @@ def test_agent_env_has_no_credentials_and_its_own_caches(tmp_path):
     assert env["npm_config_userconfig"] == "/dev/null"
 
 
+# pre-commit 4.7's git.no_git_env: the GIT_* variables it keeps when it runs git (all others are dropped)
+PRE_COMMIT_KEEPS = {"GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSL_CAINFO", "GIT_SSL_NO_VERIFY",
+                    "GIT_CONFIG_COUNT", "GIT_HTTP_PROXY_AUTHMETHOD", "GIT_ALLOW_PROTOCOL", "GIT_ASKPASS"}
+
+
+def test_git_sends_proxy_credentials_up_front_even_under_pre_commit(tmp_path):
+    # The sandbox's proxy drops a CONNECT that needs a second try after a 407 (seen live, 2026-12-02): git must
+    # send Basic credentials at once, and through a variable pre-commit doesn't strip from git's environment.
+    env = agents.agent_env({"HOME": "/h", "PATH": "/usr/bin"}, [], tmp_path, "n", "e")
+    assert env["GIT_HTTP_PROXY_AUTHMETHOD"] == "basic"
+    assert "GIT_HTTP_PROXY_AUTHMETHOD" in PRE_COMMIT_KEEPS
+
+
 def test_sandbox_hides_windows_drives_credentials_and_the_other_agents(layout):
     hidden = set(agents.hidden_paths(layout, 3, Path("/home/u")))
     assert "/mnt" in hidden
