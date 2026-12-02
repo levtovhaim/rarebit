@@ -120,6 +120,7 @@ maybe("the bots against the game server", { timeout: 180_000 }, () => {
     const config = loadConfig(["load", "--url", "http://x", "--rooms", "4", "--games", "1", "--ramp", "50", "--timeout", "120"], {});
     const summary = await run(config, d, controls(), silent);
     expect(summary, JSON.stringify(summary)).toMatchObject({ games: 4, ok: 4, failed: 0, passed: true, reconnects: 0 });
+    expect(summary.players_by_reconnects).toEqual({ "0": 4 * config.players }); // every player, none moved
     expect(summary.latency_ms["answer:submit"]?.n).toBeGreaterThan(0);
     expect(summary.latency_ms["room:create"]?.n).toBe(4);
   });
@@ -145,6 +146,12 @@ maybe("the bots against the game server", { timeout: 180_000 }, () => {
     expect(await exit).toBe(0);
     expect(summary, JSON.stringify(summary)).toMatchObject({ games: 2, ok: 2, passed: true });
     expect(summary.counts.draining_notices).toBeGreaterThan(0);
+    // Each player counted once, by their own reconnects; those on the drained pod moved, and together they make
+    // up every reconnect of the run.
+    const byReconnects = Object.entries(summary.players_by_reconnects).map(([k, n]) => [Number(k), n] as const);
+    expect(byReconnects.reduce((sum, [, n]) => sum + n, 0)).toBe(2 * config.players);
+    expect(byReconnects.some(([k, n]) => k >= 1 && n > 0), JSON.stringify(summary.players_by_reconnects)).toBe(true);
+    expect(byReconnects.reduce((sum, [k, n]) => sum + k * n, 0)).toBe(summary.reconnects);
   });
 
   it("fails, and doesn't hang, when every pod is gone", async () => {

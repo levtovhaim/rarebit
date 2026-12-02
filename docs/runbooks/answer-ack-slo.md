@@ -3,7 +3,7 @@
 - **Alert(s):** [`GameAnswerAckBudgetBurn`](#gameanswerackbudgetburn), from [`deploy/platform/alerts/answer-ack-slo.yaml`](../../deploy/platform/alerts/answer-ack-slo.yaml)
 - **Service:** [`catalog/game.yaml`](../../catalog/game.yaml)
 - **Severity:** page (`critical`, a fast burn) or ticket (`warning`, a slow one): the same alert name at two severities
-- **Last fired on purpose:** 2026-12-01, on kind, both severities: Redis paused writes 400 ms out of every 500 ms for 15 minutes under a `bots load` run. The page fired 2 minutes after its 1 h and 5 m windows crossed 14.4, the ticket 15 minutes after its windows crossed 3; the page kept firing until its 30 m window cleared, as designed
+- **Last fired on purpose:** 2026-12-01, on kind, both severities: Redis paused writes 400 ms out of every 500 ms for 15 minutes under a `bots load` run. The page fired 2 minutes after its 1 h and 5 m windows crossed 14.4, the ticket 15 minutes after its windows crossed 3; the page kept firing until its 30 m window cleared, as designed. That run held thousands of answers an hour, far above the floor added since (300, ADR 0113), which the unit tests cover
 
 ## What it means
 
@@ -15,12 +15,14 @@ The alert doesn't wait for the month. It measures how fast the budget goes, the 
 
 | Severity | Fires when | Means |
 |---|---|---|
-| `critical` | burn > 14.4 over 1 h and over 5 min, or > 6 over 6 h and over 30 min | 2% of the month's budget gone in an hour, or 5% in 6 hours |
-| `warning` | burn > 3 over 24 h and over 2 h | 10% of the month's budget gone in a day |
+| `critical` | burn > 14.4 over 1 h and over 5 min, or > 6 over 6 h and over 30 min, with at least 300 answers in the long window (1 h or 6 h) | 2% of the month's budget gone in an hour, or 5% in 6 hours |
+| `warning` | burn > 3 over 24 h and over 2 h, with at least 300 answers in the 24 h | 10% of the month's budget gone in a day |
 
 Each rule has a long window (enough budget spent to matter) and a short one (still burning now), so it fires only while the problem lasts and resolves minutes after it ends. Prometheus keeps 24 h (ADR 0053), so no window is longer.
 
-The recording rules `game:answer_ack_slow:ratio_rate<window>` hold the share of slow answers per namespace.
+**The floor: 300 answers** (ADR 0113). In a quiet hour a handful of slow answers is a large share: 4 slow out of 27 (a synthetic check against pods that just started) is 15%, a burn of 15. So each rule judges its long window only once it holds 300 answers. A room of 6 answers about 14 times a minute and a game holds about 16 answers ([the load test](../benchmarks/game-load.md)), so 300 is about 19 games, and one slow game is 5% of it: under both page thresholds (14.4% and 6%), so one bad game can't page. It can still open a ticket (over 3%) in a day of barely 300 answers. Below the floor, answers that stay slow still raise [`GameAnswerAckSlow`](game.md#gameanswerackslow), a ticket after 10 minutes.
+
+The recording rules `game:answer_ack_slow:ratio_rate<window>` hold the share of slow answers per namespace, and `game:answer_ack:increase<window>` how many answers each long window holds.
 
 ## Impact on players
 
@@ -35,7 +37,7 @@ A slow acknowledgement is an answer that hangs after "send": the player waits, t
    histogram_quantile(0.95, sum by (namespace, le) (rate(game_answer_ack_seconds_bucket[5m])))
    ```
 2. The cause is almost always one of the game's: follow [`GameAnswerAckSlow`](game.md#gameanswerackslow) in the game runbook (Redis first, then the game pods' CPU and players per pod).
-3. Few answers make a noisy ratio: with 20 answers an hour, two slow ones are 10%. Check the traffic: `sum by (namespace) (rate(game_answer_ack_seconds_count[1h])) * 3600`.
+3. Few answers make a noisy ratio: with 20 answers an hour, two slow ones are 10%. The alert needs 300 in its long window; check the traffic: `game:answer_ack:increase1h` (and `increase6h`, `increase24h`).
 
 ## Fix
 
@@ -52,4 +54,4 @@ A release that made acknowledgements slow: roll the game image back (the game ru
 ## Prevention
 
 - The load test on EKS (`docs/benchmarks/`) measures the acknowledgement time against players per pod; the autoscaling target stays below where it degrades.
-- A minimum-traffic condition on the page would stop a handful of slow answers in a quiet hour from paging; add one if that happens (none yet).
+- The 300-answer floor keeps a handful of slow answers in a quiet hour from paging (ADR 0113). If a page still comes from too little traffic, raise the floor from what the traffic was, and keep a unit test where it pages.

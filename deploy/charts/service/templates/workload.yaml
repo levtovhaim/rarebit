@@ -24,7 +24,7 @@ spec:
     rollingUpdate:
       # New pods are ready before old ones go: the service never drops below its replica count.
       maxUnavailable: 0
-      maxSurge: {{ .Values.rollout.maxSurge }}
+      maxSurge: {{ kindIs "string" .Values.rollout.maxSurge | ternary (quote .Values.rollout.maxSurge) .Values.rollout.maxSurge }}
     {{- end }}
   template:
     metadata:

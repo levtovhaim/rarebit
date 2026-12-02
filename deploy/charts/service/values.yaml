@@ -45,7 +45,8 @@ rollout:
   # RollingUpdate keeps the replica count up during a rollout. Recreate stops the old pod first: for a
   # single-replica store (Redis), where two pods side by side would split the state.
   strategy: RollingUpdate
-  # New pods started at once in a rollout; for the game, all of them, so each player reconnects once.
+  # New pods started at once in a rollout: a count, or a percentage of the pods there are ("100%"). For the game, all
+  # of them, so each player reconnects once (ADR 0106).
   maxSurge: 1
 # Leave a node that stops answering after 30 s instead of Kubernetes' 300 s: for a single replica.
 fastNodeFailover: false

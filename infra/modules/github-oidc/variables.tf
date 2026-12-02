@@ -91,6 +91,17 @@ variable "teardown_env" {
   }
 }
 
+variable "teardown_name" {
+  description = "The name the environment's resources are called by (infra/live/<env>'s name input, e.g. rarebit-prod): the teardown role may remove only the IAM roles, policies and instance profiles named <name>-..., and Karpenter's instance profiles for the cluster of that name."
+  type        = string
+  default     = "rarebit-prod"
+
+  validation {
+    condition     = can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.teardown_name)) && endswith(var.teardown_name, "-${var.teardown_env}")
+    error_message = "teardown_name is the environment's name, <project>-<teardown_env> (e.g. rarebit-prod): lowercase letters, digits and dashes, no wildcard or slash."
+  }
+}
+
 variable "main_repositories" {
   description = "Names of the ECR repositories for main images (rarebit/<service>): the main role may push to these."
   type        = list(string)

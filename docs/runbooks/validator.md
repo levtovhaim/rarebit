@@ -55,7 +55,7 @@ Each alert links to its section here (ADR 0100). A page is `severity: critical`,
 
 ### ValidatorNotReady
 
-No validator pod in the namespace has been ready for 5 minutes. Every answer goes to the room vote (Impact on players). Diagnose step 1 tells Postgres, schema and content load apart; then Fix by the error in the log. On a new environment, the first migrate waits up to 10 minutes for Postgres (ADR 0056): check the migrate Job before anything else.
+No validator pod in the namespace has been ready for 5 minutes. Every answer goes to the room vote (Impact on players). Diagnose step 1 tells Postgres, schema and content load apart; then Fix by the error in the log. On a new environment, the first migrate waits up to 10 minutes for Postgres (ADR 0056), so the alert waits until the Deployment is 10 minutes old (ADR 0113): a validator that never gets ready pages 15 minutes after its Deployment was created, and a migrate that gives up fires [`ValidatorMigrateFailed`](#validatormigratefailed) on its own. Check the migrate Job before anything else.
 
 ### ValidatorErrors
 

@@ -5,9 +5,10 @@ tier: "1"
 image:
   repository: rarebit/game
 replicas: 2
-# Both new pods at once: each player is told to reconnect once per rollout, not once per pod.
+# Every new pod at once, however many KEDA has started (2 to 6): a player drained from an old pod lands on a new
+# one, never on an old pod that drains next, so each player reconnects once per rollout (ADR 0106).
 rollout:
-  maxSurge: 2
+  maxSurge: "100%"
 port: 8080
 env:
   # Redis's password, from the Secret redis (docs/runbooks/eks.md creates it); REDIS_URL takes it

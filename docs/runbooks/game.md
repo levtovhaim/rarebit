@@ -32,6 +32,7 @@
 - **No ready pod:** nobody can join, and connected players' actions fail with `unavailable`.
 - **A stalled room:** its countdown reaches zero and nothing happens. Clients ask with `room:sync` after 1.5 s.
 - **Validator down:** every answer needs a vote, so rounds are slower but still scored. New rounds start as long as some pod has the categories cached or shared.
+- **A rollout:** every new pod starts at once (`maxSurge: "100%"`, ADR 0106), the old ones drain together once the new ones are ready, and each player reconnects once, onto a new pod: a pause of the client's 0–2 s jitter plus the reconnect (the old pod keeps serving its players through the drain delay). The bots count it (`players_by_reconnects` in a run's summary; `docs/benchmarks/game-load.md`).
 
 ## Diagnose (first 5 minutes)
 
@@ -65,7 +66,7 @@ Each alert links to its section here (ADR 0100). A page is `severity: critical`,
 
 ### GameNotReady
 
-No game pod in the namespace has been ready for 2 minutes: nobody can join. Start with Diagnose step 1 (which pods, and their log lines), then Fix. A rollout never causes it: `maxUnavailable: 0` keeps the old pods until the new ones are ready.
+No game pod in the namespace has been ready for 2 minutes: nobody can join. Start with Diagnose step 1 (which pods, and their log lines), then Fix. A rollout never causes it: `maxUnavailable: 0` keeps the old pods until the new ones are ready. Nor does a new environment: the alert waits until the Deployment is 10 minutes old (ADR 0113), the time to get a node, its Secret and Redis, so a game that never gets ready pages 12 minutes after its Deployment was created. A Deployment deleted and made again gets the same 10 minutes. To fire it on purpose ([alerts.md](alerts.md)), use a Deployment older than that.
 
 ### GameConnectionsRefused
 

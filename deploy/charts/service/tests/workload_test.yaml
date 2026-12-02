@@ -59,6 +59,45 @@ tests:
           path: spec.replicas
           value: 2
 
+  - it: takes a percentage for maxSurge, as a string, so a rollout starts that share of the pods there are
+    set:
+      rollout.maxSurge: "100%"
+    asserts:
+      - equal:
+          path: spec.strategy.rollingUpdate
+          value:
+            maxUnavailable: 0
+            maxSurge: "100%"
+
+  - it: an autoscaled service surges by a percentage of whatever KEDA started, with no replicas of its own
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1/ScaledObject
+    set:
+      autoscaling.enabled: true
+      autoscaling.metric: example_players_connected
+      rollout.maxSurge: "100%"
+    asserts:
+      - notExists:
+          path: spec.replicas
+      - equal:
+          path: spec.strategy.rollingUpdate.maxSurge
+          value: "100%"
+
+  - it: refuses a surge of 0%, which would never start a new pod
+    set:
+      rollout.maxSurge: "0%"
+    asserts:
+      - failedTemplate:
+          errorPattern: "rollout.maxSurge"
+
+  - it: refuses a surge over 100%
+    set:
+      rollout.maxSurge: "101%"
+    asserts:
+      - failedTemplate:
+          errorPattern: "rollout.maxSurge"
+
   - it: Recreate stops the old pod before the new one starts (a single-replica store)
     set:
       replicas: 1

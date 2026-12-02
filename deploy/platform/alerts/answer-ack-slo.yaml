@@ -6,6 +6,12 @@
 # when it burns faster, over a long window (enough of the budget gone to matter) and a short one (still
 # burning now, so the alert resolves soon after the cause goes). Prometheus keeps 24 h
 # (deploy/platform/kube-prometheus-stack), so no window is longer than that.
+#
+# A burn alert judges a window only once it holds at least 300 answers (ADR 0113): in a quiet hour a handful
+# of slow answers is a large share, and would page. A room of 6 answers about 14 times a minute and one game
+# holds about 16 answers (docs/benchmarks/game-load.md), so 300 is about 19 games: one slow game is 5% of it,
+# under both page thresholds (14.4% and 6%). Below the floor, GameAnswerAckSlow (game.yaml, a ticket) still
+# reports answers that stay slow.
 # Tested in deploy/test/alerts/answer-ack-slo.test.yaml.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -46,16 +52,29 @@ spec:
           expr: |
             1 - sum by (namespace) (rate(game_answer_ack_seconds_bucket{le="0.25"}[24h]))
                 / sum by (namespace) (rate(game_answer_ack_seconds_count[24h]))
+        # How many answers each alert's long window holds: the floor above.
+        - record: game:answer_ack:increase1h
+          expr: sum by (namespace) (increase(game_answer_ack_seconds_count[1h]))
+        - record: game:answer_ack:increase6h
+          expr: sum by (namespace) (increase(game_answer_ack_seconds_count[6h]))
+        - record: game:answer_ack:increase24h
+          expr: sum by (namespace) (increase(game_answer_ack_seconds_count[24h]))
     - name: answer-ack-slo
       rules:
         # Page: a fast burn, over two pairs of windows. 14.4 over 1 h spends 2% of the 30-day budget in that
         # hour; 6 over 6 h spends 5% in those 6 hours. Each long window has a short one, 1/12 of it, so the
-        # page resolves minutes after the cause, not an hour.
+        # page resolves minutes after the cause, not an hour. Each pair needs 300 answers in its long window.
         - alert: GameAnswerAckBudgetBurn
           expr: |
-            (game:answer_ack_slow:ratio_rate1h > (14.4 * 0.01) and game:answer_ack_slow:ratio_rate5m > (14.4 * 0.01))
+            (
+              game:answer_ack_slow:ratio_rate1h > (14.4 * 0.01) and game:answer_ack_slow:ratio_rate5m > (14.4 * 0.01)
+                and game:answer_ack:increase1h >= 300
+            )
             or
-            (game:answer_ack_slow:ratio_rate6h > (6 * 0.01) and game:answer_ack_slow:ratio_rate30m > (6 * 0.01))
+            (
+              game:answer_ack_slow:ratio_rate6h > (6 * 0.01) and game:answer_ack_slow:ratio_rate30m > (6 * 0.01)
+                and game:answer_ack:increase6h >= 300
+            )
           for: 2m
           labels:
             severity: critical
@@ -63,9 +82,12 @@ spec:
             summary: "Answers in {{ $labels.namespace }} burn the acknowledgement SLO's error budget fast: {{ $value | humanizePercentage }} are slower than 250 ms."
             description: "More than 99% of answers must be acknowledged within 250 ms. At this rate the 30-day budget is gone within days."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/answer-ack-slo.md#gameanswerackbudgetburn
-        # Ticket: a slow burn. 3 over 24 h (as long as Prometheus keeps) spends 10% of the budget in a day.
+        # Ticket: a slow burn. 3 over 24 h (as long as Prometheus keeps) spends 10% of the budget in a day. The same
+        # floor: one slow game in a day of barely 300 answers can still open a ticket (5% > 3%), never a page.
         - alert: GameAnswerAckBudgetBurn
-          expr: game:answer_ack_slow:ratio_rate24h > (3 * 0.01) and game:answer_ack_slow:ratio_rate2h > (3 * 0.01)
+          expr: |
+            game:answer_ack_slow:ratio_rate24h > (3 * 0.01) and game:answer_ack_slow:ratio_rate2h > (3 * 0.01)
+              and game:answer_ack:increase24h >= 300
           for: 15m
           labels:
             severity: warning
