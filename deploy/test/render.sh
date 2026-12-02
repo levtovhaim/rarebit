@@ -274,10 +274,15 @@ done
 # A ServiceMonitor's kind comes from the Prometheus Operator's CRDs (ADR 0053): only an environment that runs
 # kube-prometheus-stack has one. The chart renders one only where the cluster serves the kind, so elsewhere
 # the check renders as if it did: what it tests is that no other environment's values ask for one.
+# Where it runs, each of our services that serves (a Deployment of one of our images, ci/services.sh) has one.
+served="$(bash "$root/ci/services.sh" deployed | while read -r svc _; do
+  [ "$(yq '.mode // "deployment"' "$apps/$svc/values.yaml")" = deployment ] && echo "$svc"
+done | sort | paste -sd, -)"
 for env in "${environments[@]}"; do
   if has_prometheus "$env"; then
     monitors="$(cat "$tmp/${env}"_*.yaml 2>/dev/null | yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
-    assert "$env: game, validator and web have a ServiceMonitor" test "$monitors" = game,validator,web
+    assert "$env: each of our services that serves (${served:-none}) has a ServiceMonitor${monitors:+ (have: $monitors)}" \
+      test -n "$served" -a "$monitors" = "$served"
   else
     monitors="$(for svc in "${services[@]}"; do render "$svc" "$env" --api-versions monitoring.coreos.com/v1/ServiceMonitor 2>/dev/null; done |
       yq ea -N '[select(.kind == "ServiceMonitor") | .metadata.name] | sort | join(",")')"
@@ -694,6 +699,31 @@ assert "platform/env.sh: down deletes every kind the rarebit project allows (${h
 have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/part-of=rarebit' "$root/docs/runbooks/eks.md" | cut -d' ' -f2 | tr ',' '\n' | sort -u | tr '\n' ,)"
 assert "docs/runbooks/eks.md: the manual teardown deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
 
+# Where alerts go (ADR 0110): the parameters infra/live/_global/shared.hcl names are the ones the _global/alerting
+# unit writes and prod's External Secrets role may read, by exact ARN. Under /rarebit/global/, the ExternalSecrets
+# read exactly those, into Secrets Alertmanager mounts (optional), and each stays Ready while its parameter is
+# missing (deletionPolicy Delete with creationPolicy Owner), so an up isn't held on it; and env.sh up warns about
+# each. A renamed parameter on one side only would leave the other reading nothing.
+want="$(sed -n '/^ *alerting_parameters *= *{/,/}/s/^ *[a-z_]* *= *"\(\/[^"]*\)".*/\1/p' "$root/infra/live/_global/shared.hcl" | sort | tr '\n' ' ')"
+assert "infra/live/_global/shared.hcl names two alerting parameters (${want:-none})" test "$(wc -w <<<"$want")" -eq 2
+global_es='select(.kind == "ExternalSecret" and ([.spec.data[]?.remoteRef.key | select(test("^/rarebit/global/"))] | length) > 0)'
+have="$(yq ea -N "$global_es | .spec.data[].remoteRef.key" "$root"/deploy/platform/*/*.yaml 2>/dev/null | sort | tr '\n' ' ')"
+assert "the ExternalSecrets read exactly shared.hcl's alerting parameters under /rarebit/global/ (${have:-none})" test -n "$have" -a "$have" = "$want"
+for f in "$root"/deploy/platform/*/*.yaml; do
+  yq ea -e "$global_es" "$f" >/dev/null 2>&1 || continue
+  id="${f#"$root"/}"
+  assert "$id: in deploy/platform/external-secrets-config, in monitoring, for Alertmanager only" \
+    yq ea -e "$global_es | ((\"$id\" | test(\"^deploy/platform/external-secrets-config/\")) and (.metadata.namespace == \"monitoring\") and (.spec.target.name | test(\"^alertmanager-\")))" "$f"
+  assert "$id: a missing parameter leaves it Ready (deletionPolicy Delete, creationPolicy Owner, no dataFrom)" \
+    yq ea -e "$global_es | ((.spec.target.deletionPolicy == \"Delete\") and (.spec.target.creationPolicy == \"Owner\") and (has(\"dataFrom\") | not))" "$f"
+  secret="$(yq ea -N "$global_es | .spec.target.name" "$f")"
+  assert "$id: Alertmanager mounts its Secret $secret, optional" \
+    yq -e ".alertmanager.alertmanagerSpec.volumes[] | select((.secret.secretName == \"$secret\") and (.secret.optional == true))" "$root/deploy/platform/kube-prometheus-stack/values.yaml"
+done
+for p in $want; do
+  assert "platform/env.sh: up warns when $p is missing" grep -qF "$p" "$root/platform/env.sh"
+done
+
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'
 for id in "${renders[@]}"; do
@@ -844,6 +874,28 @@ if has web; then
 else
   bad "web didn't render, so its timing wasn't checked"
 fi
+
+# Every other service of ours that serves, as plat new-service makes them (ADR 0102): the template's settings and
+# defaults (apps/<name>/README.md → Settings the deployment must get right). A service with other settings gets
+# rules of its own, like the ones above, and its name in this list.
+for svc in "${services[@]}"; do
+  case "$svc" in game | validator | web | redis) continue ;; esac
+  ours "$svc" && [ "$(yq '.mode // "deployment"' "$apps/$svc/values.yaml")" = deployment ] || continue
+  if has "$svc"; then
+    grace="$(timing "$svc" '.terminationGracePeriodSeconds')"
+    pre="$(timing "$svc" '.containers[0].lifecycle.preStop.sleep.seconds // 0')"
+    drain="$(env_of "$svc" DRAIN_DELAY 5s)"
+    shutdown="$(env_of "$svc" SHUTDOWN_TIMEOUT 20s)"
+    assert "$svc: readiness on /readyz, liveness on /healthz" \
+      test "$(timing "$svc" '.containers[0] | .readinessProbe.httpGet.path + " " + .livenessProbe.httpGet.path')" = "/readyz /healthz"
+    assert "$svc: a preStop pause or DRAIN_DELAY, not both" test "$pre" -eq 0 -o "$drain" -eq 0
+    assert "$svc: the grace period ($grace s) outlasts preStop + drain delay + shutdown timeout + 3 ($pre + $drain + $shutdown + 3 s)" \
+      test "$grace" -gt $((pre + drain + shutdown + 3))
+    assert "$svc: GOMEMLIMIT is set (Go's heap target)" bash -c "[ -n \"\$(yq ea '$pod | .containers[0].env[] | select(.name == \"GOMEMLIMIT\") | .value' '$tmp/-_$svc.yaml')\" ]"
+  else
+    bad "$svc didn't render, so its timing wasn't checked"
+  fi
+done
 
 if has redis; then
   assert "redis: rolls with Recreate, never two side by side" \

@@ -1,5 +1,6 @@
 """plat's commands (ADR 0066): `plat bench ci` and `plat bench agents`, prod's lifecycle, `plat env up/down`,
-`plat status` and `plat doctor` (ADR 0049), and many agents at once, `plat agents run` (ADRs 0090-0092)."""
+`plat status` and `plat doctor` (ADR 0049), many agents at once, `plat agents run` (ADRs 0090-0092), and a new
+service on the golden path, `plat new-service` (ADR 0102)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from plat import agents as agents_lib
 from plat import bench as bench_lib
 from plat import bench_agents as bench_agents_lib
 from plat import env as env_lib
+from plat import new_service as new_service_lib
 
 app = typer.Typer(help="The Rarebit platform's command line.", no_args_is_help=True)
 bench = typer.Typer(help="Measurements.", no_args_is_help=True)
@@ -77,6 +79,52 @@ def doctor() -> None:
         typer.echo(f"\n{len(failed)} of {len(checks)} checks failed", err=True)
         raise typer.Exit(1)
     typer.echo(f"\nall {len(checks)} checks passed")
+
+
+@app.command("new-service")
+def new_service(
+    name: str = typer.Argument(..., help="The service's name: lowercase letters, digits and single hyphens"),
+    repositories_only: bool = typer.Option(
+        False, "--repositories-only", help="Step 1: only its image repositories (an infra pull request, applied from main)"
+    ),
+    description: Optional[str] = typer.Option(None, help="One sentence: what it does (the catalog's description)"),
+    owner: Optional[str] = typer.Option(None, help="Who's accountable for it: a GitHub login (catalog/README.md)"),
+    tier: Optional[int] = typer.Option(None, help="How players feel an outage: 1, 2 or 3 (catalog/README.md → Tiers)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what it would write, write nothing"),
+) -> None:
+    """A new service on the golden path, in two pull requests (ADR 0102). Step 1, --repositories-only: its two
+    image repositories in ECR's list, applied from main once merged. Step 2, with --description, --owner and
+    --tier: a Go HTTP service with the runtime contract, its image and tests, the shared chart's values per
+    environment, its catalog entry and runbook, and its place in CI, the Makefile and the previews. It writes
+    files only, in this checkout: commit them on a branch."""
+    root = bench_lib.repo_root()
+    given = [o for o, v in (("--description", description), ("--owner", owner), ("--tier", tier)) if v is not None]
+    try:
+        if repositories_only:
+            if given:
+                raise new_service_lib.ScaffoldError(f"--repositories-only takes no {', '.join(given)}")
+            result = new_service_lib.plan_repositories(root, name)
+        else:
+            if len(given) != 3:
+                raise new_service_lib.ScaffoldError("give --description, --owner and --tier, or --repositories-only")
+            spec = new_service_lib.Spec(name=name, description=description, owner=owner, tier=tier)
+            result = new_service_lib.plan(root, spec)
+    except new_service_lib.ScaffoldError as exc:
+        raise _refused(exc) from exc
+    for rel in sorted(result.new):
+        typer.echo(f"  new     {rel.as_posix()}")
+    for rel in sorted(result.edits):
+        typer.echo(f"  change  {rel.as_posix()}")
+    if dry_run:
+        typer.echo(f"\n--dry-run: {len(result.new)} new files and {len(result.edits)} changes, nothing written")
+        return
+    new_service_lib.write(root, result)
+    if repositories_only:
+        typer.echo(f"\n{name}'s image repositories are in {new_service_lib.SHARED.as_posix()}.")
+        typer.echo(new_service_lib.next_steps_repositories(name))
+        return
+    typer.echo(f"\nMade {name}: {len(result.new)} new files, {len(result.edits)} changed.")
+    typer.echo(new_service_lib.next_steps(spec))
 
 
 @bench.command("ci")

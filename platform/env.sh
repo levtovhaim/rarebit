@@ -32,6 +32,7 @@ die() {
 usage() { die "usage: bash platform/env.sh up|down|status [--yes]"; }
 
 current="start"
+alerts_missing=0 # set by alert_destinations
 step() {
   current="$*"
   printf '\n== %s  [%dm%02ds]\n' "$*" $((SECONDS / 60)) $((SECONDS % 60))
@@ -185,6 +186,27 @@ preflight() {
     die "RAREBIT_ADMIN_CIDR is ${RAREBIT_ADMIN_CIDR:-not set}, but your address is now $mine: set it in .mise.local.toml, then run again"
 }
 
+# Where alerts go (ADR 0110): the Slack webhook's URL and the heartbeat check's, which the _global/alerting
+# unit writes and External Secrets reads into Alertmanager's Secrets. Both are optional: without one, alerts
+# still show in Alertmanager and Grafana, and that destination gets nothing. Prints a warning for each that's
+# missing (from the parameters' names and metadata only, never their values) and never stops the up.
+alert_destinations() {
+  local name out missing=0
+  for name in /rarebit/global/alerting/slack-webhook-url /rarebit/global/alerting/heartbeat-url; do
+    if ! out="$(aws ssm describe-parameters --parameter-filters "Key=Name,Option=Equals,Values=$name" \
+      --query 'Parameters[].Name' --output text 2>&1)"; then
+      printf '  warning: couldn'\''t check %s: %s\n' "$name" "$out"
+      missing=1
+    elif [ -z "$out" ] || [ "$out" = None ]; then
+      printf '  warning: %s is missing: its alerts reach no one (docs/runbooks/alerts.md: Turn delivery on)\n' "$name"
+      missing=1
+    else
+      printf '  %s\n' "$name"
+    fi
+  done
+  alerts_missing=$missing
+}
+
 # The Argo CD Applications prod has: one per add-on file, one per service (deploy/argocd/apps)
 applications() {
   local f
@@ -195,20 +217,27 @@ applications() {
 up() {
   # Before anything bills: every image prod pins must be in ECR, or the rollouts wait for nothing.
   step "Images"
-  local svc tag repo
-  for svc in validator-migrate validator game web; do
-    tag="$(sed -n 's/^ *tag: *//p' "deploy/envs/prod/$svc/image-tags.yaml")"
+  # Every service in deploy/apps that runs one of our images (ci/services.sh, ADR 0102). A new service has no
+  # pin until main's first build of it is promoted (ADR 0084): up waits for that.
+  local svc img tag repo deployed
+  deployed="$(bash ci/services.sh deployed)" || die "couldn't list the services (ci/services.sh)"
+  [ -n "$deployed" ] || die "no service in deploy/apps runs one of our images"
+  while read -r svc img; do
+    tag="$(sed -n 's/^ *tag: *//p' "deploy/envs/prod/$svc/image-tags.yaml" 2>/dev/null || true)"
     [[ $tag =~ ^main-[0-9a-f]{7}@(sha256:[0-9a-f]{64})$ ]] ||
-      die "deploy/envs/prod/$svc/image-tags.yaml pins no main-<sha7>@sha256 image"
-    repo="rarebit/${svc%-migrate}"
-    aws ecr describe-images --repository-name "$repo" --image-ids "imageDigest=${BASH_REMATCH[1]}" >/dev/null ||
+      die "deploy/envs/prod/$svc/image-tags.yaml pins no main-<sha7>@sha256 image (a new service: merge its promotion first)"
+    repo="rarebit/$img"
+    # </dev/null: the loop's stdin is the list, which aws mustn't read
+    aws ecr describe-images --repository-name "$repo" --image-ids "imageDigest=${BASH_REMATCH[1]}" </dev/null >/dev/null ||
       die "$repo@${BASH_REMATCH[1]} isn't in ECR: run bash deploy/push-images.sh prod"
     echo "  $repo:$tag"
-  done
+  done <<<"$deployed"
   # Argo CD reads git from GitHub: the branch it deploys must be there.
   local revision="${RAREBIT_PROD_REVISION:-main}"
   [ -n "$(git ls-remote origin "refs/heads/$revision")" ] || die "origin has no branch $revision: push it first"
   echo "  Argo CD deploys: $revision"
+  step "Where alerts go (optional)"
+  alert_destinations
 
   step "Network (about 3 min)"
   tg network apply
@@ -260,6 +289,8 @@ up() {
     die "the page at $origin doesn't answer"
   printf '\nRarebit is up: %s\n' "$origin"
   printf 'It costs about %s/h until: bash platform/env.sh down, or the nightly teardown (docs/cost.md)\n' "\$0.37"
+  [ "$alerts_missing" = 0 ] ||
+    printf 'Alerts: a destination is missing (warning above): alerts still show in Alertmanager and Grafana, and reach no one there\n'
   printf 'Argo CD: kubectl --context %s -n argocd port-forward svc/argocd-server 8091:80, then http://127.0.0.1:8091 as admin\n' "$ctx"
   printf '         (password: kubectl --context %s -n argocd get secret argocd-initial-admin-secret -o jsonpath={.data.password} | base64 -d)\n' "$ctx"
   printf 'Grafana: kubectl --context %s -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80, then http://127.0.0.1:8092 as admin\n' "$ctx"
