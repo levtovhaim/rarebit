@@ -31,10 +31,10 @@
   - A new environment runs the game at its minimum (2) from its first sync, with its PodDisruptionBudget meaningful from the start.
   - The two templates can't disagree about whether KEDA scales the Deployment.
 - **Bad / risks:**
-  - **The hand-over:** when the kind becomes served, Argo CD's apply removes `replicas` from the Deployment. A field removed this way is reset to Kubernetes' default (1) unless the HPA has already set it, so one pod may drain for a moment before the new HPA raises the count again: on a new environment, before any player. Measured on kind in the PR that made this change.
+  - **The hand-over still dips to one pod.** When the kind becomes served, Argo CD adds the ScaledObject and removes `replicas`, which Kubernetes resets to its default of 1, and one pod drains; the count returns to the minimum when KEDA's operator, which may still be starting, creates the HPA. On a new kind cluster (2026-12-02): 2 pods from the game's first sync (10:43:46), the ScaledObject at 10:49:09 while KEDA's operator image was still pulling (3 minutes on that machine), 1 pod from 10:49:18 to 10:51:38. One pod for 2 min 20 s instead of 7 min 4 s, on a new environment, before any player. Closing it would take ordering KEDA's operator before its CRDs (it fails without them) or `ignoreDifferences` on `replicas` (ADR 0101's rejected alternative).
   - If KEDA's CRDs are removed from a running cluster (they carry `Prune=false`, so only by hand), the next render puts `replicas: minReplicas` back and Argo CD scales the service to its minimum, whatever the HPA had set.
 - **Follow-ups:** none.
 
 ## How we'll know it was right
 
-- On a new kind cluster, the game is at 2 pods from its first sync, and at the hand-over to KEDA the count stays at or returns to 2 within the HPA's first sync.
+- On a new kind cluster, the game is at 2 pods from its first sync (seen: 2026-12-02), and at the hand-over the single-pod time is KEDA's own start, not the game's whole wait for KEDA (seen: 2 min 20 s against 7 min 4 s). If a prod `plat env up` shows that dip as long as the old gap, the next step is ordering the services after KEDA.

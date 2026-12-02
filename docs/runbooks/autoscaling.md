@@ -13,7 +13,7 @@ The Deployment has no `replicas` of its own wherever KEDA runs: the HPA sets it,
 
 KEDA watches the `rarebit` namespace only (`watchNamespace`): a ScaledObject anywhere else, a preview's say, is never acted on.
 
-On a new environment the game comes up before KEDA's CRDs are in. Until the cluster serves KEDA's kind, the chart renders no ScaledObject and gives the Deployment `replicas: minReplicas` of its own (2), so the game starts at its minimum; once the kind is served, Argo CD adds the ScaledObject and drops `replicas`, and KEDA's HPA takes over (ADR 0107). Before that change the game ran at one pod for about 7 minutes after `plat env up` started it.
+On a new environment the game comes up before KEDA's CRDs are in. Until the cluster serves KEDA's kind, the chart renders no ScaledObject and gives the Deployment `replicas: minReplicas` of its own (2), so the game starts at its minimum; once the kind is served, Argo CD adds the ScaledObject and drops `replicas`, which Kubernetes resets to one pod until KEDA's operator creates the HPA and it raises the count back to the minimum (ADR 0107; 2 min 20 s on a new kind cluster, with KEDA's image still pulling). Nothing to do. Before that change the game ran at one pod for about 7 minutes after `plat env up` started it.
 
 ### KedaScaledObjectFallback
 
