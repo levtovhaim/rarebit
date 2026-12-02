@@ -13,9 +13,15 @@ spec:
     - name: validator
       rules:
         # Every answer goes to a room vote, and new rounds start only from a cached category list. 5 minutes:
-        # a new environment's validator waits for its first migrate, which waits for Postgres (ADR 0056).
+        # longer than a pod restart or a short database blip. Not while the Deployment is under 10 minutes old
+        # (ADR 0113): a new environment's validator waits for its first migrate, which waits up to 10 minutes for
+        # Postgres (ADR 0056); a migrate that gives up fires ValidatorMigrateFailed instead. One that never gets
+        # ready pages 15 minutes after it was created. Without kube_deployment_created, it works as before.
         - alert: ValidatorNotReady
-          expr: sum by (namespace) (kube_deployment_status_replicas_available{deployment="validator"}) == 0
+          expr: |
+            sum by (namespace) (kube_deployment_status_replicas_available{deployment="validator"}) == 0
+              unless on (namespace)
+            max by (namespace) (kube_deployment_created{deployment="validator"}) > time() - 600
           for: 5m
           labels:
             severity: critical

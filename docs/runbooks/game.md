@@ -65,7 +65,7 @@ Each alert links to its section here (ADR 0100). A page is `severity: critical`,
 
 ### GameNotReady
 
-No game pod in the namespace has been ready for 2 minutes: nobody can join. Start with Diagnose step 1 (which pods, and their log lines), then Fix. A rollout never causes it: `maxUnavailable: 0` keeps the old pods until the new ones are ready.
+No game pod in the namespace has been ready for 2 minutes: nobody can join. Start with Diagnose step 1 (which pods, and their log lines), then Fix. A rollout never causes it: `maxUnavailable: 0` keeps the old pods until the new ones are ready. Nor does a new environment: the alert waits until the Deployment is 10 minutes old (ADR 0113), the time to get a node, its Secret and Redis, so a game that never gets ready pages 12 minutes after its Deployment was created. A Deployment deleted and made again gets the same 10 minutes. To fire it on purpose ([alerts.md](alerts.md)), use a Deployment older than that.
 
 ### GameConnectionsRefused
 

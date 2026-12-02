@@ -17,9 +17,15 @@ spec:
     - name: game
       rules:
         # Nobody can join, and connected players' actions fail. 2 minutes: a rollout keeps pods ready
-        # (maxUnavailable 0), so only a real outage lasts that long.
+        # (maxUnavailable 0), so only a real outage lasts that long. Not while the Deployment is under 10 minutes
+        # old (ADR 0113): on a new environment it exists before its pods can start (nodes from Karpenter, its
+        # Secret from External Secrets, Redis). One that never gets ready pages 12 minutes after it was created.
+        # Without kube_deployment_created, the alert works as before rather than never.
         - alert: GameNotReady
-          expr: sum by (namespace) (kube_deployment_status_replicas_available{deployment="game"}) == 0
+          expr: |
+            sum by (namespace) (kube_deployment_status_replicas_available{deployment="game"}) == 0
+              unless on (namespace)
+            max by (namespace) (kube_deployment_created{deployment="game"}) > time() - 600
           for: 2m
           labels:
             severity: critical
