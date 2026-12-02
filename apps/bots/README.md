@@ -65,10 +65,10 @@ JSON lines on stdout. Every finished game is a `game` line:
 ```json
 {"level":"info","msg":"game","ok":true,"aborted":false,"mode":"private","room":"K7Q2MX","players":3,"rounds":10,
  "duration_ms":301234,"winners":["..."],"failure":null,"checks":{"ended":true,"winners_agree":true,"scores":"ok"},
- "reconnects":0,"resumes":0,"unexpected_errors":[]}
+ "reconnects":0,"reconnects_by_bot":[0,0,0],"resumes":0,"unexpected_errors":[]}
 ```
 
-The run ends with a `summary` line: games, `ok`, `failed`, `aborted`, `passed`, the first 20 failures, game durations, reconnects and resumes, acknowledgement latency per event (`latency_ms`: n, p50, p95, p99, max) and counters (`counts`: error codes per event, resends, watchdog syncs, draining notices).
+The run ends with a `summary` line: games, `ok`, `failed`, `aborted`, `passed`, the first 20 failures, game durations, reconnects and resumes, players by how many times each reconnected in its game (`players_by_reconnects`: `{"0": 280, "1": 20}`, the measure of a rolling restart), acknowledgement latency per event (`latency_ms`: n, p50, p95, p99, max) and counters (`counts`: error codes per event, resends, watchdog syncs, draining notices).
 
 ## Strategies: the persona hook
 

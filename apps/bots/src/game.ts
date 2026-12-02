@@ -49,6 +49,8 @@ export interface GameReport {
   failure: string | null;
   checks: { ended: boolean; winners_agree: boolean | null; scores: "ok" | "skipped" | "mismatch" };
   reconnects: number;
+  /** Each bot's reconnects in this game, by seat: how often one player was moved, not just how many moves. */
+  reconnects_by_bot: number[];
   resumes: number;
   unexpected_errors: string[];
 }
@@ -219,6 +221,7 @@ export async function playGame(d: GameDeps, spec: GameSpec): Promise<GameReport>
     failure: aborted ? "aborted" : failure,
     checks: { ended, winners_agree: winnersAgree, scores },
     reconnects: bots.reduce((n, b) => n + b.reconnects, 0),
+    reconnects_by_bot: bots.map((b) => b.reconnects),
     resumes: bots.reduce((n, b) => n + b.resumes, 0),
     unexpected_errors: [...new Set(unexpected)],
   };
