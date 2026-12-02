@@ -88,3 +88,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0092](0092-agent-load-on-ci-measured-by-replaying-their-commits.md) | What many agents do to CI is measured by replaying their commits as bursts of pull requests, the same commits on every fleet | accepted |
 | [0100](0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) | Alerts come from git as PrometheusRules, are unit-tested offline, and go through Alertmanager to one Slack channel; the game's first SLO alerts on its budget burn | accepted |
 | [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted |
+| [0104](0104-incredibuild-for-checks-past-the-break-even.md) | A Linux check runs on Incredibuild when its median on GitHub-hosted runners is past the break-even (about 90 s): `validator` stays, `native` moves to GitHub-hosted | accepted |

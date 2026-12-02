@@ -1,8 +1,9 @@
 name: _build-native
 
 # Reusable: builds and tests the C++ code in native/ on one OS, with that OS's CMake preset: the three
-# steps `make native` runs (ADRs 0009, 0064). The runner is the policy's for heavy-build on that OS
-# (ci/runner-policy.yaml): Linux on Incredibuild, Windows and macOS on GitHub-hosted runners.
+# steps `make native` runs (ADRs 0009, 0064). The runner is the policy's for light on that OS
+# (ci/runner-policy.yaml), GitHub-hosted on all three: the build and its tests take about half a minute,
+# less than an Incredibuild machine's start-up (ADR 0104).
 #
 # - Linux and macOS: CMake and Ninja are the .mise.toml pins (.github/actions/mise-tools, ADR 0044).
 # - Windows: the windows-msvc preset uses the Visual Studio generator, with the runner's own CMake and
@@ -27,7 +28,7 @@ permissions: {}
 jobs:
   native:
     name: native ${{ inputs.os }}
-    runs-on: ${{ fromJSON(inputs.runner-labels)['heavy-build'][inputs.os] }}
+    runs-on: ${{ fromJSON(inputs.runner-labels)['light'][inputs.os] }}
     timeout-minutes: 30
     permissions:
       contents: read

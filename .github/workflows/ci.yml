@@ -184,8 +184,8 @@ jobs:
       tools: helm kubeconform jq aqua:mikefarah/yq helm-ct kube-linter github:helm-unittest/helm-unittest aqua:prometheus/prometheus aqua:prometheus/alertmanager
       targets: deploy
 
-  # native and validator are the compile-bound checks, so heavy-build, until #67's measurements
-  # settle whether they're past ADR 0005's break-even (docs/benchmarks/ci-runners.md).
+  # validator is the compile-bound check past the break-even with Incredibuild's start-up, so heavy-build;
+  # native's build is shorter, so light (_build-native.yml, ADR 0104).
   cli:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'cli')
