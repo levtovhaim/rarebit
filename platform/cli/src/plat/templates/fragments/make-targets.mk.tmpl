@@ -1,7 +1,5 @@
-# The make targets of apps/__SERVICE__, made by plat new-service (ADR 0102). The root Makefile includes
-# every apps/*/service.mk.
+# __SERVICE__, made by plat new-service (ADR 0102)
 .PHONY: __SERVICE__ __SERVICE__-image __SERVICE__-image-smoke
-
 __SERVICE_UPPER___IMAGE ?= rarebit-__SERVICE__:dev
 
 __SERVICE__: ## Vet, test (race detector) and build apps/__SERVICE__ into apps/__SERVICE__/build/

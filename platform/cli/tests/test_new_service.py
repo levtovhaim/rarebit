@@ -1,5 +1,5 @@
 """plat new-service (ADR 0102): what it refuses, what it writes, and that the repository's own checks pass on a
-copy of the repository it wrote into."""
+copy of the repository it wrote into, through both steps."""
 
 from __future__ import annotations
 
@@ -74,9 +74,44 @@ def test_every_problem_is_named_at_once():
     assert all(word in str(err.value) for word in ("name", "owner", "tier", "description"))
 
 
-def test_plan_refuses_a_service_that_exists():
+@pytest.mark.parametrize("name", ["game", "validator"])
+def test_a_service_that_exists_is_refused_at_both_steps(name):
     with pytest.raises(ns.ScaffoldError, match="exists already"):
-        ns.plan(ROOT, spec(name="game"))
+        ns.plan_repositories(ROOT, name)
+    with pytest.raises(ns.ScaffoldError, match="exists already"):
+        ns.plan(ROOT, spec(name=name))
+
+
+@pytest.mark.parametrize("name, taken", [
+    ("check", "check"),          # make check, the lint gate: a later recipe would replace it
+    ("help", "help"),
+    ("smoke", "smoke"),
+    ("kind-up", "kind-up"),
+    ("hebrew-lib", "hebrew-lib"),
+    ("down", "down"),
+    ("plan", "a check named plan"),  # a CI check of its own
+    # A variable (<NAME>_IMAGE) is refused too: add_make_targets' own test, since every *_IMAGE in the real
+    # Makefile belongs to a service or catalog entry, refused first for that
+])
+def test_a_name_the_makefile_or_ci_has_is_refused_at_step_one(name, taken):
+    with pytest.raises(ns.ScaffoldError, match=taken):
+        ns.plan_repositories(ROOT, name)
+
+
+def test_step_two_refuses_until_the_repositories_are_listed():
+    with pytest.raises(ns.ScaffoldError, match="--repositories-only first"):
+        ns.plan(ROOT, GOOD)
+
+
+def test_make_names_reads_targets_and_variables():
+    text = ("SHELL := bash\nFOO ?= 1\nBAR = 2\nMAKEFLAGS += -r\n.PHONY: a b\na: ## x\n\tcd x && y: z\n"
+            "b c: a\n# d: comment\nexport E = 3\n")
+    assert ns.make_names(text) == {"SHELL", "FOO", "BAR", "MAKEFLAGS", ".PHONY", "a", "b", "c", "E"}
+
+
+def test_make_names_reads_the_real_makefile():
+    names = ns.make_names((ROOT / "Makefile").read_text(encoding="utf-8"))
+    assert {"check", "help", "deploy", "web-image", "IMAGE_SHA", "POSTGRES_IMAGE", "WEB_IMAGE"} <= names
 
 
 # --- What it writes ---------------------------------------------------------------------------------------
@@ -93,24 +128,27 @@ def test_the_template_writes_the_golden_path_files():
     assert {p.as_posix() for p in files} == {
         "apps/my-svc/Dockerfile", "apps/my-svc/Dockerfile.dockerignore", "apps/my-svc/README.md",
         "apps/my-svc/go.mod", "apps/my-svc/go.sum", "apps/my-svc/main.go", "apps/my-svc/main_test.go",
-        "apps/my-svc/service.mk", "apps/my-svc/test/image-smoke.sh",
+        "apps/my-svc/test/image-smoke.sh",
         "deploy/apps/my-svc/values.yaml", "deploy/envs/kind/my-svc/values.yaml",
         "deploy/envs/prod/my-svc/values.yaml", "deploy/envs/preview/my-svc/values.yaml",
         "catalog/my-svc.yaml", "docs/runbooks/my-svc.md",
     }
     # No image pin anywhere: kind's come from its bootstrap, a preview's from CI, prod's from the promotion.
     assert not [p for p in files if p.name == "image-tags.yaml"]
+    # No make file under apps/: its targets go in the root Makefile, which has code owners.
+    assert not [p for p in files if p.suffix == ".mk" or p.name == "Makefile"]
     assert "module github.com/levtovhaim/rarebit/apps/my-svc\n" in files[Path("apps/my-svc/go.mod")]
     assert '"my_svc_http_requests_total"' in files[Path("apps/my-svc/main.go")]
-    assert "MY-SVC_IMAGE ?= rarebit-my-svc:dev" in files[Path("apps/my-svc/service.mk")]
     values = files[Path("deploy/apps/my-svc/values.yaml")]
-    assert "repository: rarebit/my-svc\n" in values and "owner: haimlevtov " in values and 'tier: "3"' in values
+    assert "repository: rarebit/my-svc\n" in values and 'owner: "haimlevtov" ' in values and 'tier: "3"' in values
 
 
-def test_the_catalog_description_is_a_quoted_yaml_string():
-    text = ns.template_files(spec(description="Says: hello, world (twice).")).get(Path("catalog/hello.yaml"))
+def test_the_catalog_description_and_owner_are_quoted_yaml_strings():
+    text = ns.template_files(spec(description="Says: hello, world (twice).", owner="null")).get(Path("catalog/hello.yaml"))
     assert f"  description: {json.dumps('Says: hello, world (twice).')}\n" in text
-    assert "  owner: user:haimlevtov\n" in text and '    tier: "3"\n' in text
+    assert "  owner: user:null\n" in text and '    tier: "3"\n' in text
+    values = ns.template_files(spec(owner="null"))[Path("deploy/apps/hello/values.yaml")]
+    assert 'owner: "null" ' in values  # a string, never YAML's null
 
 
 def test_every_file_ends_with_one_newline_and_has_no_carriage_return():
@@ -124,6 +162,7 @@ def test_every_file_ends_with_one_newline_and_has_no_carriage_return():
 CHECKS = "all:\n  - ci/\n\nchecks:\n  web:\n    - apps/web/\n  bots:\n    - apps/bots/\n"
 CI = ("jobs:\n  bots:\n    needs: [runners, changes]\n\n" + ns.CI_MARKER + "\n  images:\n    name: image\n"
       "  ci-ok:\n    needs: [runners, changes, gate-tests, lint, web, bots, images, preview, promote]\n")
+MAKE = "WEB_IMAGE ?= x\nweb-image: ## x\n\tdocker build .\n\n" + ns.MAKE_MARKER
 PREVIEWS = '      {{- range $svc := list "validator" "validator-migrate" "game" "web" "redis" }}\n'
 SHARED = 'locals {\n  image_services = ["validator", "game", "web", "bots"]\n}\n'
 
@@ -147,6 +186,17 @@ def test_add_ci_job_puts_the_job_above_the_marker_and_in_ci_oks_needs():
         ns.add_ci_job(CI.replace(ns.CI_MARKER, ""), "  hello:\n", "hello")
 
 
+def test_add_make_targets_puts_them_above_the_marker_and_never_replaces_one():
+    out = ns.add_make_targets(MAKE, "hello: ## x\n\n", "hello")
+    assert "hello: ## x\n\n" + ns.MAKE_MARKER in out
+    with pytest.raises(ns.ScaffoldError, match="hello would replace"):
+        ns.add_make_targets(out, "", "hello")
+    with pytest.raises(ns.ScaffoldError, match="WEB_IMAGE, web-image would replace"):
+        ns.add_make_targets(MAKE, "", "web")
+    with pytest.raises(ns.ScaffoldError, match="above this line"):
+        ns.add_make_targets(MAKE.replace(ns.MAKE_MARKER, ""), "", "hello")
+
+
 def test_add_preview_adds_the_service_to_what_a_preview_runs():
     out = ns.add_preview(PREVIEWS, "hello")
     assert 'list "validator" "validator-migrate" "game" "web" "redis" "hello" }}' in out
@@ -159,17 +209,17 @@ def test_add_preview_adds_the_service_to_what_a_preview_runs():
 def test_add_image_repositories_lists_the_service():
     out = ns.add_image_repositories(SHARED, "hello")
     assert '  image_services = ["validator", "game", "web", "bots", "hello"]\n' in out
+    assert ns.image_services(out) == ["validator", "game", "web", "bots", "hello"]
     with pytest.raises(ns.ScaffoldError, match="already"):
         ns.add_image_repositories(out, "hello")
 
 
 def test_the_real_files_have_every_anchor():
-    """On this checkout, read-only: every edit finds its place, and nothing it would write exists yet."""
-    result = ns.plan(ROOT, GOOD)
-    assert set(result.edits) == {ns.CHECKS, ns.CI, ns.PREVIEWS, ns.SHARED}
-    assert "  hello:\n    - apps/hello/" in result.edits[ns.CHECKS]
-    assert "targets: hello hello-image-smoke\n" in result.edits[ns.CI]
-    assert not [p for p in result.new if (ROOT / p).exists()]
+    """On this checkout, read-only: step 1 finds its place and checks step 2's, and step 2 does on a copy of
+    the files with step 1 done; nothing it would write exists yet."""
+    step1 = ns.plan_repositories(ROOT, "hello")
+    assert set(step1.edits) == {ns.SHARED} and not step1.new
+    assert "hello" in ns.image_services(step1.edits[ns.SHARED])
 
 
 # --- The command ------------------------------------------------------------------------------------------
@@ -186,37 +236,61 @@ def copy_of_the_repository(dest: Path) -> Path:
     return dest
 
 
-ARGS = ["new-service", "hello", "--description", GOOD.description, "--owner", GOOD.owner, "--tier", "3"]
+STEP1 = ["new-service", "hello", "--repositories-only"]
+STEP2 = ["new-service", "hello", "--description", GOOD.description, "--owner", GOOD.owner, "--tier", "3"]
 
 
-def test_dry_run_writes_nothing(tmp_path, monkeypatch):
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
     root = copy_of_the_repository(tmp_path)
     monkeypatch.setattr(bench_lib, "repo_root", lambda: root)
-    result = CliRunner().invoke(cli.app, [*ARGS, "--dry-run"])
+    return root
+
+
+def test_step_one_writes_only_the_repositories(repo):
+    result = CliRunner().invoke(cli.app, STEP1)
     assert result.exit_code == 0, result.output
-    assert "new     apps/hello/main.go" in result.output and "change  .github/workflows/ci.yml" in result.output
-    assert not (root / "apps/hello").exists()
-    assert (root / ns.CI).read_bytes() == (ROOT / ns.CI).read_bytes()
+    listed = [line.split() for line in result.output.splitlines() if line.startswith(("  new ", "  change "))]
+    assert listed == [["change", "infra/live/_global/shared.hcl"]]
+    assert "terragrunt apply" in result.output and "from main" in result.output
+    assert "hello" in ns.image_services((repo / ns.SHARED).read_text(encoding="utf-8"))
+    assert not (repo / "apps/hello").exists()
+    assert (repo / ns.CI).read_bytes() == (ROOT / ns.CI).read_bytes()
 
 
-def test_it_writes_the_service_then_refuses_it_again(tmp_path, monkeypatch):
-    root = copy_of_the_repository(tmp_path)
-    monkeypatch.setattr(bench_lib, "repo_root", lambda: root)
-    result = CliRunner().invoke(cli.app, ARGS)
+def test_dry_run_writes_nothing(repo):
+    assert CliRunner().invoke(cli.app, STEP1).exit_code == 0
+    result = CliRunner().invoke(cli.app, [*STEP2, "--dry-run"])
     assert result.exit_code == 0, result.output
-    assert "Made hello: 15 new files, 4 changed." in result.output
-    assert "terragrunt apply" in result.output
-    assert b"\r" not in (root / "apps/hello/main.go").read_bytes()
-    again = CliRunner().invoke(cli.app, ARGS)
-    assert again.exit_code == 1 and "exists already" in again.output
+    assert "new     apps/hello/main.go" in result.output and "change  Makefile" in result.output
+    assert not (repo / "apps/hello").exists()
+    assert (repo / ns.CI).read_bytes() == (ROOT / ns.CI).read_bytes()
 
 
-def test_a_bad_option_writes_nothing(tmp_path, monkeypatch):
-    root = copy_of_the_repository(tmp_path)
-    monkeypatch.setattr(bench_lib, "repo_root", lambda: root)
-    result = CliRunner().invoke(cli.app, [*ARGS[:-1], "4"])
-    assert result.exit_code == 1 and "tier" in result.output
-    assert not (root / "apps/hello").exists()
+def test_both_steps_write_the_service_then_refuse_it_again(repo):
+    assert CliRunner().invoke(cli.app, STEP1).exit_code == 0
+    result = CliRunner().invoke(cli.app, STEP2)
+    assert result.exit_code == 0, result.output
+    assert "Made hello: 14 new files, 4 changed." in result.output
+    assert b"\r" not in (repo / "apps/hello/main.go").read_bytes()
+    make = (repo / "Makefile").read_text(encoding="utf-8")
+    assert "hello-image-smoke: hello-image ##" in make and make.index("hello:") < make.index(ns.MAKE_MARKER)
+    for args in (STEP1, STEP2):
+        again = CliRunner().invoke(cli.app, args)
+        assert again.exit_code == 1 and "exists already" in again.output
+
+
+@pytest.mark.parametrize("args, why", [
+    ([*STEP2[:-1], "4"], "tier"),
+    (STEP2[:-2], "give --description, --owner and --tier"),
+    ([*STEP1, "--owner", "haimlevtov"], "--repositories-only takes no --owner"),
+])
+def test_a_bad_command_writes_nothing(repo, args, why):
+    assert CliRunner().invoke(cli.app, STEP1).exit_code == 0
+    before = (repo / ns.SHARED).read_bytes()
+    result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 1 and why in result.output
+    assert not (repo / "apps/hello").exists() and (repo / ns.SHARED).read_bytes() == before
 
 
 needs_tools = pytest.mark.skipif(not (shutil.which("yq") and shutil.which("jq") and shutil.which("bash")),
@@ -224,14 +298,19 @@ needs_tools = pytest.mark.skipif(not (shutil.which("yq") and shutil.which("jq") 
 
 
 @needs_tools
-def test_the_repositorys_checks_pass_with_the_new_service(tmp_path, monkeypatch):
-    """ci/test-changed-checks.sh on the copy: the check is a job, ci-ok waits for it, its path exists, its image
-    has its check and its ECR repositories; and ci/services.sh lists it with the others."""
-    root = copy_of_the_repository(tmp_path)
-    monkeypatch.setattr(bench_lib, "repo_root", lambda: root)
-    assert CliRunner().invoke(cli.app, ARGS).exit_code == 0
-    run = subprocess.run(["bash", "ci/test-changed-checks.sh"], cwd=root, capture_output=True, text=True)
-    assert run.returncode == 0, run.stdout + run.stderr
-    images = subprocess.run(["bash", "ci/services.sh", "preview-images"], cwd=root, check=True, capture_output=True,
+def test_the_repositorys_checks_pass_after_each_step(repo):
+    """ci/test-changed-checks.sh on the copy, after step 1 (a name listed before its Dockerfile) and after step 2
+    (the check is a job, ci-ok waits for it, its path exists, its image has its check and its repositories);
+    and ci/services.sh lists it with the others."""
+    def checks():
+        run = subprocess.run(["bash", "ci/test-changed-checks.sh"], cwd=repo, capture_output=True, text=True)
+        assert run.returncode == 0, run.stdout + run.stderr
+    assert CliRunner().invoke(cli.app, STEP1).exit_code == 0
+    checks()
+    assert CliRunner().invoke(cli.app, STEP2).exit_code == 0
+    checks()
+    images = subprocess.run(["bash", "ci/services.sh", "preview-images"], cwd=repo, check=True, capture_output=True,
                             text=True).stdout.split()
     assert images == ["game", "hello", "validator", "web"]
+    make = subprocess.run(["make", "-n", "hello-image-smoke"], cwd=repo, capture_output=True, text=True)
+    assert make.returncode == 0 and "docker build -f apps/hello/Dockerfile" in make.stdout, make.stdout + make.stderr

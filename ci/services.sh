@@ -34,10 +34,12 @@ deployed() {
   for f in "$root"/deploy/apps/*/values.yaml; do
     [ -f "$f" ] || continue
     svc="$(basename "$(dirname "$f")")"
+    [[ $svc =~ $name_re ]] || die "deploy/apps/$svc isn't a service name"
     [ -z "$(yq '.image.registry // ""' "$f")" ] || continue # an upstream image (redis)
     repo="$(yq '.image.repository // ""' "$f")"
-    [[ $repo =~ ^rarebit/([a-z0-9-]+)$ ]] || die "deploy/apps/$svc: image.repository isn't rarebit/<image>: '$repo'"
-    echo "$svc ${BASH_REMATCH[1]}"
+    [[ $repo == rarebit/* && ${repo#rarebit/} =~ $name_re ]] ||
+      die "deploy/apps/$svc: image.repository isn't rarebit/<image>: '$repo'"
+    echo "$svc ${repo#rarebit/}"
   done | sort
 }
 

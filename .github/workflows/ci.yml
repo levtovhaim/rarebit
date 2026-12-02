@@ -47,6 +47,10 @@ jobs:
       checks: ${{ steps.pick.outputs.checks }}
       images: ${{ steps.images.outputs.images }}
       preview: ${{ steps.preview.outputs.preview }}
+    # bash with pipefail (GitHub's default shell has none): ci/services.sh failing in a pipe fails the step
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

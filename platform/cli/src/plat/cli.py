@@ -84,18 +84,31 @@ def doctor() -> None:
 @app.command("new-service")
 def new_service(
     name: str = typer.Argument(..., help="The service's name: lowercase letters, digits and single hyphens"),
-    description: str = typer.Option(..., help="One sentence: what it does (the catalog's description)"),
-    owner: str = typer.Option(..., help="Who's accountable for it: a GitHub login (catalog/README.md)"),
-    tier: int = typer.Option(..., help="How players feel an outage: 1, 2 or 3 (catalog/README.md → Tiers)"),
+    repositories_only: bool = typer.Option(
+        False, "--repositories-only", help="Step 1: only its image repositories (an infra pull request, applied from main)"
+    ),
+    description: Optional[str] = typer.Option(None, help="One sentence: what it does (the catalog's description)"),
+    owner: Optional[str] = typer.Option(None, help="Who's accountable for it: a GitHub login (catalog/README.md)"),
+    tier: Optional[int] = typer.Option(None, help="How players feel an outage: 1, 2 or 3 (catalog/README.md → Tiers)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show what it would write, write nothing"),
 ) -> None:
-    """A new service on the golden path (ADR 0102): a Go HTTP service with the runtime contract, its image and
-    tests, the shared chart's values per environment, its catalog entry and runbook, and its place in CI, the
-    previews and ECR's list. It writes files only, in this checkout: commit them on a branch."""
+    """A new service on the golden path, in two pull requests (ADR 0102). Step 1, --repositories-only: its two
+    image repositories in ECR's list, applied from main once merged. Step 2, with --description, --owner and
+    --tier: a Go HTTP service with the runtime contract, its image and tests, the shared chart's values per
+    environment, its catalog entry and runbook, and its place in CI, the Makefile and the previews. It writes
+    files only, in this checkout: commit them on a branch."""
     root = bench_lib.repo_root()
-    spec = new_service_lib.Spec(name=name, description=description, owner=owner, tier=tier)
+    given = [o for o, v in (("--description", description), ("--owner", owner), ("--tier", tier)) if v is not None]
     try:
-        result = new_service_lib.plan(root, spec)
+        if repositories_only:
+            if given:
+                raise new_service_lib.ScaffoldError(f"--repositories-only takes no {', '.join(given)}")
+            result = new_service_lib.plan_repositories(root, name)
+        else:
+            if len(given) != 3:
+                raise new_service_lib.ScaffoldError("give --description, --owner and --tier, or --repositories-only")
+            spec = new_service_lib.Spec(name=name, description=description, owner=owner, tier=tier)
+            result = new_service_lib.plan(root, spec)
     except new_service_lib.ScaffoldError as exc:
         raise _refused(exc) from exc
     for rel in sorted(result.new):
@@ -106,6 +119,10 @@ def new_service(
         typer.echo(f"\n--dry-run: {len(result.new)} new files and {len(result.edits)} changes, nothing written")
         return
     new_service_lib.write(root, result)
+    if repositories_only:
+        typer.echo(f"\n{name}'s image repositories are in {new_service_lib.SHARED.as_posix()}.")
+        typer.echo(new_service_lib.next_steps_repositories(name))
+        return
     typer.echo(f"\nMade {name}: {len(result.new)} new files, {len(result.edits)} changed.")
     typer.echo(new_service_lib.next_steps(spec))
 

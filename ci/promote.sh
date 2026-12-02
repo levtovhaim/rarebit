@@ -69,6 +69,8 @@ if [ "${#pins[@]}" = 0 ]; then
   echo "promote: no environment pins these images: nothing to promote"
   exit 0
 fi
+# The files it may write, checked before any branch exists: each an image-tags file of a service in deploy/apps.
+printf '%s\n' "${!pins[@]}" | bash ci/promotion-guard.sh --stdin || die "a pin would land outside the promotion lane"
 
 # The promotions open now: the App's own, from this repository's promote/main-* branches. A fork can name its branch
 # the same (a sha7 is public as soon as it's on main), so the head is matched with its owner, and the author exactly.
@@ -110,7 +112,7 @@ for tags in $(printf '%s\n' "${!pins[@]}" | sort); do
     read -r blob encoded <<<"$found"
     [[ $blob =~ ^[0-9a-f]{40}$ ]] || die "couldn't read $tags on $branch"
     current="$(base64 -d <<<"$encoded" | yq '.image.tag // ""')"
-  elif grep -q 'HTTP 404' "$errors"; then
+  elif grep -q 'Not Found (HTTP 404)' "$errors"; then
     echo "promote: $tags is new: the service's first pin there"
   else
     die "couldn't read $tags on $branch: $(head -c 300 "$errors")"

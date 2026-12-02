@@ -54,10 +54,12 @@ The runbook says how to open each. After each main build, CI opens a pull reques
 ## Add a service
 
 ```bash
-cd platform/cli && uv run plat new-service <name> --description "What it does." --owner <github-login> --tier 3
+cd platform/cli
+uv run plat new-service <name> --repositories-only    # a pull request: its image repositories, applied from main
+uv run plat new-service <name> --description "What it does, in one sentence." --owner <github-login> --tier 3
 ```
 
-It writes a Go HTTP service with the runtime contract, its image and tests, its chart values, catalog entry and runbook, and puts it in CI, the previews and the image registries' list. From there it takes the path every change takes: checks, a preview, the merge, and the promotion to prod ([runbook](docs/runbooks/new-service.md), [ADR 0102](docs/adr/0102-new-services-from-one-template-found-by-their-folders.md)).
+The second writes a Go HTTP service with the runtime contract, its image and tests, its chart values, catalog entry and runbook, and puts it in CI, the Makefile and the previews. From there it takes the path every change takes: checks, a preview, the merge, and the promotion to prod ([runbook](docs/runbooks/new-service.md), [ADR 0102](docs/adr/0102-new-services-from-one-template-found-by-their-folders.md)).
 
 ## Contributing
 

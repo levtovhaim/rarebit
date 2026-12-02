@@ -48,7 +48,7 @@ aws ecr get-login-password --region "$region" |
 
 # Each image the services in deploy/apps run, as that commit has them (ci/services.sh, ADR 0102)
 images="$(bash "$build/src/ci/services.sh" preview-images)" || die "couldn't list the images at $sha"
-deployed="$(bash "$build/src/ci/services.sh" deployed)"
+deployed="$(bash "$build/src/ci/services.sh" deployed)" || die "couldn't list the services at $sha"
 for svc in $images; do
   local_image="rarebit-$svc:main-$sha"
   remote="$registry/rarebit/$svc:main-$sha"

@@ -209,7 +209,10 @@ up() {
   # Images before Argo CD: its first sync needs every tag. One per image the services in deploy/apps run
   # (ci/services.sh, ADR 0102). Each tag names the commit it's built from, read just before its build, as the
   # image's own label is (the Makefile's IMAGE_SHA).
-  for img in $(bash ci/services.sh preview-images); do
+  local images deployed
+  images="$(bash ci/services.sh preview-images)" || die "couldn't list the images (ci/services.sh)"
+  deployed="$(bash ci/services.sh deployed)" || die "couldn't list the services (ci/services.sh)"
+  for img in $images; do
     step "Image: $img"
     built[$img]="$(build_and_push "$img" "local-$(source_tag)")"
   done
@@ -264,7 +267,7 @@ EOF
     [ -n "${built[$img]:-}" ] || die "deploy/apps/$svc runs rarebit/$img, which wasn't built"
     annotations+="
     rarebit/image-$svc: \"${built[$img]}\""
-  done < <(bash ci/services.sh deployed)
+  done <<<"$deployed"
   kc apply -f - <<EOF
 apiVersion: v1
 kind: Secret

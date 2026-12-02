@@ -839,10 +839,12 @@ else
   bad "web didn't render, so its timing wasn't checked"
 fi
 
-# The services plat new-service made (ADR 0102): their settings and defaults are the template's
-# (apps/<name>/README.md → Settings the deployment must get right). The ones above have their own rules.
+# Every other service of ours that serves, as plat new-service makes them (ADR 0102): the template's settings and
+# defaults (apps/<name>/README.md → Settings the deployment must get right). A service with other settings gets
+# rules of its own, like the ones above, and its name in this list.
 for svc in "${services[@]}"; do
-  [ -f "$root/apps/$svc/service.mk" ] || continue
+  case "$svc" in game | validator | web | redis) continue ;; esac
+  ours "$svc" && [ "$(yq '.mode // "deployment"' "$apps/$svc/values.yaml")" = deployment ] || continue
   if has "$svc"; then
     grace="$(timing "$svc" '.terminationGracePeriodSeconds')"
     pre="$(timing "$svc" '.containers[0].lifecycle.preStop.sleep.seconds // 0')"
