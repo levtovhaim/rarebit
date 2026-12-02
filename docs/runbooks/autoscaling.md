@@ -45,6 +45,7 @@ None while the players fit the pods there are. When more come, each pod takes mo
 | Prometheus down | Its own recovery (the operator restarts it); the fallback holds the game meanwhile. |
 | The query returns nothing | The game's ServiceMonitor, or the metric's name in the values: a PR. |
 | APIService unavailable | KEDA's metrics server: its pod and its certificate (the operator writes it into `kedaorg-certs` and the APIService's CA bundle). Restarting the operator (`kubectl -n keda rollout restart deploy/keda-operator`, state-changing) regenerates them. |
+| The operator's log says `ValidatingAdmissionPolicy 'keda-operator-fence'` … `denied request` | The fence (ADR 0105, `platform/policies/keda-operator-fence.yaml`) refused one of its writes: it may only change the CA of the APIService `v1beta1.external.metrics.k8s.io` and of the webhook configuration `keda-admission`, and write no Job. After a KEDA upgrade, check whether the chart renamed its service account or either object (`make deploy` checks the account): the fence's names change in a PR, never by removing its binding by hand. Anything else it refused is KEDA writing what it shouldn't: keep the fence, and look at the operator's image. |
 | At `maxReplicas` (`KubeHpaMaxedOut`) | More pods need room: raise `maxReplicas` in the environment's values (a PR), within what the NodePool allows. |
 | The target is wrong | A new load test (`docs/benchmarks/game-load.md`), then `targetPerPod` in a PR. |
 

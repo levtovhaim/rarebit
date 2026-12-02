@@ -201,9 +201,9 @@ spec:
     - group: external-secrets.io
       kind: ExternalSecret # prod (ADR 0071)
 ---
-# The golden path's rules (platform/policies): Kyverno ValidatingPolicies, and the previews' fence, a native
-# ValidatingAdmissionPolicy and its binding (ADR 0086), nothing else. The destination is Kyverno's namespace only
-# because an Application needs one; none of these belongs to a namespace.
+# The golden path's rules (platform/policies): Kyverno ValidatingPolicies, and two native ValidatingAdmissionPolicies
+# with their bindings, the previews' fence (ADR 0086) and KEDA's operator's (ADR 0105), nothing else. The destination
+# is Kyverno's namespace only because an Application needs one; none of these belongs to a namespace.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -212,7 +212,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  description: Kyverno ValidatingPolicies, and the previews' native admission fence (platform/policies)
+  description: Kyverno ValidatingPolicies, and native admission fences for previews and KEDA (platform/policies)
   sourceRepos:
     - https://github.com/levtovhaim/rarebit.git
   destinations:
@@ -221,7 +221,8 @@ spec:
   clusterResourceWhitelist:
     - group: policies.kyverno.io
       kind: ValidatingPolicy
-    # The previews' fence, which the API server enforces itself (platform/policies/preview-fence.yaml, ADR 0086)
+    # The fences the API server enforces itself: previews' (preview-fence.yaml, ADR 0086) and KEDA's operator's
+    # (keda-operator-fence.yaml, ADR 0105)
     - group: admissionregistration.k8s.io
       kind: ValidatingAdmissionPolicy
     - group: admissionregistration.k8s.io

@@ -87,5 +87,6 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0091](0091-agents-run-under-an-allowlist-and-an-os-sandbox.md) | Agents run in their own clones in the Linux home, under a permission allowlist and an OS sandbox | accepted |
 | [0092](0092-agent-load-on-ci-measured-by-replaying-their-commits.md) | What many agents do to CI is measured by replaying their commits as bursts of pull requests, the same commits on every fleet | accepted |
 | [0100](0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) | Alerts come from git as PrometheusRules, are unit-tested offline, and go through Alertmanager to one Slack channel; the game's first SLO alerts on its budget burn | accepted |
-| [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted |
+| [0101](0101-the-game-scales-on-players-with-keda.md) | The game scales on its players per pod with KEDA, and the chart leaves replicas to it | accepted; the operator's rights on every APIService and webhook as an accepted risk superseded by 0105 |
 | [0103](0103-macos-builds-on-main-not-on-pull-requests.md) | The macOS build runs on `main` and in manual runs, not on pull requests: GitHub's macOS pool drops jobs, and a red build on `main` opens an issue | accepted |
+| [0105](0105-keda-operator-fenced-by-a-native-admission-policy.md) | KEDA's operator is fenced by a native admission policy: only its own APIService's and webhook's CA, and no Jobs | accepted |
