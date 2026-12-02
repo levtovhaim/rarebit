@@ -71,6 +71,13 @@ while IFS=$'\t' read -r job result; do
       success | skipped) ok=yes ;;
     esac
     why="delivery: runs when there's something to deliver"
+  elif [ "$job" = native-on-main ]; then
+    # A report, not a check (ADR 0103): on main, when native failed, it opens or updates an issue. Skipped on
+    # every other run; when it runs, it must succeed, or nobody hears about the failure.
+    case "$result" in
+      success | skipped) ok=yes ;;
+    esac
+    why="report: runs on main when native failed"
   elif [ "$job" = images ]; then
     # The image builds (ADR 0061), one per service the changes job listed.
     if jq -e 'type == "array" and length == 0' <<<"${IMAGES:-}" >/dev/null 2>&1; then

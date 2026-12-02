@@ -16,7 +16,10 @@ die() {
   exit 2
 }
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The checkout whose folders it reads: the one it sits in, or RAREBIT_REPO_ROOT. CI's preview job runs the base
+# branch's copy of this script from outside the checkout, on the pull request's own deploy/apps (ci.yml).
+root="${RAREBIT_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+[ -d "$root/deploy/apps" ] || die "no deploy/apps in $root"
 name_re='^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
 
 images() {

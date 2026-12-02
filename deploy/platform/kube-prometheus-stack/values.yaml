@@ -9,11 +9,25 @@
 # Every image is pinned by digest, as everywhere (CLAUDE.md rule 4): the charts add "@sha256:" to each sha
 # (kube-state-metrics only "@"), and deploy/test/render.sh checks every rendered image.
 
-# Alertmanager (ADR 0100). Every alert goes to one Slack channel through an incoming webhook (Slack's free
-# plan), except the chart's Watchdog and InfoInhibitor, which exist to always fire and go nowhere. The
-# webhook's URL is a secret: it's read from the Secret alertmanager-slack (key url), never from git, and the
-# Secret is optional. Without it Alertmanager still holds and shows every alert (its UI, Grafana), and each
-# notification fails, which the chart's AlertmanagerFailedToSendAlerts reports (docs/runbooks/alerts.md).
+# Two of the chart's default rules assume a fixed set of nodes: KubeCPUOvercommit and KubeMemoryOvercommit
+# fire when the pods' requests wouldn't fit after losing one node. In prod, Karpenter adds a node whenever
+# pods don't fit (deploy/platform/karpenter-nodes), so both fire on every up and point at nothing to do; kind
+# is a dev cluster on one machine. Off in both. A pod that really can't be placed still shows, through the
+# chart's KubePodNotReady and KubeDeploymentReplicasMismatch.
+defaultRules:
+  disabled:
+    KubeCPUOvercommit: true
+    KubeMemoryOvercommit: true
+
+# Alertmanager (ADRs 0100, 0110). Every alert goes to one Slack channel through an incoming webhook (Slack's
+# free plan). The chart's Watchdog, which always fires, pings a heartbeat check outside the cluster about
+# every minute (a dead man's switch, healthchecks.io's free plan): when the pings stop, because Prometheus,
+# Alertmanager or the whole cluster is gone, the check emails. AlertmanagerFailedToSendAlerts goes to Slack
+# and to that check's failure path, so a broken webhook still reaches someone. Both URLs are secrets: read
+# from files in the Secrets alertmanager-slack and alertmanager-heartbeat, never from git; in prod External
+# Secrets makes them from SSM (deploy/platform/external-secrets-config). Both Secrets are optional: without
+# one, Alertmanager still holds and shows every alert (its UI, Grafana), and each notification there fails,
+# which AlertmanagerFailedToSendAlerts reports (docs/runbooks/alerts.md).
 # deploy/test/alerts.sh checks this config with amtool and tests its routes.
 alertmanager:
   enabled: true
@@ -45,11 +59,29 @@ alertmanager:
       group_interval: 5m
       repeat_interval: 12h
       routes:
-        # Always firing, on purpose: the chart's dead man's switch and its info inhibitor. Nothing receives
-        # the heartbeat yet, so it goes nowhere instead of to the channel every 12 h.
+        # Always firing, on purpose: the chart's dead man's switch. Resent every minute to the heartbeat
+        # check, which emails when the pings stop (a flush every group_interval resends it once the last
+        # send is a repeat_interval old: in practice every 1 to 2 minutes).
+        - receiver: heartbeat
+          matchers:
+            - alertname = "Watchdog"
+          group_wait: 0s
+          group_interval: 1m
+          repeat_interval: 1m
+        # Also always firing: the chart's info inhibitor, which only hides info alerts
         - receiver: "null"
           matchers:
-            - alertname =~ "Watchdog|InfoInhibitor"
+            - alertname = "InfoInhibitor"
+        # Delivery itself failing. Slack can't be trusted to carry this one (it may be what fails), so it
+        # also goes to the heartbeat check's failure path, which emails at once ("down") until the next
+        # Watchdog ping ("up"). And to Slack, for when the heartbeat is what fails.
+        - receiver: heartbeat-fail
+          matchers:
+            - alertname = "AlertmanagerFailedToSendAlerts"
+          continue: true
+        - receiver: slack
+          matchers:
+            - alertname = "AlertmanagerFailedToSendAlerts"
         # The chart's informational alerts (CPU throttling and the like): in Alertmanager and Grafana only
         - receiver: "null"
           matchers:
@@ -85,6 +117,18 @@ alertmanager:
             send_resolved: true
             title: '{{ template "rarebit.title" . }}'
             text: '{{ template "rarebit.text" . }}'
+      # The check counts any request as a ping; the JSON body (the alert's labels and annotations, never a
+      # secret) shows in its log. A resolved Watchdog never comes, and a resolved failure isn't a ping.
+      - name: heartbeat
+        webhook_configs:
+          - url_file: /etc/alertmanager/heartbeat/url
+            send_resolved: false
+            timeout: 10s
+      - name: heartbeat-fail
+        webhook_configs:
+          - url_file: /etc/alertmanager/heartbeat/fail-url
+            send_resolved: false
+            timeout: 10s
     templates:
       - /etc/alertmanager/config/*.tmpl
   # Each message: the status and alert name, then per alert its summary and its runbook (every rule of ours
@@ -115,15 +159,24 @@ alertmanager:
         memory: 32Mi
       limits:
         memory: 128Mi
-    # The webhook's URL, from the Secret alertmanager-slack if it exists (optional: the pod starts without it)
+    # The URLs, from the Secrets alertmanager-slack and alertmanager-heartbeat if they exist (optional: the pod
+    # starts without them). Alertmanager reads each file at each notification, so a Secret made or changed
+    # later is used within about a minute (the kubelet's refresh), with no restart.
     volumes:
       - name: slack
         secret:
           secretName: alertmanager-slack
           optional: true
+      - name: heartbeat
+        secret:
+          secretName: alertmanager-heartbeat
+          optional: true
     volumeMounts:
       - name: slack
         mountPath: /etc/alertmanager/slack
+        readOnly: true
+      - name: heartbeat
+        mountPath: /etc/alertmanager/heartbeat
         readOnly: true
 
 # Not on kind

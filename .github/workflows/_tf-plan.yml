@@ -192,10 +192,13 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null
           fi
 
+      # The base's pins and action, not the pull request's: this job may write on the pull request, and a local
+      # action runs code from the checkout (ci/test-write-jobs.sh).
       - name: Check out the tools' pins
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: |
             .mise.toml
             .github/actions/mise-tools

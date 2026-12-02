@@ -14,6 +14,8 @@
 3. When `pr-<n>` is Synced and Healthy, Argo CD comments the address on the pull request, as the previews GitHub App: `http://pr-<n>.preview.localhost:8090` on kind.
 4. Closing the pull request, or removing its label, deletes both Applications and with them the namespace and everything in it. The janitor (`.github/workflows/previews.yml`) drops the state file, and takes the label off a pull request idle for 48 hours.
 
+**Whose scripts run:** these jobs hold a write token (the previews branch, labels, comments), so none runs a pull request's own `ci/` before it merges: the `preview` job runs the base branch's `ci/preview-state.sh` (`git show 'HEAD^1:ci/...'`, as `ci-ok` runs the base's promotion guard), the janitor the default branch's `ci/preview-janitor.sh`, and `promote` runs on main only. A change to one of those scripts takes effect once it merges. `ci/test-write-jobs.sh` (`make check`) fails any job a pull request runs with write access that runs a `ci/` script or a local action from the pull request's checkout.
+
 **A promotion** (ADR 0084): after a main build that pushed images, ci.yml's `promote` job opens `promote/main-<sha7>` as the promoter GitHub App, pinning the new digests in `deploy/envs/<env>/<service>/image-tags.yaml`, and turns on auto-merge. It merges itself when ci-ok passes; Argo CD then rolls the environment out from git.
 
 ## Impact on players

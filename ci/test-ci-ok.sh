@@ -86,6 +86,12 @@ verdict "a preview cancelled" 1 '["web"]' $ok game=skipped web=success preview=c
 EVENT=push verdict "main's promotion opened" 0 '[]' $ok game=success web=success promote=success
 EVENT=push verdict "nothing to promote" 0 '[]' $ok game=success web=success promote=skipped
 EVENT=push verdict "a promotion that failed" 1 '[]' $ok game=success web=success promote=failure
+# The native report (ADR 0103): skipped on pull requests and on a green main; on main it must succeed.
+verdict "no native report on a pull request" 0 '["web"]' $ok game=skipped web=success native-on-main=skipped
+EVENT=push verdict "a native failure on main, reported" 1 '[]' $ok game=success web=failure native-on-main=success
+EVENT=push verdict "a native report that failed" 1 '[]' $ok game=success web=success native-on-main=failure
+EVENT=push verdict "a native report that was cancelled" 1 '[]' $ok game=success web=success native-on-main=cancelled
+EVENT=push verdict "a green main, no report" 0 '[]' $ok game=success web=success native-on-main=skipped
 
 # When the picked checks are unknown, every check must have passed.
 verdict "the changes job failed" 1 '' runners=success changes=failure lint=success game=skipped web=skipped

@@ -66,3 +66,7 @@
 - An agent commit that touches `.github/`, `ci/`, `infra/` or `.mise.toml` is refused before any push.
 - `plat agents run` refuses an App that was given Workflows (or anything else) by mistake.
 - The agents' pull requests show `rarebit-agents[bot]` as the author, never the admin.
+
+## Note (2026-12-02)
+
+The protected paths grew, as the same decision applied further: an audit found that an agent could change a value and the check that guards it in one commit. Also protected now: the add-ons' values (`deploy/platform/`, except `deploy/platform/dashboards/`, which only changes what Grafana shows), the shared chart (`deploy/charts/`), the tests that guard them (`deploy/test/`), the local cluster's setup (`deploy/kind/`), and the services' owners and tiers (`catalog/`).

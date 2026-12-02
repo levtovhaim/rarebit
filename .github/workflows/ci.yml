@@ -9,7 +9,9 @@ name: ci
 # gate, which never leaves GitHub-hosted runners.
 #
 # A pull request runs its own version of this file, of ci/ and of every script and test its checks
-# run: a change to the CI wiring is caught in review (CODEOWNERS), not by these checks. Fork pull
+# run: a change to the CI wiring is caught in review (CODEOWNERS), not by these checks. A job that holds
+# a write token runs the base's copy of its ci/ script instead (preview, ci-ok's promotion guard), so a
+# change to ci/ alone never runs with write access before it merges (ci/test-write-jobs.sh). Fork pull
 # requests run only after a maintainer approves them (the repository's setting for all external
 # contributors). The heavy-build jobs run on Incredibuild's runners, and a fork can change any job's
 # runner or code, so read a fork's whole diff before approving.
@@ -194,8 +196,8 @@ jobs:
       tools: helm kubeconform jq aqua:mikefarah/yq helm-ct kube-linter github:helm-unittest/helm-unittest aqua:prometheus/prometheus aqua:prometheus/alertmanager
       targets: deploy
 
-  # native and validator are the compile-bound checks, so heavy-build, until #67's measurements
-  # settle whether they're past ADR 0005's break-even (docs/benchmarks/ci-runners.md).
+  # validator is the compile-bound check past the break-even with Incredibuild's start-up, so heavy-build;
+  # native's build is shorter, so light (_build-native.yml, ADR 0104).
   cli:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'cli')
@@ -209,14 +211,16 @@ jobs:
       tools: python uv jq aqua:mikefarah/yq
       targets: cli
 
-  # The C++ code on every OS it ships for (ADR 0064): Linux, Windows and macOS.
+  # The C++ code on every OS it ships for (ADR 0064): Linux and Windows on every pull request and in the merge
+  # queue, and macOS too on main and in manual runs (ADR 0103). GitHub's macOS pool drops jobs often enough to
+  # block merges for capacity alone; main runs many times a day, and native-on-main reports a red build there.
   native:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'native')
     strategy:
       fail-fast: false
       matrix:
-        os: [linux, windows, macos]
+        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["linux","windows"]' || '["linux","windows","macos"]') }}
     uses: ./.github/workflows/_build-native.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -301,6 +305,9 @@ jobs:
   # pull request gets the label preview. Its write token is the job's own, for this repository only.
   # It runs whatever the image jobs' overall result (unless the run was cancelled): an image a preview doesn't run
   # (bots) failing mustn't hold a preview back. preview-state.sh still refuses one without every image it runs.
+  # The scripts that hold the write token are the base branch's copies, as ci-ok runs the base's promotion guard:
+  # a pull request's own ci/ runs with a write token only once it's merged (ci/test-write-jobs.sh). Which images
+  # the preview runs is the pull request's own deploy/apps, read as data (ci/services.sh, ADR 0102).
   preview:
     needs: [runners, changes, images]
     if: ${{ !cancelled() && needs.changes.outputs.preview == 'true' && needs.images.result != 'skipped' }}
@@ -310,11 +317,12 @@ jobs:
       contents: write # the previews branch
       pull-requests: write # the label
     steps:
-      # ci/, and deploy/apps, whose services say which images a preview runs (ci/services.sh)
+      # GitHub's merge commit and its base (HEAD^1); the merge commit's deploy/apps says which images a preview runs
       - name: Check out ci/ and deploy/apps/
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
           sparse-checkout: |
             ci
             deploy/apps
@@ -324,16 +332,26 @@ jobs:
           pattern: digest-*
           merge-multiple: true
           path: ${{ runner.temp }}/digests
-      - name: Publish the preview's state
+      - name: Publish the preview's state (the base's own script)
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash ci/preview-state.sh "$RUNNER_TEMP/digests"
+        run: |
+          git rev-parse --verify --quiet 'HEAD^2' >/dev/null ||
+            { echo "::error::HEAD isn't GitHub's merge commit, so its base is unknown"; exit 1; }
+          git show 'HEAD^1:ci/preview-state.sh' >"$RUNNER_TEMP/preview-state.sh"
+          # The base's service list script too, which preview-state.sh runs from beside itself (a base from before
+          # ADR 0102 has none, and its preview-state.sh doesn't use it), reading this checkout's deploy/apps.
+          if git cat-file -e 'HEAD^1:ci/services.sh' 2>/dev/null; then
+            git show 'HEAD^1:ci/services.sh' >"$RUNNER_TEMP/services.sh"
+          fi
+          RAREBIT_REPO_ROOT="$GITHUB_WORKSPACE" bash "$RUNNER_TEMP/preview-state.sh" "$RUNNER_TEMP/digests"
 
   # Main's promotion (ADR 0084): after a main build pushed images, the promoter GitHub App opens a pull request
   # that pins them by digest in each environment, and turns on its auto-merge. Its key is in the GitHub
-  # environment promotion, which only main may use (a repository setting). One at a time, in order.
+  # environment promotion, which only main may use (a repository setting). One at a time, in order. It runs on
+  # main only, so ci/promote.sh is main's own, merged copy.
   promote:
     needs: [runners, changes, images]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.images.result == 'success'
@@ -391,9 +409,38 @@ jobs:
       RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
       INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
 
+  # On main, a red or dropped native build (macOS above all, which pull requests don't run, ADR 0103) opens an
+  # issue, or comments on the open one, so it doesn't wait for the next pull request that touches native/.
+  native-on-main:
+    name: report a native failure on main
+    needs: [runners, native]
+    if: always() && github.event_name == 'push' && (needs.native.result == 'failure' || needs.native.result == 'cancelled')
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open the issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          RESULT: ${{ needs.native.result }}
+        run: |
+          title="native: the build failed on main"
+          body="The native check was ${RESULT} on main at ${SHA:0:7} (macOS runs only on main, ADR 0103): ${RUN_URL}"
+          open="$(gh issue list --state open --search "\"$title\" in:title" --json number,title |
+            jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
+
   ci-ok:
     name: ci-ok
-    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, validator, game, web, bots, images, preview, promote]
+    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, native-on-main, validator, game, web, bots, images, preview, promote]
     # always(), not !cancelled(): GitHub counts a skipped required check as passed, so ci-ok must run,
     # and fail, when the run is cancelled or a job it waits for failed.
     if: always()

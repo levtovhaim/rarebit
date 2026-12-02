@@ -212,6 +212,7 @@ deploy docs/runbooks/game.md the alerts test checks each alert's runbook section
 deploy platform/env.sh the render test checks the kinds prod's teardown deletes
 cli deploy/argocd/apps/previews.yaml plat new-service's tests find where it adds a service to the previews
 cli infra/live/_global/shared.hcl plat new-service's tests find where it adds a service's image repositories
+deploy infra/live/_global/shared.hcl the render test checks the ExternalSecrets read its alerting parameters
 EOF
 
 # Every workflow ci.yml runs, directly or through another one, and every local action a step of one
