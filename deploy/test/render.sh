@@ -296,6 +296,7 @@ for env in "${environments[@]}"; do
   if has_keda "$env"; then
     scaled="$(cat "$tmp/${env}"_*.yaml 2>/dev/null | yq ea -N '[select(.kind == "ScaledObject") | .metadata.name] | sort | join(",")')"
     assert "$env: the game has a ScaledObject (${scaled:-none})" test "$scaled" = game
+    websockets=""
     for svc in "${services[@]}"; do
       f="$tmp/${env}_${svc}.yaml"
       [ -f "$f" ] && [ "$(yq ea -N '[select(.kind == "Deployment")] | length' "$f")" = 1 ] || continue
@@ -306,11 +307,21 @@ for env in "${environments[@]}"; do
         assert "$env/$svc: its ScaledObject scales its own Deployment, never below 1, on Prometheus, holding replicas when it can't read it" \
           test "$(yq ea -N "select(.kind == \"ScaledObject\") | ((.spec.scaleTargetRef.name == \"$svc\") and (.spec.minReplicaCount >= 1) and (.spec.maxReplicaCount >= .spec.minReplicaCount)
             and ((.spec.triggers | length) == 1) and (.spec.triggers[0].type == \"prometheus\") and (.spec.fallback.behavior == \"currentReplicasIfHigher\"))" "$f")" = true
+        # Its players hold WebSockets (an Ingress for /socket.io, ADR 0020): a rollout starts every new pod at once, so a
+        # player drained from an old pod lands on a new one, never on an old pod that drains next. A count would cover
+        # only some of the pods KEDA started (ADR 0106).
+        if [ "$(yq ea -N '[select(.kind == "Ingress") | .spec.rules[].http.paths[].path] | any_c(. == "/socket.io")' "$f")" = true ]; then
+          websockets+="$svc "
+          assert "$env/$svc: autoscaled with WebSockets, so a rollout starts every new pod at once (maxSurge 100%) and stops none first" \
+            test "$(yq ea -N 'select(.kind == "Deployment") | .spec.strategy.rollingUpdate.maxSurge + " " + (.spec.strategy.rollingUpdate.maxUnavailable | tostring)' "$f")" = "100% 0"
+        fi
       else
         assert "$env/$svc: no ScaledObject, so its Deployment has its replicas" \
           test "$(yq ea -N 'select(.kind == "Deployment") | (.spec.replicas >= 1)' "$f")" = true
       fi
     done
+    # The surge check above found the game: an Ingress path renamed would skip it without a word.
+    assert "$env: the autoscaled WebSocket services are the game (${websockets:-none})" test "$websockets" = "game "
   else
     scaled="$(for svc in "${services[@]}"; do render "$svc" "$env" --api-versions keda.sh/v1alpha1/ScaledObject 2>/dev/null; done |
       yq ea -N '[select(.kind == "ScaledObject") | .metadata.name] | sort | join(",")')"
@@ -961,6 +972,9 @@ refuse "no resources" redis --set resources=null
 refuse "no memory limit" redis --set resources.limits=null
 refuse "a CPU limit (it only throttles)" redis --set resources.limits.cpu=1
 refuse "Recreate with more than one replica (every pod stops at once)" game --set rollout.strategy=Recreate
+refuse "a surge of 0%" game --set-string rollout.maxSurge=0%
+refuse "a surge over 100%" game --set-string rollout.maxSurge=150%
+refuse "a surge that's neither a count nor a percentage" game --set-string rollout.maxSurge=all
 refuse "an ingress class other than alb or traefik" redis --set ingress.className=nginx
 refuse "a local registry other than kind's" game --set image.registry=localhost:5000
 refuse "our image with no registry from the environment" game --set global.registry=

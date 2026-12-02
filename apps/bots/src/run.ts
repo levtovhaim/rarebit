@@ -23,6 +23,8 @@ export interface Summary {
   failures: Array<{ room: string | null; failure: string | null }>;
   game_ms: ReturnType<typeof percentiles>;
   reconnects: number;
+  /** Players (a bot in one game) by how many times they reconnected in that game: {"0": n, "1": m, ...} */
+  players_by_reconnects: Record<string, number>;
   resumes: number;
   latency_ms: ReturnType<Stats["summary"]>["latency_ms"];
   counts: ReturnType<Stats["summary"]>["counts"];
@@ -73,6 +75,8 @@ export async function run(config: Config, deps: GameDeps, controls: Controls, lo
   const failed = reports.length - ok - aborted;
   const stats = deps.stats.summary();
   const passed = config.mode === "synthetic" ? ok === 1 : failed <= config.maxFailed && ok > 0;
+  const playersByReconnects: Record<string, number> = {};
+  for (const n of reports.flatMap((r) => r.reconnects_by_bot)) playersByReconnects[n] = (playersByReconnects[n] ?? 0) + 1;
   return {
     mode: config.mode,
     games: reports.length,
@@ -84,6 +88,7 @@ export async function run(config: Config, deps: GameDeps, controls: Controls, lo
     failures: reports.filter((r) => !r.ok && !r.aborted).slice(0, 20).map((r) => ({ room: r.room, failure: r.failure })),
     game_ms: percentiles(reports.filter((r) => r.ok).map((r) => r.duration_ms)),
     reconnects: reports.reduce((n, r) => n + r.reconnects, 0),
+    players_by_reconnects: playersByReconnects,
     resumes: reports.reduce((n, r) => n + r.resumes, 0),
     latency_ms: stats.latency_ms,
     counts: stats.counts,

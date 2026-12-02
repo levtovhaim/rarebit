@@ -74,3 +74,35 @@ Prod, brought up from main (`plat env up`), with the game at `main-38632e0`: KED
 **What this run doesn't show:** at 15:51 one bots pod finished with more than 2 failed games, and because the Job had `backoffLimit: 0`, the Job failed and took the other 29 down before they wrote their summaries, so the bots' failure reasons and their reconnect counts per player are lost. The game's side saw no error. The next run uses an Indexed Job with a backoff limit per index, and keeps the bots' logs. How many times a player reconnects in one rollout at 6 pods (with `maxSurge: 2`, a drained player can land on an old pod and be drained again) is still to measure.
 
 **Also seen:** on a new environment the game runs at one pod for about 7 minutes (15:25:38 to 15:32:30), until KEDA's HPA exists and raises it to its minimum of 2: the chart leaves `replicas` out as soon as autoscaling is on, before KEDA serves its kind (docs/runbooks/autoscaling.md).
+
+## Rolling restarts under KEDA, on kind (2026-12-02)
+
+How many times a player reconnects in one rolling restart of the game at 4 pods, with `maxSurge: 2` (main) and with `maxSurge: "100%"` (ADR 0106). The question from the EKS run above, which lost its counts.
+
+**Method.**
+- kind (3 nodes, Kubernetes 1.37), the game's code as on `main` (this change touches only its chart values), KEDA scaling it 2 to 4 at 100 players per pod.
+- The load: an Indexed Job of 10 bots pods, each `load --rooms 8 --players 6 --games 2` (480 players), straight to the game's Service, the bots image built with the per-player counts (`reconnects_by_bot`). `backoffLimitPerIndex: 0` and `maxFailedIndexes: 10`, so a pod whose games fail ends alone and the others keep playing; each pod's log streamed to its own file from its start.
+  ```yaml
+  spec:
+    completionMode: Indexed
+    completions: 10
+    parallelism: 10
+    backoffLimitPerIndex: 0
+    maxFailedIndexes: 10
+  ```
+- The restart: once every room's first game had ended and a minute had passed (the players had reconnected for their second game and spread over the 4 pods KEDA had started), `kubectl rollout restart deployment/game`.
+- The count: the games running at the restart (started before it, ended after it), each player's reconnects in that game.
+- Two speeds of new pod: as kind starts them (ready in a few seconds), and with `minReadySeconds: 30` set on the Deployment for the run, standing in for a new pod that waits for a node (Karpenter took about 30 s for one in the EKS run above).
+
+**Results** (each run: 160 games, all finished, none failed; every reconnect was a `server:draining`):
+
+| Run | Players per pod at the restart | Rollout | Players reconnected once | Twice | Reconnect p95 per bots pod | Answer ack p95 per bots pod |
+|---|---|---|---|---|---|---|
+| `maxSurge: 2`, fast pods | 114–134 | 23 s, in 3 steps | 480 | 0 | 2.8–3.6 s | 43–90 ms |
+| `maxSurge: 2`, slow pods | 109–127 | 78 s | 393 | **87 (18.1%)** | 2.1–2.6 s | 29–71 ms |
+| `maxSurge: "100%"`, slow pods | 103–131 | 63 s | 480 | 0 | 2.3–2.6 s | 73–143 ms |
+| `maxSurge: "100%"`, fast pods | 103–127 | 23 s | 480 | 0 | 5.9–6.5 s | 81–145 ms |
+
+- **With fast pods, the waves overlap:** a new pod is ready within a few seconds, before the 15 s drain delay of the first old pods ends, so when their players are told to move, the other old pods are already unready and out of the Service. Nobody lands on an old pod, whatever the surge.
+- **With slow pods, a surge of 2 drains 18% of the players twice:** the first old pods' players move while the second wave's new pods aren't available yet, so the old pods still serve, and about a third of the moving players (87 of the roughly 240 on the first two pods) land on one and are drained again. A surge of 100% starts every new pod first, and every player moved once.
+- **Latency:** in the two runs with `"100%"`, the answer ack p95 per bots pod was higher (73 to 145 ms against 29 to 90), still far inside the SLO's 250 ms; the fast-pod run's reconnects also took longer (p95 about 6 s against 2 to 4). All old pods drain together then, so their players reconnect in the same 2 s window; but the slow-pod run with `"100%"` drained them together too and reconnected as fast as the others, and the machine ran other builds during both, so these four runs don't settle the cause; a repeat of the fast-pod pair on EKS would.
