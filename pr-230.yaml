@@ -1,8 +1,0 @@
-# Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #230 runs
-# this commit, with these images (ADR 0082).
-preview:
-  sha: 1a47b5567ee04a0f33ea7edffc7e1ab8baec3bcc
-  images:
-    validator: pr-230-1a47b55@sha256:c079e966afe4026196e3966ab61e4df42ad514f0d3200d90e2d034afc0bb5362
-    game: pr-230-1a47b55@sha256:1c958842236d3a2a14eda078901341d8d106ae95f93fff0da360f7ba447f814c
-    web: pr-230-1a47b55@sha256:ac198a89c4ed49d1cdf39272a08351a962136922078be2b1a9e683a792527ed8
