@@ -135,12 +135,21 @@ describe("the state reducer", () => {
     expect(reducer(s, { type: "state", room: room({ code: "ABCDEF" }), receivedAt: 0 })).toBe(s);
   });
 
-  it("keeps the rotated token, and drops the seat when the room is lost", () => {
+  it("keeps the rotated token and the answer sent, and drops the seat when the room is lost", () => {
     let s = reducer(initialState, { type: "seated", seat, room: room(), receivedAt: 0 });
-    s = reducer(s, { type: "token", token: "t2" });
+    s = reducer(s, { type: "answered", round: 1, text: "ברווז" });
+    s = reducer(s, { type: "resumed", seat: { ...seat, token: "t2" } });
     expect(s.seat?.token).toBe("t2");
+    expect(s.sent).toEqual({ round: 1, text: "ברווז" });
     s = reducer(s, { type: "lost" });
     expect(s).toMatchObject({ lost: true, seat: null, room: null });
+  });
+
+  it("seats the player again after a reload: the seat from storage comes back through the resume", () => {
+    let s = reducer(initialState, { type: "resumed", seat: { ...seat, token: "t2" } });
+    s = reducer(s, { type: "state", room: room(), receivedAt: 0 });
+    expect(s.seat).toEqual({ ...seat, token: "t2" });
+    expect(s.room?.code).toBe(seat.roomCode);
   });
 
   it("tracks the connection", () => {

@@ -41,7 +41,7 @@ export type Action =
   | { type: "reconnecting"; reason: "dropped" | "draining" }
   | { type: "seated"; seat: Seat; room: RoomSnapshot; receivedAt: number }
   | { type: "state"; room: RoomSnapshot; receivedAt: number }
-  | { type: "token"; token: string }
+  | { type: "resumed"; seat: Seat }
   | { type: "answered"; round: number; text: string }
   | { type: "suggested"; round: number; answer: string; word: string }
   | { type: "dismissSuggestion" }
@@ -105,8 +105,10 @@ export function reducer(state: State, action: Action): State {
       // A snapshot for another room (a late push from one we left) is ignored.
       if (state.seat && action.room.code !== state.seat.roomCode) return state;
       return withRoom(state, action.room, action.receivedAt);
-    case "token":
-      return state.seat ? { ...state, seat: { ...state.seat, token: action.token } } : state;
+    case "resumed":
+      // Back in the room, with the rotated token. After a reload the page starts with no seat: the one
+      // from storage comes back here, once the server has taken it. What was sent in the round stays.
+      return { ...state, seat: action.seat };
     case "answered":
       // Any new answer drops the offer: it was for the answer before.
       return { ...state, sent: { round: action.round, text: action.text }, suggestion: null, error: null };

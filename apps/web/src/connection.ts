@@ -180,7 +180,7 @@ export class GameConnection {
         if (reply.ok) {
           const next = { ...seat, token: String(reply.token) };
           this.setSeat(next);
-          this.o.dispatch({ type: "token", token: next.token });
+          this.o.dispatch({ type: "resumed", seat: next });
           this.onState(reply.state as RoomSnapshot);
           break;
         }
