@@ -274,14 +274,16 @@ done
 # A vendor runner can write Actions cache entries whatever a workflow says, so no job restores one
 # (ADR 0044). The runner measurements (spike-runner.yml) keep their own, read only by themselves. The setup
 # actions restore a package cache unless told not to: the one allowed is setup-node with its package cache
-# off and no cache input (Node on Windows, ADR 0120).
+# off and no cache input (Node on Windows, ADR 0120). Owner and repository names match in any case, as GitHub
+# resolves them.
 # shellcheck disable=SC2016 # yq's own expressions
-cache_steps='[(.jobs // {})[] | (.steps // [])[] | select((.uses // "") | test("^(actions/cache|jdx/mise-action|actions/setup-)"))
-  | select(((.uses | test("^actions/setup-node@")) and (.with["package-manager-cache"] == false)
+cache_steps='[(.jobs // {})[] | (.steps // [])[] | select((.uses // "") | test("(?i)^(actions/cache|jdx/mise-action|actions/setup-)"))
+  | select(((.uses | test("(?i)^actions/setup-node@")) and (.with["package-manager-cache"] == false)
     and ((.with // {}) | has("cache") | not)) | not)] | length'
 caches_in() { yq "$cache_steps" "$1"; }
 cachers=""
-for f in "$root"/.github/workflows/*.yml; do
+for f in "$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml; do
+  [ -f "$f" ] || continue
   case "$f" in */spike-runner.yml) continue ;; esac
   [ "$(caches_in "$f")" = 0 ] || cachers+=" $(basename "$f")"
 done
@@ -295,6 +297,8 @@ step_caches() {
 off=$'        with:\n          package-manager-cache: false\n'
 assert "the cache rule flags actions/cache" test "$(step_caches 'actions/cache@abc')" = 1
 assert "the cache rule flags mise-action" test "$(step_caches 'jdx/mise-action@abc')" = 1
+assert "the cache rule flags actions/cache in other case" test "$(step_caches 'Actions/Cache@abc')" = 1
+assert "the cache rule flags setup-node in other case" test "$(step_caches 'ACTIONS/setup-node@abc')" = 1
 assert "the cache rule flags setup-node with its default package cache" test "$(step_caches 'actions/setup-node@abc')" = 1
 assert "the cache rule flags setup-node with a cache input" \
   test "$(step_caches 'actions/setup-node@abc' "$off"$'          cache: npm\n')" = 1

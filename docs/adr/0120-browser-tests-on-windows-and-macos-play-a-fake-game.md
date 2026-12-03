@@ -1,6 +1,6 @@
 # 0120. The browser tests play a fake game server on Windows and macOS, and on Windows they run on Incredibuild
 
-- **Status:** accepted; supersedes part of ADR 0005 (the `e2e` class on Windows) and part of ADR 0103 (its report job, now `report-on-main` for `native` and `e2e-fake`)
+- **Status:** accepted; supersedes part of ADR 0005 (the `e2e` class on Windows) and part of ADR 0103 (its report job, now `report-on-main` for `native` and `e2e-fake`); adds to ADR 0061 (the push job loads the image artifact only when its sha256 is the one the build job gave)
 - **Date:** 2026-12-03
 - **Deciders:** platform owner
 
@@ -24,7 +24,8 @@
 - **When it runs** (`ci/checks.yaml`): changes to `tests/e2e/`, `tests/fake-game/`, `apps/web/` or `data/categories/`. A change to the game alone doesn't run it: the fake doesn't run the game's code, and a protocol change the page sees changes `apps/web` too.
 - **macOS on `main` and in manual runs only,** ADR 0103's pattern: the matrix has no macOS leg on pull requests and in the merge queue, so `ci-ok` never waits for macOS there. On `main`, a failed or cancelled `e2e-fake` opens an issue, "e2e-fake: the browser tests failed on main", or comments on the open one. The job that did this for `native` (`native-on-main`) is now `report-on-main` for both checks; native's issue title is unchanged.
 - **Runners** (`ci/runner-policy.yaml`, class `e2e`):
-  - **Windows: Incredibuild.** The job holds no credential (no AWS role, no `id-token`, no secrets, a read-only token), and the fake needs no Docker. WIN_NUMBERS
+  - **Windows: Incredibuild.** The job gets no AWS role, no `id-token`, no secrets and a read-only token, and the fake needs no Docker. Its first run (run 47104697418) waited 5 min 10 s for a machine and ran 1 min 42 s (the script 90 s: build 3 s, install 19 s, the suite 67 s); Chromium, Firefox and WebKit passed 7 of 7 each, with at most 3.6 GB of the 8 GB in use.
+  - **What every job in a run holds:** the run's artifact token, a vendor runner's job too, and it can replace another job's artifact. So the push job loads an image only when its file has the sha256 the build job gave as an output (`_build-service.yml`), which no other job can set. The digests that preview and promote read are checked by format only: a replaced one can point at another image already in the repository, not at a new one.
   - **macOS: GitHub-hosted,** since no Incredibuild macOS runner has run a job. Moving it is one line, `e2e.macos: incredibuild`, after a probe has run on the label and it's added to the policy's `fleets` and `.github/actionlint.yaml`.
   - **Linux: Incredibuild,** the class's runner since ADR 0119; the fake's leg shares it.
 - **Node:** on Linux and macOS, the `.mise.toml` pin through `mise-tools`. On Windows, where `mise-tools` doesn't run (ADR 0064), the same pin, read from `.mise.toml`, through `actions/setup-node` pinned by SHA with its package cache off. The cache rule (`ci/test-changed-checks.sh`, ADR 0044) allows that one shape of setup action and still fails any other.
@@ -52,6 +53,7 @@
   - **Incredibuild's Windows machine has 8 GB** for three browsers and the build; the script prints the peak, and the policy line records it;
   - **Incredibuild's queue had two modes** on the day of ADR 0119 (about 10 to 45 s, or about 5 minutes), and the Windows job waits in the same queue;
   - **Node on Windows comes through `setup-node`,** checked only by HTTPS, not by a pinned hash as `mise-tools` checks its own download;
+  - **a vendor job holds the run's artifact token** (above): a new job that trusts an artifact checks it against the producing job's output;
   - **a failure only macOS shows merges,** and `main` goes red until a follow-up fixes it, as for `native`.
 
 ## How we'll know it was right

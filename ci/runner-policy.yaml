@@ -56,7 +56,7 @@ classes:
     # it holds no credential. Linux and Windows also play the suite against the fake game (e2e-fake, ADR 0120),
     # which needs no Docker; it holds no credential either.
     linux: incredibuild
-    windows: incredibuild # PEAK_MEMORY
+    windows: incredibuild # peak 3.6 GB of 8 GB in use with three browsers (run 47104697418)
     macos: github # no Incredibuild macOS runner has run a job yet (see fleets); moving it is this line
   tf-plan: # Terraform plans: Linux, seconds of CPU
     linux: github

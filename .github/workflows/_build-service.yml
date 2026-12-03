@@ -11,7 +11,10 @@ name: _build-service
 #         service: game
 #
 # Two jobs, so that nothing a build runs can get at AWS:
-# - build: builds the image, checks it names its commit, scans it, and hands it to push as an artifact.
+# - build: builds the image, checks it names its commit, scans it, and hands it to push as an artifact, with
+#   the artifact's sha256 as a job output. Every job in the run holds the run's artifact token, a vendor
+#   runner's job too, and could replace the artifact; a job's outputs only that job sets, so push loads only
+#   the bytes whose hash build gave.
 #   No OIDC token: a compromised tool here (make, trivy, mise's downloads) can't take a role.
 # - push: only when a role was chosen. Takes the role, then runs the AWS CLI and Docker, nothing else.
 #
@@ -64,6 +67,7 @@ jobs:
       role: ${{ steps.where.outputs.role }}
       repo: ${{ steps.where.outputs.repo }}
       tag: ${{ steps.where.outputs.tag }}
+      image-sha256: ${{ steps.save.outputs.sha256 }}
     steps:
       # A service is a folder in apps/ with a Dockerfile (ADR 0102). The name goes into an ECR repository and a
       # make target, so it's checked before anything uses it; a name with no repository fails at the push.
@@ -138,8 +142,11 @@ jobs:
             "rarebit-$SERVICE:ci"
 
       - name: Save the image for the push
+        id: save
         if: steps.where.outputs.role != ''
-        run: docker save "rarebit-$SERVICE:ci" | gzip -1 >"$RUNNER_TEMP/image.tar.gz"
+        run: |
+          docker save "rarebit-$SERVICE:ci" | gzip -1 >"$RUNNER_TEMP/image.tar.gz"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/image.tar.gz" | cut -d" " -f1)" >>"$GITHUB_OUTPUT"
 
       - name: Hand the image to the push
         if: steps.where.outputs.role != ''
@@ -181,8 +188,16 @@ jobs:
           name: image-${{ inputs.service }}
           path: ${{ runner.temp }}/image
 
+      # Only the file the build job saved: another job of the run could have replaced the artifact (see the top).
       - name: Load the image
-        run: gunzip -c "$RUNNER_TEMP/image/image.tar.gz" | docker load
+        env:
+          WANT: ${{ needs.build.outputs.image-sha256 }}
+        run: |
+          [[ $WANT =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the build job gave no hash for the image"; exit 1; }
+          got="$(sha256sum "$RUNNER_TEMP/image/image.tar.gz" | cut -d" " -f1)"
+          [ "$got" = "$WANT" ] ||
+            { echo "::error::the image artifact is not the file the build job saved (sha256 $got, not $WANT)"; exit 1; }
+          gunzip -c "$RUNNER_TEMP/image/image.tar.gz" | docker load
 
       - name: Take the ${{ needs.build.outputs.role }} role
         uses: ./.github/actions/aws-role # zizmor: ignore[self-repository] (#68)

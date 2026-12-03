@@ -58,6 +58,10 @@
 /infra/.tflint.hcl         @haimlevtov
 /infra/.terraform-docs.yml @haimlevtov
 /renovate.json             @haimlevtov
+# The scripts CI runs for the browser tests: one decides whether a vendor runner's check passes, the
+# other whether a failed run's report may be uploaded (ADRs 0119, 0120)
+/tests/fake-game/run-e2e.sh @haimlevtov
+/tests/e2e/scan-artifacts.py @haimlevtov
 # At any depth: a nested .gitattributes can mark files binary (hiding them from diff-based
 # scans), and a nested .gitignore can change what's ignored
 .gitattributes             @haimlevtov
