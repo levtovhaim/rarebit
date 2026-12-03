@@ -49,7 +49,27 @@ async function newPlayer(browser: Browser, nickname: string): Promise<Player & {
   return { context, page, nickname, check };
 }
 
-export const test = base.extend<{ host: Player; guest: Player }>({
+export const test = base.extend<{ host: Player; guest: Player }, { networkProcessKeeper: void }>({
+  /**
+   * WebKit ends its network process once a browser has no context left, and starts a new one for the next
+   * context: between two tests, every time. On Windows that exit can stall (the process keeps its handles
+   * and sockets), and a test whose context came up in that moment got no response and no error to its first
+   * page load, so page.goto waited out the test (#275). One idle context in each worker's WebKit, open from
+   * the worker's first test to its last, keeps one network process for all of them, as a phone's browser
+   * keeps it between pages.
+   */
+  networkProcessKeeper: [
+    async ({ browser, browserName }, use) => {
+      if (browserName !== "webkit") {
+        await use();
+        return;
+      }
+      const keeper = await browser.newContext();
+      await use();
+      await keeper.close();
+    },
+    { scope: "worker", auto: true },
+  ],
   context: async ({ context }, use, testInfo) => {
     const check = await watch(context, "page");
     await use(context);
