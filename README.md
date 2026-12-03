@@ -26,16 +26,22 @@ Each round shows a Hebrew letter and a category, and every player has 20 seconds
 ## How a change ships
 
 ```mermaid
-flowchart LR
-    PR["pull request"] --> PICK["ci.yml picks the checks for its paths"]
-    PICK --> RUN["each job on the runner the policy names"]
-    RUN --> OK{"ci-ok"}
-    OK -- "label preview" --> PREV["its own preview: pr-n namespace"]
-    OK -- green --> MERGE["squash merge to main"]
-    MERGE --> BUILD["main build: images to ECR, main-sha7"]
-    BUILD --> PROMO["promotion PR by a GitHub App, pins by digest"]
-    PROMO -- "ci-ok, auto-merge" --> ARGO["Argo CD syncs from git"]
-    ARGO --> PROD["prod"]
+flowchart TB
+    subgraph pr ["On the pull request"]
+        direction LR
+        PR["pull request"] --> PICK["ci.yml picks the<br/>checks for its paths"]
+        PICK --> RUN["each job on the runner<br/>the policy names"]
+        RUN --> OK{"ci-ok"}
+        OK -- "label preview" --> PREV["its own preview<br/>(namespace pr-n)"]
+    end
+    subgraph main ["After the merge"]
+        direction LR
+        MERGE["squash merge<br/>to main"] --> BUILD["main build:<br/>images to ECR"]
+        BUILD --> PROMO["promotion PR by a GitHub App,<br/>images pinned by digest"]
+        PROMO -- "ci-ok, auto-merge" --> ARGO["Argo CD syncs<br/>from git"]
+        ARGO --> PROD["prod"]
+    end
+    OK -- green --> MERGE
 ```
 
 The end-to-end picture, with the runners and the agents: [docs/diagrams/ci-end-to-end.svg](docs/diagrams/ci-end-to-end.svg).
