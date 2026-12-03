@@ -1,0 +1,25 @@
+name: probe-ib-macos
+
+# Not for merge: one job on Incredibuild's macOS label, to see that a runner serves it and what the
+# machine is, before the label goes into ci/runner-policy.yaml (every label there was seen running a job).
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: incredibuild-macos-26
+    timeout-minutes: 10
+    steps:
+      - name: What the machine is
+        run: |
+          echo "runner: $RUNNER_NAME, $RUNNER_OS, $RUNNER_ARCH"
+          sw_vers
+          uname -m
+          echo "cores: $(sysctl -n hw.ncpu), memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
+          sysctl -n machdep.cpu.brand_string
+          df -h / | tail -1
+          xcode-select -p || true
+          node --version || true
