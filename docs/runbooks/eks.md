@@ -47,6 +47,9 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | A node from Karpenter never becomes Ready | Its role's access entry or its security group: `kubectl get nodeclaims`, then the instance's console output in the EC2 console |
 | `redis` or `grafana-admin` Secret missing | External Secrets: `kubectl get externalsecret -A` (the `READY` column and its message). `AccessDenied` means the Pod Identity association or the parameter's path |
 | `env.sh up` warns that `/rarebit/global/alerting/...` is missing | Nobody has written that destination yet: alerts reach no one there, and `AlertmanagerFailedToSendAlerts` fires. `docs/runbooks/alerts.md` → Turn delivery on. The up goes on: its ExternalSecret stays Ready with no Secret (ADR 0110) |
+| `env.sh up` warns that `/rarebit/global/teardown-trigger/...` is missing | The nightly trigger's GitHub App isn't set up: prod won't start its own teardown, and only GitHub's schedule is left, which skips most nights. Take prod down yourself, and set the trigger up (The nightly trigger, below). The up goes on (ADR 0118) |
+| `KubeJobFailed` for a `teardown-trigger-…` Job | Its log says why: `kubectl -n teardown-trigger logs job/<name>`. `no App ID or key`: the parameters aren't set (The nightly trigger). `the App's installation … HTTP 404`: the App isn't installed on the repository. `an installation token: HTTP 422`: the App lost its Actions permission. `dispatching teardown.yml: HTTP 4xx`: the workflow is disabled, or renamed. Meanwhile take prod down yourself |
+| An issue "teardown: a run failed, prod may still be up" | A teardown run failed or was cancelled, and prod may be partly up and billing: read the run it links, then Roll back or escalate (below). Close the issue once `bash platform/env.sh status` shows nothing |
 | A "down" email from the heartbeat check | Expected about 7 minutes after every teardown. While prod is up, the alerting path is down: `docs/runbooks/alerts.md` |
 | Postgres stays `Setting up primary` after `up` | Its restore: `kubectl -n rarebit logs -l cnpg.io/jobRole=full-recovery`. A generation with no good base backup: set `RAREBIT_PG_RESTORE_FROM` to an older one (`aws s3 ls s3://rarebit-backups-<account>-eu-central-1/prod/`), or `none` to start empty, then tear down and bring up again |
 | A backup stays `pending`; the operator logs `A backup is already in progress or waiting to be started` | An earlier backup is stuck in `walArchivingFailing` (it ran while the WAL archive was failing): it never started, holds nothing, and blocks every later one. `env.sh down` deletes such backups before its own; by hand: `kubectl -n rarebit delete backup <name>` |
@@ -125,7 +128,7 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```bash
   kubectl get nodes -o wide                    # KERNEL-VERSION 5.10 or later on every node
   kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'   # aws-node aws-eks-nodeagent
-  kubectl get networkpolicies -A               # 7: Alertmanager's and Argo CD's six
+  kubectl get networkpolicies -A               # 8: Alertmanager's, Argo CD's six and the teardown trigger's
   kubectl get policyendpoints -A               # one or more per NetworkPolicy: the policies reached the nodes
   # A pod no policy admits, refused (the request times out; before enforcement it printed 200):
   kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://kube-prometheus-stack-alertmanager.monitoring:9093/-/ready',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # TimeoutError
@@ -141,6 +144,48 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
 
   And the bots' game through the ALB (above) is `ok`: the game, the validator, Redis, Postgres and the ALB's health checks have no policy, so nothing changed for them. If a check fails, the add-on's node agent logs why: `kubectl -n kube-system logs ds/aws-node -c aws-eks-nodeagent`. To turn enforcement off again: `enableNetworkPolicy = "false"` in `infra/modules/eks`, then apply `prod/eks` (rule 2).
 - **The link is plain HTTP for now** (no domain or TLS yet, #45). Resume tokens and answers travel unencrypted, so share it only for testing.
+- **The nightly trigger** (ADR 0118): `kubectl -n teardown-trigger get externalsecret teardown-trigger-app` shows `SecretSynced` (or `SecretDeleted` before the trigger is set up), and `kubectl -n teardown-trigger get cronjob` shows `teardown-trigger` (not suspended) and `teardown-trigger-check` (suspended). To prove the App works without taking prod down, run the check (a write in prod: a person runs it, rule 2):
+
+  ```bash
+  kubectl -n teardown-trigger create job check-$(date +%s) --from=cronjob/teardown-trigger-check
+  kubectl -n teardown-trigger logs -f job/check-<the number it printed>   # ready: the App can start teardown.yml on main (check only, nothing started)
+  kubectl -n teardown-trigger delete job check-<the number>
+  ```
+
+## The nightly trigger
+
+Prod starts its own teardown at 21:17 UTC (ADR 0118): the CronJob `teardown-trigger` runs `teardown.yml` on `main` as the GitHub App `rarebit-teardown-trigger`. Without the App's ID and key in SSM, it fails every night and only GitHub's own schedule is left. Set it up once (all of it by a person; it costs nothing):
+
+1. **The App,** in the organization's settings → Developer settings → GitHub Apps → New GitHub App:
+   - name `rarebit-teardown-trigger`, homepage the repository's URL, **Webhook: off**;
+   - **Repository permissions: Actions → Read and write.** Nothing else (Metadata: read comes with it);
+   - "Where can this GitHub App be installed?": **Only on this account**. Create it, note its **App ID** (not the Client ID), then **Generate a private key**: a `.pem` file downloads;
+   - **Install App** → only select repositories → `rarebit`.
+2. **Let the unit be private, then write the parameters** (in WSL, from the repo root; the App ID and key reach only SSM, never the plan or the state):
+
+   ```bash
+   cd infra/live/_global/github-oidc && terragrunt apply && cd -     # _global/teardown-trigger joins the private units
+   cd infra/live/_global/teardown-trigger
+   read -rs "TF_VAR_app_id?App ID: " && echo && export TF_VAR_app_id     # zsh; in bash: read -rsp 'App ID: ' TF_VAR_app_id
+   export TF_VAR_private_key="$(cat /mnt/c/Users/<you>/Downloads/rarebit-teardown-trigger.*.private-key.pem)"
+   terragrunt apply                                                   # 2 to add
+   unset TF_VAR_app_id TF_VAR_private_key && cd -
+   ```
+
+   Then delete the `.pem` file: SSM holds the key now, and GitHub can make another.
+3. **Check it** at the next `up` (Verify: The nightly trigger).
+
+**If the key leaked,** in this order (it can start, cancel and disable this repository's workflows, ADR 0118):
+1. Suspend the App's installation (the organization's settings → GitHub Apps → `rarebit-teardown-trigger` → Configure → Suspend): its key and every token already made stop working at once.
+2. Delete the leaked key in the App's settings, then generate a new one.
+3. Raise `private_key_version` in `infra/live/_global/teardown-trigger/terragrunt.hcl` by one (a pull request), and apply as in step 2 with the new file.
+4. Check that the App's settings list exactly one key, whose fingerprint is the new file's: `openssl rsa -in <file>.pem -pubout -outform DER | openssl dgst -sha256 -binary | openssl base64` prints what GitHub shows after `SHA256:`. Then delete the file, unsuspend the installation, and look through the Actions tab for runs the key started.
+
+**Yearly,** with nothing leaked: generate a new key, raise the version and apply as above, then delete the old key in the App's settings. A running cluster picks the new key up within the hour; the check under Verify proves it.
+
+**Turn it off:** suspend the App's installation; the nightly Job then fails (`KubeJobFailed`), and only GitHub's schedule is left.
+
+**Outside 21:00 to 02:59 UTC** a teardown that isn't forced leaves prod up ("outside the nightly window"): a late scheduled run can't take prod down mid-session (ADR 0118). To take prod down at another time from CI, run it with `force`.
 
 ## Tear down
 
@@ -214,7 +259,7 @@ The order matters. The LB controller made the ALB, its target groups and securit
 ## Prevention
 
 - `platform/env.sh` runs these steps in this order, with the waits and the leak check (ADR 0049); `plat env up` and `plat env down` call it.
-- **The nightly teardown** (`.github/workflows/teardown.yml`, ADR 0075) runs `down --yes` at 21:17 UTC. To keep prod up past that, set the repository variable before then, with a time it may go after:
+- **The nightly teardown** (`.github/workflows/teardown.yml`, ADR 0075) runs `down --yes` at 21:17 UTC. Prod starts it itself: the CronJob `teardown-trigger` (namespace `teardown-trigger`, ADR 0118) runs the workflow at that time through the `rarebit-teardown-trigger` GitHub App. GitHub's own schedule for it stays too, but it skips most nights. To keep prod up past that, set the repository variable before then, with a time it may go after:
 
   ```bash
   gh variable set KEEP_ALIVE_UNTIL --body 2026-12-01T18:00Z

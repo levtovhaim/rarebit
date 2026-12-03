@@ -87,7 +87,7 @@ uv run plat env up --yes     # network, cluster and Argo CD; Argo CD deploys the
 uv run plat env down --yes   # Postgres's last backup, the services and the load balancer, the nodes, then Terraform
 ```
 
-A nightly CI job also takes it down unless `KEEP_ALIVE_UNTIL` says otherwise ([ADR 0075](docs/adr/0075-nightly-teardown-from-ci.md)).
+A nightly CI job also takes it down unless `KEEP_ALIVE_UNTIL` says otherwise ([ADR 0075](docs/adr/0075-nightly-teardown-from-ci.md)). Prod starts that job itself every night, from a CronJob in the cluster, because GitHub's own schedule skips most nights ([ADR 0118](docs/adr/0118-prod-starts-its-own-nightly-teardown.md)).
 
 ## Add a service
 

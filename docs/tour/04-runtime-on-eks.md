@@ -26,6 +26,7 @@ Prod is an EKS 1.37 cluster in eu-central-1 (Frankfurt). It exists only while it
 | Karpenter, spot first | capacity follows the pods; on-demand is the fallback | [0072](../adr/0072-karpenter-nodes-spot-first.md) |
 | One backup folder per cluster generation | a new cluster restores the last one and never writes over it | [0073](../adr/0073-postgres-backups-by-cluster-generation.md) |
 | Nightly teardown from CI | a forgotten cluster stops billing | [0075](../adr/0075-nightly-teardown-from-ci.md), [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
+| Prod starts that teardown itself | GitHub's schedule created 3 of about 49 scheduled runs; a CronJob in the cluster runs while prod is up | [0118](../adr/0118-prod-starts-its-own-nightly-teardown.md) |
 
 ## Teardown
 
@@ -33,7 +34,7 @@ The ALB, Postgres's volume and Karpenter's nodes are made by controllers inside 
 
 ```mermaid
 flowchart TD
-  night["teardown.yml, scheduled for 21:17 UTC"] --> keep{"KEEP_ALIVE_UNTIL later?"}
+  night["teardown.yml at 21:17 UTC, started by prod's own CronJob (and GitHub's schedule)"] --> keep{"KEEP_ALIVE_UNTIL later?"}
   keep -->|yes| stay["Prod stays up"]
   keep -->|no| stop
   person["plat env down, by a person"] --> stop["Argo CD stops syncing"]

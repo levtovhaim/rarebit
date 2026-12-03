@@ -41,8 +41,11 @@ checks:
     # runbook has its section and names it (deploy/test/alerts.sh, ADR 0100)
     - docs/runbooks/
     - platform/env.sh # the render test checks the kinds prod's teardown deletes, and up's alerting warnings
-    # The render test checks the ExternalSecrets read the alerting parameters named there (ADR 0110)
+    # The render test checks the ExternalSecrets read the alerting and teardown trigger parameters named there
+    # (ADRs 0110, 0118)
     - infra/live/_global/shared.hcl
+    # The render test checks the teardown trigger runs on the workflow's own schedule (ADR 0118)
+    - .github/workflows/teardown.yml
   cli:
     - platform/cli/ # plat, the platform's command line (ADR 0066)
     # plat new-service's tests check it finds its place in these (ADR 0102)

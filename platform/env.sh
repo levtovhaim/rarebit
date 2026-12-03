@@ -32,7 +32,8 @@ die() {
 usage() { die "usage: bash platform/env.sh up|down|status [--yes]"; }
 
 current="start"
-alerts_missing=0 # set by alert_destinations
+alerts_missing=0  # set by alert_destinations
+trigger_missing=0 # set by teardown_trigger
 step() {
   current="$*"
   printf '\n== %s  [%dm%02ds]\n' "$*" $((SECONDS / 60)) $((SECONDS % 60))
@@ -207,6 +208,27 @@ alert_destinations() {
   alerts_missing=$missing
 }
 
+# The nightly teardown's own trigger (ADR 0118): the GitHub App's ID and key, which the _global/teardown-trigger
+# unit writes and External Secrets reads into the CronJob that starts teardown.yml. Optional like the alert
+# destinations: without them, only GitHub's own schedule is left, which often doesn't fire. Warns, from the
+# parameters' names only, and never stops the up.
+teardown_trigger() {
+  local name out missing=0
+  for name in /rarebit/global/teardown-trigger/app-id /rarebit/global/teardown-trigger/private-key; do
+    if ! out="$(aws ssm describe-parameters --parameter-filters "Key=Name,Option=Equals,Values=$name" \
+      --query 'Parameters[].Name' --output text 2>&1)"; then
+      printf '  warning: couldn'\''t check %s: %s\n' "$name" "$out"
+      missing=1
+    elif [ -z "$out" ] || [ "$out" = None ]; then
+      printf '  warning: %s is missing: prod won'\''t take itself down at night (docs/runbooks/eks.md: The nightly teardown)\n' "$name"
+      missing=1
+    else
+      printf '  %s\n' "$name"
+    fi
+  done
+  trigger_missing=$missing
+}
+
 # The Argo CD Applications prod has: one per add-on file, one per service (deploy/argocd/apps)
 applications() {
   local f
@@ -238,6 +260,8 @@ up() {
   echo "  Argo CD deploys: $revision"
   step "Where alerts go (optional)"
   alert_destinations
+  step "The nightly teardown's trigger (optional)"
+  teardown_trigger
 
   step "Network (about 3 min)"
   tg network apply
@@ -291,6 +315,8 @@ up() {
   printf 'It costs about %s/h until: bash platform/env.sh down, or the nightly teardown (docs/cost.md)\n' "\$0.37"
   [ "$alerts_missing" = 0 ] ||
     printf 'Alerts: a destination is missing (warning above): alerts still show in Alertmanager and Grafana, and reach no one there\n'
+  [ "$trigger_missing" = 0 ] ||
+    printf 'Teardown: the nightly trigger is missing (warning above): take prod down yourself; GitHub'\''s schedule alone often skips a night\n'
   printf 'Argo CD: kubectl --context %s -n argocd port-forward svc/argocd-server 8091:80, then http://127.0.0.1:8091 as admin\n' "$ctx"
   printf '         (password: kubectl --context %s -n argocd get secret argocd-initial-admin-secret -o jsonpath={.data.password} | base64 -d)\n' "$ctx"
   printf 'Grafana: kubectl --context %s -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80, then http://127.0.0.1:8092 as admin\n' "$ctx"

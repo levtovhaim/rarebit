@@ -1,0 +1,8 @@
+# Prod starts its own nightly teardown (deploy/platform/teardown-trigger, ADR 0118): a CronJob that runs
+# teardown.yml through a GitHub App, since GitHub's own schedule often skips a night. Prod only: kind has no
+# teardown. Its ExternalSecret's kind comes from External Secrets' CRDs: the first syncs wait, then retry.
+addon: teardown-trigger
+namespace: teardown-trigger
+appProject: platform
+createNamespace: true
+manifests: deploy/platform/teardown-trigger

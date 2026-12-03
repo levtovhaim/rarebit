@@ -14,7 +14,7 @@ The AWS account runs on limited credits. Prod exists only while someone works on
 
 **Don't leave it on:**
 - [`platform/env.sh`](../../platform/env.sh) brings prod up and down. `plat env up` shows an hourly estimate and asks first.
-- [`teardown.yml`](../../.github/workflows/teardown.yml) takes prod down at 21:17 UTC unless the repository variable `KEEP_ALIVE_UNTIL` is later.
+- [`teardown.yml`](../../.github/workflows/teardown.yml) takes prod down at 21:17 UTC unless the repository variable `KEEP_ALIVE_UNTIL` is later. Prod starts it itself, from a CronJob in the cluster: GitHub's own schedule skipped most nights ([ADR 0118](../adr/0118-prod-starts-its-own-nightly-teardown.md)).
 - A teardown ends with a leak check: clusters, load balancers, instances, volumes, addresses, the VPC, NAT gateways and endpoints.
 
 **See what slips through:**

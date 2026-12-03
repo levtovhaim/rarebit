@@ -27,9 +27,10 @@ locals {
   #   _global/alerting: its plan reads the parameters' values to refresh them (denied to the role), and
   #     needs the URLs themselves, which only the person applying has (ADR 0110)
   #   _global/cost-alerts: the alert address
+  #   _global/teardown-trigger: as _global/alerting, with the GitHub App's key (ADR 0118)
   #   prod/eks: the operator's home address (the API's allowed /32) and IAM user (its access entry)
   #   prod/gitops: its plan reads the cluster's description and prod/eks's outputs (ADR 0070)
-  private_state_units = ["_global/alerting", "_global/cost-alerts", "prod/eks", "prod/gitops"]
+  private_state_units = ["_global/alerting", "_global/cost-alerts", "_global/teardown-trigger", "prod/eks", "prod/gitops"]
 
   # Where Alertmanager's notifications go (ADR 0110): SecureString parameters that the _global/alerting
   # unit writes, prod's External Secrets role may read by these exact names (prod/eks), and the
@@ -37,6 +38,14 @@ locals {
   alerting_parameters = {
     slack_webhook_url = "/rarebit/global/alerting/slack-webhook-url"
     heartbeat_url     = "/rarebit/global/alerting/heartbeat-url"
+  }
+
+  # The GitHub App that lets prod start its own nightly teardown (ADR 0118): SecureString parameters that the
+  # _global/teardown-trigger unit writes, prod's External Secrets role may read by these exact names
+  # (prod/eks), and the ExternalSecret in deploy/platform/teardown-trigger names (deploy/test/render.sh checks).
+  teardown_trigger_parameters = {
+    app_id      = "/rarebit/global/teardown-trigger/app-id"
+    private_key = "/rarebit/global/teardown-trigger/private-key"
   }
 
   # The repository on GitHub whose workflows may take these roles, with the numeric IDs GitHub puts

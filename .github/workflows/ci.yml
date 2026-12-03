@@ -192,8 +192,9 @@ jobs:
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       class: light
-      # promtool and amtool: the alerts' tests (deploy/test/alerts.sh, ADR 0100)
-      tools: helm kubeconform jq aqua:mikefarah/yq helm-ct kube-linter github:helm-unittest/helm-unittest aqua:prometheus/prometheus aqua:prometheus/alertmanager
+      # promtool and amtool: the alerts' tests (deploy/test/alerts.sh, ADR 0100); node: the teardown trigger's
+      # script tests (deploy/test/teardown-trigger.test.mjs, ADR 0118)
+      tools: helm kubeconform jq aqua:mikefarah/yq helm-ct kube-linter github:helm-unittest/helm-unittest aqua:prometheus/prometheus aqua:prometheus/alertmanager node
       targets: deploy
 
   # validator is the compile-bound check past the break-even with Incredibuild's start-up, so heavy-build;

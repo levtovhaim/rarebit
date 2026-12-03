@@ -1,0 +1,121 @@
+# What the CronJobs run (ADR 0118): Node's own crypto and fetch, no dependency. deploy/test/render.sh runs
+# deploy/test/teardown-trigger.test.mjs against this exact text, with a fake GitHub.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: teardown-trigger-script
+  namespace: teardown-trigger
+  labels:
+    app.kubernetes.io/name: teardown-trigger
+    app.kubernetes.io/part-of: rarebit
+data:
+  dispatch.mjs: |
+    // Starts teardown.yml on main as the teardown trigger's GitHub App (ADR 0118), or, with MODE=check, only
+    // proves the App can: its token works and the workflow is there and active. The workflow itself decides
+    // whether prod goes (KEEP_ALIVE_UNTIL, ADR 0075).
+    //   1. a JWT signed with the App's key (RS256, valid 10 minutes from a minute back) → the App's installation
+    //      on the repository;
+    //   2. an installation token for that one repository, with Actions: write (read, to check) and the
+    //      Metadata: read every token has;
+    //   3. dispatch (or check), then revoke the token, whatever happened in between.
+    // JSON logs to stdout. Never prints the key, the JWT or the token. Exits 1 on any failure, so the Job
+    // retries and KubeJobFailed reports it.
+    import { createSign } from 'node:crypto';
+    import { readFileSync } from 'node:fs';
+
+    const log = (level, msg, extra = {}) => console.log(JSON.stringify({ level, msg, ...extra }));
+    const fail = (msg, extra) => { log('error', msg, extra); process.exit(1); };
+    const env = (name, re) => {
+      const v = process.env[name];
+      if (!v || !re.test(v)) fail(`${name} is unset or not what it should be`);
+      return v;
+    };
+
+    const api = env('GITHUB_API', /^https?:\/\/[A-Za-z0-9.:-]+$/);
+    const repository = env('GITHUB_REPOSITORY', /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
+    const workflow = env('WORKFLOW', /^[a-z0-9-]+\.ya?ml$/);
+    const ref = env('REF', /^[A-Za-z0-9._\/-]+$/);
+    const mode = env('MODE', /^(dispatch|check)$/);
+    const dir = env('APP_DIR', /^\/[A-Za-z0-9._\/-]+$/);
+
+    let appId, key;
+    try {
+      appId = readFileSync(`${dir}/app-id`, 'utf8').trim();
+      key = readFileSync(`${dir}/private-key`, 'utf8');
+    } catch {
+      fail(`no App ID or key in ${dir}: the parameters under /rarebit/global/teardown-trigger aren't set (docs/runbooks/eks.md)`);
+    }
+    if (!/^[0-9]{1,12}$/.test(appId)) fail('the App ID is not a number');
+
+    const b64 = (s) => Buffer.from(s).toString('base64url');
+    const now = Math.floor(Date.now() / 1000);
+    // iat a minute back for clock skew; GitHub allows 10 minutes at most.
+    const unsigned = `${b64(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${b64(JSON.stringify({ iat: now - 60, exp: now + 540, iss: appId }))}`;
+    let jwt;
+    try {
+      jwt = `${unsigned}.${createSign('RSA-SHA256').update(unsigned).sign(key, 'base64url')}`;
+    } catch {
+      fail('the private key can\'t sign: is it the App\'s PEM file?');
+    }
+
+    // A request to GitHub's API. Throws on no answer; the caller decides whether that ends the run.
+    async function call(method, path, token, body) {
+      let res;
+      try {
+        res = await fetch(`${api}${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: 'application/vnd.github+json',
+            'x-github-api-version': '2022-11-28',
+            'user-agent': 'rarebit-teardown-trigger',
+            ...(body ? { 'content-type': 'application/json' } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(20000),
+        });
+      } catch (e) {
+        throw new Error(`${method} ${path}: no answer (${e.name})`);
+      }
+      const text = await res.text();
+      let json = null;
+      try { json = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+      return { status: res.status, json };
+    }
+    const expect = (r, ok, what) => {
+      if (!ok.includes(r.status)) fail(`${what}: HTTP ${r.status}`, { message: String(r.json?.message ?? '').slice(0, 200) });
+    };
+
+    const name = repository.split('/')[1];
+    const inst = await call('GET', `/repos/${repository}/installation`, jwt).catch((e) => fail(e.message));
+    expect(inst, [200], `the App's installation on ${repository}`);
+    const tok = await call('POST', `/app/installations/${Number(inst.json.id)}/access_tokens`, jwt,
+      { repositories: [name], permissions: { actions: mode === 'check' ? 'read' : 'write' } }).catch((e) => fail(e.message));
+    expect(tok, [201], 'an installation token');
+    const token = String(tok.json.token);
+
+    // From here a token exists: whatever happens, it's revoked before the script ends.
+    let failed = null;
+    try {
+      if (mode === 'check') {
+        const wf = await call('GET', `/repos/${repository}/actions/workflows/${workflow}`, token);
+        if (wf.status !== 200) failed = [`the workflow ${workflow}: HTTP ${wf.status}`];
+        else if (wf.json?.state !== 'active') failed = [`the workflow ${workflow} is ${wf.json?.state}`];
+        else log('info', `ready: the App can start ${workflow} on ${ref} (check only, nothing started)`);
+      } else {
+        const d = await call('POST', `/repos/${repository}/actions/workflows/${workflow}/dispatches`, token, { ref });
+        if (d.status !== 204 && d.status !== 200) failed = [`dispatching ${workflow}: HTTP ${d.status}`, { message: String(d.json?.message ?? '').slice(0, 200) }];
+        else log('info', `started ${workflow} on ${ref}; it takes prod down unless KEEP_ALIVE_UNTIL says otherwise`);
+      }
+    } catch (e) {
+      failed = [e.message];
+    }
+
+    // The token would expire in an hour anyway; revoke it now.
+    try {
+      const rev = await call('DELETE', '/installation/token', token);
+      if (rev.status !== 204) log('warning', `couldn't revoke the token: HTTP ${rev.status}`);
+    } catch (e) {
+      log('warning', `couldn't revoke the token: ${e.message}`);
+    }
+    if (failed) fail(...failed);

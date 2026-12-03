@@ -758,30 +758,73 @@ assert "platform/env.sh: down deletes every kind the rarebit project allows (${h
 have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/part-of=rarebit' "$root/docs/runbooks/eks.md" | cut -d' ' -f2 | tr ',' '\n' | sort -u | tr '\n' ,)"
 assert "docs/runbooks/eks.md: the manual teardown deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
 
-# Where alerts go (ADR 0110): the parameters infra/live/_global/shared.hcl names are the ones the _global/alerting
-# unit writes and prod's External Secrets role may read, by exact ARN. Under /rarebit/global/, the ExternalSecrets
-# read exactly those, into Secrets Alertmanager mounts (optional), and each stays Ready while its parameter is
-# missing (deletionPolicy Delete with creationPolicy Owner), so an up isn't held on it; and env.sh up warns about
-# each. A renamed parameter on one side only would leave the other reading nothing.
-want="$(sed -n '/^ *alerting_parameters *= *{/,/}/s/^ *[a-z_]* *= *"\(\/[^"]*\)".*/\1/p' "$root/infra/live/_global/shared.hcl" | sort | tr '\n' ' ')"
-assert "infra/live/_global/shared.hcl names two alerting parameters (${want:-none})" test "$(wc -w <<<"$want")" -eq 2
+# Where alerts go (ADR 0110) and the teardown trigger's App (ADR 0118): the parameters infra/live/_global/shared.hcl
+# names are the ones the _global/alerting and _global/teardown-trigger units write and prod's External Secrets role
+# may read, by exact ARN. Under /rarebit/global/, the ExternalSecrets read exactly those, each into the one Secret
+# its reader mounts (optional), and each stays Ready while its parameter is missing (deletionPolicy Delete with
+# creationPolicy Owner), so an up isn't held on it; and env.sh up warns about each. A renamed parameter on one side
+# only would leave the other reading nothing.
+shared_params() { sed -n "/^ *$1 *= *{/,/}/s/^ *[a-z_]* *= *\"\(\/[^\"]*\)\".*/\1/p" "$root/infra/live/_global/shared.hcl" | sort | tr '\n' ' '; }
+want_alerts="$(shared_params alerting_parameters)"
+want_trigger="$(shared_params teardown_trigger_parameters)"
+assert "infra/live/_global/shared.hcl names two alerting parameters (${want_alerts:-none})" test "$(wc -w <<<"$want_alerts")" -eq 2
+assert "infra/live/_global/shared.hcl names two teardown trigger parameters (${want_trigger:-none})" test "$(wc -w <<<"$want_trigger")" -eq 2
+want="$(tr ' ' '\n' <<<"$want_alerts $want_trigger" | grep . | sort | tr '\n' ' ')"
 global_es='select(.kind == "ExternalSecret" and ([.spec.data[]?.remoteRef.key | select(test("^/rarebit/global/"))] | length) > 0)'
 have="$(yq ea -N "$global_es | .spec.data[].remoteRef.key" "$root"/deploy/platform/*/*.yaml 2>/dev/null | sort | tr '\n' ' ')"
-assert "the ExternalSecrets read exactly shared.hcl's alerting parameters under /rarebit/global/ (${have:-none})" test -n "$have" -a "$have" = "$want"
+assert "the ExternalSecrets read exactly shared.hcl's parameters under /rarebit/global/ (${have:-none})" test -n "$have" -a "$have" = "$want"
 for f in "$root"/deploy/platform/*/*.yaml; do
   yq ea -e "$global_es" "$f" >/dev/null 2>&1 || continue
   id="${f#"$root"/}"
-  assert "$id: in deploy/platform/external-secrets-config, in monitoring, for Alertmanager only" \
-    yq ea -e "$global_es | ((\"$id\" | test(\"^deploy/platform/external-secrets-config/\")) and (.metadata.namespace == \"monitoring\") and (.spec.target.name | test(\"^alertmanager-\")))" "$f"
+  keys="$(yq ea -N "$global_es | .spec.data[].remoteRef.key" "$f" | sort | tr '\n' ' ')"
   assert "$id: a missing parameter leaves it Ready (deletionPolicy Delete, creationPolicy Owner, no dataFrom)" \
     yq ea -e "$global_es | ((.spec.target.deletionPolicy == \"Delete\") and (.spec.target.creationPolicy == \"Owner\") and (has(\"dataFrom\") | not))" "$f"
   secret="$(yq ea -N "$global_es | .spec.target.name" "$f")"
-  assert "$id: Alertmanager mounts its Secret $secret, optional" \
-    yq -e ".alertmanager.alertmanagerSpec.volumes[] | select((.secret.secretName == \"$secret\") and (.secret.optional == true))" "$root/deploy/platform/kube-prometheus-stack/values.yaml"
+  if [ "$keys" = "$want_trigger" ]; then
+    # The App's key reaches only the trigger's own namespace, and only its CronJobs mount it.
+    assert "$id: in deploy/platform/teardown-trigger, in teardown-trigger, for the trigger only" \
+      yq ea -e "$global_es | ((\"$id\" | test(\"^deploy/platform/teardown-trigger/\")) and (.metadata.namespace == \"teardown-trigger\") and (.spec.target.name == \"teardown-trigger-app\"))" "$f"
+    assert "deploy/platform/teardown-trigger: both CronJobs mount the Secret $secret, optional, read-only" \
+      test "$(yq ea -N "select(.kind == \"CronJob\") | .spec.jobTemplate.spec.template.spec.volumes[] | select(.secret.secretName == \"$secret\" and .secret.optional == true) | .name" "$root"/deploy/platform/teardown-trigger/cronjobs.yaml | wc -l)" -eq 2
+  else
+    assert "$id: in deploy/platform/external-secrets-config, in monitoring, for Alertmanager only" \
+      yq ea -e "$global_es | ((\"$id\" | test(\"^deploy/platform/external-secrets-config/\")) and (.metadata.namespace == \"monitoring\") and (.spec.target.name | test(\"^alertmanager-\")) and ([.spec.data[].remoteRef.key | select(test(\"^/rarebit/global/alerting/\") | not)] | length == 0))" "$f"
+    assert "$id: Alertmanager mounts its Secret $secret, optional" \
+      yq -e ".alertmanager.alertmanagerSpec.volumes[] | select((.secret.secretName == \"$secret\") and (.secret.optional == true))" "$root/deploy/platform/kube-prometheus-stack/values.yaml"
+  fi
 done
 for p in $want; do
   assert "platform/env.sh: up warns when $p is missing" grep -qF "$p" "$root/platform/env.sh"
 done
+
+# The teardown trigger (ADR 0118): prod only; its two CronJobs run the same script, one suspended for checks;
+# and the script passes its tests, run on the exact text the ConfigMap holds.
+trigger="$root/deploy/platform/teardown-trigger"
+assert "the teardown trigger is a prod add-on only" \
+  test "$(grep -lx 'addon: teardown-trigger' "$envs"/*/platform/*.yaml | sed "s|$envs/||" | tr '\n' ' ')" = "prod/platform/teardown-trigger.yaml "
+assert "deploy/platform/teardown-trigger: dispatch runs on teardown.yml's own schedule, check is suspended" \
+  yq ea -e '[select(.kind == "CronJob")] | ((length == 2) and
+    ((map(select(.metadata.name == "teardown-trigger" and .spec.suspend != true and .spec.timeZone == "Etc/UTC" and
+      ((.spec.jobTemplate.spec.template.spec.containers[0].env[] | select(.name == "MODE") | .value) == "dispatch"))) | length) == 1) and
+    ((map(select(.metadata.name == "teardown-trigger-check" and .spec.suspend == true and
+      ((.spec.jobTemplate.spec.template.spec.containers[0].env[] | select(.name == "MODE") | .value) == "check"))) | length) == 1))' "$trigger/cronjobs.yaml"
+schedule="$(yq '.on.schedule[0].cron' "$root/.github/workflows/teardown.yml")"
+assert "the trigger's schedule is teardown.yml's ($schedule)" \
+  test "$(yq ea -N 'select(.metadata.name == "teardown-trigger") | .spec.schedule' "$trigger/cronjobs.yaml")" = "$schedule"
+assert "the trigger's pods: no service account token, non-root, read-only root, no privilege" \
+  yq ea -e '[select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec] | ((length == 2) and all_c(
+    (.automountServiceAccountToken == false) and (.securityContext.runAsNonRoot == true) and
+    (.containers | all_c((.securityContext.readOnlyRootFilesystem == true) and (.securityContext.allowPrivilegeEscalation == false) and
+      ((.securityContext.capabilities.drop | length) == 1) and (.securityContext.capabilities.drop[0] == "ALL")))))' "$trigger/cronjobs.yaml"
+# The trigger runs the game's own runtime image (apps/game/Dockerfile), so the game's CVE refreshes move it too.
+game_runtime="$(sed -n 's/^FROM \(gcr\.io\/distroless\/nodejs[^ ]*\).*/\1/p' "$root/apps/game/Dockerfile" | tail -1)"
+assert "the trigger's image is the game's runtime image (${game_runtime:-none})" \
+  test "$(yq ea -N 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[].image' "$trigger/cronjobs.yaml" | sort -u)" = "$game_runtime"
+assert "the global parameters' fence is bound and denies (platform/policies/global-parameters-fence.yaml)" \
+  yq ea -e '[select(.kind == "ValidatingAdmissionPolicyBinding" and .spec.policyName == "global-parameters-fence" and ((.spec.validationActions | length) == 1) and (.spec.validationActions[0] == "Deny"))] | length == 1' "$root/platform/policies/global-parameters-fence.yaml"
+yq '.data["dispatch.mjs"]' "$trigger/script.yaml" >"$tmp/dispatch.mjs"
+assert_shown "deploy/platform/teardown-trigger: the script's tests (deploy/test/teardown-trigger.test.mjs)" \
+  env SCRIPT="$tmp/dispatch.mjs" node --test "$here/teardown-trigger.test.mjs"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'

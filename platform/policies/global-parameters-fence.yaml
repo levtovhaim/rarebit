@@ -1,0 +1,53 @@
+# Who may read the parameters under /rarebit/global (ADRs 0110, 0118). External Secrets reads SSM with one role,
+# which may read, by exact name, Alertmanager's two destinations and the teardown trigger's GitHub App, so any
+# ExternalSecret could name them; this fence ties each to the one namespace that uses it:
+#   - /rarebit/global/teardown-trigger/* only in teardown-trigger (the App's key starts workflows);
+#   - /rarebit/global/alerting/* only in monitoring;
+#   - no other parameter under /rarebit/global, and no search (dataFrom.find) or extraction (dataFrom.extract) there:
+#     each global parameter is read by its name.
+# Native, like the other fences (ADRs 0086, 0105): the API server checks every ExternalSecret written, whoever
+# writes it (Argo CD, a person, External Secrets' own ClusterExternalSecrets), with no webhook to fail open. kind runs
+# no External Secrets, so there it never matches. It doesn't stop what can already read every Secret (External
+# Secrets, Argo CD, the operators): that's their RBAC, not this.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: global-parameters-fence
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["external-secrets.io"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: ["externalsecrets"]
+  variables:
+    # Every parameter it names in data[], by its remoteRef.key
+    - name: keys
+      expression: 'has(object.spec.data) ? object.spec.data.map(d, d.remoteRef.key) : []'
+    - name: dataFrom
+      expression: 'has(object.spec.dataFrom) ? object.spec.dataFrom : []'
+  validations:
+    - expression: >-
+        variables.dataFrom.all(d, !has(d.find) &&
+        !(has(d.extract) && has(d.extract.key) && d.extract.key.startsWith("/rarebit/global/")))
+      message: An ExternalSecret may not search parameters (dataFrom.find), nor extract one under /rarebit/global/; read each by its name (ADR 0118)
+    - expression: >-
+        variables.keys.all(k, !k.startsWith("/rarebit/global/teardown-trigger/") ||
+        object.metadata.namespace == "teardown-trigger")
+      message: The teardown trigger's GitHub App is read only in the namespace teardown-trigger (ADR 0118)
+    - expression: >-
+        variables.keys.all(k, !k.startsWith("/rarebit/global/alerting/") || object.metadata.namespace == "monitoring")
+      message: Alertmanager's destinations are read only in the namespace monitoring (ADR 0110)
+    - expression: >-
+        variables.keys.all(k, !k.startsWith("/rarebit/global/") ||
+        k.startsWith("/rarebit/global/teardown-trigger/") || k.startsWith("/rarebit/global/alerting/"))
+      message: No other parameter under /rarebit/global/ is read into the cluster (ADRs 0110, 0118)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: global-parameters-fence
+spec:
+  policyName: global-parameters-fence
+  validationActions: [Deny]

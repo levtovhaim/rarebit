@@ -76,6 +76,15 @@ jobs:
               exit 0
             fi
           fi
+          # A run that isn't forced goes only in the night's window, 21:00 to 02:59 UTC: GitHub's schedule, or a
+          # start held up in an incident, can come hours late, in the middle of someone's session (ADR 0118).
+          # By hand at any other time: run it with force.
+          hour="$(date -u +%-H)"
+          if [ "$FORCE" != true ] && [ "$hour" -ge 3 ] && [ "$hour" -lt 21 ]; then
+            echo "::notice::It's $hour:xx UTC, outside the nightly window (21:00 to 02:59 UTC): prod stays up. Run it with force to take prod down now."
+            echo "run=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "run=true" >>"$GITHUB_OUTPUT"
 
       - name: Check out
@@ -180,3 +189,33 @@ jobs:
           config="$(jq -c --arg c "$RAREBIT_ADMIN_CIDR" '{endpointPublicAccess: true, endpointPrivateAccess: true, publicAccessCidrs: (. - [$c])}' <<<"$cidrs")"
           aws eks update-cluster-config --name rarebit-prod --resources-vpc-config "$config" --query 'update.id' --output text ||
             echo "::warning::couldn't take the runner's address off the API: remove it by hand (docs/runbooks/eks.md)"
+
+  # A failed teardown may leave prod half up and billing, and the cluster's own alerting is gone by then; GitHub's
+  # email for a failed run goes to whoever started it, the trigger's App on most nights. So it opens an issue, or
+  # comments on the open one, like the native build's reporter (ADR 0118).
+  report:
+    name: report a failed teardown
+    needs: [runners, teardown]
+    if: always() && (needs.teardown.result == 'failure' || needs.teardown.result == 'cancelled')
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open the issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.teardown.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          title="teardown: a run failed, prod may still be up"
+          body="The teardown ($EVENT) was ${RESULT}: prod may be partly up and billing. Read the run, then run bash platform/env.sh down from your machine (docs/runbooks/eks.md: Roll back or escalate): ${RUN_URL}"
+          open="$(gh issue list --state open --search "\"$title\" in:title" --json number,title |
+            jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

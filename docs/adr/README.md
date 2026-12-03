@@ -21,7 +21,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 |---|---|---|
 | CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
 | Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
-| Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109 | [04](../tour/04-runtime-on-eks.md) |
+| Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118 | [04](../tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086 | [05](../tour/05-gitops-promotion-previews.md) |
 | Observability, alerts and autoscaling | 0053, 0055, 0059, 0100, 0101, 0105–0107, 0110, 0112, 0113 | [06](../tour/06-observability-alerts-autoscaling.md) |
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
@@ -104,7 +104,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0071](0071-secrets-from-ssm-through-external-secrets.md) | The cluster's secrets come from SSM Parameter Store through External Secrets; Terraform makes them write-only | accepted |
 | [0072](0072-karpenter-nodes-spot-first.md) | Karpenter starts the nodes, spot first, on the instance types the account's plan allows; one managed node holds the system pods | accepted |
 | [0073](0073-postgres-backups-by-cluster-generation.md) | Postgres backs up to S3 continuously, each cluster to its own generation's folder, and a new cluster restores from the last one | accepted |
-| [0075](0075-nightly-teardown-from-ci.md) | A nightly CI job takes prod down unless KEEP_ALIVE_UNTIL says otherwise, with a role that may remove only what's tagged prod | accepted; `IfExists` for IAM and the network superseded by 0109 |
+| [0075](0075-nightly-teardown-from-ci.md) | A nightly CI job takes prod down unless KEEP_ALIVE_UNTIL says otherwise, with a role that may remove only what's tagged prod | accepted; `IfExists` for IAM and the network superseded by 0109; GitHub's schedule as the only trigger by 0118 |
 | [0080](0080-a-hostname-per-preview.md) | Each preview has a hostname of its own, under a preview domain that never serves production | accepted |
 | [0081](0081-a-preview-per-pull-request.md) | A preview per pull request: two Applications in its own namespace, the base from the cluster's branch and the services from the pull request | accepted; the three images superseded by 0102 |
 | [0082](0082-preview-state-from-ci-by-digest.md) | CI publishes what each preview runs, its commit and its images by digest, on a previews branch, once the images are pushed | accepted; the three images superseded by 0102 |
@@ -132,3 +132,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0115](0115-the-agents-sandbox-reopens-only-the-pinned-tools.md) | The agents' sandbox re-opens, read-only, only the pinned tools' install folders (it hides the whole home directory), and an empty alternates file is the sandbox's own guard | accepted; only a tool's version folder re-opened superseded by 0116 |
 | [0116](0116-what-make-check-needs-inside-an-agents-sandbox.md) | What `make check` needs inside an agent's sandbox: proxy credentials up front, whole tool folders and tflint's plugins re-opened, and a read-only end-of-file check for `.claude/` | accepted; that `tflint` passes in a session superseded by 0117 |
 | [0117](0117-tflint-fails-in-an-agents-session-and-ci-runs-it.md) | `tflint` fails in an agent's session, stays on, and CI's run of it is the one that counts | accepted |
+| [0118](0118-prod-starts-its-own-nightly-teardown.md) | Prod starts its own nightly teardown: a CronJob in the cluster runs teardown.yml through a GitHub App, and GitHub's schedule stays as a second trigger | accepted |

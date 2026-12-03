@@ -1,0 +1,169 @@
+# Prod starts its own teardown every night (ADR 0118). GitHub's schedule for teardown.yml stays, but it often
+# skips a night; this CronJob exists only while prod is up, which is the only time a teardown is needed.
+# It starts the workflow and nothing more: the workflow keeps every check it has (KEEP_ALIVE_UNTIL, its
+# environment, its role), and runs one at a time, so this and GitHub's schedule can both fire.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: teardown-trigger
+  namespace: teardown-trigger
+  labels:
+    app.kubernetes.io/name: teardown-trigger
+    app.kubernetes.io/part-of: rarebit
+spec:
+  schedule: "17 21 * * *" # teardown.yml's own time
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  # A missed time (a controller restart, a node swap) still runs within the hour.
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  # Failed Jobs stay for KubeJobFailed and for the runbook's `kubectl logs`.
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: teardown-trigger
+            app.kubernetes.io/part-of: rarebit
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532 # so the Secret's files are readable, at mode 0440
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: trigger
+              # The game's runtime image (apps/game/Dockerfile): Node itself, nothing else.
+              image: gcr.io/distroless/nodejs26-debian13:nonroot@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c
+              args: ["/app/dispatch.mjs"]
+              env:
+                - name: GITHUB_API
+                  value: https://api.github.com
+                - name: GITHUB_REPOSITORY
+                  value: levtovhaim/rarebit
+                - name: WORKFLOW
+                  value: teardown.yml
+                - name: REF
+                  value: main
+                - name: MODE
+                  value: dispatch
+                - name: APP_DIR
+                  value: /var/run/teardown-trigger
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 48Mi
+                limits:
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: script
+                  mountPath: /app
+                  readOnly: true
+                - name: app
+                  mountPath: /var/run/teardown-trigger
+                  readOnly: true
+          volumes:
+            - name: script
+              configMap:
+                name: teardown-trigger-script
+            # Optional: until the parameters exist there's no Secret, and the script says so and fails.
+            - name: app
+              secret:
+                secretName: teardown-trigger-app
+                optional: true
+                defaultMode: 0440
+---
+# The same, never on its own (suspended), checking instead of starting: run it by hand to prove the App
+# works without taking prod down (docs/runbooks/eks.md → The nightly teardown).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: teardown-trigger-check
+  namespace: teardown-trigger
+  labels:
+    app.kubernetes.io/name: teardown-trigger
+    app.kubernetes.io/part-of: rarebit
+spec:
+  schedule: "17 21 * * *"
+  timeZone: Etc/UTC
+  suspend: true
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: teardown-trigger
+            app.kubernetes.io/part-of: rarebit
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: trigger
+              image: gcr.io/distroless/nodejs26-debian13:nonroot@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c
+              args: ["/app/dispatch.mjs"]
+              env:
+                - name: GITHUB_API
+                  value: https://api.github.com
+                - name: GITHUB_REPOSITORY
+                  value: levtovhaim/rarebit
+                - name: WORKFLOW
+                  value: teardown.yml
+                - name: REF
+                  value: main
+                - name: MODE
+                  value: check
+                - name: APP_DIR
+                  value: /var/run/teardown-trigger
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 48Mi
+                limits:
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: script
+                  mountPath: /app
+                  readOnly: true
+                - name: app
+                  mountPath: /var/run/teardown-trigger
+                  readOnly: true
+          volumes:
+            - name: script
+              configMap:
+                name: teardown-trigger-script
+            - name: app
+              secret:
+                secretName: teardown-trigger-app
+                optional: true
+                defaultMode: 0440
