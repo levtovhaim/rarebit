@@ -14,6 +14,8 @@ It prints one JSON line, `{"msg":"listening","url":"http://127.0.0.1:8081",...}`
 
 SIGTERM or SIGINT closes every connection and exits 0; a second signal exits 1 at once.
 
+**The browser tests against it:** `make e2e-fake` runs [`run-e2e.sh`](run-e2e.sh), which builds the web UI, starts the fake with short games, plays [`tests/e2e`](../e2e) with `E2E_TARGET=fake` and stops it. CI runs the same script in the `e2e-fake` check: on Linux and Windows for every pull request that touches the tests, the fake, the web UI or the word lists, and on macOS on `main` ([ADR 0120](../../docs/adr/0120-browser-tests-on-windows-and-macos-play-a-fake-game.md), [runbook](../../docs/runbooks/e2e.md)).
+
 ## Options
 
 | Option | Default | |

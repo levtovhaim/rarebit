@@ -19,6 +19,7 @@ all:
   - .github/workflows/_build-service.yml
   - .github/workflows/_tf-plan.yml
   - .github/workflows/_build-native.yml
+  - .github/workflows/_e2e-fake.yml
   - .github/actions/
   - ci/
   - .mise.toml
@@ -78,3 +79,11 @@ checks:
     - native/ # the validator links native/hebrew-normalize
     - compose/
     - data/categories/ # migrate loads the word lists, and the tests answer from them
+  # The same browser tests against the fake game (ADR 0120), on Linux and Windows (and macOS on main): the tests,
+  # the fake, and what the fake serves or reads. A change to the game alone doesn't run it: the fake doesn't run
+  # the game's code, and a protocol change the page sees changes apps/web too.
+  e2e-fake:
+    - tests/e2e/
+    - tests/fake-game/
+    - apps/web/ # the fake serves the built UI
+    - data/categories/ # the fake checks answers against the word lists, and the tests answer from them

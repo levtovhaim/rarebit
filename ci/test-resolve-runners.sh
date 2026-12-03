@@ -202,6 +202,12 @@ assert "e2e on Linux goes to Incredibuild: three image builds and three browsers
   test "$(q '.classes.e2e.linux')" = '"incredibuild"'
 assert "e2e isn't github_only: the browser tests hold no credential (ADR 0119)" \
   test "$(q '[(.github_only // [])[] | select(. == "e2e")] | length')" = 0
+assert "e2e on Windows goes to Incredibuild: the fake needs no Docker, and the job holds no credential (ADR 0120)" \
+  test "$(q '.classes.e2e.windows')" = '"incredibuild"'
+assert "e2e on macOS stays GitHub-hosted: no Incredibuild macOS runner has run a job (ADR 0120)" \
+  test "$(q '.classes.e2e.macos')" = '"github"'
+assert "Incredibuild has no macOS label until one has run a job (ADR 0120)" \
+  test "$(q '.fleets.incredibuild | has("macos")')" = false
 assert "heavy-build on Linux goes to Incredibuild: about 1.9 times faster on CPU-bound builds" \
   test "$(q '.classes["heavy-build"].linux')" = '"incredibuild"'
 assert "light goes to GitHub-hosted on every OS: the start-up outweighs a light job" \

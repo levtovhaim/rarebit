@@ -21,7 +21,9 @@ fleets:
   incredibuild:
     linux: incredibuild-ubuntu-2404
     windows: incredibuild-windows-2022 # 8 GB of memory, against 16 GB on windows-2022
-    # No macOS runner (Incredibuild Console, 2026-11-23).
+    # No macOS runner yet. The Console lists incredibuild-macos-latest, -26 and -15, but a probe job on
+    # incredibuild-macos-26 got no machine (run 47090295561, 2026-12-03). A label goes here, and in
+    # .github/actionlint.yaml, once a job has run on it; then e2e.macos below can move (ADR 0120).
 
 # The runner group GitHub reports for each fleet's jobs (the jobs API's runner_group_name, set on
 # GitHub's side, unlike a runner's own name). The runner policy workflow checks every job's group
@@ -51,10 +53,11 @@ classes:
     linux: github
   e2e: # browsers on three OSes
     # Linux builds three images and drives three browsers against the stack, past the break-even (ADR 0119);
-    # it holds no credential.
+    # it holds no credential. Linux and Windows also play the suite against the fake game (e2e-fake, ADR 0120),
+    # which needs no Docker; it holds no credential either.
     linux: incredibuild
-    windows: github
-    macos: github
+    windows: incredibuild # PEAK_MEMORY
+    macos: github # no Incredibuild macOS runner has run a job yet (see fleets); moving it is this line
   tf-plan: # Terraform plans: Linux, seconds of CPU
     linux: github
   gate: # picks the checks and decides ci-ok (ADR 0043): seconds of work, never on a vendor's runner

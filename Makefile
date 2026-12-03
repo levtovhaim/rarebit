@@ -10,7 +10,7 @@ MAKEFLAGS += --no-builtin-rules
 # (cmake --build, go test, npm) still run in parallel.
 .NOTPARALLEL:
 
-.PHONY: help check infra deploy cli native hebrew-lib validator validator-integration validator-image validator-image-smoke game game-integration game-image game-image-smoke bots bots-integration bots-image bots-image-smoke web web-image web-image-smoke up smoke e2e down kind-up kind-smoke kind-down
+.PHONY: help check infra deploy cli native hebrew-lib validator validator-integration validator-image validator-image-smoke game game-integration game-image game-image-smoke bots bots-integration bots-image bots-image-smoke web web-image web-image-smoke up smoke e2e e2e-fake down kind-up kind-smoke kind-down
 
 help: ## Show the targets
 	@grep -hE '^[a-zA-Z_ -]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-24s %s\n", $$1, $$2}'
@@ -231,6 +231,13 @@ e2e: ## Play the web UI in Chromium, Firefox and WebKit at phone size, two playe
 	status=0; (cd tests/e2e && npm run e2e) || status=$$?; \
 		python3 tests/e2e/scan-artifacts.py compose/.env $(E2E_REPORTS) || { status=1; rm -rf $(E2E_REPORTS); }; \
 		exit $$status
+
+# The same browser tests against the fake game (tests/fake-game, ADR 0120), with no Docker and no stack: the
+# script builds the web UI, starts the fake on E2E_FAKE_PORT (8081) with short games and plays the suite with
+# E2E_TARGET=fake. The e2e-fake check runs the same script on Linux, Windows and macOS. E2E_PROJECTS picks the
+# browsers (chromium firefox webkit).
+e2e-fake: ## Play the web UI against the fake game in Chromium, Firefox and WebKit (no Docker or stack needed)
+	bash tests/fake-game/run-e2e.sh
 
 down: ## Stop the local stack and remove its containers, network and data
 	$(COMPOSE) down --volumes --remove-orphans

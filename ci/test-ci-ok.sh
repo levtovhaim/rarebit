@@ -86,12 +86,16 @@ verdict "a preview cancelled" 1 '["web"]' $ok game=skipped web=success preview=c
 EVENT=push verdict "main's promotion opened" 0 '[]' $ok game=success web=success promote=success
 EVENT=push verdict "nothing to promote" 0 '[]' $ok game=success web=success promote=skipped
 EVENT=push verdict "a promotion that failed" 1 '[]' $ok game=success web=success promote=failure
-# The native report (ADR 0103): skipped on pull requests and on a green main; on main it must succeed.
-verdict "no native report on a pull request" 0 '["web"]' $ok game=skipped web=success native-on-main=skipped
-EVENT=push verdict "a native failure on main, reported" 1 '[]' $ok game=success web=failure native-on-main=success
-EVENT=push verdict "a native report that failed" 1 '[]' $ok game=success web=success native-on-main=failure
-EVENT=push verdict "a native report that was cancelled" 1 '[]' $ok game=success web=success native-on-main=cancelled
-EVENT=push verdict "a green main, no report" 0 '[]' $ok game=success web=success native-on-main=skipped
+# The report on main (ADRs 0103, 0120): skipped on pull requests and on a green main; on main it must succeed.
+# The checks it reports on (native, e2e-fake) run their macOS leg on main only, so a pull request's ci-ok
+# never waits for macOS: the matrix job's one result is its Linux and Windows legs.
+verdict "no report on a pull request" 0 '["web"]' $ok game=skipped web=success report-on-main=skipped
+EVENT=push verdict "a failure on main, reported" 1 '[]' $ok game=success web=failure report-on-main=success
+EVENT=push verdict "a report that failed" 1 '[]' $ok game=success web=success report-on-main=failure
+EVENT=push verdict "a report that was cancelled" 1 '[]' $ok game=success web=success report-on-main=cancelled
+EVENT=push verdict "a green main, no report" 0 '[]' $ok game=success web=success report-on-main=skipped
+# The job's old name is no report: a job ci-ok doesn't know as one must succeed, so a skipped one fails.
+verdict "the old report name isn't special" 1 '["web"]' $ok game=skipped web=success native-on-main=skipped
 
 # When the picked checks are unknown, every check must have passed.
 verdict "the changes job failed" 1 '' runners=success changes=failure lint=success game=skipped web=skipped

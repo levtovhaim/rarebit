@@ -208,6 +208,10 @@ e2e apps/validator/x.go the browser tests play the validator built from this com
 e2e native/hebrew-normalize/x.cc the validator in the browser tests' stack links the library
 e2e compose/compose.yaml the browser tests play the stack compose starts
 e2e apps/game/src/x.ts the browser tests play the game built from this commit
+e2e-fake tests/fake-game/lib/x.mjs the browser tests play the fake on Linux and Windows
+e2e-fake tests/e2e/specs/x.spec.ts the suite plays the fake too
+e2e-fake apps/web/src/x.ts the fake serves the web UI built from this commit
+e2e-fake data/categories/x.json the fake checks answers against the word lists
 deploy catalog/game.yaml the chart's owner and tier labels come from the catalog
 deploy platform/policies/x.yaml the render test validates the Kyverno policies Argo CD deploys
 deploy apps/validator/internal/config/config.go the render test reads the migrate wait's default
@@ -268,11 +272,35 @@ for w in "${wiring[@]}"; do
   assert "$w has no continue-on-error" test "$(grep -c 'continue-on-error' "$root/$w")" = 0
 done
 # A vendor runner can write Actions cache entries whatever a workflow says, so no job restores one
-# (ADR 0044). The runner measurements (spike-runner.yml) keep their own, read only by themselves.
-cachers="$(grep -lE 'uses:[[:space:]]*(actions/cache|jdx/mise-action|actions/setup-)' "$root"/.github/workflows/*.yml |
-  grep -v '/spike-runner\.yml$' || true)"
+# (ADR 0044). The runner measurements (spike-runner.yml) keep their own, read only by themselves. The setup
+# actions restore a package cache unless told not to: the one allowed is setup-node with its package cache
+# off and no cache input (Node on Windows, ADR 0120).
+# shellcheck disable=SC2016 # yq's own expressions
+cache_steps='[(.jobs // {})[] | (.steps // [])[] | select((.uses // "") | test("^(actions/cache|jdx/mise-action|actions/setup-)"))
+  | select(((.uses | test("^actions/setup-node@")) and (.with["package-manager-cache"] == false)
+    and ((.with // {}) | has("cache") | not)) | not)] | length'
+caches_in() { yq "$cache_steps" "$1"; }
+cachers=""
+for f in "$root"/.github/workflows/*.yml; do
+  case "$f" in */spike-runner.yml) continue ;; esac
+  [ "$(caches_in "$f")" = 0 ] || cachers+=" $(basename "$f")"
+done
 assert "no workflow but the runner measurements restores a cache" test -z "$cachers"
-[ -z "$cachers" ] || echo "  restores a cache: $cachers" >&2
+[ -z "$cachers" ] || echo "  restores a cache:$cachers" >&2
+# The rule, on steps it must flag and on the one shape it lets through.
+step_caches() {
+  printf 'jobs:\n  j:\n    steps:\n      - uses: %s\n%s' "$1" "${2:-}" >"$tmp/cache-step.yml"
+  caches_in "$tmp/cache-step.yml"
+}
+off=$'        with:\n          package-manager-cache: false\n'
+assert "the cache rule flags actions/cache" test "$(step_caches 'actions/cache@abc')" = 1
+assert "the cache rule flags mise-action" test "$(step_caches 'jdx/mise-action@abc')" = 1
+assert "the cache rule flags setup-node with its default package cache" test "$(step_caches 'actions/setup-node@abc')" = 1
+assert "the cache rule flags setup-node with a cache input" \
+  test "$(step_caches 'actions/setup-node@abc' "$off"$'          cache: npm\n')" = 1
+assert "the cache rule flags another setup action, even with the cache off" test "$(step_caches 'actions/setup-python@abc' "$off")" = 1
+assert "the cache rule lets setup-node through with its package cache off" test "$(step_caches 'actions/setup-node@abc' "$off")" = 0
+assert "the cache rule ignores a local action" test "$(step_caches './.github/actions/mise-tools')" = 0
 # An OIDC token is what an AWS role trusts: only the image push, the plan and the nightly teardown may get
 # one, and in ci.yml only the jobs that call them (ADRs 0061, 0075). Until IAM pins the main role to the build workflow (#62),
 # this is what keeps any other workflow on main from taking it. A job gets one from `id-token: write`

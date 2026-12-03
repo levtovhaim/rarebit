@@ -37,7 +37,7 @@ phone ──WebSocket──> game ──> validator ──> Postgres (word lists
 
 ## Local stack
 
-`make up` runs all of it on one machine with docker compose ([compose/](../compose/README.md), ADR 0024): nginx on `127.0.0.1:8080` in front of the web UI's container (`/`) and two game replicas (`/socket.io/`, round robin, no sticky sessions), Redis, the validator, Postgres, and the `migrate` job that loads the word lists. Startup is gated on health: the validator waits for `migrate` to finish, the game for Redis. `make smoke` runs the bots image, which plays a game through nginx (ADR 0025), and `make e2e` plays it in Chromium, Firefox and WebKit as two players would (ADR 0119).
+`make up` runs all of it on one machine with docker compose ([compose/](../compose/README.md), ADR 0024): nginx on `127.0.0.1:8080` in front of the web UI's container (`/`) and two game replicas (`/socket.io/`, round robin, no sticky sessions), Redis, the validator, Postgres, and the `migrate` job that loads the word lists. Startup is gated on health: the validator waits for `migrate` to finish, the game for Redis. `make smoke` runs the bots image, which plays a game through nginx (ADR 0025), and `make e2e` plays it in Chromium, Firefox and WebKit as two players would (ADR 0119). On Windows and macOS, which have no Linux containers in CI, the same tests play a fake game server instead (`tests/fake-game`, one Node.js process serving the built UI and the game protocol from memory; `make e2e-fake`, ADR 0120).
 
 ## Local Kubernetes
 

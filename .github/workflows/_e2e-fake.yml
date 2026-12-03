@@ -1,0 +1,88 @@
+name: _e2e-fake
+
+# Reusable: the browser tests (tests/e2e) against the fake game (tests/fake-game) on one OS, the e2e-fake
+# check (ADR 0120). tests/fake-game/run-e2e.sh does the work on every OS: it builds the web UI, starts the
+# fake with short games, plays the suite with E2E_TARGET=fake and stops the fake. The runner is the policy's
+# for the e2e class on that OS (ci/runner-policy.yaml).
+#
+# - Linux and macOS: Node is the .mise.toml pin (.github/actions/mise-tools, ADR 0044).
+# - Windows: the same pin, read from .mise.toml, installed by actions/setup-node (pinned by SHA, its package
+#   cache off): mise-tools doesn't run on Windows (ADR 0064).
+# - No cache (ADR 0044): the browsers go to the job's own temporary folder, as in the e2e check.
+# - The fake holds no secret and the job gets none, so a failed run's report and traces are uploaded as they
+#   are, for 7 days.
+
+on:
+  workflow_call:
+    inputs:
+      runner-labels:
+        description: The resolver's labels output (.github/workflows/_runners.yml)
+        type: string
+        required: true
+      os:
+        description: linux, windows or macos
+        type: string
+        required: true
+      projects:
+        description: The suite's projects (browsers) to play, separated by spaces
+        type: string
+        default: chromium firefox webkit
+
+permissions: {}
+
+jobs:
+  e2e-fake:
+    name: e2e-fake ${{ inputs.os }}
+    runs-on: ${{ fromJSON(inputs.runner-labels)['e2e'][inputs.os] }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node
+        if: inputs.os != 'windows'
+        uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository] (#68)
+        with:
+          tools: node
+          github-token: ${{ github.token }}
+
+      - name: Read the Node pin (Windows)
+        id: node
+        if: inputs.os == 'windows'
+        run: |
+          version="$(sed -nE 's/^node = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' .mise.toml)"
+          [ "$(printf '%s\n' "$version" | grep -c .)" = 1 ] || { echo "::error::no single node pin in .mise.toml"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Install Node (Windows)
+        if: inputs.os == 'windows'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          package-manager-cache: false
+
+      - name: Play the suite against the fake
+        env:
+          E2E_PROJECTS: ${{ inputs.projects }}
+          # The browsers' system libraries come from apt on Linux; Windows and macOS need none.
+          E2E_BROWSER_DEPS: ${{ inputs.os == 'linux' && '--with-deps' || '' }}
+        run: bash tests/fake-game/run-e2e.sh
+
+      # Kept for a week: long enough to read a failure, short enough not to pile up.
+      - name: Upload the report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-fake-${{ inputs.os }}
+          path: |
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

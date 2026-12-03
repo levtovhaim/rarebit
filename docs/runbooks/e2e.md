@@ -1,7 +1,7 @@
-# Runbook: the browser tests fail (the `e2e` check)
+# Runbook: the browser tests fail (the `e2e` and `e2e-fake` checks)
 
-- **Alert(s):** none; a failed `e2e` check on a pull request (`.github/workflows/ci.yml`), and so a failed `ci-ok`.
-- **Service:** the browser tests, [`tests/e2e`](../../tests/e2e) (ADR 0119), against the local stack ([`compose/`](../../compose))
+- **Alert(s):** none; a failed `e2e` or `e2e-fake` check on a pull request (`.github/workflows/ci.yml`), and so a failed `ci-ok`; on `main`, the issue "e2e-fake: the browser tests failed on main".
+- **Service:** the browser tests, [`tests/e2e`](../../tests/e2e) (ADR 0119), against the local stack ([`compose/`](../../compose)), and against the fake game ([`tests/fake-game`](../../tests/fake-game), ADR 0120) on Linux, Windows and macOS
 - **Severity:** ticket (the pull request waits; running environments aren't touched)
 - **Last fired on purpose:** 2026-12-03, locally, each restored after: the page served with `dir="ltr"` (the right-to-left test failed on every engine); an inline style the CSP blocks (every test failed on the page check); the stack's password planted in a file, in a trace's zip and in a zip embedded in the HTML report (each time the scan removed both folders, naming the file, never the value).
 
@@ -89,6 +89,27 @@ Before the upload, `make e2e` checks the report and the traces, archives inside 
 ## Verify
 
 `make e2e` passes locally (every test on all three browsers), and the `e2e` check passes on the pull request.
+
+## The `e2e-fake` check: the same tests against the fake game
+
+The same suite plays [`tests/fake-game`](../../tests/fake-game) (ADR 0120): one Node process that serves the built web UI and the game's protocol from memory, where the stack's Linux containers can't run. Tests tagged `@stack` are skipped. [`tests/fake-game/run-e2e.sh`](../../tests/fake-game/run-e2e.sh) does the whole run on every OS: it builds the web UI, starts the fake on 127.0.0.1:8081 with two 5-second rounds, plays the suite with `E2E_TARGET=fake`, and stops the fake.
+
+- **Where it runs:** Linux and Windows on every pull request that touches `tests/e2e/`, `tests/fake-game/`, `apps/web/` or `data/categories/`, and macOS too on `main` and in manual runs. Linux and Windows on Incredibuild, macOS on GitHub-hosted runners (`ci/runner-policy.yaml`, class `e2e`).
+- **Locally, no Docker needed:** `make e2e-fake`; on Windows, in Git Bash, `bash tests/fake-game/run-e2e.sh`. `E2E_PROJECTS="chromium webkit"` picks the browsers, `E2E_FAKE_PORT` the port. On Linux, the browsers' system libraries once: `sudo npx playwright install-deps` in `tests/e2e`.
+- **The fake alone:** `node tests/fake-game/server.mjs --port 8081 --web apps/web/dist --round-seconds 5 --rounds 2` (after `make web`), then `E2E_TARGET=fake E2E_BASE_URL=http://127.0.0.1:8081 npx playwright test` in `tests/e2e`. Its options and what it doesn't cover: [`tests/fake-game/README.md`](../../tests/fake-game/README.md).
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| on Linux, `e2e` passes and `e2e-fake` fails on the same test (or the reverse) | the fake no longer plays like the game: a new test or UI step relies on something the fake doesn't do | make the fake do it (`tests/fake-game/lib/`), with a unit test, in the same pull request; if only the real stack can do it (the validator's matching, the word filter, Redis), tag the test `@stack` |
+| `e2e-fake: the fake didn't answer on 127.0.0.1:8081/readyz`, with the fake's log | the fake didn't start: the port is taken, or `apps/web/dist` or the word lists are missing | the log's last line says why; locally, stop what holds the port or pick another with `E2E_FAKE_PORT` |
+| fails on Windows only | an engine's Windows build differs, or the machine is short of memory | the job's log prints the machine and `peak memory in use`; the artifact `e2e-fake-windows` has the traces; run `bash tests/fake-game/run-e2e.sh` from Git Bash on a Windows machine |
+| `browserType.launch: spawn UNKNOWN` for Firefox on a Windows workstation | Windows won't start Playwright's Firefox build there (above) | the check's Windows runner is where Windows Firefox is tested; run Chromium and WebKit locally |
+| `Install Node (Windows)` fails | `setup-node` couldn't download the `.mise.toml` pin | rerun the job; if the version can't be found, check the pin in `.mise.toml` |
+| `Read the Node pin (Windows)`: `no single node pin in .mise.toml` | the `node = "x.y.z"` line changed shape | keep the pin on one line as `node = "x.y.z"` |
+| the issue "e2e-fake: the browser tests failed on main" | the macOS leg (or another) failed on `main`, or GitHub dropped the macOS job (the comment names `cancelled` or `failure`) | a dropped job: the next push to `main` runs it again; a failure: read the artifact `e2e-fake-macos` and fix it in a pull request |
+| the Windows job waits minutes for a runner | Incredibuild's queue (ADR 0119 recorded about 5 minutes in its slow mode) | if it holds pull requests up for long, move `e2e.windows` to `github` in the policy, or set `RUNNER_FLEET=github` for a while ([ci-runner-fallback.md](ci-runner-fallback.md)) |
+
+A failed run uploads `e2e-fake-linux`, `e2e-fake-windows` or `e2e-fake-macos` (7 days): the HTML report and the traces, as in "The artifact" above. The fake holds no secret, so they aren't scanned.
 
 ## Roll back or escalate
 
