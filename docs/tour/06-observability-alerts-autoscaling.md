@@ -1,0 +1,54 @@
+# Observability, alerts and autoscaling
+
+How the platform watches the game, tells someone, and follows the players.
+
+![Runtime: the game and its add-ons on EKS](../diagrams/runtime.svg)
+
+## What it is
+
+- **Metrics:** kube-prometheus-stack on kind and in prod: Prometheus, kube-state-metrics, Grafana and Alertmanager. The shared chart renders a ServiceMonitor for each service. Dashboards are files in git.
+- **Alerts:** rules in [`deploy/platform/alerts/`](../../deploy/platform/alerts/). A page (`critical`) repeats every hour, a ticket (`warning`) every 12 hours. A preview's alerts notify nobody.
+- **SLO:** 99% of answers acknowledged within 250 ms. The alert follows how fast the error budget burns, over a long and a short window.
+- **Delivery in prod:** alerts go to Slack. An always-firing `Watchdog` pings an outside check, which emails when the pings stop.
+- **Autoscaling:** KEDA keeps 100 players per game pod, with 2 to 6 pods in prod and 2 to 4 on kind. Up at once, down slowly: each removed pod makes its players reconnect.
+
+## Why
+
+| Choice | Reason | ADR |
+|---|---|---|
+| kube-prometheus-stack | parts tested together, from one add-on | [0053](../adr/0053-metrics-with-kube-prometheus-stack.md) |
+| ServiceMonitors from the chart, dashboards in git | a service is scraped with no extra step | [0055](../adr/0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md) |
+| Rules in git, unit-tested offline | none of the project's alerts merges without a test and a runbook section | [0100](../adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) |
+| A traffic floor, and a wait for new Deployments | a quiet hour or a bring-up doesn't page | [0113](../adr/0113-alerts-wait-for-traffic-and-for-a-new-deployment.md) |
+| Destinations in SSM, and a heartbeat | URLs stay out of git; a dead alerting path is noticed from outside | [0110](../adr/0110-alert-destinations-in-ssm-and-a-heartbeat-for-watchdog.md) |
+| Scale on players, not CPU | a player is an open WebSocket on one pod | [0101](../adr/0101-the-game-scales-on-players-with-keda.md) |
+| Roll out every new pod at once | a rollout moves no player twice | [0106](../adr/0106-autoscaled-websocket-services-surge-every-pod-at-once.md) |
+| Fixed minimum until KEDA is served | a new environment doesn't run one pod for minutes | [0107](../adr/0107-autoscaled-services-run-their-minimum-until-keda-is-served.md) |
+| Two KEDA metrics server pods | a drained node doesn't take the metrics API down | [0112](../adr/0112-keda-metrics-server-runs-two-pods.md) |
+
+## How it fails
+
+| Failure | What happens | Runbook |
+|---|---|---|
+| Nobody is being notified | alerts still show in Alertmanager and Grafana | [alerts: diagnose](../runbooks/alerts.md#diagnose-first-5-minutes) |
+| The whole alerting path dies | the heartbeat check emails after about 7 minutes of silence | [alerts: what it means](../runbooks/alerts.md#what-it-means) |
+| Slow answers burn the budget | a page for a fast burn, a ticket for a slow one | [answer SLO](../runbooks/answer-ack-slo.md#gameanswerackbudgetburn) |
+| No game pod is ready | a page; refused connections and Redis errors are tickets | [game: alerts](../runbooks/game.md#alerts) |
+| The validator is unready or a migrate fails | a page | [validator: alerts](../runbooks/validator.md#alerts) |
+| KEDA can't read its metric | the pod count holds; it never drops | [autoscaling: fallback](../runbooks/autoscaling.md#kedascaledobjectfallback) |
+| KEDA's metrics API is down | the HPA holds; deleted namespaces stay `Terminating` | [autoscaling: API down](../runbooks/autoscaling.md#kubeaggregatedapidown) |
+
+## Limits
+
+- Prometheus keeps 24 hours, on its pod's own storage. A new pod starts empty, and the SLO's windows start over ([ADR 0100](../adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md)).
+- Under 300 answers in a window the burn alert stays quiet. A slow p95 still opens a ticket ([answer SLO](../runbooks/answer-ack-slo.md#gameanswerackbudgetburn)).
+- Every teardown makes the heartbeat check email "down". That one is expected ([alerts](../runbooks/alerts.md#what-it-means)).
+- Scaling serves the next players: connected players stay on their pod until their next game ([load test](../benchmarks/game-load.md#keda-on-kind-2026-12-01)).
+
+## Proof
+
+- **Drills:** each of the project's own alerts was fired on purpose on kind on 2026-12-01; each runbook records how ([game](../runbooks/game.md), [validator](../runbooks/validator.md), [SLO](../runbooks/answer-ack-slo.md), [KEDA](../runbooks/autoscaling.md), [policies](../runbooks/policy-violations.md)). The conditions of ADR 0113 came later and are covered by unit tests.
+- **What the drills found:** a policy's first violation never alerted, and KEDA's error counters stop once its fallback takes over. Both rules were rewritten ([policies](../runbooks/policy-violations.md), [KEDA](../runbooks/autoscaling.md)).
+- **Load, one machine:** from 30 to 484 players per pod, no game failed. The worst 10-second server p95 was 178.8 ms, and memory peaked at 126 MiB ([load test](../benchmarks/game-load.md#results)).
+- **On EKS:** 600 players reached 6 ready pods in 90 seconds, with 3 new nodes. Answer p95 stayed about 4.8 ms ([load test](../benchmarks/game-load.md#on-eks-2026-12-01)).
+- **Rollouts with slow new pods (kind):** with `maxSurge: 2`, 87 of 480 players (18.1%) reconnected twice; with `100%`, none did. Answer p95 was higher with `100%`, still within the SLO ([load test](../benchmarks/game-load.md#rolling-restarts-under-keda-on-kind-2026-12-02)).
