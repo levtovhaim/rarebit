@@ -2,7 +2,7 @@
 
 Components and data flow. The **Status** column says what exists today; everything else is the design the code is being built toward. See [CLAUDE.md](../CLAUDE.md) for the rules every component follows, and [docs/adr/](adr/) for why each choice was made.
 
-**Diagram:** [diagrams/rarebit-platform.drawio](diagrams/rarebit-platform.drawio) shows what's built: prod at runtime, then CI, infrastructure and operations, with what's still planned. Open it in [app.diagrams.net](https://app.diagrams.net) (File → Open from → Device), and update it when this page's components change.
+**Diagrams:** [diagrams/rarebit-platform.drawio](diagrams/rarebit-platform.drawio) is the one editable source, with five pages, each exported to an SVG by [diagrams/export.sh](diagrams/export.sh): [runtime](diagrams/runtime.svg), [delivery](diagrams/delivery.svg), [CI runners](diagrams/ci-runners.svg), [many agents](diagrams/agents.svg), and [CI, runners and agents end to end](diagrams/ci-end-to-end.svg). Edit them in draw.io and export again when this page's components change. A short page per area, with its decisions and numbers: [the tour](tour/README.md).
 ## Components
 
 | Component | Technology | Role | Status |

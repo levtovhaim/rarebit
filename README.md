@@ -2,23 +2,60 @@
 
 A real-time multiplayer word game in the style of Eretz Ir (ארץ עיר), played from phones, and the internal developer platform it runs on.
 
-Each round shows a Hebrew letter and a category, and every player has 20 seconds to answer. The rarer your valid answer, the more points it scores. Players join a private room with a code, or use public quick play.
+Each round shows a Hebrew letter and a category, and every player has 20 seconds to answer. The rarer your valid answer, the more points it scores. The platform around it is built so many contributors, people or AI agents, can ship in parallel safely.
 
-## Status
+![Prod at runtime: EKS, Argo CD, Karpenter, External Secrets, Postgres with S3 backups, Kyverno, Prometheus, Alertmanager and KEDA](docs/diagrams/runtime.svg)
 
-Early setup: the game runs locally, web UI included (`make up`, below, then play at http://127.0.0.1:8080); no platform yet. In place so far: the contributor rules, shared tooling for agents and reviewers, the CI runner evaluation ([results](docs/benchmarks/ci-runners.md)) and the runner policy that came out of it, with its kill switch (`ci/runner-policy.yaml`, ADR 0005, [runbook](docs/runbooks/ci-runner-fallback.md)), the pull request checks: `make check` on every change, each other check when the change touches its paths, and `ci-ok` to sum them up (`.github/workflows/ci.yml`, ADRs 0043 and 0044, [runbook](docs/runbooks/ci-checks.md)), the one Helm chart every service deploys with, checked by `make deploy` (`deploy/charts/service`, ADR 0045), permission guardrails for agent sessions (ADRs [0006](docs/adr/0006-agent-permission-gate.md) and [0007](docs/adr/0007-infra-changes-by-human-approval.md)), the C++ Hebrew normalization library ([native/hebrew-normalize](native/hebrew-normalize/README.md), `make native`), word lists for sixteen categories: the six regular ones and ten more, such as famous people, movies, brands and surnames ([data/](data/README.md)), the Go validator that checks answers against them in Postgres, with its container image ([apps/validator](apps/validator/README.md), `make validator`, `make validator-image-smoke`), the game server, which keeps every room in Redis so any pod can serve it, with its container image ([apps/game](apps/game/README.md), `make game`, `make game-image-smoke`), the bots that play it: the synthetic game, load tests and the chaos observer ([apps/bots](apps/bots/README.md), `make bots`), the local stack that runs them all ([compose/](compose/README.md)), the web UI for phones, in Hebrew, with its nginx image ([apps/web](apps/web/README.md), `make web`, `make web-image-smoke`), and `rarebit-cli`, which checks answers offline with the validator's rules and runs the bots ([native/rarebit-cli](native/rarebit-cli/README.md), `make native`), and the first infrastructure: Terraform modules for the state bucket, the image registries (main and PR repositories per service, ADR 0036), the OIDC roles CI will use to reach AWS without stored keys (ADR 0038) and the cost budgets and anomaly alerts (ADR 0041), and the Terragrunt layer that applies them ([infra/](infra/README.md), `make infra`; all four exist, and the bucket holds its own state); and prod's VPC and EKS cluster, created for a work session and destroyed at its end, one command each way (`bash platform/env.sh up` / `down`, [runbook](docs/runbooks/eks.md)), deployed by Argo CD from git like the local kind cluster, with Karpenter's spot nodes, secrets from SSM through External Secrets, Postgres backed up to S3 and restored on the next `up`, and a nightly teardown unless `KEEP_ALIVE_UNTIL` keeps it up. What exists and what's planned: [docs/architecture.md](docs/architecture.md). The CI golden path, the Kubernetes platform and the rest of the infrastructure arrive in small pull requests.
+**New here?** [The tour](docs/tour/README.md) explains each part in a short page, with its decisions, failure modes and measured numbers.
 
-## What it will include
+## What's inside
 
-- **Game services:** a React web UI (Hebrew, RTL), a Node.js + Socket.IO game server that keeps all room state in Redis, a Go validator backed by a C++ Hebrew normalization library, and simulated players for load and end-to-end tests.
-- **A platform around them:** golden-path templates, one shared Helm chart, reusable GitHub Actions workflows, GitOps with Argo CD, a preview environment per pull request, policy guardrails, observability with SLOs, and cost controls.
-- **Built for many parallel contributors, human or AI agent:** CI scoped to what changed, a merge queue, isolated previews and least-privilege identities.
+| Area | In one line | Read |
+|---|---|---|
+| CI golden path | Every pull request runs `make check` and the checks its paths need, summed up in one required check, `ci-ok` | [tour](docs/tour/01-ci-golden-path.md) |
+| CI runners | Each job's runner comes from one policy file: Incredibuild for long Linux builds, GitHub-hosted for the rest and for every job that holds credentials | [tour](docs/tour/02-ci-runners.md) |
+| Infrastructure as code | Plain Terraform modules, a thin Terragrunt layer, state in S3, AWS reached through OIDC with no stored keys | [tour](docs/tour/03-infrastructure-as-code.md) |
+| Runtime on EKS | Prod comes up and goes down with one command; Karpenter nodes, secrets from SSM, Postgres restored from S3 on every `up` | [tour](docs/tour/04-runtime-on-eks.md) |
+| GitOps, promotion and previews | Argo CD deploys from git; a GitHub App promotes each main build by digest; a preview per labeled pull request | [tour](docs/tour/05-gitops-promotion-previews.md) |
+| Observability, alerts and autoscaling | Prometheus, Grafana, alerts tested offline with a burn-rate SLO, KEDA scaling the game on its players | [tour](docs/tour/06-observability-alerts-autoscaling.md) |
+| Security and policy | Least-privilege roles, Kyverno policies, enforced NetworkPolicies, pinned everything | [tour](docs/tour/07-security-and-policy.md) |
+| Cost controls | Up only while used, a nightly teardown, budgets and anomaly alerts, a NAT instance instead of a NAT Gateway | [tour](docs/tour/08-cost-controls.md) |
+| Many agents in parallel | Headless agents in sandboxes, one issue each, no GitHub credential, a spend cap and a live off switch | [tour](docs/tour/09-many-agents.md) |
+| Developer experience | `plat`, mise, make and a local Kubernetes cluster that deploys like prod | [tour](docs/tour/10-developer-experience.md) |
+
+## How a change ships
+
+```mermaid
+flowchart LR
+    PR["pull request"] --> PICK["ci.yml picks the checks for its paths"]
+    PICK --> RUN["each job on the runner the policy names"]
+    RUN --> OK{"ci-ok"}
+    OK -- "label preview" --> PREV["its own preview: pr-n namespace"]
+    OK -- green --> MERGE["squash merge to main"]
+    MERGE --> BUILD["main build: images to ECR, main-sha7"]
+    BUILD --> PROMO["promotion PR by a GitHub App, pins by digest"]
+    PROMO -- "ci-ok, auto-merge" --> ARGO["Argo CD syncs from git"]
+    ARGO --> PROD["prod"]
+```
+
+The end-to-end picture, with the runners and the agents: [docs/diagrams/ci-end-to-end.svg](docs/diagrams/ci-end-to-end.svg).
+
+## Measured, not estimated
+
+| What | Number | Source |
+|---|---|---|
+| Prod up, and down again | about 25 and 20 minutes | [EKS runbook](docs/runbooks/eks.md) |
+| Incredibuild against GitHub-hosted, same compile | 2.7× faster on Linux (8 vCPUs against 4), 1.9× on Windows (4 against 4) | [runner findings](docs/benchmarks/ci-runner-findings.md) |
+| Waiting for a runner | about 1 minute in the median on Incredibuild, 2–3 seconds on GitHub-hosted | [runner findings](docs/benchmarks/ci-runner-findings.md) |
+| The `validator` check, queue and run, median | 54 s on Incredibuild, 108 s on GitHub-hosted | [ADR 0104](docs/adr/0104-incredibuild-for-checks-past-the-break-even.md) |
+| Ten pull requests at once, to the last `ci-ok` | 6.0 min on GitHub-hosted, 8.0 on Incredibuild | [agent bursts](docs/benchmarks/parallel-agents.md) |
+| 600 players on EKS | 6 ready game pods in 90 s; answers acknowledged at p95 in about 4.8 ms, against an SLO of 250 ms | [load test](docs/benchmarks/game-load.md) |
 
 ## Set up a machine
 
-1. On Windows, work inside WSL (Ubuntu): the tools, scripts and hooks assume a Linux shell ([ADR 0003](docs/adr/0003-tool-versions-with-mise.md)). Install [mise](https://mise.jdx.dev), then run `mise install` in the repo root. It installs the pinned tool versions from `.mise.toml` (Terraform, Terragrunt, kubectl, Helm, kind, linters and scanners, language runtimes, CMake and Ninja), and inside this directory it sets `AWS_PROFILE=rarebit`. The C/C++ compiler for `make native` and `make validator` comes from the OS (on Ubuntu: `sudo apt install build-essential`), the integration targets (`make *-integration`) need Docker, and the image targets (`make *-image`, `make *-image-smoke`, and `make up`, which builds the images) need Docker with BuildKit (the default since Docker 23) and curl.
+1. On Windows, work inside WSL (Ubuntu): the tools, scripts and hooks assume a Linux shell ([ADR 0003](docs/adr/0003-tool-versions-with-mise.md)). Install [mise](https://mise.jdx.dev), then run `mise install` in the repo root. It installs the pinned tool versions from `.mise.toml`, and inside this directory it sets `AWS_PROFILE=rarebit`. The C/C++ compiler for `make native` and `make validator` comes from the OS (on Ubuntu: `sudo apt install build-essential`); the integration and image targets need Docker with BuildKit, and curl.
 2. Sign in to GitHub: `gh auth login`.
-3. Maintainers with AWS access only: `aws login --profile rarebit`. It gives short-lived credentials from a console sign-in, so no access keys are stored. To run Terragrunt, also set `RAREBIT_AWS_ACCOUNT_ID` in a git-ignored `.mise.local.toml` ([infra/README.md](infra/README.md) → Setup).
+3. Maintainers with AWS access only: `aws login --profile rarebit`, which gives short-lived credentials from a console sign-in, so no access keys are stored. To run Terragrunt, also set `RAREBIT_AWS_ACCOUNT_ID` in a git-ignored `.mise.local.toml` ([infra/README.md](infra/README.md) → Setup).
 
 ## Run it locally
 
@@ -30,8 +67,6 @@ make smoke   # three bots play a full game through it
 make down    # removes it all
 ```
 
-What runs and how: [compose/README.md](compose/README.md).
-
 The same services on local Kubernetes, deployed by Argo CD from your branch on GitHub (push it first):
 
 ```bash
@@ -40,16 +75,19 @@ make kind-smoke  # three bots play a full game through it
 make kind-down   # deletes the cluster and its registry
 ```
 
-How it works: ADRs [0051](docs/adr/0051-argo-cd-deploys-each-environment-from-git.md) and [0052](docs/adr/0052-local-kubernetes-on-kind.md), and [docs/runbooks/kind.md](docs/runbooks/kind.md).
+kind also runs Prometheus and Grafana, Kyverno, Alertmanager with the alerts, KEDA, and a preview per labeled pull request ([runbook](docs/runbooks/kind.md)).
 
-The kind cluster also runs:
-- **Prometheus and Grafana,** with the "Game overview" dashboard (ADRs [0053](docs/adr/0053-metrics-with-kube-prometheus-stack.md) and [0055](docs/adr/0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md));
-- **Kyverno,** auditing the app namespace against the golden path's rules ([ADR 0054](docs/adr/0054-policies-as-code-with-kyverno-audit-first.md));
-- **a preview per pull request,** at `http://pr-<number>.preview.localhost:8090`, from the images CI built for it, once the previews GitHub App's key is set in `.mise.local.toml` and `aws login` is current ([runbook](docs/runbooks/previews.md), ADRs [0080](docs/adr/0080-a-hostname-per-preview.md)–[0085](docs/adr/0085-kind-pulls-pr-images-through-an-ecr-mirror.md));
-- **Alertmanager and the alerts,** each linked to its runbook; in prod it posts to Slack, and pings a heartbeat check that emails when the alerting path goes quiet, once you've put both URLs in SSM ([runbook](docs/runbooks/alerts.md), ADRs [0100](docs/adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) and [0110](docs/adr/0110-alert-destinations-in-ssm-and-a-heartbeat-for-watchdog.md));
-- **KEDA,** scaling the game on its players per pod ([runbook](docs/runbooks/autoscaling.md), [ADR 0101](docs/adr/0101-the-game-scales-on-players-with-keda.md)).
+## Prod
 
-The runbook says how to open each. After each main build, CI opens a pull request that promotes the new images to prod by digest, and it merges itself once its checks pass ([ADR 0084](docs/adr/0084-promotion-pull-requests-from-a-github-app.md)).
+A person brings prod up for a work session and takes it down at the end, one command each way ([runbook](docs/runbooks/eks.md)):
+
+```bash
+cd platform/cli
+uv run plat env up --yes     # network, cluster and Argo CD; Argo CD deploys the rest from git
+uv run plat env down --yes   # Postgres's last backup, the services and the load balancer, the nodes, then Terraform
+```
+
+A nightly CI job also takes it down unless `KEEP_ALIVE_UNTIL` says otherwise ([ADR 0075](docs/adr/0075-nightly-teardown-from-ci.md)).
 
 ## Add a service
 
@@ -59,7 +97,20 @@ uv run plat new-service <name> --repositories-only    # a pull request: its imag
 uv run plat new-service <name> --description "What it does, in one sentence." --owner <github-login> --tier 3
 ```
 
-The second writes a Go HTTP service with the runtime contract, its image and tests, its chart values, catalog entry and runbook, and puts it in CI, the Makefile and the previews. From there it takes the path every change takes: checks, a preview, the merge, and the promotion to prod ([runbook](docs/runbooks/new-service.md), [ADR 0102](docs/adr/0102-new-services-from-one-template-found-by-their-folders.md)).
+The second writes a Go HTTP service with the runtime contract, its image and tests, its chart values, catalog entry and runbook, and puts it in CI, the Makefile and the previews ([runbook](docs/runbooks/new-service.md), [ADR 0102](docs/adr/0102-new-services-from-one-template-found-by-their-folders.md)).
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `apps/` | the game server, the validator, the web UI and the bots |
+| `native/` | the C++ Hebrew normalization library and `rarebit-cli` |
+| `data/` | word lists and categories, changed only by pull request |
+| `infra/` | Terraform modules and the Terragrunt live layer |
+| `deploy/` | the shared Helm chart, Argo CD's applications, per-environment values, previews, kind |
+| `platform/` | `plat`, the platform's command line, and `env.sh` |
+| `ci/`, `.github/workflows/` | the checks, the runner policy and the reusable workflows |
+| `docs/` | [tour](docs/tour/README.md), [architecture](docs/architecture.md), [decisions](docs/adr/README.md), [runbooks](docs/runbooks/), [postmortems](docs/postmortems/), [benchmarks](docs/benchmarks/), [cost](docs/cost.md), [diagrams](docs/diagrams/) |
 
 ## Contributing
 

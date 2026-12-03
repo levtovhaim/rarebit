@@ -2,6 +2,35 @@
 
 One decision per record. An accepted ADR is never edited; a reversal is a new ADR that supersedes it. New ADRs start from [0000-template.md](0000-template.md).
 
+## Start here: ten decisions that shape the platform
+
+1. [0005](0005-ci-runner-fleets-by-job-class.md): each CI job's runner comes from its job class, and jobs that hold credentials never leave GitHub-hosted runners.
+2. [0104](0104-incredibuild-for-checks-past-the-break-even.md): a Linux check goes to Incredibuild only past the measured break-even.
+3. [0043](0043-pull-request-checks-by-path-with-ci-ok.md): pull requests run the checks their paths need, summed up in one required check, `ci-ok`.
+4. [0061](0061-ci-builds-scans-and-pushes-the-images.md): CI builds, scans and pushes the images, reaching AWS through OIDC.
+5. [0045](0045-one-helm-chart-for-every-service.md): every service deploys with one Helm chart.
+6. [0070](0070-terraform-bootstraps-argo-cd-then-stops.md): Terraform installs Argo CD and stops; Argo CD deploys the rest from git.
+7. [0051](0051-argo-cd-deploys-each-environment-from-git.md): one layout of ApplicationSets for every environment.
+8. [0084](0084-promotion-pull-requests-from-a-github-app.md): each main build is promoted to prod by a pull request that pins images by digest.
+9. [0090](0090-agents-hold-no-github-credential.md): agents hold no GitHub credential; `plat` checks and publishes their work.
+10. [0114](0114-agent-spend-capped-at-10-dollars-with-a-live-off-switch.md): agents' spend is capped, and one switch stops a run in progress.
+
+## By area
+
+| Area | Decisions | Tour |
+|---|---|---|
+| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
+| Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
+| Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109 | [04](../tour/04-runtime-on-eks.md) |
+| GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086 | [05](../tour/05-gitops-promotion-previews.md) |
+| Observability, alerts and autoscaling | 0053, 0055, 0059, 0100, 0101, 0105–0107, 0110, 0112, 0113 | [06](../tour/06-observability-alerts-autoscaling.md) |
+| Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
+| Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
+| Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056 | [architecture](../architecture.md) |
+
+## All decisions
+
 | # | Decision | Status |
 |---|---|---|
 | [0001](0001-aws-region-eu-central-1.md) | Run on AWS in eu-central-1 (Frankfurt) | accepted; the live-layer path superseded by 0033 |

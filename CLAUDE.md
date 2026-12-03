@@ -116,6 +116,8 @@
 |---|---|---|
 | `README.md` | what it is, quickstart, highlights | user-visible behavior, commands or setup change |
 | `docs/architecture.md` | components and data flow | a service, dependency or network path changes |
+| `docs/diagrams/` | the five platform pictures (one draw.io source, an SVG per page from `export.sh`) | a component, a delivery or CI path, or the agents' path changes |
+| `docs/tour/*.md` | one short page per area: what, why, how it fails, numbers | the area's design, its ADRs or its measured numbers change |
 | `docs/adr/NNNN-*.md` | one decision each | a tool or pattern is chosen or reversed. Write a new ADR; supersede old ones, don't edit them. |
 | `docs/runbooks/*.md` | how to operate and fix | an alert, failure mode or ops procedure is added or changed |
 | `docs/postmortems/*.md` | incidents and chaos findings | after every incident or chaos experiment |

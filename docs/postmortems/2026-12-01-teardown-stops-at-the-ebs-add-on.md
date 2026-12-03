@@ -55,4 +55,4 @@ The first run of `teardown.yml` from `main` (ADR 0075) stopped while Terraform d
 | `env.sh down`: when `kubectl` is refused and the gitops unit's state is empty, the in-cluster cleanup already ran, so go straight to the cluster | mitigate | platform | this PR |
 | `env.sh` matches Terraform's lines after Terragrunt's prefix, for both the error and the "complete" line | detect | platform | this PR |
 | Runbook: find a refused call in CloudTrail by the run's session name | mitigate | platform | this PR |
-| Prove the whole teardown with the role on the next up | detect | platform | |
+| Prove the whole teardown with the role on the next up | detect | platform | done 2026-12-02: [teardown run](https://github.com/levtovhaim/rarebit/actions/runs/46823809141), and again with the narrowed role (ADR 0109) in [this run](https://github.com/levtovhaim/rarebit/actions/runs/46909733272) |
