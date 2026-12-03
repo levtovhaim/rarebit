@@ -41,7 +41,7 @@ flowchart TB
         PROMO -- "ci-ok, auto-merge" --> ARGO["Argo CD syncs<br/>from git"]
         ARGO --> PROD["prod"]
     end
-    OK -- green --> MERGE
+    pr -- "ci-ok green" --> main
 ```
 
 The end-to-end picture, with the runners and the agents: [docs/diagrams/ci-end-to-end.svg](docs/diagrams/ci-end-to-end.svg).
