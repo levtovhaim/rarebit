@@ -8,9 +8,13 @@ or more is a secret. The directories are Playwright's HTML report and its test r
 read as bytes, and every zip inside them is opened (traces are zips, and the HTML report keeps its
 data as a base64 zip inside index.html). When a secret is found, the file it is in is named (never
 the value), every directory given is deleted, so CI has nothing to upload, and the exit status is 1.
+
+It fails closed: a zip it can't open or decode, one nested deeper than it looks, and any error of its
+own count as a find, with the same deletion and exit 1.
 Exit 0: nothing found, or no env file (a stack without one, like the fake game).
 """
 import base64
+import binascii
 import io
 import pathlib
 import re
@@ -19,6 +23,7 @@ import sys
 import zipfile
 
 EMBEDDED_ZIP = re.compile(rb"data:application/zip;base64,([A-Za-z0-9+/=]+)")
+MAX_DEPTH = 3
 
 
 def secrets(env_file: pathlib.Path) -> list[bytes]:
@@ -31,30 +36,40 @@ def secrets(env_file: pathlib.Path) -> list[bytes]:
 
 
 def hits(data: bytes, where: str, needles: list[bytes], depth: int = 0) -> list[str]:
-    """Where in this blob (and the zips inside it) a secret appears."""
+    """Where in this blob (and the zips inside it) a secret appears, or can't be ruled out."""
     out = [where for n in needles if n in data]
-    if depth > 3:
-        return out
-    blobs = []
+    blobs: list[tuple[bytes, str]] = []
     if data[:4] == b"PK\x03\x04":
         blobs.append((data, where))
     for i, m in enumerate(EMBEDDED_ZIP.finditer(data)):
-        blobs.append((base64.b64decode(m.group(1)), f"{where} (embedded zip {i + 1})"))
+        name = f"{where} (embedded zip {i + 1})"
+        try:
+            blobs.append((base64.b64decode(m.group(1), validate=True), name))
+        except (binascii.Error, ValueError):
+            out.append(f"{name} (not valid base64, so it can't be checked)")
+    if blobs and depth >= MAX_DEPTH:
+        return out + [f"{name} (zips nested deeper than {MAX_DEPTH}, so it can't be checked)" for _, name in blobs]
     for blob, name in blobs:
         try:
             with zipfile.ZipFile(io.BytesIO(blob)) as z:
                 for member in z.namelist():
                     out += hits(z.read(member), f"{name}: {member}", needles, depth + 1)
-        except zipfile.BadZipFile:
-            out.append(f"{name} (a zip that can't be read, so it can't be checked)")
+        except Exception as err:  # any zip it can't read: BadZipFile, zlib.error, EOFError, NotImplementedError, ...
+            out.append(f"{name} (a zip that can't be read, so it can't be checked: {type(err).__name__})")
     return out
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) < 3:
-        print(__doc__.strip().splitlines()[2], file=sys.stderr)
-        return 2
-    env_file, dirs = pathlib.Path(argv[1]), [pathlib.Path(d) for d in argv[2:]]
+def remove(dirs: list[pathlib.Path]) -> None:
+    for d in dirs:
+        shutil.rmtree(d, ignore_errors=True)
+    left = [str(d) for d in dirs if d.exists()]
+    if left:
+        print(f"scan-artifacts: couldn't remove {', '.join(left)}", file=sys.stderr)
+    else:
+        print("scan-artifacts: removed the report and traces, so nothing is uploaded", file=sys.stderr)
+
+
+def scan(env_file: pathlib.Path, dirs: list[pathlib.Path]) -> int:
     if not env_file.is_file():
         print(f"scan-artifacts: no {env_file}: no stack secrets to look for")
         return 0
@@ -68,12 +83,23 @@ def main(argv: list[str]) -> int:
     if found:
         for where in found:
             print(f"scan-artifacts: a secret from {env_file} is in {where}", file=sys.stderr)
-        for d in dirs:
-            shutil.rmtree(d, ignore_errors=True)
-        print("scan-artifacts: removed the report and traces, so nothing is uploaded", file=sys.stderr)
+        remove(dirs)
         return 1
     print(f"scan-artifacts: {files} files, {len(needles)} secrets from {env_file}: none found")
     return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 3:
+        print(__doc__.strip().splitlines()[2], file=sys.stderr)
+        return 2
+    env_file, dirs = pathlib.Path(argv[1]), [pathlib.Path(d) for d in argv[2:]]
+    try:
+        return scan(env_file, dirs)
+    except BaseException as err:  # an error of its own is not a clean scan
+        print(f"scan-artifacts: the scan failed ({type(err).__name__}), so it counts as a find", file=sys.stderr)
+        remove(dirs)
+        return 1
 
 
 if __name__ == "__main__":

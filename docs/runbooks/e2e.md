@@ -38,6 +38,7 @@ make down                                                  # removes the stack a
 |---|---|---|
 | `make up` fails: `container … is unhealthy` or `--wait` timed out | a service of the stack didn't start; the line before names it | run `make up` locally and read that service's log (`docker compose -f compose/compose.yaml logs <service>`); its own runbook ([web](web.md), [game](game.md), [validator](validator.md)) |
 | `e2e: no web UI at …` | nothing serves the page at `E2E_BASE_URL`, or not the web UI | start the stack (`make up`), or fix the URL |
+| `e2e: E2E_BASE_URL must be http(s)://host[:port]` | the URL has a path, a query or other characters; the suite plays from the site's root | give the host and port only |
 | `Host system is missing dependencies to run browsers` | the browsers' system libraries aren't installed | `sudo npx playwright install-deps` once (CI does it on every run) |
 | `Executable doesn't exist at …ms-playwright…` | the browsers of this Playwright version aren't downloaded | `npx playwright install chromium firefox webkit` (`make e2e` does it) |
 | `browserType.launch: spawn UNKNOWN` for Firefox on Windows, and Windows' Application log says `Dependent Assembly mozglue … could not be found` | seen on Windows 10 22H2 with Playwright's Firefox 159 build: Windows won't start it, though `mozglue.dll` is there; cause not found | run Chromium and WebKit there (`--project=chromium --project=webkit`) and Firefox on Linux: WSL or CI |
@@ -47,7 +48,8 @@ make down                                                  # removes the stack a
 | an answer the test sent shows `✗` | the word left its category, or the validator's matching changed | the test takes its words from `data/categories` (`support/words.ts`); compare with `rarebit-cli check` |
 | only WebKit (or only Firefox) fails | an engine difference, the reason the suite runs three | `--project=webkit` locally, with the trace |
 | a locator matches nothing: `getByRole(…)` or `getByText(…)` | a label or text in the UI changed | if the change was meant, update the test in the same pull request |
-| `scan-artifacts: a secret from compose/.env is in …`, then `removed the report and traces` | the stack's Postgres password was in the report or a trace | see "The artifact" below; the check fails on purpose |
+| `scan-artifacts: a secret from compose/.env is in …`, then `removed the report and traces` | the stack's Postgres password was in the report or a trace, or a zip in them couldn't be read (the line says which) | see "The artifact" below; the check fails on purpose |
+| `scan-artifacts: the scan failed (…), so it counts as a find` | the scan itself broke; it removed the report and traces rather than let them go out unchecked | rerun; if it repeats, run `python3 tests/e2e/scan-artifacts.py compose/.env tests/e2e/playwright-report tests/e2e/test-results` locally on a failed run's output |
 
 ## Impact on players
 
@@ -72,7 +74,7 @@ npx playwright show-trace ../../e2e-artifact/test-results/<test folder>/trace.zi
 
 The trace has every action, the page's DOM before and after it, the console, and the network, WebSocket frames included. Each player has its own trace. Open traces with `show-trace` on your machine; they hold the page's traffic with the test stack.
 
-Before the upload, `make e2e` checks the report and the traces, archives inside them included, for the stack's own secret: the random Postgres password in `compose/.env`. If it's there, it deletes both folders and fails the check, and the log names the file, never the value. The page never sees that password, so a hit is a bug: find what put it in the page or a test (a log line, an error message) and fix that.
+Before the upload, `make e2e` checks the report and the traces, archives inside them included, for the stack's own secret: the random Postgres password in `compose/.env`. If it's there, it deletes both folders and fails the check, and the log names the file, never the value. It fails closed: a zip it can't read or that is nested too deep, or an error of the scan itself, removes them too. The page never sees that password, so a hit is a bug: find what put it in the page or a test (a log line, an error message) and fix that.
 
 ## Fix
 

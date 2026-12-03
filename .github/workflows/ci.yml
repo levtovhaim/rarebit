@@ -13,8 +13,9 @@ name: ci
 # a write token runs the base's copy of its ci/ script instead (preview, ci-ok's promotion guard), so a
 # change to ci/ alone never runs with write access before it merges (ci/test-write-jobs.sh). Fork pull
 # requests run only after a maintainer approves them (the repository's setting for all external
-# contributors). The heavy-build jobs run on Incredibuild's runners, and a fork can change any job's
-# runner or code, so read a fork's whole diff before approving.
+# contributors). The heavy-build and e2e jobs run on Incredibuild's runners (e2e for changes to the web
+# UI, the game, the validator, compose/ or the tests), a failed e2e job publishes its report as a 7-day
+# artifact, and a fork can change any job's runner or code, so read a fork's whole diff before approving.
 
 on:
   pull_request:
@@ -282,8 +283,9 @@ jobs:
   # The browser tests (ADR 0119): make up builds the three images from this commit and starts the stack; two
   # players then play it in Chromium, Firefox and WebKit at phone size. Short games keep it fast. Class e2e: on
   # Linux, Incredibuild's runners, since the image builds and three browsers run past the break-even with
-  # their start-up (ADR 0104); the job holds no credential. A failed run uploads the report and its traces,
-  # checked first for the stack's own secrets (tests/e2e/scan-artifacts.py).
+  # their start-up (ADR 0104). It gets no AWS role, no id-token and no secrets; like every job, its runner
+  # holds the run's own artifact token. A failed run uploads the report and its traces, checked first for
+  # the stack's own secrets (tests/e2e/scan-artifacts.py).
   e2e:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'e2e')
