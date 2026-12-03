@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   probe:
-    runs-on: incredibuild-macos-26
+    runs-on: incredibuild-macos-latest
     timeout-minutes: 10
     steps:
       - name: What the machine is
