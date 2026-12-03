@@ -1,0 +1,52 @@
+# fake-game
+
+A stand-in for the game server, for the browser tests on hosts that can't run the real stack. The Windows and macOS CI runners can't run Linux containers, so they have no Redis, Postgres or validator; this is one Node.js process that serves the built web UI and the game's Socket.IO protocol on one port, from memory, with the word lists in [`data/categories`](../../data/categories). Plain ESM JavaScript and one dependency (`socket.io`, the same major as `apps/game`), so a runner needs only Node.
+
+```bash
+npm ci --prefix tests/fake-game
+node tests/fake-game/server.mjs --port 8081 --web apps/web/dist     # after make web
+```
+
+It prints one JSON line, `{"msg":"listening","url":"http://127.0.0.1:8081",...}`, and serves:
+- the game's protocol ([apps/game/README.md → Protocol](../../apps/game/README.md#protocol)) at `--socket-path`;
+- the UI the way [`apps/web/nginx.conf`](../../apps/web/nginx.conf) does: the page at any path that ends in `/` (so `/pr-12/` works), the hashed files under `assets/` at any prefix, a prefix without its slash redirected to it, 404 for anything else, and the same security headers (a test compares them with `nginx.conf`, so a page that breaks the Content-Security-Policy breaks here too);
+- `/healthz`, `/readyz` (200 until it stops) and `/version` (`{"version":"fake"}`).
+
+SIGTERM or SIGINT closes every connection and exits 0; a second signal exits 1 at once.
+
+## Options
+
+| Option | Default | |
+|---|---|---|
+| `--port` | `8081` | `0` picks a free port |
+| `--host` | `127.0.0.1` | |
+| `--web` | none | the built UI (`apps/web/dist`); without it, only the game and the endpoints |
+| `--words` | `data/categories` in this repo | |
+| `--socket-path` | `/socket.io` | the game's `SOCKET_PATH` |
+| `--allowed-origins` | `*` | comma-separated, as the game's `ALLOWED_ORIGINS` |
+| `--round-seconds` | `20` | 3–120, as the game's `ROUND_SECONDS` |
+| `--vote-seconds` | `5` | 2–60 |
+| `--results-seconds` | `5` | 1–60 |
+| `--rounds` | `10` | 1–30, the game's `MAX_ROUNDS` |
+| `--max-strikes` | `3` | 1–10 |
+| `--seed` | `1` | the rounds' categories and letters. Every room plays the same sequence, whatever order rooms are made in, so a test knows round 1's category and letter for a given seed |
+| `--quickplay-min-players` | `3` | 2–8 |
+| `--quickplay-countdown-seconds` | `15` | 0–120 |
+
+## What it covers
+
+Everything a private game of 2–8 players and a quick-play game go through, with the real server's payloads, acknowledgements, error codes and phase order: create, join, start (host only), rounds with server deadlines and `serverNow`, answers (resent until the deadline, the last one counts; `too_late` after it), "did you mean …?" (`answer:suggest`), the vote on unknown answers, results with verdicts and points, strikes and elimination, `game:end` with the winners, `room:resume` with a new token (the old one stops working and the seat's older connection is closed), `room:sync`, `room:leave`, one seat per connection, the rate limit (10 events, then 5 a second) and the failed-join limit (5). The scoring, the vote and the round choice are `apps/game/src/rules.ts`'s rules in [`lib/rules.mjs`](lib/rules.mjs).
+
+## What it doesn't
+
+- **The validator's matching.** An answer is valid when its key (niqqud, final letters, spaces and punctuation removed) equals a listed word's key for the round's category, and invalid when it has no letters or starts with another letter; everything else is unknown and goes to the vote. The validator also accepts spelling variants (שולחן = שלחן) and one-edit typos from four letters on, so some answers it accepts are voted on here.
+- **The offensive-word filter:** no nickname is refused as `nickname_blocked`, and no answer is `blocked`.
+- **Several pods, Redis and failures:** one process holds every room; there's no `server:draining`, no `busy` or `unavailable`, no per-address connection limit, no waiting for categories, no rarity bonus (the real game's is 0 until its rarity table exists), no `/metrics` and no answer stream.
+
+Tests that need any of these run against the real stack only (`@stack` in `tests/e2e`).
+
+## Tests
+
+`npm test` (Node's own test runner, no other dependency): the word matching and suggestions, the rules, a whole game on a manual clock (the vote, elimination, resume, leave, quick play, the seed), and the server over a real WebSocket (a minimal Socket.IO client in [`test/helpers.mjs`](test/helpers.mjs)): payload checks, the rate limit, one seat per connection, the failed-join limit, the static files and their headers, and `server.mjs` stopping cleanly on SIGTERM (Linux and macOS; Windows has no SIGTERM to send).
+
+The bots play it like the real server: `node apps/bots/dist/main.js synthetic --url http://127.0.0.1:8081 --origin http://127.0.0.1:8081` (after `make bots`).

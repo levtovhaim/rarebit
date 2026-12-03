@@ -1,0 +1,266 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { GRACE_MS, createEngine } from "../lib/game.mjs";
+import { loadCategories } from "../lib/words.mjs";
+import { manualClock, recorder, wordsDir } from "./helpers.mjs";
+
+const config = {
+  roundSeconds: 20,
+  voteSeconds: 5,
+  resultsSeconds: 5,
+  maxRounds: 2,
+  maxStrikes: 3,
+  seed: 1,
+  quickplayMinPlayers: 3,
+  quickplayCountdownSeconds: 15,
+};
+const categories = loadCategories(wordsDir());
+
+function setup(overrides = {}) {
+  const clock = manualClock();
+  const rec = recorder();
+  const engine = createEngine({ categories, config: { ...config, ...overrides }, emit: rec.emit, now: clock.now, schedule: clock.schedule });
+  return { clock, rec, engine };
+}
+
+/** A private room with `n` players, started; the clock at round 1's start. */
+function started(n = 2, overrides = {}) {
+  const t = setup(overrides);
+  const host = t.engine.createPrivate("דנה", "c0");
+  const others = Array.from({ length: n - 1 }, (_, i) => t.engine.joinPrivate(host.room.code, `שחקן ${i + 1}`, `c${i + 1}`));
+  t.engine.start(host.room.code, host.player.id);
+  t.clock.advance(GRACE_MS);
+  return { ...t, code: host.room.code, players: [host, ...others].map((j) => j.player.id), tokens: [host, ...others].map((j) => j.token) };
+}
+
+const expectError = (fn, code) => assert.throws(fn, (err) => err.code === code, `expected ${code}`);
+
+test("a room: create, join, the snapshot's shape", () => {
+  const { engine, rec } = setup();
+  const host = engine.createPrivate("  דנה ", "c0");
+  assert.match(host.room.code, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/);
+  assert.equal(host.token.length, 32);
+  const joined = engine.joinPrivate(host.room.code, "אבי", "c1");
+  const s = joined.state;
+  assert.deepEqual(Object.keys(s).sort(), [
+    "category", "code", "deadline", "hostId", "lastResults", "letter", "maxRounds", "notice", "phase", "players", "round", "serverNow", "type", "voting", "winners",
+  ]);
+  assert.deepEqual(Object.keys(s.players[0]).sort(), ["connected", "eliminated", "id", "left", "nickname", "score", "strikes"]);
+  assert.equal(s.phase, "lobby");
+  assert.equal(s.hostId, host.player.id);
+  assert.deepEqual(s.players.map((p) => p.nickname), ["דנה", "אבי"]);
+  assert.equal(rec.of("room:state").length, 1); // the join was broadcast
+});
+
+test("joining: the errors a client can get", () => {
+  const { engine } = setup();
+  const host = engine.createPrivate("דנה", "c0");
+  expectError(() => engine.createPrivate("x", "c9"), "bad_nickname");
+  expectError(() => engine.joinPrivate("ZZZZZZ", "אבי", "c1"), "not_found");
+  expectError(() => engine.joinPrivate(host.room.code, "דנה", "c1"), "nickname_taken");
+  expectError(() => engine.start(host.room.code, host.player.id), "not_enough_players");
+  const other = engine.joinPrivate(host.room.code, "אבי", "c1");
+  expectError(() => engine.start(host.room.code, other.player.id), "not_host");
+  for (let i = 2; i < 8; i++) engine.joinPrivate(host.room.code, `שחקן ${i}`, `c${i}`);
+  expectError(() => engine.joinPrivate(host.room.code, "עוד", "c8"), "room_full");
+  engine.start(host.room.code, host.player.id);
+  expectError(() => engine.joinPrivate(host.room.code, "מאחר", "c9"), "already_started");
+  expectError(() => engine.start(host.room.code, host.player.id), "already_started");
+});
+
+test("a whole game: rounds, deadlines, answers, results, the end", () => {
+  const { engine, rec, clock, code, players } = started(3);
+  const [a, b, c] = players;
+  const [start] = rec.of("round:start");
+  assert.deepEqual(Object.keys(start).sort(), ["category", "deadline", "letter", "round", "serverNow"]);
+  assert.equal(start.round, 1);
+  assert.equal(start.letter, "א"); // the only playable letter in the test words
+  assert.deepEqual(start.category, { id: "animal", name: "חי" });
+  assert.equal(start.deadline - start.serverNow, 20_000);
+
+  engine.answer(code, a, 1, "ארנב");
+  engine.answer(code, a, 1, "אריה"); // resent: the last one counts
+  engine.answer(code, b, 1, "אַרְיֵה"); // the same key as a's
+  engine.answer(code, c, 1, "בבון"); // wrong letter
+  expectError(() => engine.answer(code, a, 2, "אריה"), "not_accepting");
+  clock.advance(20_000);
+  engine.answer(code, a, 1, "אריה"); // at the deadline itself: still in time
+  clock.advance(1);
+  expectError(() => engine.answer(code, a, 1, "אריה"), "too_late");
+  clock.advance(GRACE_MS - 1);
+
+  const [r1] = rec.of("round:results");
+  assert.deepEqual(Object.keys(r1).sort(), ["answers", "category", "letter", "round", "serverNow", "standings"]);
+  assert.deepEqual(r1.answers.map((x) => [x.answer, x.verdict, x.final, x.points, x.strike]), [
+    ["אריה", "valid", "valid", 5, false],
+    ["אַרְיֵה", "valid", "valid", 5, false],
+    ["בבון", "invalid", "invalid", 0, true],
+  ]);
+  assert.deepEqual(Object.keys(r1.standings[0]).sort(), ["eliminated", "id", "nickname", "score", "strikes"]);
+  const s1 = engine.sync(code);
+  assert.equal(s1.phase, "results");
+  assert.deepEqual(s1.lastResults.answers, r1.answers);
+  assert.equal(s1.deadline - s1.serverNow, 5_000);
+
+  clock.advance(5_000 + GRACE_MS); // round 2
+  assert.equal(rec.of("round:start").length, 2);
+  engine.answer(code, a, 2, "אלפקה");
+  clock.advance(20_000 + GRACE_MS); // b and c sent nothing: empty, strikes
+  const [, r2] = rec.of("round:results");
+  assert.deepEqual(r2.answers.map((x) => [x.verdict, x.points, x.strike]), [
+    ["valid", 10, false],
+    ["empty", 0, true],
+    ["empty", 0, true],
+  ]);
+  const [end] = rec.of("game:end");
+  assert.deepEqual(end.winners, [a]);
+  assert.deepEqual(end.standings.map((s) => [s.score, s.strikes]), [[15, 0], [5, 1], [0, 2]]);
+  const last = engine.sync(code);
+  assert.equal(last.phase, "ended");
+  assert.equal(last.deadline, null);
+  assert.deepEqual(last.winners, [a]);
+  // round:results, then game:end, then the snapshot, as the real server sends them
+  const order = rec.events.slice(-3).map((e) => e.event);
+  assert.deepEqual(order, ["round:results", "game:end", "room:state"]);
+});
+
+test("the vote: unknown answers, votes, a majority accepts, a tie rejects", () => {
+  const { engine, rec, clock, code, players } = started(3);
+  const [a, b, c] = players;
+  engine.answer(code, a, 1, "אפרוחון"); // not listed
+  engine.answer(code, b, 1, "אזזזה"); // not listed
+  engine.answer(code, c, 1, "אריה");
+  clock.advance(20_000 + GRACE_MS);
+  const [vote] = rec.of("vote:start");
+  assert.deepEqual(vote.items.map((i) => i.playerId), [a, b]);
+  assert.equal(vote.deadline - vote.serverNow, 5_000);
+  assert.deepEqual(engine.sync(code).voting.map((v) => v.answer), ["אפרוחון", "אזזזה"]);
+
+  expectError(() => engine.vote(code, a, 1, a, true), "not_allowed"); // own answer
+  expectError(() => engine.vote(code, a, 1, c, true), "not_found"); // c's answer is valid
+  expectError(() => engine.vote(code, a, 2, b, true), "not_voting");
+  engine.vote(code, b, 1, a, true);
+  engine.vote(code, c, 1, a, true);
+  engine.vote(code, a, 1, b, true);
+  engine.vote(code, c, 1, b, false);
+  clock.advance(5_001);
+  expectError(() => engine.vote(code, c, 1, a, false), "too_late");
+  clock.advance(GRACE_MS - 1);
+  const [r] = rec.of("round:results");
+  assert.deepEqual(r.answers.map((x) => [x.verdict, x.final, x.points]), [
+    ["unknown", "valid", 10],
+    ["unknown", "invalid", 0],
+    ["valid", "valid", 10],
+  ]);
+});
+
+test("strikes eliminate, and the game ends when one player is left", () => {
+  const { engine, rec, clock, code, players } = started(2, { maxStrikes: 1, maxRounds: 5 });
+  engine.answer(code, players[0], 1, "אריה");
+  clock.advance(20_000 + GRACE_MS);
+  const [end] = rec.of("game:end");
+  assert.deepEqual(end.winners, [players[0]]);
+  assert.equal(end.standings[1].eliminated, true);
+  assert.equal(engine.sync(code).round, 1);
+});
+
+test("an eliminated player can't answer", () => {
+  const { engine, clock, code, players } = started(3, { maxStrikes: 1, maxRounds: 3 });
+  engine.answer(code, players[0], 1, "אריה");
+  engine.answer(code, players[1], 1, "ארנב");
+  clock.advance(20_000 + GRACE_MS + 5_000 + GRACE_MS);
+  expectError(() => engine.answer(code, players[2], 2, "אווז"), "not_playing");
+});
+
+test("resume: a new token every time, the old one stops working, the older connection is named", () => {
+  const { engine, rec, code, players, tokens } = started(2);
+  engine.disconnected(code, players[1], "c1");
+  assert.equal(engine.sync(code).players[1].connected, false);
+  rec.clear();
+  const r = engine.resume(code, players[1], tokens[1], "c1b");
+  assert.notEqual(r.token, tokens[1]);
+  assert.equal(r.previousConn, null);
+  assert.equal(r.state.players[1].connected, true);
+  assert.equal(rec.of("room:state").length, 1);
+  expectError(() => engine.resume(code, players[1], tokens[1], "c1c"), "bad_token");
+  const again = engine.resume(code, players[1], r.token, "c1c"); // a second tab takes the seat
+  assert.equal(again.previousConn, "c1b");
+  engine.disconnected(code, players[1], "c1b"); // the old tab's late disconnect changes nothing
+  assert.equal(engine.sync(code).players[1].connected, true);
+  expectError(() => engine.resume("ZZZZZZ", players[1], again.token, "x"), "bad_token");
+});
+
+test("leave: before the game the seat is gone and the host moves on; in it, the player is out", () => {
+  const { engine } = setup();
+  const host = engine.createPrivate("דנה", "c0");
+  const other = engine.joinPrivate(host.room.code, "אבי", "c1");
+  engine.leave(host.room.code, host.player.id);
+  let s = engine.sync(host.room.code);
+  assert.deepEqual(s.players.map((p) => p.nickname), ["אבי"]);
+  assert.equal(s.hostId, other.player.id);
+  expectError(() => engine.resume(host.room.code, host.player.id, host.token, "c9"), "not_found");
+  engine.leave(host.room.code, other.player.id);
+  expectError(() => engine.sync(host.room.code), "not_found"); // empty: gone
+
+  const t = started(3);
+  t.engine.leave(t.code, t.players[2]);
+  s = t.engine.sync(t.code);
+  assert.equal(s.players[2].left, true);
+  expectError(() => t.engine.answer(t.code, t.players[2], 1, "אריה"), "not_playing");
+});
+
+test("quick play: one open room, a countdown from the minimum, numbered nicknames", () => {
+  const { engine, rec, clock } = setup();
+  const a = engine.joinQuickplay("דנה", "c0");
+  const b = engine.joinQuickplay("דנה", "c1");
+  assert.equal(b.room.code, a.room.code);
+  assert.equal(b.player.nickname, "דנה 2");
+  assert.equal(engine.sync(a.room.code).phase, "lobby");
+  engine.joinQuickplay("אבי", "c2");
+  let s = engine.sync(a.room.code);
+  assert.equal(s.phase, "countdown");
+  assert.equal(s.deadline - s.serverNow, 15_000);
+  engine.disconnected(a.room.code, a.player.id, "c0"); // too few connected: the countdown stops
+  assert.equal(engine.sync(a.room.code).phase, "lobby");
+  engine.resume(a.room.code, a.player.id, a.token, "c0b");
+  clock.advance(15_000 + GRACE_MS);
+  s = engine.sync(a.room.code);
+  assert.equal(s.phase, "round");
+  assert.equal(s.type, "public");
+  assert.equal(s.hostId, null);
+  assert.equal(rec.of("round:start").length, 1);
+  const next = engine.joinQuickplay("נועה", "c3"); // the started room is closed: a new one opens
+  assert.notEqual(next.room.code, a.room.code);
+  expectError(() => engine.start(next.room.code, next.player.id), "not_allowed");
+});
+
+test("the seed: every room plays the same rounds; another seed, others", () => {
+  const real = loadCategories(fileURLToPath(new URL("../../../data/categories", import.meta.url)));
+  const play = (seed) => {
+    const clock = manualClock();
+    const rec = recorder();
+    const e = createEngine({ categories: real, config: { ...config, maxRounds: 3, seed }, emit: rec.emit, now: clock.now, schedule: clock.schedule });
+    const rooms = [e.createPrivate("דנה", "a"), e.createPrivate("דנה", "b")];
+    for (const j of rooms) {
+      e.joinPrivate(j.room.code, "אבי", `${j.player.id}-2`);
+      e.start(j.room.code, j.player.id);
+    }
+    clock.advance(GRACE_MS + 3 * (20_000 + 5_000 + 2 * GRACE_MS));
+    return rooms.map((j) =>
+      rec.events.filter((ev) => ev.room === j.room.code && ev.event === "round:start").map((ev) => `${ev.payload.category.id}:${ev.payload.letter}`),
+    );
+  };
+  const [x, y] = play(7);
+  assert.equal(x.length, 3);
+  assert.deepEqual(y, x);
+  assert.deepEqual(play(7)[0], x);
+  assert.notDeepEqual(play(8)[0], x);
+});
+
+test("close stops every timer", () => {
+  const { engine, clock } = started(2);
+  assert.ok(clock.pending() > 0);
+  engine.close();
+  assert.equal(clock.pending(), 0);
+});
