@@ -55,3 +55,7 @@ Thumbs.db
 # Worktrees live outside the checkout (CLAUDE.md → Worktrees and parallel work)
 .worktrees/
 .claude/worktrees/
+
+# The browser tests' HTML report and traces (tests/e2e; CI uploads them from a failed run)
+tests/e2e/playwright-report/
+tests/e2e/test-results/

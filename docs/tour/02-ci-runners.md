@@ -11,7 +11,8 @@ A job declares a class. [`ci/runner-policy.yaml`](../../ci/runner-policy.yaml) m
 | Class | Linux | Windows, macOS |
 |---|---|---|
 | `heavy-build` (today: the `validator` check) | Incredibuild | GitHub-hosted |
-| `light`, `e2e` | GitHub-hosted | GitHub-hosted |
+| `e2e` (the browser tests against the whole stack) | Incredibuild | GitHub-hosted |
+| `light` | GitHub-hosted | GitHub-hosted |
 | `docker`, `tf-plan`, `gate` | GitHub-hosted, always (`github_only`) | none |
 
 `github_only` holds the classes with AWS credentials and the one that decides merges. No variable moves them. `RUNNER_FLEET` forces one fleet for the rest, and `RUNNER_LABEL` replaces the Linux label.
@@ -35,6 +36,7 @@ With `RUNNER_FLEET=github`, only a GitHub-hosted `RUNNER_LABEL` applies. An unkn
 
 - Route by job class, and keep credentials off the vendor's machines: [ADR 0005](../adr/0005-ci-runner-fleets-by-job-class.md).
 - A Linux check goes to Incredibuild only when it takes longer than about 90 s on GitHub-hosted: [ADR 0104](../adr/0104-incredibuild-for-checks-past-the-break-even.md).
+- The browser tests build three images and play the whole stack, past that line, and hold no credential: [ADR 0119](../adr/0119-browser-tests-play-the-whole-stack-on-incredibuild-linux.md).
 - Time jobs from the Actions API, not from inside them: [ADR 0065](../adr/0065-runner-measurements-from-the-actions-api.md).
 - A probe GitHub dropped passes when another probe proved its label: [ADR 0067](../adr/0067-runner-policy-check-accepts-a-dropped-probe-whose-label-is-proven.md).
 - C++ on three OSes, macOS on `main` only: [ADR 0064](../adr/0064-native-code-built-on-linux-windows-and-macos.md), [ADR 0103](../adr/0103-macos-builds-on-main-not-on-pull-requests.md).

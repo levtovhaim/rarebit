@@ -100,9 +100,9 @@ make web    # npm ci (scripts disabled), tsc type check, unit tests, vite build 
 The unit tests cover the logic the screens rely on:
 - where the app lives (base path, socket path, join links, room codes from links);
 - the server's clock and the timer's squares;
-- the state reducer (seating, a new phase, a new round forgetting the sent answer and votes, a late snapshot of another room, the rotated token, a lost room);
+- the state reducer (seating, a new phase, a new round forgetting the sent answer and votes, a late snapshot of another room, a resume with its rotated token, the seat back after a reload, a lost room);
 - the copy: a Hebrew message for every error code the game's README lists, and a mark and a word for every verdict.
 
 The build is about 93 KB of JavaScript and 4 KB of CSS, gzipped, plus the font files a phone needs (each one a file, never inlined: ADRs 0028 and 0029).
 
-Not covered yet: browser tests (Playwright, across OSes and browsers, come with the test arena).
+In browsers, `tests/e2e` plays two players through a private room, a game and a reload in Chromium, Firefox and WebKit at phone size, against the whole stack (`make e2e`, [runbook](../../docs/runbooks/e2e.md), ADR 0119).

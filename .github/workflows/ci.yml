@@ -279,6 +279,28 @@ jobs:
       # bots-integration plays against the real game servers, so the game is built first.
       targets: game bots bots-integration
 
+  # The browser tests (ADR 0119): make up builds the three images from this commit and starts the stack; two
+  # players then play it in Chromium, Firefox and WebKit at phone size. Short games keep it fast. Class e2e: on
+  # Linux, Incredibuild's runners, since the image builds and three browsers run past the break-even with
+  # their start-up (ADR 0104); the job holds no credential. A failed run uploads the report and its traces,
+  # checked first for the stack's own secrets (tests/e2e/scan-artifacts.py).
+  e2e:
+    needs: [runners, changes]
+    if: contains(fromJSON(needs.changes.outputs.checks), 'e2e')
+    uses: ./.github/workflows/_make.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner-labels: ${{ needs.runners.outputs.labels }}
+      class: e2e
+      tools: node python
+      targets: RAREBIT_ROUND_SECONDS=5 RAREBIT_MAX_ROUNDS=2 up e2e
+      timeout-minutes: 30
+      report-name: e2e-linux
+      report-paths: |
+        tests/e2e/playwright-report/
+        tests/e2e/test-results/
+
   # plat new-service adds each new service's check above this line (ADR 0102).
 
   # Each changed service's image: built, scanned, and pushed to ECR (ADR 0061). Not a check in
@@ -441,7 +463,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, native-on-main, validator, game, web, bots, images, preview, promote]
+    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, native-on-main, validator, game, web, bots, e2e, images, preview, promote]
     # always(), not !cancelled(): GitHub counts a skipped required check as passed, so ci-ok must run,
     # and fail, when the run is cancelled or a job it waits for failed.
     if: always()

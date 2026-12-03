@@ -10,7 +10,7 @@ MAKEFLAGS += --no-builtin-rules
 # (cmake --build, go test, npm) still run in parallel.
 .NOTPARALLEL:
 
-.PHONY: help check infra deploy cli native hebrew-lib validator validator-integration validator-image validator-image-smoke game game-integration game-image game-image-smoke bots bots-integration bots-image bots-image-smoke web web-image web-image-smoke up smoke down kind-up kind-smoke kind-down
+.PHONY: help check infra deploy cli native hebrew-lib validator validator-integration validator-image validator-image-smoke game game-integration game-image game-image-smoke bots bots-integration bots-image bots-image-smoke web web-image web-image-smoke up smoke e2e down kind-up kind-smoke kind-down
 
 help: ## Show the targets
 	@grep -hE '^[a-zA-Z_ -]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-24s %s\n", $$1, $$2}'
@@ -201,6 +201,25 @@ smoke: bots-image ## The web UI answers at /, then bots play a full game through
 	curl -fsS --max-time 5 "http://127.0.0.1:$(RAREBIT_PORT)/" | grep -q 'id="root"' || \
 		{ echo "smoke: no web UI at http://127.0.0.1:$(RAREBIT_PORT)/" >&2; exit 1; }
 	$(COMPOSE) run --rm bots synthetic --timeout 300
+
+# The browser tests (tests/e2e, ADR 0119) play the stack at E2E_BASE_URL. Short games keep them fast:
+#   RAREBIT_ROUND_SECONDS=5 RAREBIT_MAX_ROUNDS=2 make up e2e; make down
+# Playwright downloads its own builds of the three browsers (their versions come with @playwright/test's
+# pin). Their system libraries come from apt: CI installs them here (--with-deps, which uses sudo); on a
+# workstation, once, `sudo npx playwright install-deps` in tests/e2e (docs/runbooks/e2e.md).
+E2E_BASE_URL ?= http://127.0.0.1:$(RAREBIT_PORT)
+E2E_BROWSER_DEPS ?= $(if $(CI),--with-deps,)
+
+e2e: ## Play the web UI in Chromium, Firefox and WebKit at phone size, two players per game (make up first)
+	curl -fsS --max-time 5 "$(E2E_BASE_URL)/" | grep -q 'id="root"' || \
+		{ echo "e2e: no web UI at $(E2E_BASE_URL)/ (make up first)" >&2; exit 1; }
+	cd tests/e2e && npm ci --ignore-scripts --no-fund && npm run typecheck && \
+		npx playwright install $(E2E_BROWSER_DEPS) chromium firefox webkit
+	@# The report and traces may be uploaded from CI: whatever the result, they're checked for the stack's
+	@# own secrets (compose/.env) first, and removed if one is found.
+	status=0; (cd tests/e2e && E2E_BASE_URL="$(E2E_BASE_URL)" npm run e2e) || status=$$?; \
+		python3 tests/e2e/scan-artifacts.py compose/.env tests/e2e/playwright-report tests/e2e/test-results || status=1; \
+		exit $$status
 
 down: ## Stop the local stack and remove its containers, network and data
 	$(COMPOSE) down --volumes --remove-orphans

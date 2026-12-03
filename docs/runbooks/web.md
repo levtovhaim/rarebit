@@ -50,4 +50,4 @@ The UI holds no state of its own beyond the player's seat in `localStorage`, so 
 
 - `make web-image-smoke` on every change to `apps/web`: the contract, the caching rules, the security headers, no inlined fonts, a graceful stop with a download in flight.
 - `make smoke` checks that the local stack's nginx serves the UI at `/`.
-- Browser tests across OSes and browsers come with the test arena, and they'll fail on CSP errors in the console.
+- The browser tests (`make e2e`, the `e2e` check: [e2e.md](e2e.md)) play the UI in Chromium, Firefox and WebKit, and fail on any CSP violation or uncaught error on the page.

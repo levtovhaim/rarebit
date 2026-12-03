@@ -203,6 +203,11 @@ game data/categories/x.json a filter test checks that no list word is blocked
 web apps/game/README.md a web test checks the UI text for every error code listed there
 bots apps/game/src/x.ts the integration tests run the real game servers
 bots data/categories/x.json the scripted bots answer from the word lists
+e2e data/categories/x.json the browser tests answer from the word lists, and migrate loads them
+e2e apps/validator/x.go the browser tests play the validator built from this commit
+e2e native/hebrew-normalize/x.cc the validator in the browser tests' stack links the library
+e2e compose/compose.yaml the browser tests play the stack compose starts
+e2e apps/game/src/x.ts the browser tests play the game built from this commit
 deploy catalog/game.yaml the chart's owner and tier labels come from the catalog
 deploy platform/policies/x.yaml the render test validates the Kyverno policies Argo CD deploys
 deploy apps/validator/internal/config/config.go the render test reads the migrate wait's default

@@ -19,7 +19,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 
 | Area | Decisions | Tour |
 |---|---|---|
-| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
+| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
 | Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
 | Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118 | [04](../tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086 | [05](../tour/05-gitops-promotion-previews.md) |
@@ -37,7 +37,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0002](0002-cli-credentials-aws-login.md) | Short-lived CLI credentials with `aws login`, no access keys | accepted |
 | [0003](0003-tool-versions-with-mise.md) | Pin tool versions in one place with mise | accepted |
 | [0004](0004-llm-provider-claude-api.md) | Use the Claude API for LLM features, Haiku for volume and Sonnet for curation | accepted |
-| [0005](0005-ci-runner-fleets-by-job-class.md) | Route CI jobs to a runner fleet by job class | accepted; the class `gate` added to `github_only` by 0043, the cache rule made stricter by 0044, and the 10-minute queue rule of the runner policy check narrowed by 0067 |
+| [0005](0005-ci-runner-fleets-by-job-class.md) | Route CI jobs to a runner fleet by job class | accepted; the class `gate` added to `github_only` by 0043, the cache rule made stricter by 0044, the 10-minute queue rule of the runner policy check narrowed by 0067, and the `e2e` class on Linux moved to Incredibuild by 0119 |
 | [0006](0006-agent-permission-gate.md) | Gate aws and gh api calls with an allowlist hook, not ask rules | accepted |
 | [0007](0007-infra-changes-by-human-approval.md) | Infra-changing commands run with a human's approval of the exact command | accepted |
 | [0008](0008-hebrew-normalization-without-icu.md) | Normalize Hebrew with generated Unicode tables, not ICU | accepted |
@@ -133,3 +133,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0116](0116-what-make-check-needs-inside-an-agents-sandbox.md) | What `make check` needs inside an agent's sandbox: proxy credentials up front, whole tool folders and tflint's plugins re-opened, and a read-only end-of-file check for `.claude/` | accepted; that `tflint` passes in a session superseded by 0117 |
 | [0117](0117-tflint-fails-in-an-agents-session-and-ci-runs-it.md) | `tflint` fails in an agent's session, stays on, and CI's run of it is the one that counts | accepted |
 | [0118](0118-prod-starts-its-own-nightly-teardown.md) | Prod starts its own nightly teardown: a CronJob in the cluster runs teardown.yml through a GitHub App, and GitHub's schedule stays as a second trigger | accepted |
+| [0119](0119-browser-tests-play-the-whole-stack-on-incredibuild-linux.md) | The browser tests (Playwright) play the whole local stack as two players on Chromium, Firefox and WebKit, and on Linux they run on Incredibuild | accepted |

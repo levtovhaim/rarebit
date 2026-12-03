@@ -1,0 +1,174 @@
+// Two players, each in its own browser context (its own storage, its own WebSocket), and the steps of a
+// game as a player takes them: through the page's labels and roles, in Hebrew, as on a phone.
+import { test as base, expect, type Browser, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
+
+export interface Player {
+  context: BrowserContext;
+  page: Page;
+  nickname: string;
+}
+
+/** The phases of a game can take a round, a vote and the results, and the stack can be a slow CI runner. */
+export const PHASE_TIMEOUT = 45_000;
+
+type Check = (testInfo: TestInfo) => void;
+
+/**
+ * What must never happen on a page: a Content-Security-Policy violation (the web image's strict policy
+ * blocking something the UI needs, ADR 0029) or an uncaught error. Collected for the whole context,
+ * across reloads; returns the check a test runs at its end.
+ *
+ * Playwright's own screenshots add a style element, and WebKit reports it as a CSP violation. So the
+ * check fails only a test that passed until then (a failed test's screenshot comes before it), and no
+ * test takes a screenshot of its own.
+ */
+async function watch(context: BrowserContext, who: string): Promise<Check> {
+  const problems: string[] = [];
+  await context.exposeFunction("__e2eCspViolation", (what: string) => problems.push(`${who}: CSP violation: ${what}`));
+  await context.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      const report = (window as unknown as { __e2eCspViolation(what: string): void }).__e2eCspViolation;
+      report(`${e.effectiveDirective} blocked ${e.blockedURI || "inline"}`);
+    });
+  });
+  context.on("weberror", (err) => problems.push(`${who}: uncaught error: ${err.error().message}`));
+  return (testInfo) => {
+    if (testInfo.status === testInfo.expectedStatus) {
+      expect(problems, "no CSP violation and no uncaught error on the page").toEqual([]);
+    } else if (problems.length > 0) {
+      testInfo.annotations.push({ type: "page problems (after the failure's screenshot, maybe its own)", description: problems.join("\n") });
+    }
+  };
+}
+
+async function newPlayer(browser: Browser, nickname: string): Promise<Player & { check: Check }> {
+  // The project's options (device, baseURL, locale) apply to contexts the test opens, as to its own.
+  const context = await browser.newContext();
+  const check = await watch(context, nickname);
+  const page = await context.newPage();
+  return { context, page, nickname, check };
+}
+
+export const test = base.extend<{ host: Player; guest: Player }>({
+  context: async ({ context }, use, testInfo) => {
+    const check = await watch(context, "page");
+    await use(context);
+    check(testInfo);
+  },
+  host: async ({ browser }, use, testInfo) => {
+    const p = await newPlayer(browser, "נועה");
+    try {
+      await use(p);
+      p.check(testInfo);
+    } finally {
+      await p.context.close();
+    }
+  },
+  guest: async ({ browser }, use, testInfo) => {
+    const p = await newPlayer(browser, "איתי");
+    try {
+      await use(p);
+      p.check(testInfo);
+    } finally {
+      await p.context.close();
+    }
+  },
+});
+export { expect };
+
+/** The home page, connected: its buttons stay disabled until the WebSocket is up. */
+export async function openHome(page: Page, path = "/"): Promise<void> {
+  await page.goto(path);
+  await expect(page.getByRole("button", { name: /^פתיחת חדר/ })).toBeEnabled();
+}
+
+/** The six characters of the room code, from the lobby's heading (the boxes beside it are hidden from readers). */
+export async function roomCode(page: Page): Promise<string> {
+  const heading = page.getByRole("heading", { level: 1, name: /^קוד החדר:/ });
+  await expect(heading).toBeAttached();
+  const text = (await heading.textContent()) ?? "";
+  const code = text.replace(/^קוד החדר:/, "").replace(/\s/g, "");
+  expect(code).toMatch(/^[A-Z2-9]{6}$/);
+  return code;
+}
+
+/** The host opens a private room; returns its code. */
+export async function createRoom(host: Player): Promise<string> {
+  await openHome(host.page);
+  await host.page.getByLabel("הכינוי שלכם").fill(host.nickname);
+  await host.page.getByRole("button", { name: /^פתיחת חדר/ }).click();
+  return roomCode(host.page);
+}
+
+/** The guest types the room code on the home page and joins. */
+export async function joinRoom(guest: Player, code: string): Promise<void> {
+  await openHome(guest.page);
+  await guest.page.getByLabel("הכינוי שלכם").fill(guest.nickname);
+  await guest.page.getByLabel("קוד חדר").fill(code);
+  await guest.page.getByRole("button", { name: "הצטרפות" }).click();
+  await expect(guest.page.getByRole("heading", { name: "שחקנים · 2 מתוך 8" })).toBeVisible();
+}
+
+/** A private room with both players in it, started by the host: resolves when round 1 is on both screens. */
+export async function startGame(host: Player, guest: Player): Promise<void> {
+  const code = await createRoom(host);
+  await joinRoom(guest, code);
+  await host.page.getByRole("button", { name: "התחלת המשחק" }).click();
+  for (const p of [host, guest]) {
+    await expect(p.page.getByText(/^סיבוב 1 מתוך \d+$/)).toBeVisible({ timeout: PHASE_TIMEOUT });
+  }
+}
+
+export interface RoundView {
+  round: number;
+  rounds: number;
+  letter: string;
+  category: string;
+}
+
+/** What the round screen shows: its number, the letter and the category. */
+export async function readRound(page: Page): Promise<RoundView> {
+  const letter = page.locator(".prompt .letter");
+  await expect(letter).toHaveText(/^[א-ת]$/, { timeout: PHASE_TIMEOUT });
+  const head = (await page.getByText(/^סיבוב \d+ מתוך \d+$/).textContent()) ?? "";
+  const [, round, rounds] = /^סיבוב (\d+) מתוך (\d+)$/.exec(head) ?? [];
+  const category = ((await page.locator(".prompt .category strong").textContent()) ?? "").trim();
+  expect(category).not.toBe("");
+  return { round: Number(round), rounds: Number(rounds), letter: ((await letter.textContent()) ?? "").trim(), category };
+}
+
+/** The seconds the round's timer announces ("נותרו N שניות"). */
+export async function secondsLeft(page: Page): Promise<number> {
+  const label = (await page.getByRole("timer").getAttribute("aria-label")) ?? "";
+  const m = /(\d+)/.exec(label);
+  if (!m) throw new Error(`the timer's label has no number: ${JSON.stringify(label)}`);
+  return Number(m[1]);
+}
+
+/** Types an answer and sends it; resolves when the page says it was sent. */
+export async function answer(page: Page, word: string): Promise<void> {
+  await page.getByRole("textbox", { name: /ב־.׳$/ }).fill(word);
+  await page.getByRole("button", { name: "שליחה" }).click();
+  await expect(page.getByText(`נשלחה: ${word}`, { exact: false })).toBeVisible();
+}
+
+/** The results of a round: one line per player, with the answer, the verdict and the points. */
+export async function resultLines(page: Page, round: number) {
+  await expect(page.getByRole("heading", { name: `תוצאות סיבוב ${round}` })).toBeVisible({ timeout: PHASE_TIMEOUT });
+  return page.locator("ul.results > li");
+}
+
+/**
+ * A player's line in a list of results or standings, by the nickname in its name cell (exact, so an
+ * answer that happens to be a nickname, like נועה in a girls' names round, can't match it).
+ */
+export function lineOf(lines: Locator, nickname: string): Locator {
+  return lines.filter({ has: lines.page().locator(".who, .name").getByText(nickname, { exact: true }) });
+}
+
+/** The player's seat as the page keeps it for a reload (localStorage, apps/web/src/session.ts). */
+export async function seat(page: Page): Promise<{ roomCode: string; playerId: string; nickname: string }> {
+  const raw = await page.evaluate(() => localStorage.getItem("rarebit.seat"));
+  expect(raw, "the page keeps its seat in localStorage").not.toBeNull();
+  return JSON.parse(raw!) as { roomCode: string; playerId: string; nickname: string };
+}

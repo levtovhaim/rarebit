@@ -68,3 +68,13 @@ checks:
     - apps/bots/
     - apps/game/ # the integration tests run the real game servers
     - data/categories/ # the scripted bots answer from the word lists
+  # The browser tests (ADR 0119): the local stack, built from this commit, played in three browsers. Every path
+  # that changes what the stack serves, and the tests themselves.
+  e2e:
+    - tests/e2e/
+    - apps/web/
+    - apps/game/
+    - apps/validator/
+    - native/ # the validator links native/hebrew-normalize
+    - compose/
+    - data/categories/ # migrate loads the word lists, and the tests answer from them

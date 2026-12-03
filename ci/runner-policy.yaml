@@ -49,8 +49,10 @@ classes:
     macos: github # no Incredibuild runner
   docker: # our image builds take a minute or two (an estimate; #67 measures it): shorter than the start-up
     linux: github
-  e2e: # browsers on three OSes; short runs
-    linux: github
+  e2e: # browsers on three OSes
+    # Linux builds three images and drives three browsers against the stack, past the break-even (ADR 0119);
+    # it holds no credential.
+    linux: incredibuild
     windows: github
     macos: github
   tf-plan: # Terraform plans: Linux, seconds of CPU

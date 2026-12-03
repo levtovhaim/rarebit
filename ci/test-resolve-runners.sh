@@ -198,6 +198,10 @@ assert "tf-plan runs on Linux only: Terraform plans are Linux jobs" \
   test "$(q '.classes["tf-plan"] | keys' | jq -c .)" = '["linux"]'
 assert "docker runs on Linux only: the images are Linux images" \
   test "$(q '.classes.docker | keys' | jq -c .)" = '["linux"]'
+assert "e2e on Linux goes to Incredibuild: three image builds and three browsers, past the break-even (ADR 0119)" \
+  test "$(q '.classes.e2e.linux')" = '"incredibuild"'
+assert "e2e isn't github_only: the browser tests hold no credential (ADR 0119)" \
+  test "$(q '[(.github_only // [])[] | select(. == "e2e")] | length')" = 0
 assert "heavy-build on Linux goes to Incredibuild: about 1.9 times faster on CPU-bound builds" \
   test "$(q '.classes["heavy-build"].linux')" = '"incredibuild"'
 assert "light goes to GitHub-hosted on every OS: the start-up outweighs a light job" \

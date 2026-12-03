@@ -20,6 +20,7 @@ A first run (on Windows, inside WSL):
 mise install
 make check
 make up && make smoke              # bots play a full game
+RAREBIT_ROUND_SECONDS=5 RAREBIT_MAX_ROUNDS=2 make up e2e   # two players, three browsers
 make kind-up && make kind-smoke    # the same game, deployed by Argo CD
 (cd platform/cli && uv run plat doctor)
 ```
@@ -60,5 +61,6 @@ Known limits:
 ## Proof
 
 - **A game, end to end:** `make smoke` and `make kind-smoke` have bots play a full game against compose and against kind.
+- **The web UI, in browsers:** `make e2e` plays two players through a private room, a game and a reload in Chromium, Firefox and WebKit at phone size, and the `e2e` check does it on Linux for every pull request that touches the stack ([ADR 0119](../adr/0119-browser-tests-play-the-whole-stack-on-incredibuild-linux.md)).
 - **Scaling was tried locally:** KEDA's autoscaling and rolling restarts under load were measured on kind ([game load](../benchmarks/game-load.md#keda-on-kind-2026-12-01), [restarts](../benchmarks/game-load.md#rolling-restarts-under-keda-on-kind-2026-12-02)).
 - **`plat` has its own tests,** run by `make cli`, and by CI when `platform/cli` changes.

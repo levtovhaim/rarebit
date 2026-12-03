@@ -1,0 +1,98 @@
+# Runbook: the browser tests fail (the `e2e` check)
+
+- **Alert(s):** none; a failed `e2e` check on a pull request (`.github/workflows/ci.yml`), and so a failed `ci-ok`.
+- **Service:** the browser tests, [`tests/e2e`](../../tests/e2e) (ADR 0119), against the local stack ([`compose/`](../../compose))
+- **Severity:** ticket (the pull request waits; running environments aren't touched)
+- **Last fired on purpose:** 2026-12-03, locally, each restored after: the page served with `dir="ltr"` (the right-to-left test failed on every engine); an inline style the CSP blocks (every test failed on the page check); the stack's password planted in a file, in a trace's zip and in a zip embedded in the HTML report (each time the scan removed both folders, naming the file, never the value).
+
+The suite plays the web UI the way two players do: two browser contexts on a phone's screen, in Chromium, Firefox and WebKit, against the stack `make up` starts. Every test also fails on a Content-Security-Policy violation or an uncaught error on the page. Tests tagged `@stack` need the real validator; `E2E_TARGET=fake` skips them.
+
+## Run it locally
+
+```sh
+RAREBIT_ROUND_SECONDS=5 RAREBIT_MAX_ROUNDS=2 make up e2e   # the stack with short games, then the suite
+make down                                                  # removes the stack and its volumes
+```
+
+`make e2e` installs the suite's pinned packages, type-checks it, downloads Playwright's builds of the three browsers (their versions come with `@playwright/test`'s pin) and runs every test. The HTML report goes to `tests/e2e/playwright-report/`, and a failed test's trace and screenshot to `tests/e2e/test-results/`; both are git-ignored.
+
+- **Once per workstation,** the browsers' system libraries: `cd tests/e2e && sudo npx playwright install-deps`. CI installs them on every run (`--with-deps`).
+- **On Windows,** the stack runs in WSL and WSL forwards its port, so the suite can also run from Windows: in `tests/e2e`, `npm ci --ignore-scripts`, `npx playwright install chromium firefox webkit`, then `npx playwright test`. The packages have no native code, so one install serves both sides.
+- **Without short games** the stack's defaults (15 s rounds, 3 rounds, `compose/README.md`) make the suite several times slower: start it with the two variables above (`make down` first if it's already up).
+- **One browser, one test, or watch it:**
+
+  ```sh
+  cd tests/e2e
+  npx playwright test --project=webkit           # chromium, firefox or webkit
+  npx playwright test -g "reload"                # tests whose title matches
+  npx playwright test --headed                   # see the browsers
+  npx playwright test --ui                       # step through, with the DOM at each step
+  npx playwright show-report                     # the last run's report
+  ```
+
+- **Another target:** `E2E_BASE_URL=<url> npx playwright test` (default `http://127.0.0.1:8080`). For a target without the real validator, add `E2E_TARGET=fake`.
+
+## What it means
+
+| Symptom in the job log | Cause | Fix |
+|---|---|---|
+| `make up` fails: `container … is unhealthy` or `--wait` timed out | a service of the stack didn't start; the line before names it | run `make up` locally and read that service's log (`docker compose -f compose/compose.yaml logs <service>`); its own runbook ([web](web.md), [game](game.md), [validator](validator.md)) |
+| `e2e: no web UI at …` | nothing serves the page at `E2E_BASE_URL`, or not the web UI | start the stack (`make up`), or fix the URL |
+| `Host system is missing dependencies to run browsers` | the browsers' system libraries aren't installed | `sudo npx playwright install-deps` once (CI does it on every run) |
+| `Executable doesn't exist at …ms-playwright…` | the browsers of this Playwright version aren't downloaded | `npx playwright install chromium firefox webkit` (`make e2e` does it) |
+| `browserType.launch: spawn UNKNOWN` for Firefox on Windows, and Windows' Application log says `Dependent Assembly mozglue … could not be found` | seen on Windows 10 22H2 with Playwright's Firefox 159 build: Windows won't start it, though `mozglue.dll` is there; cause not found | run Chromium and WebKit there (`--project=chromium --project=webkit`) and Firefox on Linux: WSL or CI |
+| `apt` or download errors in `playwright install --with-deps` | an Ubuntu mirror or the browsers' CDN failed | rerun the job (`gh run rerun <run-id> --failed`) |
+| a test times out waiting for `סיבוב 1 מתוך` or `תוצאות סיבוב` | the game didn't start or a round didn't end: a game server is down, or the rounds are long (the stack started without the short-game variables) | the trace shows the last screen; [game runbook](game.md) |
+| `no CSP violation and no uncaught error on the page` | the page broke its own CSP (the message names the directive and what was blocked), or a script threw | fix the page or the policy (ADR 0029, [web runbook](web.md)); an uncaught error is a bug in `apps/web` |
+| an answer the test sent shows `✗` | the word left its category, or the validator's matching changed | the test takes its words from `data/categories` (`support/words.ts`); compare with `rarebit-cli check` |
+| only WebKit (or only Firefox) fails | an engine difference, the reason the suite runs three | `--project=webkit` locally, with the trace |
+| a locator matches nothing: `getByRole(…)` or `getByText(…)` | a label or text in the UI changed | if the change was meant, update the test in the same pull request |
+| `scan-artifacts: a secret from compose/.env is in …`, then `removed the report and traces` | the stack's Postgres password was in the report or a trace | see "The artifact" below; the check fails on purpose |
+
+## Impact on players
+
+None directly: nothing is deployed. A failure means the pull request would ship a page, a flow or a policy that doesn't work in a phone's browser.
+
+## Diagnose (first 5 minutes)
+
+1. The job log's list of tests: which test, which browser (`[chromium]`, `[firefox]`, `[webkit]`) and the first error line.
+2. The artifact (below): the report's failed test, its screenshot and its trace.
+3. If it's the stack, not a test: run it locally (`make up`) and read the services' logs. CI keeps no stack logs.
+
+### The artifact
+
+A failed run uploads `e2e-linux` (7 days): the HTML report and the traces. A passing run uploads nothing.
+
+```sh
+gh run download <run-id> -n e2e-linux -D e2e-artifact
+cd tests/e2e
+npx playwright show-report ../../e2e-artifact/playwright-report
+npx playwright show-trace ../../e2e-artifact/test-results/<test folder>/trace.zip
+```
+
+The trace has every action, the page's DOM before and after it, the console, and the network, WebSocket frames included. Each player has its own trace. Open traces with `show-trace` on your machine; they hold the page's traffic with the test stack.
+
+Before the upload, `make e2e` checks the report and the traces, archives inside them included, for the stack's own secret: the random Postgres password in `compose/.env`. If it's there, it deletes both folders and fails the check, and the log names the file, never the value. The page never sees that password, so a hit is a bug: find what put it in the page or a test (a log line, an error message) and fix that.
+
+## Fix
+
+- **A real failure:** fix the code, or update the test when the change was meant (a new label, a new step), in the same pull request.
+- **A flaky test** fails, then passes on a rerun with no change. The suite has no retries on purpose (ADR 0119): a retry would hide a race between two players.
+  1. Rerun once to unblock the pull request: `gh run rerun <run-id> --failed`.
+  2. Reproduce it locally, with the short-game stack up: `npx playwright test -g "<title>" --project=<browser> --repeat-each 20`.
+  3. Read a failing trace. The usual causes: waiting a fixed time instead of for a state, a locator that matches the screen being replaced, or two players acting before both see the same phase.
+  4. Fix it with a state to wait for (a web-first assertion such as `toBeVisible`, `toHaveText`), never a sleep.
+  5. If it can't be fixed the same day: open an issue with the traces and mark the test `test.fixme(…)` with the issue's link, in a pull request of its own (CLAUDE.md, rule 9). The fix removes it.
+
+## Verify
+
+`make e2e` passes locally (every test on all three browsers), and the `e2e` check passes on the pull request.
+
+## Roll back or escalate
+
+Nothing to roll back: the check runs no environment. A failure that blocks many pull requests and isn't in the code (the runner, the mirrors, the browsers' downloads) goes to [ci-checks.md](ci-checks.md) or, for the runner, [ci-runner-fallback.md](ci-runner-fallback.md).
+
+## Prevention
+
+- Each new screen or flow gets its test in the same pull request.
+- A flaky test gets its issue the first time, not the third.
