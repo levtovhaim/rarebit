@@ -49,9 +49,11 @@ With `RUNNER_FLEET=github`, only a GitHub-hosted `RUNNER_LABEL` applies. An unkn
 | Jobs on an `incredibuild-*` label stay queued | [what it means](../runbooks/ci-runner-fallback.md#what-it-means), then [switch to `RUNNER_FLEET=github`](../runbooks/ci-runner-fallback.md#fix) and re-run **all** jobs |
 | The resolver exits with an error | [what it means](../runbooks/ci-runner-fallback.md#what-it-means) |
 | A job ran in a runner group the policy doesn't name | [what it means](../runbooks/ci-runner-fallback.md#what-it-means), [fix](../runbooks/ci-runner-fallback.md#fix) |
+| `verify where the probes ran` fails at 10 minutes, and the probe runs later in the right group | a slow queue, not an outage: [what it means](../runbooks/ci-runner-fallback.md#what-it-means) |
 
 Also known:
 - The vendor's GitHub App asks for broad repository permissions. [ADR 0005](../adr/0005-ci-runner-fleets-by-job-class.md) lists them and the mitigations.
+- Any job of a workflow run can replace the run's artifacts, a job on the vendor's runner too. So the image push loads only the file whose sha256 the build job gave as its own output ([`_build-service.yml`](../../.github/workflows/_build-service.yml)).
 - Incredibuild's runners run `make` goals in parallel. This broke two checks when the whole fleet was forced; `.NOTPARALLEL` in the Makefile fixed it ([bursts](../benchmarks/parallel-agents.md#the-bottlenecks-and-their-fixes)).
 - Its Windows runner has 8 GB of memory, against 16 GB on GitHub's, so Windows builds stay on GitHub. The browser tests against the fake game build no image and run there; the policy line records their peak memory.
 
@@ -76,5 +78,17 @@ Also known:
 | `native` | 29 s / 34 s (4) | 20 s / 39 s (8) | `light` |
 
 The tail matters. Half of the 12 Incredibuild `validator` jobs finished within 54 s; the other half took 89–180 s, mostly queue. p95 total: 180 s, against 140 s on GitHub. These are few jobs from one day.
+
+**The browser tests,** their first day on 2026-12-03 ([measurements](../benchmarks/e2e-runners.md), [rows](../benchmarks/data/e2e-jobs-2026-12-03.csv); nearest-rank median):
+
+| Check | Runner | Jobs (passed) | Queue median / max | Run median |
+|---|---|---|---|---|
+| `e2e`, the whole stack | Incredibuild Linux | 11 (11) | 40 s / 328 s | 141 s |
+| `e2e-fake`, Linux | Incredibuild Linux | 4 (4) | 13 s / 313 s | 78 s |
+| `e2e-fake`, Windows | Incredibuild Windows | 4 (3) | 40 s / 658 s | 83 s |
+| `e2e-fake`, macOS, `main` only | GitHub-hosted | 2 (2) | 4 s / 306 s | 184 s |
+
+- Incredibuild's queue had two modes that day: 13 of 19 jobs waited 11–44 s, and 5 waited about 5 minutes.
+- The failed Windows job was one WebKit test whose page never finished loading in 120 s; the same test passed in the other three runs.
 
 **Ten pull requests at once** took 6.0 min to the last `ci-ok` on `github` and 8.0 min on `incredibuild` ([pass 2](../benchmarks/parallel-agents.md#bursts-pass-2-on-main-with-the-fixes-2026-12-01-12211321-utc)). The `policy` burst took 17.1 min, set by a macOS job that never got a runner.

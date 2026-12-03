@@ -75,3 +75,4 @@ abseil-cpp 20260817.0, pinned by commit, Release, with every core: the `Compile`
 - **A queue-time alert** and the runner group's workflow access (#67).
 - **Longer jobs in bursts** for the parallelism cap: the bot swarm runs on each fleet in the parallel-agents work.
 - **ccache**, against the vendor's cache, to see whether rebuilds get faster.
+- **The browser tests** moved onto the fleet on 2026-12-03 (`e2e` on Linux, ADR 0119; `e2e` on Windows, ADR 0120). Their first day is in [`e2e-runners.md`](e2e-runners.md). It shows a queue with two modes: most jobs started within 44 s, and about a third waited about 5 minutes.

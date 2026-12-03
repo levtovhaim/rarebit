@@ -18,9 +18,9 @@ Classes in the policy's `github_only` list (`docker`, `tf-plan`: they hold AWS c
 
 | Symptom | What's wrong |
 |---|---|
-| Jobs with an `incredibuild-*` label stay "Queued" / "Waiting for a runner to pick up this job" well past the usual start-up (about 2.5–3.5 minutes in the spike, under a minute in the policy's first runs) | The Incredibuild fleet isn't taking jobs: a vendor outage, the trial ended, the GitHub App was uninstalled or lost access to this repository, its runner group no longer allows this repository, or a label was renamed on their side |
+| Jobs with an `incredibuild-*` label stay "Queued" / "Waiting for a runner to pick up this job" well past the usual start-up (about 2.5–3.5 minutes in the spike, under a minute in the policy's first runs; on 2026-12-03, 13 of 19 jobs started within 44 s, 5 waited about 5 minutes and one 11 minutes, [browser tests](../benchmarks/e2e-runners.md)) | The Incredibuild fleet isn't taking jobs: a vendor outage, the trial ended, the GitHub App was uninstalled or lost access to this repository, its runner group no longer allows this repository, or a label was renamed on their side |
 | The `resolve runner labels` job fails with `resolve-runners: …` (exit 2) | A bad input, named in the message: `RUNNER_FLEET` isn't `policy`, `github` or `incredibuild`; `RUNNER_LABEL` isn't one of the Linux labels in `fleets`; or the policy is broken (a fleet or OS without a runner, a `github_only` class sent elsewhere) |
-| `verify where the probes ran` fails with `still queued after 10 minutes, and no other probe passed on their label` | The probes' fleet isn't taking jobs: the case above |
+| `verify where the probes ran` fails with `still queued after 10 minutes, and no other probe passed on their label` | The probes' fleet isn't taking jobs (the case above), or it's only slow. On 2026-12-03 the `e2e` probe on Windows waited 10.7 minutes, then ran in the `incredibuild` group (run 47109397282). Look at the probe first: if it ran, or runs a few minutes later, in the expected group, re-run the failed `verify` job, which then passes. Switch fleets only when the probe never starts |
 | `verify where the probes ran` passes with `GitHub dropped it without a runner on <label>` warnings, and the dropped probes show as cancelled | GitHub's own pool was short on that label (macOS on 2026-11-30: queued, then cancelled at 15 minutes), and another probe on the same label passed in the expected group, so the routing is proven (ADR 0067). No action; switching fleets wouldn't help. If it repeats, it's a queue-time finding for `docs/benchmarks/` |
 | `verify where the probes ran` runs for 15 minutes or more | It waits for every probe that's still queued, so that a runner taking one late is still checked. GitHub drops a job it can't serve after 15 to 45 minutes; `verify` stops at 50 |
 | `verify where the probes ran` fails with `in runner group '…', expected '…'` | A job ran in a fleet other than the one the policy names: a label collision, or a runner registered under a label it shouldn't have. Find out who registered it before anything else |
@@ -77,11 +77,11 @@ Run the `runner policy` workflow: Actions → runner policy → Run workflow, or
 
 ## Roll back or escalate
 
-- When the vendor is back, set `RUNNER_FLEET` to `policy` again (rule 2), and run the `runner policy` workflow: the `heavy-build` Linux probe lands in the `incredibuild` group again.
+- When the vendor is back, set `RUNNER_FLEET` to `policy` again (rule 2), and run the `runner policy` workflow: the `heavy-build` and `e2e` probes on Linux, and the `e2e` probe on Windows, land in the `incredibuild` group again.
 - If the vendor stays down, or the trial ends, change the policy itself in a PR (every class to `github`) rather than leaving the switch on for good, and record it in a new ADR that supersedes ADR 0005.
 
 ## Prevention
 
 - The queue-time check is planned to open an issue when the CI queue-time p95 passes a threshold, and later to be an alert on the CI dashboard (#67). Until then, the weekly `runner policy` run is the canary.
-- The Incredibuild trial started on 2026-11-23 and lasts 3 months: decide before it ends whether to keep the fleet.
-- Only `heavy-build` on Linux uses the vendor; every other class and OS runs on GitHub-hosted runners. A vendor outage blocks Linux heavy builds until `RUNNER_FLEET=github` is set, and the rest of CI keeps running.
+- The Incredibuild trial started on 2026-11-23. The vendor's trial status, read on 2026-12-03, gives its end as 2026-12-23. Decide before then whether to keep the fleet. If it ends without a decision, its jobs queue with no runner: move the policy first (Roll back above).
+- Only `heavy-build` on Linux (the `validator` check) and `e2e` on Linux and Windows (the `e2e` and `e2e-fake` checks) use the vendor; every other class and OS runs on GitHub-hosted runners. A vendor outage blocks those checks until `RUNNER_FLEET=github` is set, and the rest of CI keeps running.
