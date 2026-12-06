@@ -3,61 +3,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Action, Seat } from "../src/store";
 import { initialState, reducer } from "../src/store";
 import { lockedAnswer, type PublicPlayer, type RoomSnapshot } from "../src/protocol";
+import { fake, withoutPage } from "./fake-socket";
 
-// ---- a socket.io-client stand-in: replies come from `replies`, by event name ---------------------
-type Handler = (...args: any[]) => void;
-let replies: Record<string, (payload: any) => unknown> = {};
-const sent: Array<{ event: string; payload: any }> = [];
+vi.mock("socket.io-client", async () => ({ io: (await import("./fake-socket")).fakeIo }));
 
-class FakeSocket {
-  connected = true;
-  private handlers = new Map<string, Handler[]>();
-  constructor() {
-    setTimeout(() => this.fire("connect"), 0);
-  }
-  on(event: string, fn: Handler) {
-    this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
-    return this;
-  }
-  once(event: string, fn: Handler) {
-    const wrapped: Handler = (...args) => {
-      this.handlers.set(event, (this.handlers.get(event) ?? []).filter((h) => h !== wrapped));
-      fn(...args);
-    };
-    return this.on(event, wrapped);
-  }
-  removeAllListeners(event?: string) {
-    if (event) this.handlers.delete(event);
-    else this.handlers.clear();
-    return this;
-  }
-  disconnect() {
-    this.connected = false;
-    return this;
-  }
-  timeout() {
-    return {
-      emitWithAck: async (event: string, payload: any) => {
-        sent.push({ event, payload });
-        return replies[event]?.(payload) ?? { ok: false, error: "bad_request" };
-      },
-    };
-  }
-  private fire(event: string, ...args: unknown[]) {
-    for (const h of this.handlers.get(event) ?? []) h(...args);
-  }
-}
-vi.mock("socket.io-client", () => ({ io: () => new FakeSocket() }));
-
-beforeAll(() => {
-  // The connection listens for the page coming back into view; the tests run without a page.
-  (globalThis as any).document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
-});
-
-afterEach(() => {
-  replies = {};
-  sent.length = 0;
-});
+beforeAll(withoutPage);
+afterEach(() => fake.reset());
 
 const player = (id: string): PublicPlayer => ({ id, nickname: id, score: 0, strikes: 0, eliminated: false, left: false, connected: true });
 
@@ -106,18 +57,18 @@ describe("the answer locked in", () => {
   });
 
   it("is the text the game stored, not the text typed", async () => {
-    replies["room:resume"] = () => ({ ok: true, token: "n".repeat(32), state: room(), myAnswer: null });
-    replies["answer:submit"] = () => ({ ok: true, answer: "ארץ ישראל" });
+    fake.replies["room:resume"] = () => ({ ok: true, token: "n".repeat(32), state: room(), myAnswer: null });
+    fake.replies["answer:submit"] = () => ({ ok: true, answer: "ארץ ישראל" });
     const { conn, state } = await connected(seat);
     expect(await conn.answer(1, "ארץ   ישראל")).toBe(true);
-    expect(sent.find((s) => s.event === "answer:submit")?.payload).toEqual({ round: 1, answer: "ארץ   ישראל" });
+    expect(fake.sent.find((s) => s.event === "answer:submit")?.payload).toEqual({ round: 1, answer: "ארץ   ישראל" });
     expect(state().sent).toEqual({ round: 1, text: "ארץ ישראל" });
     conn.close();
   });
 
   it("falls back to the text sent when the game doesn't say (a game from before ADR 0122)", async () => {
-    replies["room:resume"] = () => ({ ok: true, token: "n".repeat(32), state: room() });
-    replies["answer:submit"] = () => ({ ok: true });
+    fake.replies["room:resume"] = () => ({ ok: true, token: "n".repeat(32), state: room() });
+    fake.replies["answer:submit"] = () => ({ ok: true });
     const { conn, state } = await connected(seat);
     await conn.answer(1, "אוסטריה");
     expect(state().sent).toEqual({ round: 1, text: "אוסטריה" });
@@ -125,7 +76,7 @@ describe("the answer locked in", () => {
   });
 
   it("shows again after a reload, from the resume's reply", async () => {
-    replies["room:resume"] = () => ({ ok: true, token: "n".repeat(32), state: room(), myAnswer: { round: 1, answer: "אוסטריה" } });
+    fake.replies["room:resume"] = () => ({ ok: true, token: "n".repeat(32), state: room(), myAnswer: { round: 1, answer: "אוסטריה" } });
     const { conn, actions, state } = await connected(seat);
     // The state first (a reloaded page has no room yet), then the answer for its round.
     const types = actions.map((a) => a.type);
