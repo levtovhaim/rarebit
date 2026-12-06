@@ -30,6 +30,7 @@ The UI is static files served by nginx from the web image ([apps/web](../../apps
 | 502s or refused connections for a few seconds on every deploy or node drain | the pod stopped before the load balancer dropped it: no preStop sleep, or one shorter than the deregistration | the preStop and deregistration settings in `apps/web/README.md` |
 | players see the old version after a deploy | something in between caches `index.html` (a CDN or proxy that ignores `no-cache`), or the page itself came with a long `max-age` | `curl -sI <url>` must show `Cache-Control: no-cache` on the page; fix the layer that adds caching |
 | the reconnecting banner never clears | the game is down, or Redis lost the room | [game runbook](game.md); a lost room shows "אי אפשר לחזור לחדר" (can't get back into the room) |
+| after a reload mid-round, the answer locked in doesn't show again, though the results count it | the game pods run a version from before ADR 0122 (their `room:resume` reply has no `myAnswer`), or the read of the round's answers failed (a `couldn't read the player's locked answer` warning in the game's log, with `game_redis_errors_total` rising) | it ends when the rollout does; for Redis errors, the [game runbook](game.md). The answer itself is safe: the game holds it in Redis |
 | works on Wi-Fi, not on mobile data (or the reverse) | a proxy or firewall dropping WebSockets | test with the bots from that network; the load balancer must allow WebSocket upgrades on the game's path |
 
 ## Fix
