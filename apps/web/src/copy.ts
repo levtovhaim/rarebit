@@ -95,7 +95,7 @@ export const T = {
   rematch: "משחק חוזר עם אותם שחקנים",
   rematchJoin: "להצטרף למשחק החוזר",
   rematchHint: "חדר חדש לשחקנים מהמשחק הזה, בלי להקליד קוד",
-  rematchWaiting: (names: string[]) => `כבר מחכים שם: ${names.join(", ")}`,
+  rematchWaiting: (names: string[]) => `כבר מחכים שם: ${new Intl.ListFormat("he", { type: "conjunction" }).format(names)}`,
   rematchStarted: "המשחק החוזר כבר התחיל בלעדיכם. אפשר לפתוח משחק חדש.",
   reconnecting: "החיבור נפל. מתחברים מחדש…",
   serverSwitching: "השרת מתחלף. מתחברים מחדש…",

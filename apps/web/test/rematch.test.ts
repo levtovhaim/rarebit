@@ -1,6 +1,7 @@
 // A new game with the same players (ADR 0123): the end screen's request, and the seat it gives.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PublicPlayer, RoomSnapshot } from "../src/protocol";
+import { T } from "../src/copy";
 import { inRematch, waitingForRematch } from "../src/rematch";
 import { initialState, reducer, type Action, type Seat } from "../src/store";
 import { fake, withoutPage } from "./fake-socket";
@@ -53,6 +54,11 @@ describe("a new game with the same players", () => {
     expect(waitingForRematch(room({ rematch: { players: ["p9"] } }))).toEqual([]); // not one of this room's
     const { rematch: _, ...before } = room(); // a game from before ADR 0123 sends no field
     expect(waitingForRematch(before)).toEqual([]);
+  });
+
+  it("says who is waiting as a Hebrew list", () => {
+    expect(T.rematchWaiting(["דני"])).toBe("כבר מחכים שם: דני");
+    expect(T.rematchWaiting(["דני", "רותי", "נועה"])).toBe("כבר מחכים שם: דני, רותי ונועה");
   });
 
   it("tags a player who moved as in the new game, in the final ranking", () => {
