@@ -89,6 +89,7 @@ The tail matters. Half of the 12 Incredibuild `validator` jobs finished within 5
 | `e2e-fake`, macOS, `main` only | GitHub-hosted | 2 (2) | 4 s / 306 s | 184 s |
 
 - Incredibuild's queue had two modes that day: 13 of 19 jobs waited 11–44 s, and 5 waited about 5 minutes.
+- The slow mode is the normal start plus a 300-second step in the vendor's service, since 2026-12-02. The machine itself is up 6–7 s before the job's first step ([how a runner arrives](../benchmarks/ci-runner-lifecycle.md)).
 - The failed Windows job was one WebKit test whose page never finished loading in 120 s; the same test passed in the other three runs.
 
 **Ten pull requests at once** took 6.0 min to the last `ci-ok` on `github` and 8.0 min on `incredibuild` ([pass 2](../benchmarks/parallel-agents.md#bursts-pass-2-on-main-with-the-fixes-2026-12-01-12211321-utc)). The `policy` burst took 17.1 min, set by a macOS job that never got a runner.

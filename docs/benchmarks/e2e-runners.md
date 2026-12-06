@@ -56,3 +56,4 @@ On macOS, Node's free-memory figure leaves out the file cache, so "in use" reads
 - Find the cause of the WebKit-on-Windows load timeout (finding 1).
 - The 5-minute queue mode (finding 2) decides whether short checks belong on the fleet at all, by [ADR 0104](../adr/0104-incredibuild-for-checks-past-the-break-even.md)'s rule. Ask the vendor what causes it.
 - Fit `verify`'s 10-minute rule to the queues Windows actually sees.
+- Looked into on 2026-12-06 ([`ci-runner-lifecycle.md`](ci-runner-lifecycle.md)): the 5-minute mode is the normal start plus a 300-second step in the vendor's service, and a macOS label gets no runner registration at all. That page has the questions for the vendor, with run and job ids.

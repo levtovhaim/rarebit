@@ -76,3 +76,4 @@ abseil-cpp 20260817.0, pinned by commit, Release, with every core: the `Compile`
 - **Longer jobs in bursts** for the parallelism cap: the bot swarm runs on each fleet in the parallel-agents work.
 - **ccache**, against the vendor's cache, to see whether rebuilds get faster.
 - **The browser tests** moved onto the fleet on 2026-12-03 (`e2e` on Linux, ADR 0119; `e2e` on Windows, ADR 0120). Their first day is in [`e2e-runners.md`](e2e-runners.md). It shows a queue with two modes: most jobs started within 44 s, and about a third waited about 5 minutes.
+- **The wait and the machine, from the outside** (2026-12-06): [`ci-runner-lifecycle.md`](ci-runner-lifecycle.md). It corrects finding 5: the 16 were runner names, and by runner id each of the 20 jobs had its own runner. It also describes the vendor's cache: a volume that Go and npm use unasked, and nothing for C++ by default.
