@@ -42,7 +42,7 @@ spec:
           containers:
             - name: trigger
               # The game's runtime image (apps/game/Dockerfile): Node itself, nothing else.
-              image: gcr.io/distroless/nodejs26-debian13:nonroot@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c
+              image: gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba041fb63ed778add6d65a48a09dcdf6005a271b2c
               args: ["/app/dispatch.mjs"]
               env:
                 - name: GITHUB_API
@@ -125,7 +125,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: trigger
-              image: gcr.io/distroless/nodejs26-debian13:nonroot@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c
+              image: gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba041fb63ed778add6d65a48a09dcdf6005a271b2c
               args: ["/app/dispatch.mjs"]
               env:
                 - name: GITHUB_API
