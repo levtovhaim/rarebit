@@ -53,6 +53,8 @@ export interface RoomSnapshot {
   lastResults: RoundResults | null;
   winners: string[] | null;
   notice: string | null;
+  /** After the game: who moved to a new game with the same players, in the order they asked (ADR 0123). Absent from a game before it. */
+  rematch?: { players: string[] } | null;
 }
 
 /** A room code: 6 characters, no 0/O/1/I/L. */

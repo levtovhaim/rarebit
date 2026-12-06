@@ -728,6 +728,21 @@ h2.lead {
   align-self: flex-start;
 }
 
+/* ---- After the game: a new game with the same players -------------------------------- */
+
+.rematch {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rematch-hint {
+  margin: 0;
+  font-size: 15px;
+  color: var(--graphite-soft);
+  text-align: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sq-urgent {
     animation: none;

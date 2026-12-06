@@ -36,6 +36,11 @@ export function createMetrics(gauges: Gauges) {
       "\"Did you mean …?\" lookups after an answer, by outcome: suggested, none, failed, skipped (the pod's cap).",
       ["outcome"],
     ),
+    rematchesTotal: counter(
+      "game_rematches_total",
+      "Players moved to a new game with the same players, by outcome: opened (the first, who hosts it), joined.",
+      ["outcome"],
+    ),
     suggestSeconds: histogram("game_answer_suggest_seconds", "\"Did you mean …?\" lookups: reading the room and asking the validator.", [
       0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1,
     ]),

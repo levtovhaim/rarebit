@@ -7,6 +7,7 @@ import { T, errorText, verdictText } from "./copy";
 import { basePath, joinLink, normalizeCode } from "./location";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
 import { Qr } from "./Qr";
+import { inRematch, waitingForRematch } from "./rematch";
 import { loadNickname, saveNickname } from "./session";
 import { me, type State } from "./store";
 import { Timer, useNow } from "./Timer";
@@ -418,7 +419,8 @@ export function Vote(props: ScreenProps) {
 // ---- Results and the end ------------------------------------------------------------------
 
 function Standings(props: { state: State }) {
-  const players = [...props.state.room!.players].filter((p) => !p.left).sort((a, b) => b.score - a.score || a.strikes - b.strikes);
+  const room = props.state.room!;
+  const players = [...room.players].filter((p) => !p.left).sort((a, b) => b.score - a.score || a.strikes - b.strikes);
   return (
     <ul className="players">
       {players.map((p) => (
@@ -432,6 +434,7 @@ function Standings(props: { state: State }) {
             </span>
           ) : null}
           {p.eliminated ? <span className="tag tag-red">נפסל/ה</span> : null}
+          {inRematch(room, p.id) ? <span className="tag tag-ink">{T.inRematch}</span> : null}
           <span className="score">{p.score}</span>
         </li>
       ))}
@@ -487,6 +490,19 @@ export function Results(props: ScreenProps) {
 export function End(props: ScreenProps) {
   const room = props.state.room!;
   const winners = (room.winners ?? []).map((id) => room.players.find((p) => p.id === id)?.nickname ?? "");
+  const waiting = waitingForRematch(room);
+  const [asking, setAsking] = useState(false);
+  const error = props.state.error;
+
+  async function onRematch() {
+    setAsking(true);
+    try {
+      await props.conn.rematch();
+    } finally {
+      setAsking(false);
+    }
+  }
+
   return (
     <main className="sheet">
       <Head room={room} state={props.state} />
@@ -502,9 +518,24 @@ export function End(props: ScreenProps) {
         <Standings state={props.state} />
       </div>
       <div className="thumb">
-        <button className="button button-ink" onClick={() => void props.conn.leave()}>
+        <div className="rematch">
+          <button className="button button-ink" onClick={() => void onRematch()} disabled={asking}>
+            {asking ? T.working : waiting.length > 0 ? T.rematchJoin : T.rematch}
+          </button>
+          <p className="rematch-hint" aria-live="polite">
+            {waiting.length > 0 ? <bdi>{T.rematchWaiting(waiting)}</bdi> : T.rematchHint}
+          </p>
+        </div>
+        <button className="button button-paper" onClick={() => void props.conn.leave()}>
           {T.playAgain}
         </button>
+        {error === "already_started" ? (
+          <p className="note note-error" role="alert">
+            {T.rematchStarted}
+          </p>
+        ) : (
+          <ErrorNote code={error} />
+        )}
       </div>
     </main>
   );

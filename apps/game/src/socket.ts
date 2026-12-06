@@ -29,6 +29,7 @@ const schemas = {
   "vote:cast": z.object({ round, playerId: id, accept: z.boolean() }),
   "room:leave": z.object({}),
   "room:sync": z.object({}),
+  "room:rematch": z.object({}),
 } as const;
 
 type EventName = keyof typeof schemas;
@@ -39,6 +40,8 @@ interface SocketData {
   playerId?: string;
   /** "Did you mean …?" in one room's round ("code:round"): lookups made, one in flight, one shown (ADR 0050). */
   suggest?: { key: string; lookups: number; pending: boolean; shown: boolean };
+  /** A rematch being asked for on this connection: a second ask waits for it instead of racing it (ADR 0123). */
+  rematch?: Promise<Joined>;
 }
 
 /** Per round and connection: at most this many lookups, one at a time, and one suggestion shown. */
@@ -104,23 +107,25 @@ export function attachSockets(
 
     /**
      * One seat per socket: binding to a new seat leaves the one the socket held before, after the
-     * new one succeeded (a mistyped room code doesn't cost the old seat).
+     * new one succeeded (a mistyped room code doesn't cost the old seat). A rematch keeps the old
+     * seat in the ended room (`leavePrevious` false): the engine has marked it moved.
      */
-    async function bind(code: string, playerId: string) {
+    async function bind(code: string, playerId: string, leavePrevious = true) {
       const prev = data.roomCode && data.playerId ? { code: data.roomCode, playerId: data.playerId } : null;
       data.roomCode = code;
       data.playerId = playerId;
       await socket.join(code);
       if (!prev || (prev.code === code && prev.playerId === playerId)) return;
       if (prev.code !== code) await socket.leave(prev.code);
+      if (!leavePrevious) return;
       await engine.leave(prev.code, prev.playerId).catch((err: unknown) => {
         deps.metrics.redisErrorsTotal.inc();
         deps.log.warn({ err: String(err), room_id: prev.code }, "couldn't leave the previous seat");
       });
     }
 
-    async function seat(joined: Joined) {
-      await bind(joined.room.code, joined.player.id);
+    async function seat(joined: Joined, leavePrevious = true) {
+      await bind(joined.room.code, joined.player.id, leavePrevious);
       return { roomCode: joined.room.code, playerId: joined.player.id, token: joined.token, state: snapshot(joined.room, now()) };
     }
 
@@ -226,6 +231,18 @@ export function attachSockets(
       await socket.leave(code);
       delete data.roomCode;
       delete data.playerId;
+    });
+
+    // A new game with the same players, from the ended room this socket is in (ADR 0123). The reply is a
+    // seat in the new room, like room:create's.
+    on("room:rematch", async () => {
+      notDraining();
+      const { code, playerId } = bound();
+      data.rematch ??= engine.rematch(code, playerId, socket.id).finally(() => {
+        data.rematch = undefined;
+      });
+      const joined = await data.rematch;
+      return seat(joined, false);
     });
 
     on("room:sync", async () => {

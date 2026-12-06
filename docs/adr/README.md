@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0123 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -52,7 +52,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0017](0017-validator-image-distroless-cc.md) | Build the validator image in two stages and link glibc and libstdc++ dynamically, on distroless cc | accepted |
 | [0018](0018-word-lists-in-the-validator-image.md) | Ship the word lists in the validator image | accepted |
 | [0019](0019-game-state-in-redis.md) | Keep game state and matchmaking in Redis, changed only by compare-and-set | accepted |
-| [0020](0020-game-client-protocol.md) | Speak to game clients in Socket.IO events with acknowledgements, resume tokens and server deadlines | accepted |
+| [0020](0020-game-client-protocol.md) | Speak to game clients in Socket.IO events with acknowledgements, resume tokens and server deadlines | accepted; `room:rematch` and the snapshot's `rematch` added by 0123 |
 | [0021](0021-game-timers-swept-with-leases.md) | Run game timers from a deadline set that every pod sweeps, under per-room leases | accepted |
 | [0022](0022-game-image-distroless-nodejs.md) | Run the game image on distroless Node.js, with Node itself as PID 1 | accepted |
 | [0023](0023-bots-protocol-clients-judged-by-failed-games.md) | Build the bots as real protocol clients with a strategy hook, and judge runs by failed games | accepted |
@@ -135,3 +135,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0118](0118-prod-starts-its-own-nightly-teardown.md) | Prod starts its own nightly teardown: a CronJob in the cluster runs teardown.yml through a GitHub App, and GitHub's schedule stays as a second trigger | accepted |
 | [0119](0119-browser-tests-play-the-whole-stack-on-incredibuild-linux.md) | The browser tests (Playwright) play the whole local stack as two players on Chromium, Firefox and WebKit, and on Linux they run on Incredibuild | accepted |
 | [0120](0120-browser-tests-on-windows-and-macos-play-a-fake-game.md) | On Windows and macOS the browser tests play a fake game server (`tests/fake-game`), Linux plays both as the drift check, Windows runs on Incredibuild and macOS on `main` only | accepted |
+| [0123](0123-a-new-game-with-the-same-players.md) | A new game with the same players, from the final ranking: the first to ask opens a private room and hosts it, the others join it, and the ended room records it by compare-and-set | accepted |

@@ -36,6 +36,15 @@ export interface RoundResult {
   answers: ResultLine[];
 }
 
+/**
+ * A new game with the same players, after this one ended (ADR 0123): the private room it's in, and
+ * who has moved there (this room's player id -> their id in the new room).
+ */
+export interface Rematch {
+  code: string;
+  moved: Record<string, string>;
+}
+
 export interface Room {
   code: string;
   type: RoomType;
@@ -60,6 +69,8 @@ export interface Room {
   notice: string | null;
   /** Failed attempts to start the next round, for the backoff. */
   startRetries: number;
+  /** Once the game ended and a player asked for a new game with the same players. Absent in rooms from before ADR 0123. */
+  rematch?: Rematch | null;
 }
 
 export interface PublicPlayer {
@@ -89,6 +100,8 @@ export interface RoomSnapshot {
   lastResults: RoundResult | null;
   winners: string[] | null;
   notice: string | null;
+  /** Who has moved to a new game with the same players, in the order they asked (ADR 0123): this room's player ids. */
+  rematch: { players: string[] } | null;
 }
 
 export function snapshot(room: Room, now: number): RoomSnapshot {
@@ -121,5 +134,6 @@ export function snapshot(room: Room, now: number): RoomSnapshot {
     lastResults: room.lastResults,
     winners: room.winners,
     notice: room.notice,
+    rematch: room.rematch ? { players: Object.keys(room.rematch.moved) } : null,
   };
 }

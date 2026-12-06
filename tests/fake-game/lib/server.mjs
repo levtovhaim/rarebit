@@ -42,6 +42,7 @@ const schemas = {
       : null,
   "room:leave": () => ({}),
   "room:sync": () => ({}),
+  "room:rematch": () => ({}),
 };
 
 /** 10 events in a burst, then 5 a second, per connection. */
@@ -113,18 +114,18 @@ export function createFakeGame(options) {
     }
 
     /** One seat per connection: the seat held before is left once the new one is taken. */
-    function bind(code, playerId) {
+    function bind(code, playerId, leavePrevious = true) {
       const prev = data.roomCode && data.playerId ? { code: data.roomCode, playerId: data.playerId } : null;
       data.roomCode = code;
       data.playerId = playerId;
       socket.join(code);
       if (!prev || (prev.code === code && prev.playerId === playerId)) return;
       if (prev.code !== code) socket.leave(prev.code);
-      engine.leave(prev.code, prev.playerId);
+      if (leavePrevious) engine.leave(prev.code, prev.playerId); // a rematch keeps the ended room's seat (ADR 0123)
     }
 
-    function seat(j) {
-      bind(j.room.code, j.player.id);
+    function seat(j, leavePrevious = true) {
+      bind(j.room.code, j.player.id, leavePrevious);
       return { roomCode: j.room.code, playerId: j.player.id, token: j.token, state: engine.snapshot(j.room) };
     }
 
@@ -189,6 +190,11 @@ export function createFakeGame(options) {
       socket.leave(code);
       delete data.roomCode;
       delete data.playerId;
+    });
+    on("room:rematch", () => {
+      notClosing();
+      const { code, playerId } = bound();
+      return seat(engine.rematch(code, playerId, socket.id), false);
     });
     on("room:sync", () => {
       const { code } = bound();

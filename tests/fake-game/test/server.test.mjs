@@ -128,6 +128,39 @@ test("the protocol over a WebSocket: create, join, start, answer, results, the e
   await Promise.all([host.close(), guest.close()]);
 });
 
+test("a rematch over the WebSocket: both players into one new room, seated like a create (ADR 0123)", async () => {
+  const host = connect(base);
+  const guest = connect(base);
+  await Promise.all([host.ready, guest.ready]);
+  const created = await host.emit("room:create", { nickname: "דנה" });
+  await guest.emit("room:join", { roomCode: created.roomCode, nickname: "אבי" });
+  assert.deepEqual(await host.emit("room:rematch", {}), { ok: false, error: "not_allowed" }); // the game hasn't ended
+  const end = guest.next("game:end", () => true, 8000);
+  await host.emit("game:start", {});
+  await end;
+
+  const seeWaiting = host.next("room:state", (st) => st.rematch?.players.length === 1);
+  const g = await guest.emit("room:rematch", {});
+  assert.equal(g.ok, true);
+  assert.deepEqual(Object.keys(g).sort(), ["ok", "playerId", "roomCode", "state", "token"]);
+  assert.notEqual(g.roomCode, created.roomCode);
+  assert.equal(g.state.phase, "lobby");
+  assert.equal(g.state.hostId, g.playerId);
+  // The host, still on the final ranking, sees who's waiting.
+  const ranking = await seeWaiting;
+  assert.equal(ranking.phase, "ended");
+  assert.equal(ranking.players.find((p) => p.id === ranking.rematch.players[0]).nickname, "אבי");
+
+  const h = await host.emit("room:rematch", {});
+  assert.equal(h.roomCode, g.roomCode);
+  assert.deepEqual(h.state.players.map((p) => p.nickname), ["אבי", "דנה"]);
+  // Both sockets are in the new room: its host starts it, and both get the round.
+  const starts = Promise.all([host.next("round:start"), guest.next("round:start")]);
+  assert.deepEqual(await guest.emit("game:start", {}), { ok: true });
+  await starts;
+  await Promise.all([host.close(), guest.close()]);
+});
+
 test("the protocol: bad payloads, no seat, no ack, the rate limit", async () => {
   const c = connect(base);
   await c.ready;

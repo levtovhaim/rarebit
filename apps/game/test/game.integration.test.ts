@@ -99,6 +99,39 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(first?.message).toMatchObject({ room: created.roomCode, round: "1", category: "country", letter: "א" });
   });
 
+  it("moves the players to a new game together when they ask at once from two pods (ADR 0123)", async () => {
+    const [a, b] = [await pod("a", testConfig({ MAX_ROUNDS: "1" })), await pod("b", testConfig({ MAX_ROUNDS: "1" }))];
+    const { host, guest, created, joined } = await privateRoom(a, b);
+    const ended = next(guest, "room:state", (s) => s.phase === "ended", 15_000);
+    await call(host, "game:start");
+    await ended;
+
+    const [h, g] = await Promise.all([call(host, "room:rematch"), call(guest, "room:rematch")]);
+    expect(h).toMatchObject({ ok: true, state: { phase: "lobby", type: "private" } });
+    expect(g.ok).toBe(true);
+    expect(g.roomCode).toBe(h.roomCode);
+    expect(h.roomCode).not.toBe(created.roomCode);
+    // One new room, with both of them, hosted by whoever asked first; the ended room records the move.
+    const room = JSON.parse((await redis.get(`rb:room:${h.roomCode}`))!);
+    expect(room.players.map((p: any) => p.id).sort()).toEqual([h.playerId, g.playerId].sort());
+    expect([h.playerId, g.playerId]).toContain(room.hostId);
+    const old = JSON.parse((await redis.get(`rb:room:${created.roomCode}`))!);
+    expect(old.rematch.code).toBe(h.roomCode);
+    expect(Object.keys(old.rematch.moved).sort()).toEqual([created.playerId, joined.playerId].sort());
+    const rooms = await redis.keys("rb:room:??????");
+    expect(rooms.sort()).toEqual([`rb:room:${created.roomCode}`, `rb:room:${h.roomCode}`].sort());
+
+    // Each socket is now in the new room: the host's start reaches both, on both pods.
+    const hostSocket = room.hostId === h.playerId ? host : guest;
+    const started = Promise.all([next(host, "round:start"), next(guest, "round:start")]);
+    expect((await call(hostSocket, "game:start")).ok).toBe(true);
+    const [r1, r2] = await started;
+    expect(r1.round).toBe(1);
+    expect(r2.round).toBe(1);
+    // Asking again from the new room isn't a rematch: its game hasn't ended.
+    expect((await call(host, "room:rematch")).error).toBe("not_allowed");
+  });
+
   it("keeps the game going when the pod that was running it shuts down", async () => {
     const [a, b] = [await pod("a"), await pod("b")];
     const { host, guest, created, joined } = await privateRoom(a, a);

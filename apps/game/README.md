@@ -57,10 +57,11 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `vote:cast` | `{ round, playerId, accept }` | `playerId` is the answer's author |
 | `room:leave` | `{}` | before the game the player is gone; during it they're out, keeping their points |
 | `room:sync` | `{}` | `state`, for a client that suspects it missed an event |
+| `room:rematch` | `{}` | `roomCode, playerId, token, state`: from an ended room, a seat in a new private room with the same players (ADR 0123). The first to ask opens it and hosts it, the next ones join it; asking again gives the same seat with a new token |
 
 | Server → client | Payload |
 |---|---|
-| `room:state` | the room snapshot, after every change: players, scores, phase, `deadline`, `serverNow`, `notice`, the last results |
+| `room:state` | the room snapshot, after every change: players, scores, phase, `deadline`, `serverNow`, `notice`, the last results; in an ended room, `rematch: { players }`, who moved to the new game (ADR 0123) |
 | `round:start` | `{ round, letter, category: { id, name }, deadline, serverNow }` |
 | `vote:start` | `{ round, items: [{ playerId, nickname, answer }], deadline, serverNow }` |
 | `round:results` | `{ round, letter, category, answers: [{ playerId, nickname, answer, verdict, final, points, strike }], standings, serverNow }` |
@@ -74,7 +75,7 @@ What a client must do:
 - **Watchdog:** if a deadline has passed by 1.5 s and no new `room:state` came, send `room:sync`.
 - **Reconnect jitter:** after `server:draining` or a dropped connection, wait a random 0–2 s before reconnecting.
 - **Keep the newest token:** every `room:resume` returns a new one.
-- **One seat per connection:** joining or creating another room leaves the room the connection was in. Opening the same seat in a second tab closes the first.
+- **One seat per connection:** joining or creating another room leaves the room the connection was in. Opening the same seat in a second tab closes the first. A rematch moves the connection to the new room too, but keeps the seat in the ended room, marked as moved.
 
 Limits:
 - a frame is at most 16 KiB; a nickname at most 64 characters as sent (2–16 after cleaning), an answer 256 as sent (64 kept);
@@ -108,6 +109,7 @@ Error codes:
 | `game_answer_suggestions_total` | `outcome` | "did you mean …?" lookups: `suggested`, `none`, `failed` (the validator or Redis didn't answer, or the validator has no `/v1/suggest`), `skipped` (16 already in flight on this pod) |
 | `game_answer_suggest_seconds` | | each lookup: reading the room and asking the validator |
 | `game_validation_seconds` | | validator calls, retry included |
+| `game_rematches_total` | `outcome` | players moved to a new game with the same players (ADR 0123): `opened` (the first, who hosts it) or `joined` |
 | `game_matchmaking_wait_seconds` | | quick play: from joining to the game starting |
 | `game_matchmaking_queue_length` | | players in the open quick-play room |
 | `game_filter_blocked_total` | `field` | `nickname` or `answer` |

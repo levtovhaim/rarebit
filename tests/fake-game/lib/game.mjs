@@ -94,6 +94,7 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       lastResults: room.lastResults,
       winners: room.winners,
       notice: room.notice,
+      rematch: room.rematch ? { players: Object.keys(room.rematch.moved) } : null,
     };
   }
 
@@ -149,6 +150,7 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       lastResults: null,
       winners: null,
       notice: null,
+      rematch: null, // after the game: { code, moved: old player id -> id in the new room } (ADR 0123)
       // Every room with the same seed plays the same rounds, whatever order rooms are made in.
       rng: seededRandom(config.seed),
       tokens: new Map(), // player id -> sha256 of their resume token
@@ -165,12 +167,12 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
     return t;
   }
 
-  /** Adds a player; in a public room a taken nickname gets a number instead of an error. */
-  function addPlayer(room, player) {
+  /** Adds a player; in a public room (or when `numbered`) a taken nickname gets a number instead of an error. */
+  function addPlayer(room, player, numbered = room.type === "public") {
     if (present(room) >= MAX_PLAYERS) throw new GameError("room_full");
     const taken = new Set(room.players.filter((p) => !p.left).map((p) => p.nickname.toLocaleLowerCase("he")));
     if (taken.has(player.nickname.toLocaleLowerCase("he"))) {
-      if (room.type === "private") throw new GameError("nickname_taken");
+      if (!numbered) throw new GameError("nickname_taken");
       const free = [2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${player.nickname} ${n}`).find((n) => !taken.has(n.toLocaleLowerCase("he")));
       if (!free) throw new GameError("nickname_taken");
       player.nickname = free;
@@ -317,6 +319,45 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       const token = issueToken(room, player.id);
       broadcast(room);
       return joined(room, player, token);
+    },
+
+    /**
+     * A new game with the same players, from a room whose game ended (ADR 0123): the first to ask opens a
+     * private room and hosts it, the others join it (a taken nickname gets a number). The seat in the
+     * ended room stays, disconnected. Asking again gives the same new seat with a new token.
+     */
+    rematch(code, playerId, conn) {
+      const ended = getRoom(code);
+      const me = ended.players.find((p) => p.id === playerId);
+      if (!me || me.left) throw new GameError("not_in_room");
+      if (ended.phase !== "ended") throw new GameError("not_allowed");
+      let next = ended.rematch ? (rooms.get(ended.rematch.code) ?? null) : null;
+      const moved = next ? ended.rematch.moved[playerId] : undefined;
+      const seat = moved ? next.players.find((p) => p.id === moved && !p.left) : undefined;
+      if (seat) {
+        seat.connected = true;
+        seat.conn = conn;
+        const token = issueToken(next, seat.id);
+        broadcast(next);
+        return joined(next, seat, token);
+      }
+      // Not moved yet, or that seat is gone (it left the new room's lobby): ask afresh.
+      const player = newPlayer(me.nickname, conn);
+      if (next) {
+        if (next.phase !== "lobby") throw new GameError("already_started");
+        addPlayer(next, player, true);
+        broadcast(next);
+      } else {
+        next = newRoom("private", player); // the first, or the room before it emptied: a new one
+        arm(next);
+      }
+      const token = issueToken(next, player.id);
+      const before = ended.rematch?.code === next.code ? ended.rematch.moved : {};
+      ended.rematch = { code: next.code, moved: { ...before, [playerId]: player.id } };
+      me.connected = false;
+      me.conn = null;
+      changed(ended);
+      return joined(next, player, token);
     },
 
     /** Joins the open public room, or opens a new one. */

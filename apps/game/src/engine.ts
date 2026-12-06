@@ -130,16 +130,20 @@ export function createEngine(d: EngineDeps) {
       winners: null,
       notice: null,
       startRetries: 0,
+      rematch: null,
     };
   }
 
-  /** Adds a player; in a public room a taken nickname gets a number instead of an error. */
-  function addPlayer(room: Room, player: Player): Room {
+  /**
+   * Adds a player; in a public room (or when `numbered`) a taken nickname gets a number instead of an
+   * error.
+   */
+  function addPlayer(room: Room, player: Player, numbered = room.type === "public"): Room {
     if (present(room) >= MAX_PLAYERS) throw new GameError("room_full");
     const taken = new Set(room.players.filter((p) => !p.left).map((p) => p.nickname.toLocaleLowerCase("he")));
     let nick = player.nickname;
     if (taken.has(nick.toLocaleLowerCase("he"))) {
-      if (room.type === "private") throw new GameError("nickname_taken");
+      if (!numbered) throw new GameError("nickname_taken");
       const free = [2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${nick} ${n}`).find((n) => !taken.has(n.toLocaleLowerCase("he")));
       if (!free) throw new GameError("nickname_taken");
       nick = free;
@@ -185,31 +189,128 @@ export function createEngine(d: EngineDeps) {
     }
   }
 
+  async function openPrivate(nick: string, conn: string): Promise<Joined> {
+    const player = newPlayer(nick, conn);
+    const t = token();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const room = newRoom(roomCode(), "private", player);
+      if (await d.store.createRoom(room, player.id, tokenHash(t))) return joined(room, player, t);
+    }
+    throw new GameError("busy");
+  }
+
+  async function joinPrivateRoom(code: string, nick: string, conn: string, numbered: boolean): Promise<Joined> {
+    const player = newPlayer(nick, conn);
+    const t = token();
+    // The token first: a player in the room always has one. A join that fails later leaves an
+    // unused entry, which expires with the room.
+    if (!(await d.store.setToken(code, player.id, tokenHash(t)))) throw new GameError("not_found");
+    const room = await d.store.updateRoom(code, (r) => {
+      if (r.type !== "private") throw new GameError("not_found");
+      if (r.phase !== "lobby") throw new GameError("already_started");
+      return addPlayer(r, player, numbered);
+    });
+    if (!room) throw new GameError("not_found");
+    broadcast(room);
+    return joined(room, player, t);
+  }
+
+  /** Back into a seat the player already has in another room (a rematch asked for again), with a new token. */
+  async function reseat(code: string, id: string, conn: string): Promise<Joined> {
+    const t = token();
+    if (!(await d.store.setToken(code, id, tokenHash(t)))) throw new GameError("not_found");
+    const room = await d.store.updateRoom(code, (r) => {
+      const p = r.players.find((x) => x.id === id);
+      if (!p || p.left) throw new GameError("not_found");
+      return quickplayPhase({ ...r, players: r.players.map((x) => (x.id === id ? { ...x, connected: true, conn } : x)) });
+    });
+    if (!room) throw new GameError("not_found");
+    broadcast(room);
+    return joined(room, room.players.find((p) => p.id === id)!, t);
+  }
+
   const engine = {
     async createPrivate(rawNickname: string, conn: string): Promise<Joined> {
-      const player = newPlayer(nickname(rawNickname), conn);
-      const t = token();
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const room = newRoom(roomCode(), "private", player);
-        if (await d.store.createRoom(room, player.id, tokenHash(t))) return joined(room, player, t);
-      }
-      throw new GameError("busy");
+      return openPrivate(nickname(rawNickname), conn);
     },
 
     async joinPrivate(code: string, rawNickname: string, conn: string): Promise<Joined> {
-      const player = newPlayer(nickname(rawNickname), conn);
-      const t = token();
-      // The token first: a player in the room always has one. A join that fails later leaves an
-      // unused entry, which expires with the room.
-      if (!(await d.store.setToken(code, player.id, tokenHash(t)))) throw new GameError("not_found");
-      const room = await d.store.updateRoom(code, (r) => {
-        if (r.type !== "private") throw new GameError("not_found");
-        if (r.phase !== "lobby") throw new GameError("already_started");
-        return addPlayer(r, player);
-      });
-      if (!room) throw new GameError("not_found");
-      broadcast(room);
-      return joined(room, player, t);
+      return joinPrivateRoom(code, nickname(rawNickname), conn, false);
+    },
+
+    /**
+     * A new game with the same players, from a room whose game ended (ADR 0123). The first player to
+     * ask opens a private room and hosts it; the room's code is written into the ended room in one
+     * compare-and-set step, so when players on different pods ask at once, one room wins and the
+     * others join it. The player's seat in the ended room stays (disconnected, not left), so the
+     * others still see the final ranking with them in it. Asking again (a lost acknowledgement,
+     * another tab) gives the same new seat, with a new token.
+     */
+    async rematch(code: string, id: string, conn: string): Promise<Joined> {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const ended = await d.store.getRoom(code);
+        if (!ended) throw new GameError("not_found");
+        const me = ended.players.find((p) => p.id === id);
+        if (!me || me.left) throw new GameError("not_in_room");
+        if (ended.phase !== "ended") throw new GameError("not_allowed");
+        const seen = ended.rematch ?? null;
+        const already = seen?.moved[id];
+        if (seen && already) {
+          try {
+            return await reseat(seen.code, already, conn);
+          } catch (err) {
+            if (!(err instanceof GameError) || err.code !== "not_found") throw err;
+            // That seat is gone (the player left the new room's lobby, or the room went): ask afresh.
+            await d.store.updateRoom(code, (r) => {
+              const cur = r.rematch;
+              if (!cur || cur.code !== seen.code || cur.moved[id] !== already) return null;
+              const { [id]: _gone, ...moved } = cur.moved;
+              return { ...r, rematch: { ...cur, moved } };
+            });
+            continue;
+          }
+        }
+
+        let seat: Joined;
+        if (seen) {
+          try {
+            // Numbered if taken: the new room is an ordinary private room, and others may have joined it by its code.
+            seat = await joinPrivateRoom(seen.code, me.nickname, conn, true);
+          } catch (err) {
+            if (!(err instanceof GameError) || err.code !== "not_found") throw err; // already_started, room_full: final
+            // The new room is gone (everyone left its lobby): forget it, and open another.
+            await d.store.updateRoom(code, (r) => (r.rematch?.code === seen.code ? { ...r, rematch: null } : null));
+            continue;
+          }
+        } else {
+          seat = await openPrivate(me.nickname, conn);
+        }
+
+        let recorded = false;
+        const written = await d.store.updateRoom(code, (r) => {
+          recorded = false;
+          const p = r.players.find((x) => x.id === id);
+          const current = r.rematch ?? null;
+          if (r.phase !== "ended" || !p || p.left) return null;
+          if (current?.moved[id]) return null; // moved meanwhile, from another tab: that seat counts
+          if (current ? current.code !== seat.room.code : seen !== null) return null; // another room won the race
+          recorded = true;
+          return {
+            ...r,
+            rematch: { code: seat.room.code, moved: { ...(current?.moved ?? {}), [id]: seat.player.id } },
+            players: r.players.map((x) => (x.id === id ? { ...x, connected: false, conn: null } : x)),
+          };
+        });
+        if (recorded && written) {
+          d.metrics.rematchesTotal.inc({ outcome: seen ? "joined" : "opened" });
+          broadcast(written);
+          return seat;
+        }
+        // Not recorded: the seat is in a room that lost the race, or a second one. Give it back and look again.
+        if (seen) await engine.leave(seat.room.code, seat.player.id);
+        else await bestEffort("delete a rematch room that lost the race", seat.room.code, d.store.deleteRoom(seat.room.code));
+      }
+      throw new GameError("busy");
     },
 
     /** Joins the open public room, or opens a new one. It starts at 8 players, or after a countdown from QUICKPLAY_MIN_PLAYERS connected. */

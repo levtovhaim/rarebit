@@ -67,6 +67,18 @@ export class GameConnection {
     await this.takeSeat(await this.call("quickplay:join", { nickname }, false), nickname);
   }
 
+  /**
+   * A new game with the same players (ADR 0123). The reply is a seat in the new room, like room:create's;
+   * the game holds one seat per player, so asking again (after a dropped connection) gives the same one.
+   */
+  async rematch(): Promise<void> {
+    const nickname = this.seat?.nickname ?? "";
+    const reply = await this.call("room:rematch", {}, true);
+    // The new room may have numbered the nickname (someone else took it there): keep the one it shows.
+    const shown = reply.ok ? (reply.state as RoomSnapshot).players.find((p) => p.id === reply.playerId)?.nickname : undefined;
+    await this.takeSeat(reply, shown ?? nickname);
+  }
+
   async startGame(): Promise<void> {
     const reply = await this.call("game:start", {}, false);
     if (!reply.ok) this.o.dispatch({ type: "error", code: String(reply.error) });

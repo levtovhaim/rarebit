@@ -44,7 +44,7 @@ test("a room: create, join, the snapshot's shape", () => {
   const joined = engine.joinPrivate(host.room.code, "אבי", "c1");
   const s = joined.state;
   assert.deepEqual(Object.keys(s).sort(), [
-    "category", "code", "deadline", "hostId", "lastResults", "letter", "maxRounds", "notice", "phase", "players", "round", "serverNow", "type", "voting", "winners",
+    "category", "code", "deadline", "hostId", "lastResults", "letter", "maxRounds", "notice", "phase", "players", "rematch", "round", "serverNow", "type", "voting", "winners",
   ]);
   assert.deepEqual(Object.keys(s.players[0]).sort(), ["connected", "eliminated", "id", "left", "nickname", "score", "strikes"]);
   assert.equal(s.phase, "lobby");
@@ -263,4 +263,76 @@ test("close stops every timer", () => {
   assert.ok(clock.pending() > 0);
   engine.close();
   assert.equal(clock.pending(), 0);
+});
+
+/** A started room played to its end: no answers, so every round's results come and go. */
+function ended(overrides = {}) {
+  const t = started(2, { maxRounds: 1, ...overrides });
+  for (let i = 0; i < 10 && t.engine.room(t.code).phase !== "ended"; i++) t.clock.advance(60_000);
+  assert.equal(t.engine.room(t.code).phase, "ended");
+  return t;
+}
+
+test("a rematch: the first opens a private room and hosts it, the next joins it, the ended room shows who moved (ADR 0123)", () => {
+  const { engine, code, players } = ended();
+  const [host, guest] = players;
+  expectError(() => engine.rematch("ZZZZZZ", host, "x"), "not_found");
+  const first = engine.rematch(code, guest, "c1b");
+  assert.equal(first.room.type, "private");
+  assert.equal(first.room.phase, "lobby");
+  assert.equal(first.room.hostId, first.player.id);
+  assert.equal(first.player.nickname, "שחקן 1");
+  assert.deepEqual(engine.snapshot(engine.room(code)).rematch, { players: [guest] });
+  const old = engine.room(code).players.find((p) => p.id === guest);
+  assert.equal(old.left, false);
+  assert.equal(old.connected, false);
+
+  const second = engine.rematch(code, host, "c0b");
+  assert.equal(second.room.code, first.room.code);
+  assert.deepEqual(engine.snapshot(engine.room(code)).rematch, { players: [guest, host] });
+  assert.deepEqual(second.state.players.map((p) => p.nickname), ["שחקן 1", "דנה"]);
+
+  // Asked again: the same seat, a new token.
+  const again = engine.rematch(code, host, "c0c");
+  assert.equal(again.player.id, second.player.id);
+  assert.notEqual(again.token, second.token);
+  assert.equal(engine.room(first.room.code).players.length, 2);
+});
+
+test("a rematch: refused before the end and to a player who left; too late once the new game started", () => {
+  const t = started(2, { maxRounds: 1 });
+  expectError(() => t.engine.rematch(t.code, t.players[0], "x"), "not_allowed");
+  const { engine, code, players } = ended();
+  const first = engine.rematch(code, players[0], "c0b");
+  engine.joinPrivate(first.room.code, "נועה", "c9");
+  engine.start(first.room.code, first.player.id);
+  expectError(() => engine.rematch(code, players[1], "c1b"), "already_started");
+  engine.leave(code, players[1]);
+  expectError(() => engine.rematch(code, players[1], "c1c"), "not_in_room");
+});
+
+test("a rematch: another room when the first emptied, a number for a taken nickname", () => {
+  const { engine, code, players } = ended();
+  const first = engine.rematch(code, players[0], "c0b");
+  engine.leave(first.room.code, first.player.id); // alone in its lobby: the room is gone
+  const second = engine.rematch(code, players[1], "c1b");
+  assert.notEqual(second.room.code, first.room.code);
+  assert.deepEqual(engine.snapshot(engine.room(code)).rematch, { players: [players[1]] });
+
+  engine.joinPrivate(second.room.code, "דנה", "c9"); // took the host's nickname by the code
+  const third = engine.rematch(code, players[0], "c0c");
+  assert.equal(third.room.code, second.room.code);
+  assert.equal(third.player.nickname, "דנה 2");
+});
+
+test("a rematch: a player who moved, then left the new room's lobby, gets a new seat there when asking again", () => {
+  const { engine, code, players } = ended();
+  const first = engine.rematch(code, players[0], "c0b");
+  const moved = engine.rematch(code, players[1], "c1b");
+  engine.leave(first.room.code, moved.player.id); // before the game: gone from the room
+  const again = engine.rematch(code, players[1], "c1c");
+  assert.equal(again.room.code, first.room.code);
+  assert.notEqual(again.player.id, moved.player.id);
+  assert.deepEqual(engine.room(first.room.code).players.map((p) => p.id), [first.player.id, again.player.id]);
+  assert.deepEqual(engine.room(code).rematch.moved, { [players[0]]: first.player.id, [players[1]]: again.player.id });
 });

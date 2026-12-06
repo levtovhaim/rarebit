@@ -2,7 +2,7 @@
 
 A real-time multiplayer word game in the style of Eretz Ir (ארץ עיר), played from phones, and the internal developer platform it runs on.
 
-Each round shows a Hebrew letter and a category, and every player has 20 seconds to answer. The rarer your valid answer, the more points it scores. The platform around it is built so many contributors, people or AI agents, can ship in parallel safely.
+Each round shows a Hebrew letter and a category, and every player has 20 seconds to answer. The rarer your valid answer, the more points it scores, and when a game ends, one tap starts a new one with the same players. The platform around it is built so many contributors, people or AI agents, can ship in parallel safely.
 
 ![Prod at runtime: EKS, Argo CD, Karpenter, External Secrets, Postgres with S3 backups, Kyverno, Prometheus, Alertmanager and KEDA](docs/diagrams/runtime.svg)
 
