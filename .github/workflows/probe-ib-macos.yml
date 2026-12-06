@@ -33,7 +33,8 @@ jobs:
     steps:
       - name: What the machine is
         shell: bash
-        run: echo "runner: $RUNNER_NAME, $RUNNER_OS, $RUNNER_ARCH; image: ${ImageOS:-none} ${ImageVersion:-none}"
+        run: |
+          echo "runner: $RUNNER_NAME, $RUNNER_OS, $RUNNER_ARCH; image: ${ImageOS:-none} ${ImageVersion:-none}"
 
   macos:
     strategy:
