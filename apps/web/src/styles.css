@@ -463,6 +463,49 @@ h2.lead {
   text-align: center;
 }
 
+/* ---- The room's link: written out on the page, so it can be copied where nothing else works ---- */
+
+.share-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.share-url {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 2px;
+  font-family: var(--mono);
+  font-size: 15px;
+  color: var(--ink);
+  text-align: start;
+  text-overflow: ellipsis;
+  background: transparent;
+  border: 0;
+  border-block-end: 2px dashed var(--ink);
+  border-radius: 0;
+}
+
+.share {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.share-status {
+  margin: 0;
+  font-size: 15px;
+  color: var(--ink-deep);
+  text-align: center;
+}
+
+.share-status:empty {
+  margin-block-start: -4px;
+}
+
 /* ---- Players ------------------------------------------------------------------------------ */
 
 .players {

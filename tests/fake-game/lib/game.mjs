@@ -266,16 +266,28 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       })),
     };
     room.players = applyScores(room.players, scored, config.maxStrikes);
-    const over = isGameOver(room.players, room.round, room.maxRounds);
+    // Every round, the last one included, shows its results for resultsSeconds; then the next
+    // round or, after the last one, the end (endGame).
     room.pending = null;
     room.lastResults = result;
-    room.phase = over ? "ended" : "results";
-    room.deadline = over ? null : now() + config.resultsSeconds * 1000;
-    room.winners = over ? winners(room.players) : null;
-    const table = standings(room.players).map(({ id, nickname: n, score, strikes, eliminated }) => ({ id, nickname: n, score, strikes, eliminated }));
-    emit(room.code, "round:results", { ...result, standings: table, serverNow: now() });
-    if (over) emit(room.code, "game:end", { winners: room.winners, standings: table });
+    room.phase = "results";
+    room.deadline = now() + config.resultsSeconds * 1000;
+    room.winners = null;
+    emit(room.code, "round:results", { ...result, standings: table(room), serverNow: now() });
     changed(room);
+  }
+
+  /** After the last round's results: the final ranking, with the winners from the final totals. */
+  function endGame(room) {
+    room.phase = "ended";
+    room.deadline = null;
+    room.winners = winners(room.players);
+    emit(room.code, "game:end", { winners: room.winners, standings: table(room) });
+    changed(room);
+  }
+
+  function table(room) {
+    return standings(room.players).map(({ id, nickname: n, score, strikes, eliminated }) => ({ id, nickname: n, score, strikes, eliminated }));
   }
 
   /** Moves a room whose phase ended to its next phase. */
@@ -286,8 +298,9 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
     if (room.deadline > now() - GRACE_MS) return arm(room); // the timer fired early
     switch (room.phase) {
       case "countdown":
-      case "results":
         return startRound(room);
+      case "results":
+        return isGameOver(room.players, room.round, room.maxRounds) ? endGame(room) : startRound(room);
       case "round":
         return evaluate(room);
       case "voting":
