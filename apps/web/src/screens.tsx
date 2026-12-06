@@ -8,6 +8,7 @@ import { basePath, joinLink, normalizeCode } from "./location";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
 import { Qr } from "./Qr";
 import { loadNickname, saveNickname } from "./session";
+import { browserWays, copyFromInput, shareLink, type Shared } from "./share";
 import { me, type State } from "./store";
 import { Timer, useNow } from "./Timer";
 
@@ -199,22 +200,18 @@ function PlayerList(props: { players: PublicPlayer[]; state: State; showScore?: 
 
 export function Lobby(props: ScreenProps) {
   const room = props.state.room!;
-  const [copied, setCopied] = useState(false);
+  const [shared, setShared] = useState<Shared | null>(null);
+  const linkField = useRef<HTMLInputElement>(null);
   const present = room.players.filter((p) => !p.left);
   const isHost = room.hostId === props.state.seat?.playerId;
+  // The page's own address, prefix included, with the room code: the same build works under any prefix.
   const link = joinLink(location.origin, basePath(location.pathname), room.code);
+  // No share sheet outside a secure context (plain HTTP): the button copies instead, and says so.
+  const sheet = typeof navigator.share === "function";
 
   async function share() {
     const text = `בואו לשחק ארץ עיר. קוד החדר: ${room.code}`;
-    try {
-      if (navigator.share) await navigator.share({ title: "Rarebit", text, url: link });
-      else {
-        await navigator.clipboard.writeText(link);
-        setCopied(true);
-      }
-    } catch {
-      // the player closed the share sheet
-    }
+    setShared(await shareLink({ title: "Rarebit", text, url: link }, browserWays(navigator, () => copyFromInput(linkField.current))));
   }
 
   return (
@@ -231,6 +228,22 @@ export function Lobby(props: ScreenProps) {
             </div>
             <Qr text={link} label={T.scanToJoin} />
             <p className="center lead">{T.scanToJoin}</p>
+            <label className="share-field">
+              <span>{T.roomLink}</span>
+              <input
+                ref={linkField}
+                className="share-url"
+                type="url"
+                name="room-link"
+                value={link}
+                readOnly
+                autoComplete="off"
+                dir="ltr"
+                translate="no"
+                spellCheck={false}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+            </label>
           </>
         ) : (
           <>
@@ -249,9 +262,14 @@ export function Lobby(props: ScreenProps) {
       <div className="thumb">
         {room.type === "private" ? (
           <>
-            <button className="button button-paper" onClick={() => void share()}>
-              {copied ? T.linkCopied : T.shareLink}
-            </button>
+            <div className="share">
+              <button className="button button-paper" onClick={() => void share()}>
+                {sheet ? T.shareLink : T.copyLink}
+              </button>
+              <p className="share-status" role="status">
+                {shared === "copied" ? T.linkCopied : shared === "manual" ? T.copyByHand : null}
+              </p>
+            </div>
             {isHost ? (
               <button className="button button-ink" disabled={present.length < MIN_PRIVATE_PLAYERS || room.phase !== "lobby"} onClick={() => void props.conn.startGame()}>
                 {present.length < MIN_PRIVATE_PLAYERS ? T.needTwo : T.startGame}

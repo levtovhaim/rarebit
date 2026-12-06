@@ -7,7 +7,7 @@ The game on a phone: Hebrew, right to left, one hand. React + Vite, built to sta
 | Screen | When | What's on it |
 |---|---|---|
 | Home | no room | the nickname, open a private room, quick play, join with a code (a `?room=CODE` link fills it in) |
-| Lobby, private | before the game | the room code (one notebook square per character, read aloud easily), a QR code of the join link, sharing, the players, the host's start button |
+| Lobby, private | before the game | the room code (one notebook square per character, read aloud easily), a QR code of the join link, the link written out, a button that sends it (the share sheet, else a copy, and says which), the players, the host's start button |
 | Lobby, quick play | waiting for players | the players, and the countdown once enough are connected |
 | Round | `round` | the letter and the category, the timer, the answer field in the thumb zone; under it, "האם התכוונתם ל־X?" when the game has a list word close to the answer just sent (ADR 0050), with כן, לתקן (sends X) and לא, להשאיר את שלי; "eliminated, your points are kept" for a player out of the game |
 | Vote | `voting` | each unknown answer, accept or reject |
@@ -34,6 +34,7 @@ A squared school notebook, the paper the game is played on:
 - **Lost pushes:** if a deadline passes by 1.5 s with no new state, the app asks with `room:sync`.
 - **Retries:** answers and votes are resent once after a reconnect (the server keeps the last one). Joins never are.
 - **Origins:** the game must list the page's origin in `ALLOWED_ORIGINS`.
+- **Sharing the link** (`src/share.ts`): the link is the page's own address with `?room=CODE`, so it keeps the page's path prefix. Browsers give the share sheet and the clipboard only to a secure context (HTTPS, or localhost). On a plain-HTTP address (the load balancer listens on HTTP only today; a phone reaching a laptop by its network address) neither exists: the button copies the link shown in the lobby with the browser's copy command, and where even that fails, selects it and tells the player to copy it.
 
 ## Run it locally
 
