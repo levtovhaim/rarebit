@@ -60,8 +60,9 @@ RUN find /out/data -type d -exec chmod 0555 {} + \
 
 # distroless cc: glibc and libstdc++ (which the binary loads), plus OpenSSL, zlib, zstd, libgomp,
 # tzdata and CA certificates (which it doesn't); no shell, no package manager. This build:
-# 2026-11-25, younger than the 7-day rule allows, for a security fix (libzstd1, CVE-2026-124851).
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
+# 2026-12-05, younger than the 7-day rule allows, for a security fix (libssl3t64 3.5.10,
+# CVE-2026-107494 and CVE-2026-124709).
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:46bae1955087b0be4992274c775bbc94896c664fad4a45c0ab0cbbb6d4cf47ea
 
 ARG GIT_SHA
 LABEL org.opencontainers.image.source="https://github.com/levtovhaim/rarebit" \
