@@ -9,3 +9,5 @@ self-hosted-runner:
     - incredibuild-ubuntu-2404-arm
     - incredibuild-windows-2022
     - incredibuild-macos-latest
+    - incredibuild-macos-26
+    - incredibuild-macos-15

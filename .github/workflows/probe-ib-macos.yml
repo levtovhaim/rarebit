@@ -1,25 +1,132 @@
 name: probe-ib-macos
 
-# Not for merge: one job on Incredibuild's macOS label, to see that a runner serves it and what the
-# machine is, before the label goes into ci/runner-policy.yaml (every label there was seen running a job).
+# Not for merge. Does Incredibuild serve a macOS job for this repository, and if not, where does the
+# job stop? Two earlier probes (one job each, on incredibuild-macos-26 and -latest, 2026-12-03) got
+# no machine: one was cancelled after 56 min, the other by GitHub after 24 h.
+#
+# One run starts, at the same moment:
+# - a job on each macOS label the vendor's console lists;
+# - a Linux and a Windows job on the same fleet, as controls. They prove the fleet serves this
+#   repository at that moment, so a macOS job that waits isn't explained by an outage.
+#
+# A GitHub-hosted watcher reads every job's state every 30 s for up to WATCH_MINUTES. It writes
+# when each job was queued and started, and which runner and runner group took it, to the run
+# summary, then cancels whatever is still queued, so nothing waits GitHub's 24 h.
 
 on:
   pull_request:
 
 permissions: {}
 
+concurrency:
+  group: probe-ib-macos-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
-  probe:
-    runs-on: incredibuild-macos-latest
+  control:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [incredibuild-ubuntu-2404, incredibuild-windows-2022]
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 10
+    steps:
+      - name: What the machine is
+        shell: bash
+        run: echo "runner: $RUNNER_NAME, $RUNNER_OS, $RUNNER_ARCH; image: ${ImageOS:-none} ${ImageVersion:-none}"
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [incredibuild-macos-latest, incredibuild-macos-26, incredibuild-macos-15]
+    runs-on: ${{ matrix.label }}
     timeout-minutes: 10
     steps:
       - name: What the machine is
         run: |
-          echo "runner: $RUNNER_NAME, $RUNNER_OS, $RUNNER_ARCH"
+          echo "runner: $RUNNER_NAME, $RUNNER_OS, $RUNNER_ARCH; image: ${ImageOS:-none} ${ImageVersion:-none}"
           sw_vers
           uname -m
           echo "cores: $(sysctl -n hw.ncpu), memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
           sysctl -n machdep.cpu.brand_string
+          sysctl -n kern.hv_vmm_present || true
           df -h / | tail -1
           xcode-select -p || true
           node --version || true
+
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      actions: write # read this run's jobs, and cancel what is still queued at the end
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WATCH_MINUTES: "60"
+    steps:
+      - name: Watch the jobs
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          snap="$RUNNER_TEMP/jobs.json"
+          log="$RUNNER_TEMP/jobs.jsonl"
+          deadline=$(( $(date +%s) + WATCH_MINUTES * 60 ))
+          last=""
+          while :; do
+            if ! gh api "$api" >"$snap.new"; then
+              echo "reading the jobs failed at $(date -u +%T); trying again in 30 s"
+              [ "$(date +%s)" -ge "$deadline" ] && break
+              sleep 30
+              continue
+            fi
+            mv "$snap.new" "$snap"
+            now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            jq -c --arg now "$now" '.jobs[] | select(.name != "watch")
+              | {t: $now, name, status, conclusion, runner_id, runner_name, runner_group_name, labels, created_at, started_at}' \
+              "$snap" >>"$log"
+            state="$(jq -r '[.jobs[] | select(.name != "watch") | "\(.name)=\(.status)/\(.runner_name // "-")"] | join(" ")' "$snap")"
+            if [ "$state" != "$last" ]; then echo "$now $state"; last="$state"; fi
+            open="$(jq '[.jobs[] | select(.name != "watch" and .status != "completed")] | length' "$snap")"
+            [ "$open" -eq 0 ] && break
+            [ "$(date +%s)" -ge "$deadline" ] && break
+            sleep 30
+          done
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          {
+            echo "### Incredibuild macOS probe"
+            echo
+            echo "Read at $now, after up to $WATCH_MINUTES min. **Waited** is from the job's creation to the moment a runner took it, or to now if none did."
+            echo
+            echo "| Job | Requested label | State | Runner | Runner group | Waited (s) | Ran (s) |"
+            echo "|---|---|---|---|---|---|---|"
+            jq -r --arg now "$now" '
+              def secs(a; b): ((b | fromdateiso8601) - (a | fromdateiso8601));
+              .jobs[] | select(.name != "watch")
+              | [ .name,
+                  (.labels | join(" ")),
+                  "\(.status)/\(.conclusion // "-")",
+                  (.runner_name // "none"),
+                  (.runner_group_name // "-"),
+                  (if .runner_name then secs(.created_at; .started_at) else secs(.created_at; $now) end | tostring),
+                  (if .status == "completed" and .runner_name and .completed_at then secs(.started_at; .completed_at) | tostring else "-" end) ]
+              | "| " + join(" | ") + " |"' "$snap"
+          } >>"$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+          jq '[.jobs[] | select(.name != "watch" and .status != "completed")] | length' "$snap" >"$RUNNER_TEMP/still-open"
+
+      - name: Keep the readings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-ib-macos-jobs
+          path: ${{ runner.temp }}/jobs.jsonl
+          retention-days: 30
+
+      - name: Cancel what is still queued
+        if: always()
+        run: |
+          open="$(cat "$RUNNER_TEMP/still-open" 2>/dev/null || echo 1)"
+          if [ "$open" -gt 0 ]; then
+            echo "$open job(s) still not done after $WATCH_MINUTES min: cancelling the run"
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+          fi
