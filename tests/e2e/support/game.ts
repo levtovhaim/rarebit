@@ -165,11 +165,29 @@ export async function secondsLeft(page: Page): Promise<number> {
   return Number(m[1]);
 }
 
-/** Types an answer and sends it; resolves when the page says it was sent. */
+/**
+ * Types an answer and sends it; resolves when the page shows it locked in (ADR 0122): the exact text,
+ * ticked in words, and the field empty for a new one.
+ */
 export async function answer(page: Page, word: string): Promise<void> {
-  await page.getByRole("textbox", { name: /ב־.׳$/ }).fill(word);
+  const field = page.getByRole("textbox", { name: /ב־.׳$/ });
+  await field.fill(word);
   await page.getByRole("button", { name: "שליחה" }).click();
-  await expect(page.getByText(`נשלחה: ${word}`, { exact: false })).toBeVisible();
+  const locked = page.getByRole("group", { name: "התשובה שלכם" });
+  await expect(locked.locator(".locked-answer")).toHaveText(word);
+  await expect(locked.getByText("✓ נקלטה")).toBeVisible();
+  await expect(field).toHaveValue("");
+}
+
+/**
+ * What the round screen shows locked in, read in one step: null when the round screen is gone (its
+ * time ran out), "" when it shows no answer locked in.
+ */
+export async function lockedAnswer(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    if (!document.querySelector("#answer")) return null;
+    return document.querySelector(".locked-answer")?.textContent ?? "";
+  });
 }
 
 /** The results of a round: one line per player, with the answer, the verdict and the points. */

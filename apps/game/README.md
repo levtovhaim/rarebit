@@ -51,12 +51,12 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `room:create` | `{ nickname }` | `roomCode, playerId, token, state` |
 | `room:join` | `{ roomCode, nickname }` | the same |
 | `quickplay:join` | `{ nickname }` | the same |
-| `room:resume` | `{ roomCode, playerId, token }` | `token, state`: after a reconnect, on any pod. The token is new; the old one stops working. |
+| `room:resume` | `{ roomCode, playerId, token }` | `token, state, myAnswer`: after a reconnect, on any pod. The token is new; the old one stops working. `myAnswer` is `{ round, answer }`, the answer this player locked in while the round runs, else `null` (ADR 0122) |
 | `game:start` | `{}` | host only, private rooms, 2+ players |
-| `answer:submit` | `{ round, answer }` | can be resent until the deadline; the last one counts. A "did you mean …?" offer may follow as `answer:suggest` |
+| `answer:submit` | `{ round, answer }` | `answer`: the answer as stored (trimmed, spaces collapsed, at most 64 characters), what the player sees locked in (ADR 0122). Can be resent until the deadline; the last one counts. A "did you mean …?" offer may follow as `answer:suggest`, for the stored answer |
 | `vote:cast` | `{ round, playerId, accept }` | `playerId` is the answer's author |
 | `room:leave` | `{}` | before the game the player is gone; during it they're out, keeping their points |
-| `room:sync` | `{}` | `state`, for a client that suspects it missed an event |
+| `room:sync` | `{}` | `state, myAnswer`, for a client that suspects it missed an event (`myAnswer` as in `room:resume`) |
 | `room:rematch` | `{}` | `roomCode, playerId, token, state`: from an ended room, a seat in a new private room with the same players (ADR 0123). The first to ask opens it and hosts it, the next ones join it; asking again gives the same seat with a new token |
 
 | Server → client | Payload |

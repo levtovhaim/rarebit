@@ -5,7 +5,7 @@
 //   - room:sync when a deadline has passed by 1.5 s with no new state (a lost push).
 // A phone that wakes up reconnects at once. Only idempotent actions (answers, votes) are resent.
 import { io, type Socket } from "socket.io-client";
-import type { Reply, RoomSnapshot } from "./protocol";
+import { lockedAnswer, type Reply, type RoomSnapshot } from "./protocol";
 import type { Action, Seat } from "./store";
 
 const ACK_TIMEOUT_MS = 6000;
@@ -86,7 +86,10 @@ export class GameConnection {
 
   async answer(round: number, text: string): Promise<boolean> {
     const reply = await this.call("answer:submit", { round, answer: text }, true);
-    if (reply.ok) this.o.dispatch({ type: "answered", round, text });
+    // The game replies with the answer as it stored it (trimmed, cut to length): that's what's shown
+    // as locked in. A game from before ADR 0122 doesn't send it: then it's the text sent.
+    const stored = typeof reply.answer === "string" && reply.answer !== "" ? reply.answer : text;
+    if (reply.ok) this.o.dispatch({ type: "answered", round, text: stored });
     else this.o.dispatch({ type: "error", code: String(reply.error) });
     return reply.ok;
   }
@@ -125,6 +128,12 @@ export class GameConnection {
     const seat: Seat = { roomCode: String(reply.roomCode), playerId: String(reply.playerId), token: String(reply.token), nickname };
     this.setSeat(seat);
     this.onState(reply.state as RoomSnapshot, true, seat);
+  }
+
+  /** After the state it came with: the answer the game holds for this round shows as locked in again. */
+  private restoreAnswer(value: unknown): void {
+    const mine = lockedAnswer(value);
+    if (mine) this.o.dispatch({ type: "restored", round: mine.round, text: mine.answer });
   }
 
   private onState(room: RoomSnapshot, seated = false, seat = this.seat): void {
@@ -194,6 +203,7 @@ export class GameConnection {
           this.setSeat(next);
           this.o.dispatch({ type: "resumed", seat: next });
           this.onState(reply.state as RoomSnapshot);
+          this.restoreAnswer(reply.myAnswer);
           break;
         }
         if (reply.error === "bad_token" || reply.error === "not_found") {
@@ -252,7 +262,10 @@ export class GameConnection {
     this.lastSyncAt = Date.now();
     try {
       const reply = await this.emit("room:sync", {});
-      if (reply.ok) this.onState(reply.state as RoomSnapshot);
+      if (reply.ok) {
+        this.onState(reply.state as RoomSnapshot);
+        this.restoreAnswer(reply.myAnswer);
+      }
     } catch {
       // the disconnect handler deals with a dead connection
     }

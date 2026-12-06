@@ -295,6 +295,7 @@ export function Round(props: ScreenProps) {
   const room = props.state.room!;
   const mine = me(props.state);
   const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
   const now = useNow(500);
   const timeUp = room.deadline !== null && remainingMs(room.deadline, props.state.offset, now) === 0;
   const out = mine?.eliminated || mine?.left;
@@ -303,16 +304,26 @@ export function Round(props: ScreenProps) {
   const offer = props.state.suggestion;
   const suggestion = offer && offer.round === room.round && offer.answer === sent && !timeUp ? offer.word : null;
 
+  async function send(answer: string) {
+    setSending(true);
+    try {
+      // Taken: the answer shows as locked in above the field, and the field empties for a new one
+      // (unless more was typed while it was on its way).
+      if (await props.conn.answer(room.round, answer)) setText((current) => (current.trim() === answer ? "" : current));
+    } finally {
+      setSending(false);
+    }
+  }
+
   function onSend(e: FormEvent) {
     e.preventDefault();
     const answer = text.trim();
-    if (answer && !timeUp) void props.conn.answer(room.round, answer);
+    if (answer && !timeUp && !sending) void send(answer);
   }
 
   function onUseSuggestion() {
-    if (!suggestion || timeUp) return;
-    setText(suggestion);
-    void props.conn.answer(room.round, suggestion);
+    if (!suggestion || timeUp || sending) return;
+    void send(suggestion);
   }
 
   return (
@@ -336,54 +347,70 @@ export function Round(props: ScreenProps) {
         {out ? (
           <p className="note">{T.eliminated}</p>
         ) : (
-          <form className="field" onSubmit={onSend}>
-            <label htmlFor="answer">{T.answerLabel(room.category?.name ?? "", room.letter ?? "")}</label>
-            <div className="row">
-              {/* autoFocus on purpose: the round is a race and this is its only input. Phones
-                  that need a tap to open the keyboard still get the field ready. Autocorrect
-                  off: it would rewrite a Hebrew answer into another word. */}
-              <input
-                id="answer"
-                name="answer"
-                className="input grow"
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder={T.answerPlaceholder}
-                maxLength={64}
-                autoComplete="off"
-                autoCorrect="off"
-                spellCheck={false}
-                autoFocus
-                enterKeyHint="send"
-                disabled={timeUp}
-              />
-              <button className="button button-ink" type="submit" disabled={timeUp || text.trim() === ""}>
-                {T.send}
-              </button>
-            </div>
-            <p className="lead" aria-live="polite">
-              {timeUp ? T.timeUp : sent ? `${T.sent(sent)} · ${T.canChange}` : ""}
-            </p>
-            {/* Announced when it appears; buttons, not a submit, so Enter still sends the field. */}
-            <div className="suggest" aria-live="polite">
-              {suggestion ? (
-                <>
-                  <p className="suggest-question">
-                    {T.didYouMeanLead}
-                    <bdi className="suggest-word">{suggestion}</bdi>?
-                  </p>
-                  <div className="row">
-                    <button type="button" className="button button-ink" onClick={onUseSuggestion} aria-label={`${T.useSuggestion}: ${suggestion}`}>
-                      {T.useSuggestion}
-                    </button>
-                    <button type="button" className="button button-quiet" onClick={() => props.conn.dismissSuggestion()}>
-                      {T.keepMine}
-                    </button>
-                  </div>
-                </>
-              ) : null}
-            </div>
-          </form>
+          <>
+            {/* The answer locked in, exactly as the game stored it, until the round ends (ADR 0122). */}
+            {sent ? (
+              <div className="locked" role="group" aria-label={T.yourAnswer}>
+                <span className="locked-label">{T.yourAnswer}</span>
+                <span className="locked-stamp">
+                  <span aria-hidden="true">✓</span> {T.locked}
+                </span>
+                <p className="locked-answer">
+                  <bdi>{sent}</bdi>
+                </p>
+                <p className="locked-hint">{timeUp ? T.lockedFinal : T.canChange}</p>
+              </div>
+            ) : null}
+            <form className="field" onSubmit={onSend}>
+              <label htmlFor="answer">{T.answerLabel(room.category?.name ?? "", room.letter ?? "")}</label>
+              <div className="row">
+                {/* autoFocus on purpose: the round is a race and this is its only input. Phones
+                    that need a tap to open the keyboard still get the field ready. Autocorrect
+                    off: it would rewrite a Hebrew answer into another word. */}
+                <input
+                  id="answer"
+                  name="answer"
+                  className="input grow"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder={T.answerPlaceholder}
+                  maxLength={64}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoFocus
+                  enterKeyHint="send"
+                  disabled={timeUp}
+                />
+                <button className="button button-ink" type="submit" disabled={timeUp || sending || text.trim() === ""}>
+                  {sending ? T.sending : T.send}
+                </button>
+              </div>
+              {/* Announces the answer taken (the card above shows it), or that time ran out without one. */}
+              <p className={sent ? "sr-only" : "lead"} aria-live="polite">
+                {sent ? (timeUp ? T.lockedFinal : T.lockedAria(sent)) : timeUp ? T.timeUp : ""}
+              </p>
+              {/* Announced when it appears; buttons, not a submit, so Enter still sends the field. */}
+              <div className="suggest" aria-live="polite">
+                {suggestion ? (
+                  <>
+                    <p className="suggest-question">
+                      {T.didYouMeanLead}
+                      <bdi className="suggest-word">{suggestion}</bdi>?
+                    </p>
+                    <div className="row">
+                      <button type="button" className="button button-ink" onClick={onUseSuggestion} aria-label={`${T.useSuggestion}: ${suggestion}`}>
+                        {T.useSuggestion}
+                      </button>
+                      <button type="button" className="button button-quiet" onClick={() => props.conn.dismissSuggestion()}>
+                        {T.keepMine}
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            </form>
+          </>
         )}
         <ErrorNote code={props.state.error} />
       </div>

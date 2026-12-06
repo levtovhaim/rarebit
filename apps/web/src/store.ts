@@ -23,7 +23,7 @@ export interface State {
   offset: number;
   /** The current phase's length, for the timer: the deadline it was measured for, and its ms. */
   phase: { deadline: number; ms: number } | null;
-  /** The answer this player sent in the current round. */
+  /** The answer this player locked in for the current round, as the game stored it (ADR 0122). */
   sent: { round: number; text: string } | null;
   /** "Did you mean …?": the list word the game offered for the answer just sent (ADR 0050). */
   suggestion: { round: number; answer: string; word: string } | null;
@@ -43,6 +43,7 @@ export type Action =
   | { type: "state"; room: RoomSnapshot; receivedAt: number }
   | { type: "resumed"; seat: Seat }
   | { type: "answered"; round: number; text: string }
+  | { type: "restored"; round: number; text: string }
   | { type: "suggested"; round: number; answer: string; word: string }
   | { type: "dismissSuggestion" }
   | { type: "voted"; round: number; owner: string; accept: boolean }
@@ -112,6 +113,12 @@ export function reducer(state: State, action: Action): State {
     case "answered":
       // Any new answer drops the offer: it was for the answer before.
       return { ...state, sent: { round: action.round, text: action.text }, suggestion: null, error: null };
+    case "restored":
+      // The answer the game holds for this player, after a reload, a reconnect or a resync: shown as
+      // locked in, if it's for the round on screen. An offer for that same answer stays.
+      if (state.room?.round !== action.round) return state;
+      if (state.sent?.round === action.round && state.sent.text === action.text) return state;
+      return { ...state, sent: { round: action.round, text: action.text }, suggestion: null };
     case "suggested":
       // Kept only for the answer sent last, in the round still on screen: a late offer is dropped.
       if (state.sent?.round !== action.round || state.sent.text !== action.answer || state.room?.round !== action.round) return state;

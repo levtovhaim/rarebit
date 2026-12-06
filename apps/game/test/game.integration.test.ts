@@ -141,6 +141,8 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const started = next(host, "round:start");
     await call(host, "game:start");
     await started;
+    // The answer is acknowledged as the game stored it (ADR 0122).
+    expect(await call(host, "answer:submit", { round: 1, answer: "  אוסטריה " })).toEqual({ ok: true, answer: "אוסטריה" });
 
     // Pod a dies with both players on it; they reconnect to pod b and resume from Redis.
     const dropped = new Promise((resolve) => (host.connected ? host.once("disconnect", resolve) : resolve(null)));
@@ -150,12 +152,14 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const host2 = await player(b);
     const guest2 = await player(b);
     const resumed = await call(host2, "room:resume", { roomCode: created.roomCode, playerId: created.playerId, token: created.token });
-    expect(resumed).toMatchObject({ ok: true, state: { phase: "round", round: 1 } });
+    // Pod b hands back the answer locked in on pod a, so the reloaded screen shows it again.
+    expect(resumed).toMatchObject({ ok: true, state: { phase: "round", round: 1 }, myAnswer: { round: 1, answer: "אוסטריה" } });
     expect((await call(guest2, "room:resume", { roomCode: created.roomCode, playerId: joined.playerId, token: "x".repeat(32) })).error).toBe("bad_token");
-    expect((await call(guest2, "room:resume", { roomCode: created.roomCode, playerId: joined.playerId, token: joined.token })).ok).toBe(true);
+    const guestBack = await call(guest2, "room:resume", { roomCode: created.roomCode, playerId: joined.playerId, token: joined.token });
+    expect(guestBack).toMatchObject({ ok: true, myAnswer: null }); // the guest hadn't answered
+    expect(await call(host2, "room:sync")).toMatchObject({ ok: true, myAnswer: { round: 1, answer: "אוסטריה" } });
 
-    // Pod b's sweeper finishes the round the dead pod started.
-    await call(host2, "answer:submit", { round: 1, answer: "אוסטריה" });
+    // Pod b's sweeper finishes the round the dead pod started, with the answer sent before it died.
     const results = await next(guest2, "round:results");
     expect(results.round).toBe(1);
     expect(results.answers.find((x: any) => x.playerId === created.playerId).points).toBe(10);
@@ -191,7 +195,7 @@ run("the game against Redis", { timeout: 60_000 }, () => {
 
   /** Sends an answer, and waits for its lookup (which runs after the acknowledgement) to finish. */
   async function submit(s: Socket, answer: string, round = 1) {
-    expect(await call(s, "answer:submit", { round, answer })).toEqual({ ok: true });
+    expect(await call(s, "answer:submit", { round, answer })).toEqual({ ok: true, answer });
     await sleep(150);
   }
 

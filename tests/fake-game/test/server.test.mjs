@@ -109,12 +109,15 @@ test("the protocol over a WebSocket: create, join, start, answer, results, the e
   assert.deepEqual(await host.emit("game:start", {}), { ok: true });
   const r = await roundStart;
   assert.equal(r.letter, "א");
-  assert.deepEqual(await host.emit("answer:submit", { round: r.round, answer: "אריה" }), { ok: true });
+  // Acknowledged with the answer as stored, and handed back by room:sync while the round runs (ADR 0122).
+  assert.deepEqual(await host.emit("answer:submit", { round: r.round, answer: "  אריה " }), { ok: true, answer: "אריה" });
+  assert.deepEqual((await host.emit("room:sync", {})).myAnswer, { round: 1, answer: "אריה" });
+  assert.equal((await guest.emit("room:sync", {})).myAnswer, null);
   const offered = guest.next("answer:suggest");
-  assert.deepEqual(await guest.emit("answer:submit", { round: r.round, answer: "אלפקקה" }), { ok: true });
+  assert.deepEqual(await guest.emit("answer:submit", { round: r.round, answer: "אלפקקה" }), { ok: true, answer: "אלפקקה" });
   const suggestion = await offered;
   assert.deepEqual(suggestion, { round: 1, answer: "אלפקקה", suggestion: "אלפקה" });
-  assert.deepEqual(await guest.emit("answer:submit", { round: r.round, answer: "ארנב" }), { ok: true });
+  assert.deepEqual(await guest.emit("answer:submit", { round: r.round, answer: "ארנב" }), { ok: true, answer: "ארנב" });
 
   const [results, end] = await Promise.all([guest.next("round:results", () => true, 6000), guest.next("game:end", () => true, 6000)]);
   assert.equal(guest.of("answer:suggest").length, 1, "one suggestion a round");
@@ -125,6 +128,7 @@ test("the protocol over a WebSocket: create, join, start, answer, results, the e
   assert.equal(end.winners.length, 2);
   const synced = await host.emit("room:sync", {});
   assert.equal(synced.state.phase, "ended");
+  assert.equal(synced.myAnswer, null, "no locked answer once the round is over");
   await Promise.all([host.close(), guest.close()]);
 });
 
@@ -174,6 +178,27 @@ test("the protocol: bad payloads, no seat, no ack, the rate limit", async () => 
   const replies = await Promise.all(Array.from({ length: 12 }, () => c.emit("room:sync", {})));
   assert.ok(replies.some((x) => x.error === "rate_limited"), JSON.stringify(replies));
   await c.close();
+});
+
+test("a resume mid-round hands back the answer locked in (ADR 0122)", async () => {
+  const host = connect(base);
+  const guest = connect(base);
+  await Promise.all([host.ready, guest.ready]);
+  const created = await host.emit("room:create", { nickname: "דנה" });
+  await guest.emit("room:join", { roomCode: created.roomCode, nickname: "אבי" });
+  const roundStart = host.next("round:start");
+  await host.emit("game:start", {});
+  const r = await roundStart;
+  await host.emit("answer:submit", { round: r.round, answer: "אריה" });
+
+  const again = connect(base); // the reloaded page
+  await again.ready;
+  const resumed = await again.emit("room:resume", { roomCode: created.roomCode, playerId: created.playerId, token: created.token });
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.state.phase, "round");
+  assert.deepEqual(resumed.myAnswer, { round: r.round, answer: "אריה" });
+  await host.closed;
+  await Promise.all([again.close(), guest.close()]);
 });
 
 test("one seat per connection, resume with a new token, the old tab closed, the failed-join limit", async () => {
