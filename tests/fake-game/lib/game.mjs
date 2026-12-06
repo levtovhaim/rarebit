@@ -381,7 +381,17 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       if (room.deadline === null || now() > room.deadline) throw new GameError("too_late");
       const player = room.players.find((p) => p.id === playerId);
       if (!player || player.eliminated || player.left) throw new GameError("not_playing");
-      room.answers.set(playerId, cleanAnswer(raw));
+      const answer = cleanAnswer(raw);
+      room.answers.set(playerId, answer);
+      return answer; // as stored: what the player sees locked in (ADR 0122)
+    },
+
+    /** The answer this player locked in for the running round, or null (ADR 0122). */
+    lockedAnswer(code, playerId) {
+      const room = rooms.get(code);
+      if (!room || room.phase !== "round") return null;
+      const answer = room.answers.get(playerId);
+      return answer ? { round: room.round, answer } : null;
     },
 
     /** "Did you mean …?" for an answer just stored, or null. Never throws. */

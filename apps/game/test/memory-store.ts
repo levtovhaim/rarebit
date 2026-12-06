@@ -1,0 +1,143 @@
+// The game's store in memory, for unit tests of the engine: the same methods and the same answers as
+// src/store.ts, without Redis. Rooms are kept as JSON, as in Redis, so a change the engine makes to an
+// object it read never reaches the stored room unless it's written back. The checks the Lua scripts
+// make (answers, votes) are made here against `now()`.
+import type { Room, RoomType } from "../src/room.js";
+import type { Store } from "../src/store.js";
+import type { CategoryInfo } from "../src/rules.js";
+
+export interface MemoryStore extends Store {
+  /** Every key's raw value, for assertions: rooms as JSON. */
+  readonly rooms: Map<string, string>;
+  readonly stream: Array<Record<string, string>>;
+}
+
+export function memoryStore(now: () => number = Date.now): MemoryStore {
+  const rooms = new Map<string, string>();
+  const tokens = new Map<string, Map<string, string>>();
+  const answers = new Map<string, Map<string, string>>();
+  const votes = new Map<string, Map<string, string>>();
+  const stream: Array<Record<string, string>> = [];
+  let open: string | null = null;
+  let categories: CategoryInfo[] | null = null;
+
+  const read = (code: string): Room | null => {
+    const raw = rooms.get(code);
+    return raw ? (JSON.parse(raw) as Room) : null;
+  };
+  const hash = (m: Map<string, Map<string, string>>, key: string) => {
+    if (!m.has(key)) m.set(key, new Map());
+    return m.get(key)!;
+  };
+
+  const store = {
+    rooms,
+    stream,
+    async readyWrite() {},
+    async time() {
+      return now();
+    },
+    async getRoom(code: string) {
+      return read(code);
+    },
+    async createRoom(room: Room, playerId: string, tokenHash: string) {
+      if (rooms.has(room.code)) return false;
+      rooms.set(room.code, JSON.stringify(room));
+      hash(tokens, room.code).set(playerId, tokenHash);
+      return true;
+    },
+    async deleteRoom(code: string) {
+      rooms.delete(code);
+      tokens.delete(code);
+    },
+    async updateRoom(code: string, change: (room: Room) => Room | null) {
+      const cur = read(code);
+      if (!cur) return null;
+      const next = change(cur);
+      if (!next) return null;
+      rooms.set(code, JSON.stringify(next));
+      return next;
+    },
+    async setToken(code: string, playerId: string, tokenHash: string) {
+      if (!rooms.has(code)) return false;
+      hash(tokens, code).set(playerId, tokenHash);
+      return true;
+    },
+    async tokenHash(code: string, playerId: string) {
+      return tokens.get(code)?.get(playerId) ?? null;
+    },
+    async acceptAnswer(code: string, round: number, playerId: string, answer: string) {
+      const r = read(code);
+      if (!r) return "not_found";
+      if (r.phase !== "round" || r.round !== round) return "not_accepting";
+      if (r.deadline === null || now() > r.deadline) return "too_late";
+      const p = r.players.find((x) => x.id === playerId);
+      if (!p || p.eliminated || p.left) return "not_playing";
+      hash(answers, `${code}:${round}`).set(playerId, answer);
+      return "ok";
+    },
+    async answers(code: string, round: number) {
+      return new Map(answers.get(`${code}:${round}`) ?? []);
+    },
+    async acceptVote(code: string, round: number, voterId: string, ownerId: string, accept: boolean) {
+      const r = read(code);
+      if (!r) return "not_found";
+      if (r.phase !== "voting" || r.round !== round) return "not_voting";
+      if (r.deadline === null || now() > r.deadline) return "too_late";
+      if (voterId === ownerId) return "not_allowed";
+      if (!r.players.some((p) => p.id === voterId && !p.left)) return "not_allowed";
+      if (!r.pending?.some((a) => a.playerId === ownerId && a.verdict === "unknown")) return "not_found";
+      hash(votes, `${code}:${round}`).set(`${ownerId}:${voterId}`, accept ? "1" : "0");
+      return "ok";
+    },
+    async votes(code: string, round: number) {
+      const out = new Map<string, boolean[]>();
+      for (const [field, value] of votes.get(`${code}:${round}`) ?? []) {
+        const owner = field.split(":")[0]!;
+        out.set(owner, [...(out.get(owner) ?? []), value === "1"]);
+      }
+      return out;
+    },
+    async dueRooms(before: number) {
+      return [...rooms.values()]
+        .map((raw) => JSON.parse(raw) as Room)
+        .filter((r) => r.deadline !== null && r.deadline <= before)
+        .map((r) => r.code);
+    },
+    async claim() {
+      return true;
+    },
+    async settle() {},
+    async release() {},
+    async openQuickplayRoom() {
+      return open;
+    },
+    async claimOpenQuickplay(expected: string, code: string) {
+      if ((open ?? "") !== expected) return false;
+      open = code;
+      return true;
+    },
+    async touchOpenQuickplay() {},
+    async closeQuickplay(code: string) {
+      if (open === code) open = null;
+    },
+    async activeRooms() {
+      const count = (type: RoomType) => [...rooms.values()].filter((raw) => (JSON.parse(raw) as Room).type === type).length;
+      return { private: count("private"), public: count("public") };
+    },
+    async prune() {},
+    async setSharedCategories(list: CategoryInfo[]) {
+      categories = list;
+    },
+    async sharedCategories() {
+      return categories;
+    },
+    async appendAnswers(events: Array<Record<string, string>>) {
+      stream.push(...events);
+    },
+  };
+  // Every method the real store has, so an engine change that calls a new one fails to compile here.
+  const typed: Store = store;
+  void typed;
+  return store;
+}

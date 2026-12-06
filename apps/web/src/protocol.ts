@@ -8,6 +8,19 @@ export interface Reply {
   [key: string]: unknown;
 }
 
+/** The answer this player locked in for the running round, in room:resume's and room:sync's replies (ADR 0122). */
+export interface LockedAnswer {
+  round: number;
+  answer: string;
+}
+
+/** A LockedAnswer from a reply, or null when there's none or it isn't one. */
+export function lockedAnswer(value: unknown): LockedAnswer | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  return typeof v.round === "number" && typeof v.answer === "string" && v.answer !== "" ? { round: v.round, answer: v.answer } : null;
+}
+
 export interface PublicPlayer {
   id: string;
   nickname: string;

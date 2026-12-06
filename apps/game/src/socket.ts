@@ -167,7 +167,9 @@ export function attachSockets(
       // The seat's older connection (another tab, or a socket the pod hasn't noticed is dead) is
       // closed, on whichever pod holds it.
       if (resumed.previousConn) io.in(resumed.previousConn).disconnectSockets(true);
-      return { token: resumed.token, state: snapshot(resumed.room, now()) };
+      // The answer locked in before the reload or the drop, so the client shows it again (ADR 0122).
+      const myAnswer = await engine.lockedAnswer(resumed.room, playerId);
+      return { token: resumed.token, state: snapshot(resumed.room, now()), myAnswer };
     });
 
     on("game:start", async () => {
@@ -178,14 +180,18 @@ export function attachSockets(
     on("answer:submit", async ({ round: r, answer }) => {
       const { code, playerId } = bound();
       const end = deps.metrics.answerAckSeconds.startTimer();
+      let stored: string;
       try {
-        await engine.answer(code, playerId, r, answer);
+        stored = await engine.answer(code, playerId, r, answer);
       } finally {
         end();
       }
       // The answer counts and is acknowledged now. "Did you mean …?" follows as its own event, to
       // this player only, so it never holds or reorders acknowledgements (ADR 0050).
-      lookUpSuggestion(code, r, answer);
+      // For the answer as stored, so the offer names the text the player sees locked in.
+      lookUpSuggestion(code, r, stored);
+      // The answer as stored: what the player sees locked in (ADR 0122).
+      return { answer: stored };
     });
 
     /** At most once a round per connection, one lookup at a time, and never past the pod's cap. */
@@ -229,8 +235,9 @@ export function attachSockets(
     });
 
     on("room:sync", async () => {
-      const { code } = bound();
-      return { state: snapshot(await engine.sync(code), now()) };
+      const { code, playerId } = bound();
+      const room = await engine.sync(code);
+      return { state: snapshot(room, now()), myAnswer: await engine.lockedAnswer(room, playerId) };
     });
 
     socket.on("disconnect", (reason: string) => {

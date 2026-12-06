@@ -167,7 +167,7 @@ export function createFakeGame(options) {
       bind(code, playerId);
       // The seat's older connection (another tab, or a dead socket not yet noticed) is closed.
       if (resumed.previousConn) io.sockets.sockets.get(resumed.previousConn)?.disconnect(true);
-      return { token: resumed.token, state: resumed.state };
+      return { token: resumed.token, state: resumed.state, myAnswer: engine.lockedAnswer(code, playerId) };
     });
     on("game:start", () => {
       const { code, playerId } = bound();
@@ -175,9 +175,11 @@ export function createFakeGame(options) {
     });
     on("answer:submit", ({ round, answer }) => {
       const { code, playerId } = bound();
-      engine.answer(code, playerId, round, answer);
-      // Acknowledged first; "did you mean …?" follows as its own event, to this player only.
-      setImmediate(() => offerSuggestion(code, round, answer));
+      const stored = engine.answer(code, playerId, round, answer);
+      // Acknowledged first, with the answer as stored; "did you mean …?" follows as its own event, to
+      // this player only, for that same text.
+      setImmediate(() => offerSuggestion(code, round, stored));
+      return { answer: stored };
     });
     on("vote:cast", ({ round, playerId: owner, accept }) => {
       const { code, playerId } = bound();
@@ -191,8 +193,8 @@ export function createFakeGame(options) {
       delete data.playerId;
     });
     on("room:sync", () => {
-      const { code } = bound();
-      return { state: engine.sync(code) };
+      const { code, playerId } = bound();
+      return { state: engine.sync(code), myAnswer: engine.lockedAnswer(code, playerId) };
     });
 
     /** At most one suggestion a round per connection, after at most MAX_SUGGEST_LOOKUPS lookups. */

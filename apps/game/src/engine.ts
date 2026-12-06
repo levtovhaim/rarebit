@@ -66,6 +66,12 @@ export interface Joined {
   token: string;
 }
 
+/** The answer a player has locked in for the round that's running (ADR 0122). */
+export interface LockedAnswer {
+  round: number;
+  answer: string;
+}
+
 export interface Resumed {
   room: Room;
   /** A new token: the one used to resume no longer works. */
@@ -291,10 +297,32 @@ export function createEngine(d: EngineDeps) {
       broadcast(room);
     },
 
-    /** Checked and stored in one Redis step, against Redis's clock (store.ts). */
-    async answer(code: string, id: string, round: number, raw: string): Promise<void> {
-      const result = await d.store.acceptAnswer(code, round, id, cleanAnswer(raw));
+    /**
+     * Checked and stored in one Redis step, against Redis's clock (store.ts). Returns the answer as
+     * stored (trimmed, spaces collapsed, cut to length): the text the player sees locked in (ADR 0122).
+     */
+    async answer(code: string, id: string, round: number, raw: string): Promise<string> {
+      const answer = cleanAnswer(raw);
+      const result = await d.store.acceptAnswer(code, round, id, answer);
       if (result !== "ok") throw new GameError(result);
+      return answer;
+    },
+
+    /**
+     * The answer this player has locked in for the room's running round, for a client that reloaded,
+     * reconnected or resynced (ADR 0122); null outside a round or before an answer. Never throws: it's
+     * read after a resume has already rotated the token, so a failure here must not fail the resume.
+     */
+    async lockedAnswer(room: Room, id: string): Promise<LockedAnswer | null> {
+      if (room.phase !== "round") return null;
+      try {
+        const answer = (await d.store.answers(room.code, room.round)).get(id);
+        return answer ? { round: room.round, answer } : null;
+      } catch (err) {
+        d.metrics.redisErrorsTotal.inc();
+        d.log.warn({ err: String(err), room_id: room.code }, "couldn't read the player's locked answer");
+        return null;
+      }
     },
 
     /**

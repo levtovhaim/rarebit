@@ -635,6 +635,57 @@ h2.lead {
   font-size: 30px;
 }
 
+/* ---- The answer locked in: written in ink on its own slip, ticked with a word ----------- */
+
+.locked {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas: "label stamp" "answer answer" "hint hint";
+  align-items: center;
+  gap: 2px 12px;
+  padding: 10px 14px 12px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: var(--radius);
+  box-shadow: 0 3px 0 var(--ink-deep);
+}
+
+.locked-label {
+  grid-area: label;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* A teacher's tick in the margin: the mark and the word, never the colour alone. */
+.locked-stamp {
+  grid-area: stamp;
+  padding: 2px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 15px;
+  transform: rotate(-4deg);
+}
+
+.locked-answer {
+  grid-area: answer;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--display);
+  font-size: 44px;
+  line-height: 1.05;
+  color: var(--ink);
+}
+
+.locked-hint {
+  grid-area: hint;
+  margin: 0;
+  font-size: 15px;
+  color: var(--graphite-soft);
+}
+
 /* ---- Results ------------------------------------------------------------------------------ */
 
 .results {
