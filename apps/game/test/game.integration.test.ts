@@ -83,9 +83,12 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const r2 = await next(host, "round:start");
     expect(r2.round).toBe(2);
     await call(host, "answer:submit", { round: 2, answer: "ארגנטינה" });
+    // The last round's results get their own pause (ADR 0121), on both pods, before the end.
+    const lastResults = next(guest, "room:state", (s) => s.phase === "results" && s.round === 2);
     const ended = next(guest, "game:end");
     const res2 = await next(host, "round:results");
     expect(points(res2)).toEqual({ [created.playerId]: 10, [joined.playerId]: 0 });
+    expect(await lastResults).toMatchObject({ lastResults: { round: 2 }, winners: null });
     const end = await ended;
     expect(end.winners).toEqual([created.playerId]);
     expect(end.standings.map((s: any) => [s.score, s.strikes])).toEqual([

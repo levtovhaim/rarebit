@@ -113,6 +113,15 @@ test("a whole game: rounds, deadlines, answers, results, the end", () => {
     ["empty", 0, true],
     ["empty", 0, true],
   ]);
+  // The last round's results get the same pause as the others, before the end.
+  const final = engine.sync(code);
+  assert.equal(final.phase, "results");
+  assert.equal(final.lastResults.round, 2);
+  assert.equal(final.winners, null);
+  assert.equal(final.deadline - final.serverNow, 5_000);
+  assert.equal(rec.of("game:end").length, 0);
+  clock.advance(5_000 + GRACE_MS);
+  assert.equal(rec.of("round:start").length, 2, "no round after the last one");
   const [end] = rec.of("game:end");
   assert.deepEqual(end.winners, [a]);
   assert.deepEqual(end.standings.map((s) => [s.score, s.strikes]), [[15, 0], [5, 1], [0, 2]]);
@@ -120,9 +129,10 @@ test("a whole game: rounds, deadlines, answers, results, the end", () => {
   assert.equal(last.phase, "ended");
   assert.equal(last.deadline, null);
   assert.deepEqual(last.winners, [a]);
-  // round:results, then game:end, then the snapshot, as the real server sends them
-  const order = rec.events.slice(-3).map((e) => e.event);
-  assert.deepEqual(order, ["round:results", "game:end", "room:state"]);
+  assert.equal(last.lastResults.round, 2);
+  // game:end, then the snapshot, as the real server sends them
+  const order = rec.events.slice(-2).map((e) => e.event);
+  assert.deepEqual(order, ["game:end", "room:state"]);
 });
 
 test("the vote: unknown answers, votes, a majority accepts, a tie rejects", () => {
@@ -159,6 +169,8 @@ test("strikes eliminate, and the game ends when one player is left", () => {
   const { engine, rec, clock, code, players } = started(2, { maxStrikes: 1, maxRounds: 5 });
   engine.answer(code, players[0], 1, "אריה");
   clock.advance(20_000 + GRACE_MS);
+  assert.equal(engine.sync(code).phase, "results"); // the round's results first
+  clock.advance(5_000 + GRACE_MS);
   const [end] = rec.of("game:end");
   assert.deepEqual(end.winners, [players[0]]);
   assert.equal(end.standings[1].eliminated, true);

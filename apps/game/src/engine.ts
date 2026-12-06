@@ -396,8 +396,10 @@ export function createEngine(d: EngineDeps) {
       if (!room || room.deadline === null || room.deadline > now() - GRACE_MS) return;
       switch (room.phase) {
         case "countdown":
-        case "results":
           return startRound(room);
+        case "results":
+          // The last round's results get their pause like every other round's; then the end.
+          return isGameOver(room.players, room.round, room.maxRounds) ? endGame(room) : startRound(room);
         case "round":
           return evaluate(room);
         case "voting":
@@ -508,19 +510,18 @@ export function createEngine(d: EngineDeps) {
         strike: s.strike,
       })),
     };
-    let over = false;
+    // Every round, the last one included, shows its results for RESULTS_SECONDS (ADR 0121); the
+    // sweeper then starts the next round or, after the last one, ends the game (endGame).
     const room = await d.store.updateRoom(seen.code, (r) => {
       if (!same(r, seen)) return null;
-      const players = applyScores(r.players, scored, c.MAX_STRIKES);
-      over = isGameOver(players, r.round, r.maxRounds);
       return {
         ...r,
-        players,
+        players: applyScores(r.players, scored, c.MAX_STRIKES),
         pending: null,
         lastResults: result,
-        phase: over ? "ended" : "results",
-        deadline: over ? null : now() + c.RESULTS_SECONDS * 1000,
-        winners: over ? winners(players) : null,
+        phase: "results",
+        deadline: now() + c.RESULTS_SECONDS * 1000,
+        winners: null,
       };
     });
     if (!room) return;
@@ -551,13 +552,23 @@ export function createEngine(d: EngineDeps) {
         })),
       ),
     );
-    const table = standings(room.players).map(({ id, nickname, score, strikes, eliminated }) => ({ id, nickname, score, strikes, eliminated }));
-    d.emit(room.code, "round:results", { ...result, standings: table, serverNow: now() });
-    if (over) {
-      d.emit(room.code, "game:end", { winners: room.winners, standings: table });
-      roomLog(room).info({ winners: room.winners }, "game ended");
-    }
+    d.emit(room.code, "round:results", { ...result, standings: table(room), serverNow: now() });
     broadcast(room);
+  }
+
+  /** After the last round's results: the final ranking. Winners are decided here, from the final totals. */
+  async function endGame(seen: Room): Promise<void> {
+    const room = await d.store.updateRoom(seen.code, (r) =>
+      same(r, seen) ? { ...r, phase: "ended", deadline: null, winners: winners(r.players) } : null,
+    );
+    if (!room) return;
+    d.emit(room.code, "game:end", { winners: room.winners, standings: table(room) });
+    roomLog(room).info({ winners: room.winners }, "game ended");
+    broadcast(room);
+  }
+
+  function table(room: Room) {
+    return standings(room.players).map(({ id, nickname, score, strikes, eliminated }) => ({ id, nickname, score, strikes, eliminated }));
   }
 
   return engine;
