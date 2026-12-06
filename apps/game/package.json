@@ -31,7 +31,7 @@
   },
   "overrides": {
     "@types/estree": "1.0.10",
-    "engine.io": "6.6.12",
+    "engine.io": "6.6.13",
     "socket.io-adapter": "2.5.8",
     "source-map-js": "1.2.2",
     "tinybench": "6.2.3",
