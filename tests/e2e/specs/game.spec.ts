@@ -1,6 +1,6 @@
 // A whole game, two players: each round shows a letter, a category and a counting timer; each player
 // answers a listed word; the results give each answer a verdict in words and a mark, never colour alone;
-// after the last round, the final ranking.
+// the last round's results too, and then the final ranking.
 import { answer, expect, lineOf, PHASE_TIMEOUT, readRound, resultLines, secondsLeft, startGame, test, type Player } from "../support/game";
 import { validAnswers } from "../support/words";
 
@@ -27,7 +27,7 @@ test("two players play a game to the final ranking", async ({ host, guest }) => 
 
   for (let round = 1; round <= rounds; round++) {
     if (round > 1) await playRound(host, guest, round);
-    if (round === rounds) break; // the last round goes straight to the end
+    // Every round's results, the last one's too (ADR 0121): then the next round, or the final ranking.
     for (const p of [host, guest]) {
       const lines = await resultLines(p.page, round);
       await expect(lines).toHaveCount(2);
@@ -36,6 +36,7 @@ test("two players play a game to the final ranking", async ({ host, guest }) => 
         await expect(line.locator(".verdict")).toHaveText("✓ נכון");
         await expect(line.locator(".points")).toHaveText(/^\+\d+$/);
       }
+      await expect(p.page.getByText(round === rounds ? "הדירוג הסופי בעוד" : "הסיבוב הבא בעוד", { exact: true })).toBeVisible();
     }
   }
 

@@ -22,7 +22,7 @@ Operating it: [runbook](../../docs/runbooks/game.md).
   - valid and unique in the room: 10; valid and shared (same comparison key): 5;
   - plus a rarity bonus of 0–5 (0 until the rarity table exists);
   - anything not valid is a strike, and `MAX_STRIKES` eliminates a player, who keeps their points.
-- **End:** after `MAX_ROUNDS`, or when one player is left in the game. The highest total wins, eliminated or not. Ties go to fewer strikes, then it's a shared win.
+- **End:** after `MAX_ROUNDS`, or when one player is left in the game. The last round's results show for `RESULTS_SECONDS` like every round's, and the game ends when that pause does ([ADR 0121](../../docs/adr/0121-the-last-rounds-results-get-their-pause-before-the-end.md)); a game whose players leave during a pause, leaving one, ends there. The highest total wins, eliminated or not. Ties go to fewer strikes, then it's a shared win.
 
 ## How scoring works
 
@@ -65,7 +65,7 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `vote:start` | `{ round, items: [{ playerId, nickname, answer }], deadline, serverNow }` |
 | `round:results` | `{ round, letter, category, answers: [{ playerId, nickname, answer, verdict, final, points, strike }], standings, serverNow }` |
 | `answer:suggest` | `{ round, answer, suggestion }`, to the player who sent `answer` only: the list word closest to an answer that matched nothing ("did you mean …?", ADR 0050). At most one a round; a client shows it only while `answer` is still its latest answer in that round |
-| `game:end` | `{ winners: [playerId], standings }` |
+| `game:end` | `{ winners: [playerId], standings }`, when the last round's results pause ends: the phase is then `ended` |
 | `server:draining` | `{}`: reconnect (to another pod) and send `room:resume` |
 
 Deadlines are epoch milliseconds on the server's clock (Redis's). A client shows `deadline - serverNow` from the moment the event arrived, so a skewed phone clock doesn't matter.
@@ -132,7 +132,7 @@ Environment variables, checked at startup; the process exits listing every probl
 | `SOCKET_PATH` | `/socket.io` | change it for path-based previews |
 | `ROUND_SECONDS` | `20` | 3–120 |
 | `VOTE_SECONDS` | `5` | 2–60 |
-| `RESULTS_SECONDS` | `5` | the pause after a round's results, 1–60 |
+| `RESULTS_SECONDS` | `5` | the pause after a round's results, the last round's included, 1–60 |
 | `MAX_ROUNDS` | `10` | 1–30 |
 | `MAX_STRIKES` | `3` | 1–10 |
 | `QUICKPLAY_MIN_PLAYERS` | `3` | 2–8 |

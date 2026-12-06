@@ -5,6 +5,7 @@ import { remainingMs } from "./clock";
 import type { GameConnection } from "./connection";
 import { T, errorText, verdictText } from "./copy";
 import { basePath, joinLink, normalizeCode } from "./location";
+import { isFinalResults } from "./phase";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
 import { Qr } from "./Qr";
 import { loadNickname, saveNickname } from "./session";
@@ -442,11 +443,14 @@ function Standings(props: { state: State }) {
 export function Results(props: ScreenProps) {
   const room = props.state.room!;
   const r = room.lastResults;
+  // The last round's results show like every round's; then the final ranking instead of a round.
+  const final = isFinalResults(room);
   return (
     <main className="sheet">
       <Head room={room} state={props.state} />
       <div className="sheet-body">
         <h1 className="display title">{T.resultsTitle(r?.round ?? room.round)}</h1>
+        {final ? <p className="lead">{T.lastRound}</p> : null}
         {r ? (
           <ul className="results">
             {r.answers.map((a) => {
@@ -475,7 +479,7 @@ export function Results(props: ScreenProps) {
       <div className="thumb">
         {room.deadline !== null && props.state.phase ? (
           <>
-            <span className="lead">{T.nextRoundIn}</span>
+            <span className="lead">{final ? T.finalRankingIn : T.nextRoundIn}</span>
             <Timer deadline={room.deadline} phaseMs={props.state.phase.ms} offset={props.state.offset} small />
           </>
         ) : null}

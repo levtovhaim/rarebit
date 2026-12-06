@@ -85,6 +85,8 @@ export const T = {
   noOneToVote: "אין על מה להצביע",
   resultsTitle: (round: number) => `תוצאות סיבוב ${round}`,
   nextRoundIn: "הסיבוב הבא בעוד",
+  lastRound: "זה היה הסיבוב האחרון",
+  finalRankingIn: "הדירוג הסופי בעוד",
   strike: "פסילה",
   standings: "טבלה",
   gameOver: "המשחק נגמר",

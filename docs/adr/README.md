@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -135,3 +135,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0118](0118-prod-starts-its-own-nightly-teardown.md) | Prod starts its own nightly teardown: a CronJob in the cluster runs teardown.yml through a GitHub App, and GitHub's schedule stays as a second trigger | accepted |
 | [0119](0119-browser-tests-play-the-whole-stack-on-incredibuild-linux.md) | The browser tests (Playwright) play the whole local stack as two players on Chromium, Firefox and WebKit, and on Linux they run on Incredibuild | accepted |
 | [0120](0120-browser-tests-on-windows-and-macos-play-a-fake-game.md) | On Windows and macOS the browser tests play a fake game server (`tests/fake-game`), Linux plays both as the drift check, Windows runs on Incredibuild and macOS on `main` only | accepted |
+| [0121](0121-the-last-rounds-results-get-their-pause-before-the-end.md) | The last round gets a results phase like every other round, and the game ends when that pause ends | accepted |
