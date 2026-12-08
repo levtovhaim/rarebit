@@ -25,6 +25,7 @@ type Config struct {
 	MaxAnswerRunes    int           // VALIDATOR_MAX_ANSWER_RUNES, 64 (1-256)
 	FuzzyCandidates   int           // VALIDATOR_FUZZY_CANDIDATES, 500 (1-5000)
 	DBMaxConns        int32         // DB_MAX_CONNS, 10 (1-100)
+	MaxInFlight       int           // VALIDATOR_MAX_IN_FLIGHT, 32 (1-1000, and at least DB_MAX_CONNS): API requests served at once, the rest shed with 503
 	DrainDelay        time.Duration // VALIDATOR_DRAIN_DELAY, 5s: /readyz is false this long before shutdown
 	ShutdownTimeout   time.Duration // VALIDATOR_SHUTDOWN_TIMEOUT, 20s: in-flight requests get this long
 	LogLevel          slog.Level    // LOG_LEVEL, info (debug, info, warn, error)
@@ -51,6 +52,11 @@ func Load(getenv func(string) string) (Config, error) {
 	c.MaxAnswerRunes = intIn(getenv, "VALIDATOR_MAX_ANSWER_RUNES", 64, 1, 256, &errs)
 	c.FuzzyCandidates = intIn(getenv, "VALIDATOR_FUZZY_CANDIDATES", 500, 1, 5000, &errs)
 	c.DBMaxConns = int32(intIn(getenv, "DB_MAX_CONNS", 10, 1, 100, &errs))
+	c.MaxInFlight = intIn(getenv, "VALIDATOR_MAX_IN_FLIGHT", 32, 1, 1000, &errs)
+	if c.MaxInFlight < int(c.DBMaxConns) {
+		// Below the pool, requests would be shed while database connections sit idle (ADR 0128).
+		errs = append(errs, fmt.Errorf("VALIDATOR_MAX_IN_FLIGHT %d is below DB_MAX_CONNS %d: want at least as many requests as connections", c.MaxInFlight, c.DBMaxConns))
+	}
 	c.DrainDelay = durationIn(getenv, "VALIDATOR_DRAIN_DELAY", 5*time.Second, 0, time.Minute, &errs)
 	c.ShutdownTimeout = durationIn(getenv, "VALIDATOR_SHUTDOWN_TIMEOUT", 20*time.Second, time.Second, 5*time.Minute, &errs)
 
