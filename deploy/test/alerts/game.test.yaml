@@ -197,3 +197,67 @@ tests:
       - eval_time: 25m
         alertname: GameAnswerAckSlow
         exp_alerts: []
+
+  # GameAddressLimited: seats refused at 6 a minute for 10 minutes in rarebit. Quiet: the connection limit's
+  # refusals (GameConnectionsRefused's), and a few refusals a minute.
+  - interval: 1m
+    input_series:
+      - series: 'game_address_limited_total{namespace="rarebit", pod="game-a", limit="joins"}'
+        values: "0+6x30"
+      - series: 'game_address_limited_total{namespace="rarebit", pod="game-a", limit="connections"}'
+        values: "0+60x30"
+      - series: 'game_address_limited_total{namespace="pr-7", pod="game-b", limit="rooms"}'
+        values: "0+1x30"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GameAddressLimited
+        exp_alerts: [] # pending: under 10 minutes
+      - eval_time: 20m
+        alertname: GameAddressLimited
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+              limit: joins
+            exp_annotations:
+              summary: "The game in rarebit refuses 0.10 tries a second over the per-address joins limit."
+              description: "Some client address keeps going over a per-address limit (rooms opened or seats taken) for 10 minutes: a script, or many players behind one shared address."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameaddresslimited
+
+  # GameRedisMemoryHigh: 120 of 160 MiB (75 %) from minute 10, reported by two pods. Quiet: half full (pr-7), and
+  # a Redis with no cap (pr-9, maxmemory 0).
+  - interval: 1m
+    input_series:
+      - series: 'game_redis_memory_used_bytes{namespace="rarebit", pod="game-a"}'
+        values: "83886080x9 125829120x20"
+      - series: 'game_redis_memory_used_bytes{namespace="rarebit", pod="game-b"}'
+        values: "83886080x9 125829120x20"
+      - series: 'game_redis_memory_max_bytes{namespace="rarebit", pod="game-a"}'
+        values: "167772160x30"
+      - series: 'game_redis_memory_max_bytes{namespace="rarebit", pod="game-b"}'
+        values: "167772160x30"
+      - series: 'game_redis_memory_used_bytes{namespace="pr-7", pod="game-c"}'
+        values: "83886080x30"
+      - series: 'game_redis_memory_max_bytes{namespace="pr-7", pod="game-c"}'
+        values: "167772160x30"
+      - series: 'game_redis_memory_used_bytes{namespace="pr-9", pod="game-d"}'
+        values: "125829120x30"
+      - series: 'game_redis_memory_max_bytes{namespace="pr-9", pod="game-d"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GameRedisMemoryHigh
+        exp_alerts: [] # half full
+      - eval_time: 13m
+        alertname: GameRedisMemoryHigh
+        exp_alerts: [] # pending: under 5 minutes
+      - eval_time: 16m
+        alertname: GameRedisMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "Redis for the game in rarebit is 75% full."
+              description: "Redis refuses writes when full rather than evict a game's keys: rooms can't be created or advanced, and the game pods fail readiness."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameredismemoryhigh
