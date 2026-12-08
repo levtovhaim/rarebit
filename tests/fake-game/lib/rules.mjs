@@ -65,17 +65,23 @@ export function isGameOver(players, round, maxRounds) {
   return players.some((p) => p.bot === true) && !active.some((p) => p.bot !== true);
 }
 
-/** The highest total wins, eliminated or not; then fewer strikes; still tied, they share the win. */
+/**
+ * The highest total wins, eliminated or not; then fewer strikes; still tied, they share the win. A player
+ * who left during the game keeps their points but can't win (ADR 0131), while anyone stayed.
+ */
 export function winners(players) {
-  const ranked = [...players].sort((a, b) => b.score - a.score || a.strikes - b.strikes);
+  const stayed = players.filter((p) => !p.left);
+  const ranked = [...(stayed.length > 0 ? stayed : players)].sort((a, b) => b.score - a.score || a.strikes - b.strikes);
   const top = ranked[0];
   if (!top) return [];
   return ranked.filter((p) => p.score === top.score && p.strikes === top.strikes).map((p) => p.id);
 }
 
-/** Standings for display: score, then fewer strikes, then nickname. */
+/** Standings for display: those who stayed, then those who left (ADR 0131); each by score, fewer strikes, nickname. */
 export function standings(players) {
-  return [...players].sort((a, b) => b.score - a.score || a.strikes - b.strikes || a.nickname.localeCompare(b.nickname, "he"));
+  return [...players].sort(
+    (a, b) => Number(a.left) - Number(b.left) || b.score - a.score || a.strikes - b.strikes || a.nickname.localeCompare(b.nickname, "he"),
+  );
 }
 
 /** A majority of the votes cast accepts; no votes, or a tie, rejects. */
