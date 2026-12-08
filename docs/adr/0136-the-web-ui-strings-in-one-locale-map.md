@@ -27,7 +27,7 @@
   - A Vite plugin fills them, escaped for HTML, before Vite's own HTML handling, in both the build and the dev server.
   - A placeholder the locale has no value for fails the build.
 - **Left-to-right islands stay in the markup, not the locale:** the room code's `dir="ltr"`, the wordmark's `dir="ltr"`, and `<bdi>` around scores and nicknames.
-- **A unit test keeps it so:** no file under `apps/web/src` outside `locales/` may hold a Hebrew letter, and neither may `index.html`. The nickname rule, the one place code needs Hebrew letters, names them by code point (`א-ת`).
+- **A unit test keeps it so:** no file under `apps/web/src` outside `locales/` may hold a Hebrew letter, and neither may `index.html`. The nickname rule, the one place code needs Hebrew letters, names them by code point (`\u05D0-\u05EA`, U+05D0 to U+05EA).
 
 ## Consequences
 

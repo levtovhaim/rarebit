@@ -43,6 +43,7 @@ describe("the locale", () => {
 
   it("refuses a placeholder it has no value for, and escapes what it puts in", () => {
     expect(() => fillPage("<p>%LOCALE_NOPE%</p>", locale)).toThrow("%LOCALE_NOPE%");
+    expect(() => fillPage('<meta content="%LOCALE_OG_TITLE_2%">', locale)).toThrow("%LOCALE_OG_TITLE_2%");
     const page = { ...locale.page, title: `<b class="x">'a' & b</b>` };
     expect(fillPage("<title>%LOCALE_TITLE%</title>", { ...locale, page })).toBe(
       "<title>&#60;b class=&#34;x&#34;&#62;&#39;a&#39; &#38; b&#60;/b&#62;</title>",
