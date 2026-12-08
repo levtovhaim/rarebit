@@ -92,6 +92,16 @@ export const T = {
   voted: (accept: boolean) => (accept ? "הצבעתם: מקבלים" : "הצבעתם: פוסלים"),
   noOneToVote: "אין על מה להצביע",
   resultsTitle: (round: number) => `תוצאות סיבוב ${round}`,
+  /**
+   * The player's own result line in words, for a screen reader: the answer, its verdict, then the points
+   * or the strike. Read with the results' heading, before everyone else's lines. (The words of yourAnswer
+   * and strike, written out: T can't name itself in its own initializer.)
+   */
+  myResult: (line: Pick<ResultLine, "answer" | "verdict" | "final" | "points" | "strike">) => {
+    const { word } = verdictText(line);
+    const answer = line.answer ? `התשובה שלכם: ${line.answer}. ${word}.` : `התשובה שלכם: ${word}.`;
+    return `${answer} ${line.strike ? "פסילה" : line.points === 1 ? "נקודה אחת" : `${line.points} נקודות`}.`;
+  },
   nextRoundIn: "הסיבוב הבא בעוד",
   lastRound: "זה היה הסיבוב האחרון",
   finalRankingIn: "הדירוג הסופי בעוד",
