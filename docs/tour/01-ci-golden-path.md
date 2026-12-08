@@ -30,6 +30,7 @@ Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_b
 | macOS builds on `main` and manual runs, not on pull requests | [0103](../adr/0103-macos-builds-on-main-not-on-pull-requests.md) |
 | One issue for any red check on `main`; a macOS leg GitHub dropped doesn't fail it | [0132](../adr/0132-one-report-for-any-red-check-on-main.md) |
 | Integration suites fail in CI without their service, and deadline tests don't race a clock | [0133](../adr/0133-integration-tests-fail-in-ci-without-their-service.md) |
+| Each app's unit tests keep their coverage at or above a floor, kept in `ci/` | [0138](../adr/0138-a-unit-test-coverage-floor-per-app.md) |
 
 ## How it fails
 
@@ -43,6 +44,7 @@ Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_b
 | A job can't take its AWS role | [github-oidc: what it means](../runbooks/github-oidc.md#what-it-means) |
 | A `heavy-build` job stays queued | [ci-runner-fallback](../runbooks/ci-runner-fallback.md#what-it-means) |
 | `main` is red: the issue `ci: a check failed on main` names the failed jobs and the run | [ci-checks: on main](../runbooks/ci-checks.md#on-main) |
+| An app's check fails with `unit-test coverage is N%, below its floor` | [ci-checks: fix](../runbooks/ci-checks.md#fix) |
 
 Limits:
 - A pull request runs its own version of `ci.yml` and `ci/`. Code owners are requested on those paths, but approval isn't enforced yet ([CLAUDE.md → Review](../../CLAUDE.md#review)). A job that a pull request can run with a GitHub write token may only run scripts from reviewed commits ([test](../../ci/test-write-jobs.sh)).

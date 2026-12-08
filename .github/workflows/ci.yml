@@ -240,7 +240,7 @@ jobs:
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       class: heavy-build
-      tools: go cmake ninja
+      tools: go cmake ninja jq
       targets: validator validator-integration
       timeout-minutes: 30
 
@@ -253,7 +253,7 @@ jobs:
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       class: light
-      tools: node
+      tools: node jq
       targets: game game-integration
 
   web:
@@ -265,7 +265,7 @@ jobs:
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       class: light
-      tools: node
+      tools: node jq
       targets: web
 
   bots:
@@ -277,7 +277,7 @@ jobs:
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       class: light
-      tools: node
+      tools: node jq
       # bots-integration plays against the real game servers, so the game is built first.
       targets: game bots bots-integration
 
