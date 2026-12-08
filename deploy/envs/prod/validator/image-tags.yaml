@@ -1,3 +1,3 @@
-# Promoted by CI (ci/promote.sh, ADR 0084): validator, built from d432d0cd902e3f03cf4eb06e2905b71210c9b611.
+# Promoted by CI (ci/promote.sh, ADR 0084): validator, built from 58a9132b0fbc0c2685cfaaa52b64a2c43fe19702.
 image:
-  tag: main-d432d0c@sha256:ddc4c333e070097ee6999536e7d452ceb1ed1f5a54607e8df65670e7cdaff9e5
+  tag: main-58a9132@sha256:54d16f5c65a4d6a7914d0bfd2f6c57b649bfd2c10cf4a6e1950c053a61baca14
