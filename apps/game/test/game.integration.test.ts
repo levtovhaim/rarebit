@@ -1,5 +1,6 @@
 // Game ↔ Redis, with several game servers as pods against one Redis (make game-integration starts
 // a throwaway Redis and sets TEST_REDIS_URL). Without it, these tests are skipped.
+import { get as httpGet } from "node:http";
 import { createClient } from "redis";
 import { io as connect, type Socket } from "socket.io-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -505,6 +506,167 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect((await player(a)).connected).toBe(true);
   });
 
+  /** game_address_limited_total by limit, from the pod's /metrics. */
+  async function limited(p: Pod): Promise<Record<string, number>> {
+    const text = await (await fetch(`http://127.0.0.1:${p.port}/metrics`)).text();
+    const counts: Record<string, number> = {};
+    for (const m of text.matchAll(/^game_address_limited_total\{limit="([a-z_]+)"\} (\d+)$/gm)) counts[m[1]!] = Number(m[2]);
+    return counts;
+  }
+
+  // ADR 0130: the counts are in Redis, so a client that moves between pods meets the same limit.
+  it("limits the rooms and seats one address takes across pods, and admits it again after the window", async () => {
+    const limits = { RATE_LIMIT_WINDOW_SECONDS: "3", RATE_LIMIT_JOINS: "4", RATE_LIMIT_ROOMS: "2" };
+    const [a, b] = [await pod("a", testConfig(limits)), await pod("b", testConfig(limits))];
+    const [onA, onB] = [await player(a), await player(b)];
+
+    // Rooms: two, one on each pod; the third is refused on either pod, with the window's remaining time.
+    const windowStart = Date.now();
+    expect((await call(onA, "room:create", { nickname: "דני" })).ok).toBe(true);
+    expect((await call(onB, "room:create", { nickname: "רותי" })).ok).toBe(true);
+    for (const s of [onA, onB]) {
+      const refused = await call(s, "room:create", { nickname: "גיל" });
+      expect(refused).toMatchObject({ ok: false, error: "too_many_rooms" });
+      expect(refused.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+      expect(refused.retryAfterSeconds).toBeLessThanOrEqual(3);
+    }
+    // Seats: those 2 rooms and 2 refused tries made 4 tries, all 4 seats: quick play is refused too.
+    expect(await call(onB, "quickplay:join", { nickname: "נועה" })).toMatchObject({ ok: false, error: "too_many_joins" });
+    expect(await limited(a)).toEqual({ rooms: 1 });
+    expect(await limited(b)).toEqual({ rooms: 1, joins: 1 });
+
+    // A new window: the same address is admitted again, on either pod.
+    await sleep(windowStart + 3300 - Date.now());
+    expect((await call(onB, "room:create", { nickname: "גיל" })).ok).toBe(true);
+    expect((await call(onA, "quickplay:join", { nickname: "נועה" })).ok).toBe(true);
+  });
+
+  it("counts each address on its own (by X-Forwarded-For behind a proxy)", async () => {
+    const a = await pod("a", testConfig({ TRUSTED_PROXY_HOPS: "1", RATE_LIMIT_JOINS: "1", RATE_LIMIT_ROOMS: "1" }));
+    const from = async (address: string) => {
+      const s = connect(`http://127.0.0.1:${a.port}`, { transports: ["websocket"], reconnection: false, forceNew: true, extraHeaders: { "x-forwarded-for": address } });
+      sockets.push(s);
+      await new Promise<void>((resolve, reject) => {
+        s.once("connect", () => resolve());
+        s.once("connect_error", reject);
+      });
+      return s;
+    };
+    const first = await from("203.0.113.1");
+    expect((await call(first, "room:create", { nickname: "דני" })).ok).toBe(true);
+    expect((await call(first, "room:create", { nickname: "דני" })).error).toBe("too_many_joins");
+    // Another address, the same pod, the same moment: its own count.
+    expect((await call(await from("203.0.113.2"), "room:create", { nickname: "רותי" })).ok).toBe(true);
+    // An IPv6 client is counted by its /64: another address in it shares the count.
+    expect((await call(await from("2001:db8:1:2::10"), "room:create", { nickname: "גיל" })).ok).toBe(true);
+    expect((await call(await from("2001:db8:1:2::99"), "room:create", { nickname: "נועה" })).error).toBe("too_many_joins");
+    expect(await redis.keys("rb:limit:*")).toEqual(expect.arrayContaining(["rb:limit:rooms:203.0.113.1", "rb:limit:joins:2001:db8:1:2::/64"]));
+    // Each key expires with its window.
+    for (const key of await redis.keys("rb:limit:*")) {
+      const ttl = await redis.pTTL(key);
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(60_000);
+    }
+  });
+
+  it("refuses connections from one address past its limit across pods, and admits it again after the window", async () => {
+    const limits = { RATE_LIMIT_WINDOW_SECONDS: "3", RATE_LIMIT_CONNECTIONS: "3", MAX_CONNECTIONS_PER_IP: "3" };
+    const [a, b] = [await pod("a", testConfig(limits)), await pod("b", testConfig(limits))];
+    const windowStart = Date.now();
+    await player(a);
+    await player(b);
+    await player(a);
+    await expect(player(b)).rejects.toThrow("too_many_attempts");
+    await expect(player(a)).rejects.toThrow("too_many_attempts");
+    expect(await refused(a)).toEqual({ rate_limited: 1 });
+    expect(await refused(b)).toEqual({ rate_limited: 1 });
+    expect(await limited(b)).toEqual({ connections: 1 });
+
+    // A refused handshake gives its place under MAX_CONNECTIONS_PER_IP back: pod a holds 2 sockets of 3, so
+    // in the next window one more connects there, and a fourth is the per-pod cap's.
+    await sleep(windowStart + 3300 - Date.now());
+    expect((await player(a)).connected).toBe(true);
+    await expect(player(a)).rejects.toThrow("too_many_connections");
+  });
+
+  // Each try must cost a new WebSocket: a refused handshake closes its connection, and a connection gets one
+  // handshake. Otherwise a client could leave the namespace and send the handshake again on the same
+  // WebSocket, as often as it likes, and each one would be a Redis call. A raw WebSocket (Node's own), since
+  // socket.io-client closes its connection itself after any refusal: here only the server can close it.
+  it("closes a refused connection, and refuses a second handshake on the same WebSocket", async () => {
+    const a = await pod("a", testConfig({ RATE_LIMIT_CONNECTIONS: "1" }));
+    const raw = () => {
+      const ws = new WebSocket(`ws://127.0.0.1:${a.port}/socket.io/?EIO=4&transport=websocket`);
+      const got: string[] = [];
+      let wake = () => {};
+      ws.addEventListener("message", (e) => {
+        got.push(String(e.data));
+        wake();
+      });
+      const closed = new Promise<void>((resolve) => ws.addEventListener("close", () => resolve()));
+      /** The next message that starts with `prefix` (Engine.IO's packet type, then Socket.IO's). */
+      const next = async (prefix: string): Promise<string> => {
+        for (;;) {
+          const i = got.findIndex((m) => m.startsWith(prefix));
+          if (i >= 0) return got.splice(i, 1)[0]!;
+          await new Promise<void>((resolve) => (wake = resolve));
+        }
+      };
+      /** "closed" if the server closes it within 2 s. */
+      const closes = () => Promise.race([closed.then(() => "closed"), sleep(2000).then(() => "open")]);
+      return { ws, next, closes };
+    };
+
+    const c = raw();
+    await c.next("0"); // Engine.IO's open
+    c.ws.send("40"); // Socket.IO's handshake for "/"
+    expect(await c.next("40")).toMatch(/^40\{"sid"/);
+    c.ws.send("41"); // leave "/" ...
+    // (Socket.IO removes the namespace's socket on its next tick: a handshake before that is an invalid state,
+    // and it closes the connection itself. A client that waits a moment gets to the middleware.)
+    await sleep(100);
+    c.ws.send("40"); // ... and send the handshake again, on the same WebSocket
+    expect(await c.next("44")).toContain("too_many_attempts");
+    expect(await c.closes()).toBe("closed");
+    expect(await refused(a)).toEqual({ rate_limited: 1 });
+    expect(await limited(a)).toEqual({}); // refused before Redis was asked
+
+    const d = raw(); // a new WebSocket, past the address's one connection a window
+    await d.next("0");
+    d.ws.send("40");
+    expect(await d.next("44")).toContain("too_many_attempts");
+    expect(await d.closes()).toBe("closed");
+    expect(await refused(a)).toEqual({ rate_limited: 2 });
+    expect(await limited(a)).toEqual({ connections: 1 });
+  });
+
+  // #56: only the Socket.IO path is public (the Ingress routes nothing else to the game, deploy/test/render.sh
+  // checks it); whatever comes in under it never reaches /metrics, /readyz, /healthz or /version.
+  it("never answers a runtime endpoint under the Socket.IO path", async () => {
+    const a = await pod("a");
+    const get = (path: string) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        // node:http, not fetch: fetch would resolve "/socket.io/../metrics" to "/metrics" before sending it.
+        const req = httpGet({ host: "127.0.0.1", port: a.port, path }, (res) => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (c: string) => (body += c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+        });
+        req.on("error", reject);
+      });
+    for (const endpoint of ["metrics", "readyz", "healthz", "version"]) {
+      for (const path of [`/socket.io/${endpoint}`, `/socket.io/../${endpoint}`, `/socket.io/%2e%2e/${endpoint}`, `/socket.io/?x=/${endpoint}`]) {
+        const res = await get(path);
+        expect({ path, status: res.status }).toEqual({ path, status: 400 });
+        expect(res.body).not.toMatch(/game_|nodejs_|"status"|"version"/);
+      }
+    }
+    // The same endpoints at their own paths, which only the kubelet and Prometheus reach.
+    expect((await get("/metrics")).body).toContain("game_players_connected");
+    expect((await get("/healthz")).status).toBe(200);
+  });
+
   it("expires a lobby sooner than a game", async () => {
     const a = await pod("a", testConfig({ LOBBY_TTL_SECONDS: "60" }));
     const { host, created } = await privateRoom(a, a);
@@ -535,6 +697,9 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     for (const line of [
       'game_filter_blocked_total{field="nickname"} 1',
       'game_rooms_active{type="private"} 1',
+      'game_rooms_created_total{type="private"} 1',
+      // The throwaway Redis has no cap (0); its used memory is never 0.
+      "game_redis_memory_max_bytes 0",
       "game_players_connected 1",
       "game_draining 0",
       "game_matchmaking_queue_length 0",
@@ -542,5 +707,6 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     ]) {
       expect(metrics).toContain(line);
     }
+    expect(Number(/^game_redis_memory_used_bytes (\d+)$/m.exec(metrics)?.[1])).toBeGreaterThan(0);
   });
 });
