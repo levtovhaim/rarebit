@@ -22,11 +22,12 @@
 
 **Each app's unit tests keep their coverage at or above a floor, written in `ci/coverage-floors.json`, and the app's `make` target fails below it.**
 
-- **What's measured:** for game, bots and web, the line coverage of every file under `src/` (untested files count as 0), from vitest with `@vitest/coverage-v8` (`npm test` writes `coverage/coverage-summary.json`); for the validator, the statement coverage of `go test -race -coverprofile` over every package.
+- **What's measured:** for game, bots and web, the line coverage of every file under `src/` (untested files count as 0), from vitest with `@vitest/coverage-v8` (the `make` target runs the unit tests from an empty `coverage/` and reads `coverage/coverage-summary.json`); for the validator, the statement coverage of `go test -race -coverprofile` over every package.
 - **The check:** `ci/coverage-floor.sh <app> <percent>`, called by `make game`, `make bots`, `make web` and `make validator` after the tests. Below the floor it fails (exit 1) and names both numbers. A value that isn't a percent, an empty one included, fails too (exit 2): a coverage report that went missing never passes.
 - **The floors start a little below today:** today's number minus half a point, rounded down to a whole percent, so no check goes red the day the floor lands, and a change that only moves the number by noise passes.
 - **The floor ratchets by hand:** when a run ends 2 points or more above the floor, the check says so, and the pull request raises the floor. A floor goes down only in a pull request that changes `ci/coverage-floors.json` and says why.
-- **The floors are in `ci/`,** which has a code owner (`.github/CODEOWNERS`), and a change under `ci/` runs every check (`ci/checks.yaml`). A pull request to an app can't lower its own floor without that review.
+- **What's measured is set in the Makefile, not in the app:** the vitest flags (`VITEST_COVERAGE`) and the Go test command are in the root `Makefile`, and `ci/test-coverage-floor.sh` refuses a `coverage` setting in an app's vite or vitest config and a coverage-ignore hint (`v8`, `c8` or `istanbul ignore`) in its `src/`. An app's `npm test` runs its tests without coverage.
+- **The floors are in `ci/`,** which has a code owner (`.github/CODEOWNERS`), and a change under `ci/` runs every check (`ci/checks.yaml`); the `Makefile` has a code owner too. Approval isn't enforced yet ([CLAUDE.md → Review](../../CLAUDE.md#review)), and the tests run in the same checkout before the check, so test code could still rewrite the report or the floors. Until approval is enforced, the floor catches coverage that drops by accident, not a change written to get past it: that's review's job.
 - **vitest and its coverage plugin move together:** `@vitest/coverage-v8` needs vitest's exact version. Renovate already groups their minor and patch updates per app; a rule in `renovate.json` groups their majors too.
 
 ## Alternatives considered
@@ -45,7 +46,8 @@
 - **Bad / risks:**
   - a floor rewards any test that runs code, shallow or not: it's a floor, not a measure of good tests;
   - bots' floor is low (most of it is tested by its integration suite only), so it guards little there;
-  - coverage adds instrumentation to `npm test`; the unit tests with timing assertions run a little slower (the test step's duration in CI shows it);
+  - coverage adds instrumentation to the unit tests `make` runs; the ones with timing assertions run a little slower (the test step's duration in CI shows it);
+  - the floor stops accidents, not someone set on getting past it, until code-owner approval is enforced;
   - the floors only rise when someone raises them.
 - **Follow-ups:** none.
 
