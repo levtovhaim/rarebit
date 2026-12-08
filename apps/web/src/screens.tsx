@@ -1,10 +1,11 @@
 // The screens. Each renders from the room snapshot (and the few things the reducer adds); none
 // keeps game state of its own beyond what's being typed.
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { canAskForBots, isBot } from "./bots";
 import { remainingMs } from "./clock";
 import type { GameConnection } from "./connection";
 import { T, errorText, verdictText } from "./copy";
+import { lastPerson, ranking } from "./leave";
 import { LEGAL, LEGAL_HASH } from "./legal";
 import { basePath, joinLink, normalizeCode } from "./location";
 import { isFinalResults } from "./phase";
@@ -19,6 +20,8 @@ import { Timer, useNow } from "./Timer";
 interface ScreenProps {
   state: State;
   conn: GameConnection;
+  /** Leave the room: once the game has started, after a confirmation (ADR 0131). */
+  askLeave: () => void;
 }
 
 /** The nickname rule the game applies: 2–16 Hebrew or Latin letters, digits, spaces, - _ '. */
@@ -33,14 +36,20 @@ function ErrorNote(props: { code: string | null }) {
   ) : null;
 }
 
-function Head(props: { room: RoomSnapshot; state: State }) {
+/** The sheet's top line; on a game's screens, with the way out at its end, far from the answer field and the clock. */
+function Head(props: { room: RoomSnapshot; state: State; onLeave?: () => void }) {
   const mine = me(props.state);
   return (
     <header className="sheet-head">
       <span>{props.room.round > 0 ? T.round(props.room.round, props.room.maxRounds) : props.room.type === "private" ? T.roomCode : T.quickplay}</span>
-      {mine && props.room.round > 0 ? (
-        <bdi className="mono">{T.points(mine.score)}</bdi>
-      ) : null}
+      <span className="head-end">
+        {mine && props.room.round > 0 ? <bdi className="mono">{T.points(mine.score)}</bdi> : null}
+        {props.onLeave ? (
+          <button type="button" className="button button-quiet head-leave" aria-label={T.leaveGameLabel} onClick={props.onLeave}>
+            {T.leaveGame}
+          </button>
+        ) : null}
+      </span>
     </header>
   );
 }
@@ -324,7 +333,7 @@ export function Round(props: ScreenProps) {
 
   return (
     <main className="sheet">
-      <Head room={room} state={props.state} />
+      <Head room={room} state={props.state} onLeave={props.askLeave} />
       <div className="sheet-body">
         <h1 className="sr-only">{T.answerLabel(room.category?.name ?? "", room.letter ?? "")}</h1>
         <div className="prompt" aria-hidden="true">
@@ -425,7 +434,7 @@ export function Vote(props: ScreenProps) {
   const cast = props.state.votes.round === room.round ? props.state.votes.byOwner : {};
   return (
     <main className="sheet">
-      <Head room={room} state={props.state} />
+      <Head room={room} state={props.state} onLeave={props.askLeave} />
       <div className="sheet-body">
         <h1 className="display title">{T.voteTitle}</h1>
         <p className="lead">{T.voteQuestion(room.category?.name ?? "", room.letter ?? "")}</p>
@@ -461,13 +470,13 @@ export function Vote(props: ScreenProps) {
 
 // ---- Results and the end ------------------------------------------------------------------
 
+/** Everyone who stayed, by the game's ranking; those who left after them, with their points (ADR 0131). */
 function Standings(props: { state: State }) {
   const room = props.state.room!;
-  const players = [...room.players].filter((p) => !p.left).sort((a, b) => b.score - a.score || a.strikes - b.strikes);
   return (
     <ul className="players">
-      {players.map((p) => (
-        <li key={p.id}>
+      {ranking(room.players).map((p) => (
+        <li key={p.id} className={p.left ? "gone" : undefined}>
           <span className="name">
             <bdi className={p.id === props.state.seat?.playerId ? "mine" : undefined}>{p.nickname}</bdi>
           </span>
@@ -478,7 +487,7 @@ function Standings(props: { state: State }) {
               {"✗".repeat(p.strikes)}
             </span>
           ) : null}
-          {p.eliminated ? <span className="tag tag-red">נפסל/ה</span> : null}
+          {p.left ? <span className="tag">{T.left}</span> : p.eliminated ? <span className="tag tag-red">נפסל/ה</span> : null}
           {inRematch(room, p.id) ? <span className="tag tag-ink">{T.inRematch}</span> : null}
           <span className="score">{p.score}</span>
         </li>
@@ -497,7 +506,7 @@ export function Results(props: ScreenProps) {
   const mine = r?.answers.find((a) => a.playerId === props.state.seat?.playerId);
   return (
     <main className="sheet">
-      <Head room={room} state={props.state} />
+      <Head room={room} state={props.state} onLeave={props.askLeave} />
       <div className="sheet-body">
         <h1 className="display title" aria-describedby={mine ? "my-result" : undefined}>
           {T.resultsTitle(r?.round ?? room.round)}
@@ -564,7 +573,7 @@ export function End(props: ScreenProps) {
 
   return (
     <main className="sheet">
-      <Head room={room} state={props.state} />
+      <Head room={room} state={props.state} onLeave={props.askLeave} />
       <div className="sheet-body">
         <h1 className="display title">{T.gameOver}</h1>
         <p className="lead">{winners.length > 1 ? T.tie : T.winner}</p>
@@ -663,16 +672,72 @@ export function Reconnecting(props: ScreenProps) {
   return (
     <div className="banner" role="status">
       <span>{props.state.reconnectReason === "draining" ? T.serverSwitching : T.reconnecting}</span>
-      <button
-        className="button button-quiet"
-        onClick={() => {
-          // Mid-game, leaving gives up the seat for good: ask first.
-          const playing = props.state.room && props.state.room.phase !== "lobby" && props.state.room.phase !== "ended";
-          if (!playing || confirm(T.leaveConfirm)) void props.conn.leave();
-        }}
-      >
+      {/* Mid-game, leaving gives up the seat for good: askLeave asks first. */}
+      <button className="button button-quiet" onClick={props.askLeave}>
         {T.backHome}
       </button>
     </div>
+  );
+}
+
+/**
+ * "Leave the game?" (ADR 0131), above every screen: the game goes on behind it, and a new phase doesn't
+ * close it. Staying is the first button, so it has the focus and a stray Enter keeps the seat.
+ */
+export function LeaveDialog(props: ScreenProps & { open: boolean; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const stay = useRef<HTMLButtonElement>(null);
+  const [busy, setBusy] = useState(false);
+  const room = props.state.room;
+  const ends = room !== null && lastPerson(room, props.state.seat?.playerId);
+
+  useEffect(() => {
+    const d = dialog.current;
+    if (!d) return;
+    if (props.open && !d.open) {
+      d.showModal();
+      stay.current?.focus();
+    } else if (!props.open && d.open) {
+      d.close();
+    }
+  }, [props.open]);
+
+  async function leave() {
+    setBusy(true);
+    try {
+      await props.conn.leave();
+    } finally {
+      setBusy(false);
+      props.onClose();
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog"
+      aria-labelledby="leave-title"
+      aria-describedby="leave-body"
+      onCancel={(e) => {
+        e.preventDefault(); // Escape: closed through onClose, unless the leave is already on its way
+        if (!busy) props.onClose();
+      }}
+    >
+      <h2 id="leave-title" className="dialog-title">
+        {T.leaveTitle}
+      </h2>
+      <div id="leave-body" className="dialog-body">
+        <p>{T.leaveBody}</p>
+        {ends ? <p>{T.leaveEndsGame}</p> : null}
+      </div>
+      <div className="dialog-actions">
+        <button ref={stay} type="button" className="button button-ink" disabled={busy} onClick={props.onClose}>
+          {T.leaveNo}
+        </button>
+        <button type="button" className="button button-paper" disabled={busy} onClick={() => void leave()}>
+          {busy ? T.leaving : T.leaveYes}
+        </button>
+      </div>
+    </dialog>
   );
 }

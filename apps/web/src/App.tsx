@@ -1,10 +1,11 @@
 // The app: one connection for the page's lifetime, one reducer, and the screen for the room's phase.
 import { useEffect, useReducer, useRef, useState } from "react";
 import { GameConnection } from "./connection";
+import { costsTheSeat } from "./leave";
 import { useLegalPage } from "./legal";
 import { basePath, roomFromSearch, socketPath } from "./location";
 import { screenKey, screenOf, useScreenFocus } from "./screen";
-import { End, Home, Legal, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
+import { End, Home, LeaveDialog, Legal, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
 import { loadSeat, saveSeat } from "./session";
 import { initialState, reducer } from "./store";
 
@@ -17,6 +18,13 @@ export function App() {
   const legal = useLegalPage();
   // A new screen takes focus to its heading, so a screen reader says which screen it is (src/screen.ts).
   useScreenFocus(legal ? "legal" : screenKey(state));
+  // "Leave the game?" (ADR 0131): asked for here, above the screens, so a new phase doesn't close it. It
+  // closes by itself once leaving would cost nothing (the game ended) or the seat is gone.
+  const [askingToLeave, setAskingToLeave] = useState(false);
+  const stake = costsTheSeat(state.seat ? state.room : null);
+  useEffect(() => {
+    if (!stake) setAskingToLeave(false);
+  }, [stake]);
 
   useEffect(() => {
     if (prefillCode) history.replaceState(null, "", location.pathname);
@@ -28,7 +36,8 @@ export function App() {
 
   const c = conn.current;
   if (!c) return null;
-  const props = { state, conn: c };
+  const askLeave = () => (stake ? setAskingToLeave(true) : void c.leave());
+  const props = { state, conn: c, askLeave };
 
   let screen;
   switch (legal ? "legal" : screenOf(state)) {
@@ -63,6 +72,7 @@ export function App() {
     <>
       {state.connection === "reconnecting" && state.seat ? <Reconnecting {...props} /> : null}
       {screen}
+      <LeaveDialog {...props} open={askingToLeave && stake} onClose={() => setAskingToLeave(false)} />
     </>
   );
 }
