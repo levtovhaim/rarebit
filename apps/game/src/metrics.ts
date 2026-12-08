@@ -17,6 +17,7 @@ export function createMetrics(gauges: Gauges) {
     new client.Counter({ name, help, labelNames, registers: [registry] });
   const histogram = (name: string, help: string, buckets: number[]) =>
     new client.Histogram({ name, help, buckets, registers: [registry] });
+  const gauge = (name: string, help: string) => new client.Gauge({ name, help, registers: [registry] });
 
   const m = {
     registry,
@@ -33,9 +34,27 @@ export function createMetrics(gauges: Gauges) {
     ),
     suggestionsTotal: counter(
       "game_answer_suggestions_total",
-      "\"Did you mean …?\" lookups after an answer, by outcome: suggested, none, failed, skipped (the pod's cap).",
+      "\"Did you mean …?\" lookups after an answer, by outcome: suggested, none, failed, skipped (the pod's caps, or the validator's circuit open).",
       ["outcome"],
     ),
+    // The validator client's limits (ADR 0128).
+    validatorInFlight: gauge("game_validator_calls_in_flight", "Calls to the validator in flight from this pod (VALIDATOR_MAX_IN_FLIGHT at most)."),
+    validatorQueued: gauge("game_validator_calls_queued", "Calls to the validator waiting for a free slot (VALIDATOR_MAX_QUEUED at most)."),
+    validatorRefusedTotal: counter(
+      "game_validator_calls_refused_total",
+      "Answer checks, word and category lookups this pod didn't send to the validator, by reason: queue_full, queue_timeout (no slot within the call's budget), circuit_open.",
+      ["reason"],
+    ),
+    validatorRetriesTotal: counter(
+      "game_validator_retries_total",
+      "Calls to the validator tried again, by reason: connection (an error before any answer), status (502, 503 or 504).",
+      ["reason"],
+    ),
+    validatorCircuitOpen: gauge(
+      "game_validator_circuit_open",
+      "1 while this pod's circuit breaker keeps calls from the validator (open, or half-open with one call trying it); it stays 1 until a call comes after the cool-down.",
+    ),
+    validatorCircuitOpenedTotal: counter("game_validator_circuit_opened_total", "Times this pod's circuit breaker opened after failed calls in a row."),
     rematchesTotal: counter(
       "game_rematches_total",
       "Players moved to a new game with the same players, by outcome: opened (the first, who hosts it), joined.",
@@ -58,8 +77,8 @@ export function createMetrics(gauges: Gauges) {
     answerAckSeconds: histogram("game_answer_ack_seconds", "Time from receiving an answer to acknowledging it.", [
       0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1,
     ]),
-    validationSeconds: histogram("game_validation_seconds", "Validator calls, including the retry.", [
-      0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5,
+    validationSeconds: histogram("game_validation_seconds", "Answer checks, including the wait for a slot and the retries.", [
+      0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
     ]),
     matchmakingWaitSeconds: histogram("game_matchmaking_wait_seconds", "Quick play: from joining to the game starting.", [
       1, 2.5, 5, 10, 15, 30, 60, 120, 300,

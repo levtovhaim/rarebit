@@ -60,7 +60,7 @@ func newServer(v Validator, ready ReadyChecker) *Server {
 	return New(Options{
 		Validator: v, Catalog: fakeCatalog{}, Ready: ready, Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		Version: Version{Version: "abc1234", Normalizer: "0.1.0"}, BodyLimit: 256,
-		RequestTimeout: time.Second, ReadyTimeout: time.Second, ReadHeaderTimeout: time.Second,
+		RequestTimeout: time.Second, ReadyTimeout: time.Second, ReadHeaderTimeout: time.Second, MaxInFlight: 32,
 	})
 }
 
@@ -274,6 +274,7 @@ func TestFuzzyCandidatesTruncated(t *testing.T) {
 			s := New(Options{
 				Validator: v, Catalog: fakeCatalog{}, Ready: fakeReady{}, Log: slog.New(slog.NewJSONHandler(&logs, nil)),
 				BodyLimit: 256, RequestTimeout: time.Second, ReadyTimeout: time.Second, ReadHeaderTimeout: time.Second,
+				MaxInFlight: 32,
 			})
 			if v.report == nil {
 				t.Fatal("New didn't hand the validator a function for cut searches")
@@ -471,7 +472,7 @@ func TestCategories(t *testing.T) {
 			s := New(Options{
 				Validator: fakeValidator{}, Catalog: tt.catalog, Ready: fakeReady{},
 				Log: slog.New(slog.NewJSONHandler(io.Discard, nil)), BodyLimit: 256,
-				RequestTimeout: time.Second, ReadyTimeout: time.Second,
+				RequestTimeout: time.Second, ReadyTimeout: time.Second, MaxInFlight: 32,
 			})
 			code, body := do(t, s, "GET", "/v1/categories", "")
 			if code != tt.wantCode || !strings.Contains(body, tt.wantBody) {
@@ -479,4 +480,158 @@ func TestCategories(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestShedsPastTheLimit fills every slot, as MaxInFlight requests being served would: each API route
+// then answers 503 busy with Retry-After at once, while the runtime endpoints still answer (ADR 0128).
+func TestShedsPastTheLimit(t *testing.T) {
+	answer := `{"category":"country","letter":"י","answer":"ישראל"}`
+	tests := []struct {
+		method, path, body string
+	}{
+		{"POST", "/v1/validate", answer},
+		{"POST", "/v1/suggest", answer},
+		{"POST", "/v1/words", `{"category":"country","letter":"י","count":3}`},
+		{"GET", "/v1/categories", ""},
+	}
+	s := newServer(fakeValidator{out: validate.Outcome{Result: validate.Valid}, words: []string{"ישראל"}}, fakeReady{})
+	for range cap(s.slots) {
+		s.slots <- struct{}{}
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body)))
+			if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"busy"`) {
+				t.Errorf("%s %s with every slot taken = %d %s, want 503 busy", tt.method, tt.path, rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Retry-After"); got != "1" {
+				t.Errorf("Retry-After = %q, want 1", got)
+			}
+			if got := rec.Header().Get("Connection"); got != "close" {
+				t.Errorf("Connection = %q, want close: the retry must open a new connection", got)
+			}
+		})
+	}
+	for _, path := range []string{"/healthz", "/readyz", "/version", "/metrics"} {
+		if code, _ := do(t, s, "GET", path, ""); code != http.StatusOK {
+			t.Errorf("GET %s with every slot taken = %d, want 200: the runtime endpoints are never shed", path, code)
+		}
+	}
+	_, metrics := do(t, s, "GET", "/metrics", "")
+	for _, want := range []string{
+		`validator_requests_in_flight 32`,
+		`validator_requests_shed_total{route="/v1/validate"} 1`,
+		`validator_requests_shed_total{route="/v1/suggest"} 1`,
+		`validator_requests_shed_total{route="/v1/words"} 1`,
+		`validator_requests_shed_total{route="/v1/categories"} 1`,
+	} {
+		if !strings.Contains(metrics, want) {
+			t.Errorf("/metrics lacks %s", want)
+		}
+	}
+	<-s.slots // one request done: the next is served
+	if code, body := do(t, s, "POST", "/v1/validate", answer); code != http.StatusOK {
+		t.Errorf("POST /v1/validate with a slot free = %d %s, want 200", code, body)
+	}
+}
+
+// holdingValidator holds every validation until release is closed, and signals each on started, so a
+// test can keep several requests in flight (blockingValidator holds one).
+type holdingValidator struct {
+	fakeValidator
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b holdingValidator) Validate(ctx context.Context, _, _, _ string) (validate.Outcome, error) {
+	b.started <- struct{}{}
+	select {
+	case <-b.release:
+		return validate.Outcome{Result: validate.Valid, Key: "ישראל"}, nil
+	case <-ctx.Done():
+		return validate.Outcome{}, ctx.Err()
+	}
+}
+
+// TestShedsConcurrentRequests runs real requests: with MaxInFlight of them held in the database, the
+// next one is shed at once, and once they finish the slots serve again.
+func TestShedsConcurrentRequests(t *testing.T) {
+	v := holdingValidator{started: make(chan struct{}, 2), release: make(chan struct{})}
+	s := New(Options{
+		Validator: v, Catalog: fakeCatalog{}, Ready: fakeReady{}, Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		BodyLimit: 256, RequestTimeout: 5 * time.Second, ReadyTimeout: time.Second, ReadHeaderTimeout: time.Second,
+		MaxInFlight: 2,
+	})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	post := func() (*http.Response, error) {
+		return http.Post(srv.URL+"/v1/validate", "application/json",
+			strings.NewReader(`{"category":"country","letter":"י","answer":"ישראל"}`))
+	}
+
+	held := make(chan int, 2)
+	for range 2 {
+		go func() {
+			res, err := post()
+			if err != nil {
+				held <- 0
+				return
+			}
+			res.Body.Close()
+			held <- res.StatusCode
+		}()
+	}
+	for range 2 {
+		select {
+		case <-v.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the first two requests never reached the validator")
+		}
+	}
+
+	start := time.Now()
+	res, err := post()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || res.Header.Get("Retry-After") != "1" || !bytes.Contains(body, []byte(`"busy"`)) {
+		t.Errorf("third request = %d (Retry-After %q) %s, want 503 busy with Retry-After 1", res.StatusCode, res.Header.Get("Retry-After"), body)
+	}
+	if !res.Close {
+		t.Error("the shed response kept its connection open: the retry would reuse it, to the same full replica")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("shedding took %s: it must answer at once, not wait for a slot", took)
+	}
+
+	close(v.release)
+	for range 2 {
+		if code := <-held; code != http.StatusOK {
+			t.Errorf("a held request ended with %d, want 200", code)
+		}
+	}
+	// The slots are free again: the gauge is back at 0, and the next request is served.
+	if _, metrics := do(t, s, "GET", "/metrics", ""); !strings.Contains(metrics, "validator_requests_in_flight 0") {
+		t.Errorf("/metrics still shows requests in flight:\n%s", metrics)
+	}
+	res, err = post()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("after the held requests = %d, want 200", res.StatusCode)
+	}
+}
+
+func TestNewRefusesNoSlots(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("New with MaxInFlight 0 didn't panic")
+		}
+	}()
+	New(Options{Validator: fakeValidator{}, Log: slog.New(slog.NewJSONHandler(io.Discard, nil))})
 }

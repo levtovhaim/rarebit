@@ -20,12 +20,12 @@
   - or every pod is draining;
   - or a pod died while advancing a room. That holds its 15 s lease, and the room waits that long once.
 - A round can't *start* without the playable categories. Each pod caches the validator's list for a minute and shares the last one through Redis (`rb:categories`, kept an hour). With neither, the room retries after 2, 4, 8, then every 10 s, and its state shows `notice: "waiting_for_categories"`.
-- Rounds go on but every answer goes to the vote: the validator is down or failing (answers it can't judge count as unknown).
+- Rounds go on but every answer goes to the vote: the validator is down or failing (answers it can't judge count as unknown), or this pod stopped asking it: its circuit breaker is open, or its slots are full ([below](#the-validator-is-slow-or-refusing)).
 - No "did you mean …?" offers (ADR 0050). Answers still count; only the offers are missing.
   - `game_answer_suggestions_total{outcome="failed"}` rises with the log line `no suggestion: the validator didn't answer`: the validator is down or slower than 1 s.
   - The same with `no suggestion: couldn't read the room`: Redis failed (`game_redis_errors_total` rises too).
   - `failed` rises with neither log line: the validator answered with an error. A 404 on `/v1/suggest` means it's older than the feature (during a rollout); a 503 means it refused the lookup to protect validation (`validator_suggestions_total{outcome=~"busy|timeout"}`, [validator runbook](validator.md)).
-  - `skipped` rises: this pod already has 16 lookups in flight, so the validator is slow for everyone.
+  - `skipped` rises: this pod already has 16 lookups in flight, or no free slot for a validator call, or its circuit breaker is open: the validator is slow or failing for everyone ([below](#the-validator-is-slow-or-refusing)).
 
 ## Impact on players
 
@@ -44,7 +44,8 @@
    Log lines (`msg`) and what they point at:
    - `redis error`, `sweep failed`, `couldn't publish to other pods`, `clock sync failed`: Redis is down, unreachable or failing over. Check Redis and NetworkPolicies.
    - `advancing the room failed` (with `room_id`): one room's transition failed; another sweep retries it after the lease (15 s).
-   - `validator unreachable`, `validator refused the answer`, `no categories from the validator; trying again`: the validator, see [its runbook](validator.md).
+   - `no verdict from the validator: the room votes on the answer` (its `why`: `timeout`, `connection`, `status` with the `status`, `unreadable`), `no categories from the validator; trying again`: the validator, see [its runbook](validator.md) and [below](#the-validator-is-slow-or-refusing).
+   - `the validator keeps failing: answers go to the vote without asking it`: this pod's circuit breaker opened (ADR 0128); `the validator answers again` when it closes.
    - `categories unavailable, using the cached list` or `... the list another pod shared`: the validator is down, and rounds still start from the last good list.
    - `unhandled rejection`: a bug; the pod keeps serving. Open an issue with the line.
 2. Rooms past their deadline. A room being advanced has its entry pushed 15 s ahead, so an entry more than 15 s overdue means nobody is sweeping it:
@@ -58,7 +59,19 @@
    - `sum(rate(game_redis_errors_total[5m]))` rising;
    - `min(game_draining) == 1`: every pod is draining;
    - `sum(rate(game_answers_total{result=~"accepted|rejected"}[5m]))` spiking: the validator is out and everything goes to the vote.
+   - `max(game_validator_circuit_open) == 1`, or `sum by (reason) (rate(game_validator_calls_refused_total[5m])) > 0`: pods aren't asking the validator ([below](#the-validator-is-slow-or-refusing)).
    - `sum by (reason) (rate(game_connections_refused_total[5m]))`: players turned away. `not_ready`: pods starting, draining or without Redis. `origin`: the page's origin isn't in `ALLOWED_ORIGINS`. `per_ip`: over `MAX_CONNECTIONS_PER_IP`; if many players hit it at once, check `TRUSTED_PROXY_HOPS` is 1 behind the ALB (with 0, every player counts as the load balancer's address).
+
+### The validator is slow or refusing
+
+Each pod caps its calls to the validator, retries some of them within a budget, and stops asking while the validator keeps failing (ADR 0128, apps/game/README.md → Calls to the validator). The answers it can't check go to the room's vote. Which part acted:
+
+| Metric (PromQL) | What it means | What to do |
+|---|---|---|
+| `max(game_validator_circuit_open) == 1`; `increase(game_validator_circuit_opened_total[15m])` | A pod's breaker opened after 5 failed calls in a row: for 5 s at a time its answers go to the vote without a request, then one call probes. Open on every pod: the validator is down or failing. The gauge moves only when a call comes: on a pod with no games it stays 1 until the next call, so look at pods with calls (`rate(game_validation_seconds_count[5m]) > 0`) | The [validator runbook](validator.md). The breakers close by themselves on the first good probe |
+| `sum by (reason) (rate(game_validator_retries_total[5m]))` | `status`: the validator answered 502, 503 or 504 (`validator_requests_shed_total` rising there: it's shedding load); `connection`: no connection (pods restarting, a NetworkPolicy, DNS) | Shedding: more validator replicas, not a higher limit per replica (ADR 0128 → How the limits relate). Connection errors: the validator's pods and Service |
+| `sum by (reason) (rate(game_validator_calls_refused_total[5m]))` | Answers, words and categories only (skipped suggestions count in `game_answer_suggestions_total`). `queue_full`: more than `VALIDATOR_MAX_IN_FLIGHT` + `VALIDATOR_MAX_QUEUED` calls at once on a pod; `queue_timeout`: calls waited a whole budget for a slot, so the validator holds them long (`game_validation_seconds`); `circuit_open`: the breaker, above | A burst: more game pods (KEDA scales on players) or a higher queue. Slow answers: the validator's latency (`validator_http_request_duration_seconds`) and its database |
+| `max(game_validator_calls_in_flight)` near `VALIDATOR_MAX_IN_FLIGHT` for minutes, `game_validator_calls_queued` above 0 | The pod's slots stay full: the validator answers slower than the game asks | As `queue_timeout` above |
 
 ## Alerts
 
@@ -91,7 +104,7 @@ The p95 of answer acknowledgement has been over 250 ms for 10 minutes. The ackno
 | Redis failed over to a replica | Readiness fails while the pods' connections still point at the old primary; they reconnect through the Service. If they don't within a minute, restart the game pods (`kubectl rollout restart deploy/game`: state-changing). |
 | Every game pod draining or crash-looping | Check the rollout (`kubectl rollout status deploy/game`) and the logs for `invalid configuration` (the message lists each problem, minus values). |
 | A room stuck with a lease held by a dead pod | Wait 15 s: the lease expires and another pod takes it. If it doesn't, check that some pod is ready. |
-| Validator down | Fix the validator; nothing to do in the game. |
+| Validator down | Fix the validator; nothing to do in the game. Each pod's circuit breaker sends answers to the vote without asking it, and closes by itself on the first good probe (ADR 0128). |
 | A game played one round more than `MAX_ROUNDS` | Expected only while pods from before ADR 0121 and after it sweep rooms together (the first rollout of that change): an old pod starts a round from the last round's results pause. The extra round ends the game normally. Outside such a rollout it's a bug in the end check (`isGameOver` in `apps/game/src/engine.ts`). |
 | The end screen's "משחק חוזר עם אותם שחקנים" (a new game with the same players) shows "unavailable" about 12 s after the tap | Pods from before ADR 0123 never answer `room:rematch` (only while that change rolls out). Otherwise Redis errors (`game_redis_errors_total`), or `busy`: five lost races in a row on one ended room | Wait for the rollout; Redis, as above. Players can still open a room and share its code. `game_rematches_total` shows rematches going through |
 | In games with bots, the bots answer nothing (every bot line `empty`, round after round); `game_bot_word_lookups_total{outcome="failed"}` rising | The game can't get the bots' words: the validator is down or slow (over 1.5 s), or it predates `POST /v1/words` (404 in the warning `no words for the bots`). The game goes on; the bots sit those rounds out, with no strike | Fix the validator, or finish its rollout. Nothing to do in the game |
