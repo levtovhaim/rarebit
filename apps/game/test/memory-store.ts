@@ -66,6 +66,9 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
     async tokenHash(code: string, playerId: string) {
       return tokens.get(code)?.get(playerId) ?? null;
     },
+    async deleteToken(code: string, playerId: string) {
+      tokens.get(code)?.delete(playerId);
+    },
     async acceptAnswer(code: string, round: number, playerId: string, answer: string) {
       const r = read(code);
       if (!r) return "not_found";
@@ -103,6 +106,12 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
         .map((raw) => JSON.parse(raw) as Room)
         .filter((r) => r.deadline !== null && r.deadline <= before)
         .map((r) => r.code);
+    },
+    async overdueRooms(before: number) {
+      return [...rooms.values()].filter((raw) => {
+        const d = (JSON.parse(raw) as Room).deadline;
+        return d !== null && d <= before;
+      }).length;
     },
     async claim() {
       return true;

@@ -98,7 +98,7 @@ test("a whole game: rounds, deadlines, answers, results, the end", () => {
     ["אַרְיֵה", "valid", "valid", 5, false],
     ["בבון", "invalid", "invalid", 0, true],
   ]);
-  assert.deepEqual(Object.keys(r1.standings[0]).sort(), ["eliminated", "id", "nickname", "score", "strikes"]);
+  assert.deepEqual(Object.keys(r1.standings[0]).sort(), ["eliminated", "id", "left", "nickname", "score", "strikes"]);
   const s1 = engine.sync(code);
   assert.equal(s1.phase, "results");
   assert.deepEqual(s1.lastResults.answers, r1.answers);
@@ -212,7 +212,7 @@ test("leave: before the game the seat is gone and the host moves on; in it, the 
   let s = engine.sync(host.room.code);
   assert.deepEqual(s.players.map((p) => p.nickname), ["אבי"]);
   assert.equal(s.hostId, other.player.id);
-  expectError(() => engine.resume(host.room.code, host.player.id, host.token, "c9"), "not_found");
+  expectError(() => engine.resume(host.room.code, host.player.id, host.token, "c9"), "bad_token"); // its token went with it
   engine.leave(host.room.code, other.player.id);
   expectError(() => engine.sync(host.room.code), "not_found"); // empty: gone
 
@@ -221,6 +221,59 @@ test("leave: before the game the seat is gone and the host moves on; in it, the 
   s = t.engine.sync(t.code);
   assert.equal(s.players[2].left, true);
   expectError(() => t.engine.answer(t.code, t.players[2], 1, "אריה"), "not_playing");
+});
+
+test("leave during the game (ADR 0131): the token goes, the points stay, ranked last and can't win; the host role moves on", () => {
+  const { engine, rec, clock, code, players, tokens } = started(3);
+  const [host, a, b] = players;
+  engine.answer(code, host, 1, "אריה"); // 10, the round's only answer
+  clock.advance(20_000 + GRACE_MS + 5_000 + GRACE_MS); // results, then round 2
+  assert.equal(engine.sync(code).round, 2);
+  engine.leave(code, host);
+  const s = engine.sync(code);
+  assert.equal(s.players[0].left, true);
+  assert.equal(s.hostId, a);
+  expectError(() => engine.resume(code, host, tokens[0], "c9"), "bad_token");
+  engine.leave(code, host); // again: nothing
+  engine.answer(code, a, 2, "ארנב");
+  clock.advance(20_000 + GRACE_MS + 5_000 + GRACE_MS);
+  const [end] = rec.of("game:end");
+  assert.deepEqual(end.winners, [a]); // 10 each with the leaver, who can't win
+  assert.deepEqual(end.standings.map((p) => [p.id, p.score, p.left]), [
+    [a, 10, false],
+    [b, 0, false],
+    [host, 10, true],
+  ]);
+  assert.equal(end.standings.find((p) => p.id === host).strikes, 0); // no strike for the round they left
+});
+
+test("leave in the vote (ADR 0131): the leaver's answer leaves it, and a vote left with nothing to vote on ends now", () => {
+  const { engine, rec, clock, code, players } = started(3);
+  const [a, b, c] = players;
+  engine.answer(code, a, 1, "אפרוחון"); // not listed: to the vote
+  engine.answer(code, b, 1, "אריה");
+  clock.advance(20_000 + GRACE_MS);
+  assert.equal(engine.sync(code).phase, "voting");
+  engine.leave(code, a);
+  assert.deepEqual(engine.sync(code).voting, []);
+  expectError(() => engine.vote(code, c, 1, a, true), "not_found");
+  clock.advance(GRACE_MS); // not the vote's 5 s
+  const [r] = rec.of("round:results");
+  assert.deepEqual(r.answers.map((x) => x.playerId), [b, c]);
+});
+
+test("leave from the final ranking (ADR 0131): still in it as it finished, disconnected, without a token", () => {
+  const { engine, code, players, tokens } = ended();
+  const [host, guest] = players;
+  const before = engine.sync(code).winners;
+  engine.leave(code, guest);
+  const s = engine.sync(code);
+  assert.equal(s.players[1].left, false);
+  assert.equal(s.players[1].connected, false);
+  assert.deepEqual(s.winners, before);
+  expectError(() => engine.resume(code, guest, tokens[1], "c9"), "bad_token");
+  expectError(() => engine.rematch(code, guest, "c9"), "not_in_room");
+  assert.equal(engine.rematch(code, host, "c0b").room.type, "private"); // the others still can
 });
 
 test("quick play: one open room, a countdown from the minimum, numbered nicknames", () => {

@@ -232,6 +232,11 @@ export function createStore(redis: Redis, opts: StoreOptions) {
       return (await redis.hGet(tokensKey(code), playerId)) ?? null;
     },
 
+    /** Drops a player's token: a seat given up can't be resumed with it (ADR 0131). */
+    async deleteToken(code: string, playerId: string): Promise<void> {
+      await redis.hDel(tokensKey(code), playerId);
+    },
+
     /** "ok", or the GameError code the answer is refused with. */
     async acceptAnswer(code: string, round: number, playerId: string, answer: string): Promise<string> {
       return String(
@@ -269,6 +274,11 @@ export function createStore(redis: Redis, opts: StoreOptions) {
     /** Rooms whose phase ended at or before `before`, oldest first. */
     async dueRooms(before: number, limit: number): Promise<string[]> {
       return redis.zRangeByScore(DEADLINES, "-inf", before, { LIMIT: { offset: 0, count: limit } });
+    },
+
+    /** Rooms whose phase ended at or before `before` and that still wait for a pod to advance them. A room a pod is advancing has its entry pushed past now by the lease (CLAIM), so it isn't counted. */
+    async overdueRooms(before: number): Promise<number> {
+      return redis.zCount(DEADLINES, "-inf", before);
     },
 
     async claim(code: string, owner: string, leaseMs: number, now: number): Promise<boolean> {

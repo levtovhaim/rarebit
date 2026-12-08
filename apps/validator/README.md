@@ -98,6 +98,7 @@ The game caches it; it changes only with a content load. A 503 means Postgres fa
 | `validator_fuzzy_candidates_truncated_total` | `use`: `match` (the typo match), `suggest` (a "did you mean …?" lookup) | typo searches whose length band held more entries than `VALIDATOR_FUZZY_CANDIDATES`, so only the first ones (alphabetically) were compared: a typo of a later entry came back `unknown`, or got no offer. Each one also logs a warning with the category, the letter and the limit. Expected to stay 0 ([runbook](../../docs/runbooks/validator.md#fix)) |
 | `validator_draining` | | 1 during shutdown |
 | `validator_content_normalizer_mismatch` | | 1 when the loaded keys came from another normalizer version than this binary's: expected briefly during a rollout, a problem if it lasts ([issue 24](https://github.com/levtovhaim/rarebit/issues/24)) |
+| `validator_words_loaded` | `category` | word-list entries served per live category, counted on the readiness check's own connection when it first sees a content load (once per `migrate` that changed the lists, per pod); no series before the first count. A retired category drops out; one that suddenly shrinks or reads 0 lost its file's words |
 
 Logs are JSON on stdout. They never contain the answer text (player input) or the database password.
 
