@@ -46,34 +46,6 @@ function Head(props: { room: RoomSnapshot; state: State }) {
 
 // ---- Home ---------------------------------------------------------------------------------
 
-/** A row from the paper game, for the letter ב: what a round asks for, at a glance. */
-const EXAMPLE: Array<[string, string]> = [
-  ["ארץ", "בלגיה"],
-  ["עיר", "באר שבע"],
-  ["חי", "ברווז"],
-  ["צומח", "בננה"],
-  ["שם", "בני"],
-  ["מקצוע", "בנאי"],
-];
-
-function Example() {
-  return (
-    <figure className="example" aria-label={T.exampleLabel}>
-      <span className="example-letter" aria-hidden="true">
-        ב
-      </span>
-      <dl>
-        {EXAMPLE.map(([category, answer]) => (
-          <div key={category}>
-            <dt>{category}</dt>
-            <dd>{answer}</dd>
-          </div>
-        ))}
-      </dl>
-    </figure>
-  );
-}
-
 export function Home(props: ScreenProps & { prefillCode: string | null }) {
   const [nickname, setNickname] = useState(loadNickname);
   const [code, setCode] = useState(props.prefillCode ?? "");
@@ -113,14 +85,17 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
         <span aria-live="polite">{online ? "" : T.connecting}</span>
       </header>
       <div className="sheet-body">
-        <h1 className="display wordmark">
-          ארץ עיר
-          <small dir="ltr" translate="no">
-            RAREBIT
-          </small>
+        <h1 className="display wordmark" translate="no">
+          {T.name}{" "}
+          <small dir="ltr">tiktakot</small>
         </h1>
         <p className="lead">{T.tagline}</p>
-        <Example />
+        <h2 className="howto-title">{T.howToTitle}</h2>
+        <ul className="howto">
+          {T.howTo.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
         <div className="field">
           <label htmlFor="nickname">{T.nicknameLabel}</label>
           <input
@@ -215,8 +190,8 @@ export function Lobby(props: ScreenProps) {
   const sheet = typeof navigator.share === "function";
 
   async function share() {
-    const text = `בואו לשחק ארץ עיר. קוד החדר: ${room.code}`;
-    setShared(await shareLink({ title: "Rarebit", text, url: link }, browserWays(navigator, () => copyFromInput(linkField.current))));
+    const text = `בואו לשחק ${T.name}. קוד החדר: ${room.code}`;
+    setShared(await shareLink({ title: T.name, text, url: link }, browserWays(navigator, () => copyFromInput(linkField.current))));
   }
 
   async function playBots() {

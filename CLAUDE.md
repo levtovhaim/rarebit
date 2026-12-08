@@ -1,6 +1,6 @@
 # Rarebit: a real-time Hebrew word game on an internal developer platform
 
-**Rarebit** is a multiplayer word game in the style of **Eretz Ir (ארץ עיר)**, played from phones: in a private room with a room code, or in public quick play with other players. The rarer your valid answer, the more points it scores. Around it is an internal developer platform (IDP) built so many contributors, human or AI agent, can ship in parallel safely. It includes:
+**Rarebit** is a multiplayer word game in the style of **Eretz Ir (ארץ עיר)**, played from phones: in a private room with a room code, or in public quick play with other players. The rarer your valid answer, the more points it scores. Players see it as **tiktakot** (טיק טאק אות): that name is only in the UI (`apps/web`), and `rarebit` stays the name everywhere else (code, images, infra, docs). Around it is an internal developer platform (IDP) built so many contributors, human or AI agent, can ship in parallel safely. It includes:
 - golden-path templates
 - one shared Helm chart
 - reusable CI

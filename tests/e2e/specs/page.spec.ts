@@ -7,11 +7,32 @@ test("the page is Hebrew and right to left", async ({ page }) => {
   const html = page.locator("html");
   await expect(html).toHaveAttribute("lang", "he");
   await expect(html).toHaveAttribute("dir", "rtl");
-  await expect(page.getByRole("heading", { level: 1, name: /ארץ עיר/ })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: /טיק טאק אות/ })).toBeVisible();
   await expect(page.getByText("ארץ עיר לטלפון. התשובה הנדירה מנצחת.")).toBeVisible();
   // Latin text inside the Hebrew page keeps its own direction.
-  await expect(page.getByText("RAREBIT", { exact: true })).toHaveAttribute("dir", "ltr");
+  await expect(page.getByText("tiktakot", { exact: true })).toHaveAttribute("dir", "ltr");
   await expect(page.getByLabel("קוד חדר")).toHaveAttribute("dir", "ltr");
+  // How to play, in a few short lines.
+  await expect(page.getByRole("heading", { level: 2, name: "איך משחקים" })).toBeVisible();
+  await expect(page.getByRole("listitem")).toHaveCount(4);
+});
+
+test("the name stays on one line, inside the page, on narrow phones", async ({ page }) => {
+  for (const width of [320, 375, 414]) {
+    await page.setViewportSize({ width, height: 800 });
+    await openHome(page);
+    const fit = await page.evaluate(async () => {
+      await document.fonts.ready;
+      const heading = document.querySelector("h1")!;
+      const name = [...heading.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim() !== "")!;
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      const text = range.getBoundingClientRect();
+      const column = heading.getBoundingClientRect();
+      return { lines: range.getClientRects().length, inside: text.left >= column.left - 0.5 && text.right <= column.right + 0.5 };
+    });
+    expect(fit, `${width} px wide`).toEqual({ lines: 1, inside: true });
+  }
 });
 
 test("a nickname that breaks the rule is explained, not sent", async ({ page }) => {
@@ -21,7 +42,7 @@ test("a nickname that breaks the rule is explained, not sent", async ({ page }) 
   await page.getByRole("button", { name: /^פתיחת חדר/ }).click();
   await expect(page.getByText("כינוי צריך 2–16 אותיות בעברית או באנגלית, ספרות או רווחים.")).toBeVisible();
   await expect(nickname).toHaveAttribute("aria-invalid", "true");
-  await expect(page.getByRole("heading", { level: 1, name: /ארץ עיר/ })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: /טיק טאק אות/ })).toBeVisible();
 });
 
 test("the room code is typed in capitals, and a join link fills it in", async ({ page }) => {
