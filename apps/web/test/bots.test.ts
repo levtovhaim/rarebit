@@ -63,8 +63,8 @@ const seat: Seat = { roomCode: "K7Q2MX", playerId: "p1", token: "t".repeat(32), 
 const inRoom = (over: Partial<RoomSnapshot> = {}): State => ({ ...initialState, connection: "online", seat, room: room(over) });
 
 /** The page's markup of one screen. */
-function render(screen: (props: { state: State; conn: GameConnection }) => ReactNode, state: State, conn = {} as GameConnection): string {
-  return renderToStaticMarkup(createElement(screen, { state, conn }));
+function render(screen: (props: { state: State; conn: GameConnection; askLeave: () => void }) => ReactNode, state: State, conn = {} as GameConnection): string {
+  return renderToStaticMarkup(createElement(screen, { state, conn, askLeave: () => {} }));
 }
 
 /** The markup of each list item (a player, a result line) that names this nickname. */
@@ -195,7 +195,7 @@ describe("the bot tag", () => {
 function lobbyButton(state: State, conn: GameConnection, text: string): ReactElement<{ onClick?: () => void; disabled?: boolean }> {
   let tree: ReactNode = null;
   function Capture() {
-    tree = Lobby({ state, conn });
+    tree = Lobby({ state, conn, askLeave: () => {} });
     return tree;
   }
   renderToStaticMarkup(createElement(Capture));

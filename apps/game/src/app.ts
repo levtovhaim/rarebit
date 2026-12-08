@@ -12,7 +12,7 @@ import type { Config } from "./config.js";
 import { createEngine, GRACE_MS } from "./engine.js";
 import { clientAddress, createLimits } from "./limits.js";
 import type { Logger } from "./log.js";
-import { createMetrics } from "./metrics.js";
+import { createMetrics, ROOM_OVERDUE_SECONDS } from "./metrics.js";
 import { attachSockets } from "./socket.js";
 import { createStore, type Redis } from "./store.js";
 import { createValidatorClient, type ValidatorClient } from "./validator.js";
@@ -100,6 +100,7 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
     },
     playersConnected: () => io.engine.clientsCount,
     draining: () => draining,
+    roomsOverdue: () => (redisUp() ? store.overdueRooms(now() - ROOM_OVERDUE_SECONDS * 1000) : Promise.resolve(0)),
     redisMemory: async () => {
       if (!redisUp()) return null;
       const info = await redis.info("memory");

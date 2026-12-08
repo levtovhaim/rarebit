@@ -175,7 +175,11 @@ for c in "${checks[@]}"; do
   assert "check $c: runs only when picked" test "$(yq ".jobs[\"$c\"].if" "$ci")" = "$want"
   assert "check $c: needs the changes job" test "$(yq ".jobs[\"$c\"].needs | contains([\"changes\"])" "$ci")" = true
 done
-jobs="$(yq -o=json -I0 '.jobs | keys | map(select(. != "ci-ok")) | sort' "$ci")"
+# The one job after ci-ok is the report on main (ADR 0132): it runs when ci-ok failed, and isn't a check.
+after="$(yq -o=json -I0 '[.jobs | to_entries[] | select([.value.needs // []] | flatten | any_c(. == "ci-ok")) | .key] | sort' "$ci")"
+assert "only the report on main runs after ci-ok" test "$after" = '["report-on-main"]'
+[ "$after" = '["report-on-main"]' ] || echo "  jobs after ci-ok: $after" >&2
+jobs="$(yq -o=json -I0 '.jobs | keys | map(select(. != "ci-ok" and . != "report-on-main")) | sort' "$ci")"
 needs="$(yq -o=json -I0 '.jobs["ci-ok"].needs | sort' "$ci")"
 assert "ci-ok waits for every other job" test "$jobs" = "$needs"
 [ "$jobs" = "$needs" ] || echo "  jobs: $jobs, ci-ok needs: $needs" >&2
@@ -222,7 +226,24 @@ deploy platform/env.sh the render test checks the kinds prod's teardown deletes
 cli deploy/argocd/apps/previews.yaml plat new-service's tests find where it adds a service to the previews
 cli infra/live/_global/shared.hcl plat new-service's tests find where it adds a service's image repositories
 deploy infra/live/_global/shared.hcl the render test checks the ExternalSecrets read its alerting parameters
+deploy apps/game/Dockerfile the render test checks the teardown trigger runs the game's runtime image
 EOF
+
+# Every file outside deploy/ that the deploy tests read ($root/<path> in deploy/test/) is a path the deploy check,
+# or every check, covers: a change to it alone must run them before it merges, not first on main (it once didn't:
+# apps/game/Dockerfile, main run 47655060670).
+covered_by_deploy() {
+  yq -o=json -I0 '[.checks.deploy[], .all[]]' "$real" |
+    jq -e --arg p "$1" 'any(.[]; if endswith("/") then . as $d | ($p + "/") | startswith($d) else . == $p end)' >/dev/null
+}
+# shellcheck disable=SC2016 # $root is matched literally in the deploy tests' source
+read_by_deploy="$(grep -ohE '\$root/[A-Za-z0-9_./-]*[A-Za-z0-9_-]' "$root"/deploy/test/*.sh "$root"/deploy/test/*.mjs 2>/dev/null |
+  sed 's|^\$root/||' | sort -u)"
+assert "the deploy tests' reads were found (apps/game/Dockerfile among them)" grep -qxF apps/game/Dockerfile <<<"$read_by_deploy"
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  assert "the deploy check covers $p, which the deploy tests read" covered_by_deploy "$p"
+done <<<"$read_by_deploy"
 
 # Every workflow ci.yml runs, directly or through another one, and every local action a step of one
 # uses, is wiring: a change to it runs every check. Found from the jobs' and steps' own `uses:` (not
