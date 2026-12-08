@@ -166,7 +166,18 @@ for env in "${environments[@]}"; do
     # The matrix merges these keys with the cluster generator's own (name, server, project, metadata...),
     # and the cluster's win: a file's "project" was replaced by the cluster's empty one. Only these keys.
     assert "$id: only the keys the platform ApplicationSet reads" \
-      yq -e '(keys - ["addon", "namespace", "appProject", "createNamespace", "chart", "manifests"]) | length == 0' "$f"
+      yq -e '(keys - ["addon", "namespace", "appProject", "createNamespace", "chart", "manifests", "ignoreDifferences"]) | length == 0' "$f"
+    # Fields Argo CD neither compares nor changes (ADR 0124): each entry names one object, by kind and name, never
+    # a whole kind, and the fields as JSON pointers or jq paths. Nothing else, so drift can't hide behind it.
+    if [ "$(yq 'has("ignoreDifferences")' "$f")" = true ]; then
+      assert "$id: ignoreDifferences names one object per entry, by kind and name, and its fields" \
+        yq -e '(.ignoreDifferences | tag == "!!seq" and length > 0) and ([.ignoreDifferences[] | select(tag != "!!map"
+          or ((keys - ["group", "kind", "name", "jsonPointers", "jqPathExpressions"]) | length > 0)
+          or ((.kind // "") | test("^[A-Z][A-Za-z]+$") | not) or ((.name // "") | test("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$") | not)
+          or (((.jsonPointers // []) + (.jqPathExpressions // [])) | length == 0))] | length == 0)' "$f"
+      assert "$id: the platform ApplicationSet keeps those fields on sync too (RespectIgnoreDifferences)" \
+        yq -e '.spec.template.spec.syncPolicy.syncOptions | contains(["RespectIgnoreDifferences=true"])' "$root/deploy/argocd/apps/platform.yaml"
+    fi
     assert "$id: the add-on is named after its file" test "$addon.yaml" = "$(basename "$f")"
     assert "$id: the add-on and namespace are Kubernetes names" \
       yq -e '(.addon | test("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")) and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))' "$f"
@@ -374,6 +385,22 @@ while IFS= read -r f; do
     allowed="$(yq "select(.metadata.name == \"$(yq '.appProject' "$f")\") | .spec.destinations[].namespace" "$projects")"
     outside="$(yq ea -N '.metadata.namespace | select(. != null)' "$out" | sort -u | grep -vxF "$allowed")"
     assert "$env/$addon: nothing outside its project's namespaces${outside:+ (in: $(tr '\n' ' ' <<<"$outside"))}" test -z "$outside"
+    # A chart that makes its certificates at render time (Helm's genCA) makes a new CA and key at every render,
+    # and Argo CD renders again whenever its cache misses: a sync can then pair a webhook's caBundle from one
+    # render with the Secret from another, and the API server refuses the webhook (ADR 0124). Each webhook
+    # configuration that comes with a caBundle, and each Secret that comes with a TLS key, is in the add-on's
+    # ignoreDifferences with those fields. Each entry there names an object the chart renders: an entry a chart
+    # update left behind would ignore nothing. yq e, not ea: one document at a time (ea's + joins every name
+    # with every kind).
+    made="$(yq e -N 'select((.kind == "MutatingWebhookConfiguration" or .kind == "ValidatingWebhookConfiguration")
+      and ([.webhooks[]?.clientConfig.caBundle // ""] | map(select(. != "")) | length > 0)) | .kind + "/" + .metadata.name' "$out"
+      yq e -N 'select(.kind == "Secret" and ((.data // {}) | has("tls.key"))) | .kind + "/" + .metadata.name' "$out")"
+    kept="$(yq '.ignoreDifferences[]? | select((.kind == "Secret" and ((.jsonPointers // []) | contains(["/data"])))
+      or (.kind != "Secret" and ((.jqPathExpressions // []) | contains([".webhooks[]?.clientConfig.caBundle"])))) | .kind + "/" + .name' "$f")"
+    loose="$(grep -vxF -f <(printf '%s\n' "$kept") <<<"$made" | grep -v '^$' || true)"
+    assert "$env/$addon: what its chart generates at each render is in its ignoreDifferences${loose:+ (not: $(tr '\n' ' ' <<<"$loose"))}" test -z "$loose"
+    stale="$(yq '.ignoreDifferences[]? | .kind + "/" + .name' "$f" | grep -vxF -f <(yq e -N 'select(.kind != null) | .kind + "/" + .metadata.name' "$out") || true)"
+    assert "$env/$addon: each ignoreDifferences entry names an object its chart renders${stale:+ (not: $(tr '\n' ' ' <<<"$stale"))}" test -z "$stale"
   else
     bad "$env/$addon renders: $(grep -m1 -v '^$' "$out.err")"
   fi
@@ -638,7 +665,7 @@ for f in "$apps_dir"/*.yaml; do
   # key would vanish without an error. Only the keys the template is known to need.
   keys() { grep -oE '^[[:space:]]*(- )?[A-Za-z][A-Za-z0-9]*:' | sed -E 's/^[[:space:]]*(- )?//; s/:$//' | sort -u; }
   extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.templatePatch // ""' "$f" | keys |
-    grep -vxE 'spec|sources|repoURL|chart|targetRevision|helm|releaseName|valueFiles|ref|path|values|valuesObject')"
+    grep -vxE 'spec|sources|repoURL|chart|targetRevision|helm|releaseName|valueFiles|ref|path|values|valuesObject|ignoreDifferences')"
   assert "$id: its templatePatch holds only the keys it's known to need${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
   extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.template.spec.sources[]?.helm.values // ""' "$f" | keys |
     grep -vxE 'global|image|registry|tag')"

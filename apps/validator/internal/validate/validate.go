@@ -56,8 +56,27 @@ type Store interface {
 	CategoryExists(ctx context.Context, category string) (bool, error)
 	FindByKey(ctx context.Context, category, key string) (word string, found bool, err error)
 	FindBySpellingKey(ctx context.Context, category, spellingKey string) (word string, found bool, err error)
+	// FuzzyCandidates returns up to limit entries that start with firstLetter and whose keys have
+	// minLen to maxLen letters, in alphabetical order.
 	FuzzyCandidates(ctx context.Context, category, firstLetter string, minLen, maxLen, limit int) ([]Candidate, error)
 }
+
+// Truncation is a typo search that found more entries than the candidate limit, so it compared
+// only the first ones (alphabetically): an entry after them can't match. data/tools/check_data.py
+// keeps every (category, first letter) group within the default limit, so under the default a
+// truncation means the limit was lowered.
+type Truncation struct {
+	Use      string // TruncatedMatch or TruncatedSuggest
+	Category string
+	Letter   string
+	Limit    int
+}
+
+// The searches a Truncation comes from.
+const (
+	TruncatedMatch   = "match"   // Validate's one-edit typo match
+	TruncatedSuggest = "suggest" // Suggest's closest entry
+)
 
 // Request errors: the caller sent something the game should never send.
 var (
@@ -82,11 +101,30 @@ type Validator struct {
 	store           Store
 	maxRunes        int
 	fuzzyCandidates int
+	onTruncated     func(Truncation)
 }
 
 // New returns a Validator. maxRunes caps the answer length; fuzzyCandidates caps the typo search.
 func New(store Store, maxRunes, fuzzyCandidates int) *Validator {
 	return &Validator{store: store, maxRunes: maxRunes, fuzzyCandidates: fuzzyCandidates}
+}
+
+// OnTruncated sets the function called for every typo search cut at the candidate limit (the
+// server counts and logs them). Set it before the Validator serves requests.
+func (v *Validator) OnTruncated(f func(Truncation)) { v.onTruncated = f }
+
+// candidates returns the entries a typo search compares: at most the limit, the first ones in the
+// store's order. It asks the store for one more, to tell a band that fills the limit exactly
+// (nothing cut) from one that doesn't fit, and reports only the second.
+func (v *Validator) candidates(ctx context.Context, use, category, letter string, minLen, maxLen int) ([]Candidate, error) {
+	found, err := v.store.FuzzyCandidates(ctx, category, letter, minLen, maxLen, v.fuzzyCandidates+1)
+	if err != nil || len(found) <= v.fuzzyCandidates {
+		return found, err
+	}
+	if v.onTruncated != nil {
+		v.onTruncated(Truncation{Use: use, Category: category, Letter: letter, Limit: v.fuzzyCandidates})
+	}
+	return found[:v.fuzzyCandidates], nil
 }
 
 // Validate checks one answer.
@@ -134,7 +172,7 @@ func (v *Validator) Validate(ctx context.Context, category, letter, answer strin
 		}
 	}
 	if letters >= minFuzzyLetters {
-		candidates, err := v.store.FuzzyCandidates(ctx, category, letter, letters-1, letters+1, v.fuzzyCandidates)
+		candidates, err := v.candidates(ctx, TruncatedMatch, category, letter, letters-1, letters+1)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -180,7 +218,7 @@ func (v *Validator) Suggest(ctx context.Context, category, letter, answer string
 	if len(key) == minSuggestLetters {
 		limit = 1
 	}
-	candidates, err := v.store.FuzzyCandidates(ctx, category, letter, len(key)-limit, len(key)+limit, v.fuzzyCandidates)
+	candidates, err := v.candidates(ctx, TruncatedSuggest, category, letter, len(key)-limit, len(key)+limit)
 	if err != nil {
 		return "", err
 	}

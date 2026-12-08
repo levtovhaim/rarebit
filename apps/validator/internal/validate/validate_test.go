@@ -3,6 +3,7 @@ package validate
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -198,5 +199,78 @@ func TestEdits(t *testing.T) {
 		if got := edits([]rune(tt.a), []rune(tt.b)); got != tt.want {
 			t.Errorf("edits(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
 		}
+	}
+}
+
+// A typo search compares at most the limit of entries, the first ones alphabetically, and
+// reports a cut only when its band holds more: a band that fills the limit exactly loses nothing.
+func TestFuzzyCandidatesTruncated(t *testing.T) {
+	store := &fakeStore{words: map[string][]string{ // alphabetical, as the store returns them
+		// Four letters: the typo band of a four-letter answer (3 to 5 letters).
+		"four": {"אבגד", "אבגה", "אחחח"},
+		// Seven letters: outside a five-letter answer's typo band (4 to 6), inside its
+		// suggestion band (3 to 7), so only Suggest's own search sees them.
+		"seven": {"אבגדהזח", "אבגדהזט", "אחחחחחח"},
+	}}
+	tests := []struct {
+		name     string
+		suggest  bool
+		category string
+		answer   string
+		limit    int
+		want     string         // the matched or suggested entry; "" for none
+		wantCuts map[string]int // reports by use
+	}{
+		{"match: more entries than the limit, the one after the cut can't match", false, "four", "אחחט", 2, "", map[string]int{"match": 1}},
+		{"match: exactly the limit", false, "four", "אחחט", 3, "אחחח", map[string]int{}},
+		{"match: fewer than the limit", false, "four", "אחחט", 4, "אחחח", map[string]int{}},
+		{"suggest: more entries than the limit, the one after the cut can't be offered", true, "seven", "אחחחח", 2, "", map[string]int{"suggest": 1}},
+		{"suggest: exactly the limit", true, "seven", "אחחחח", 3, "אחחחחחח", map[string]int{}},
+		{"suggest: fewer than the limit", true, "seven", "אחחחח", 4, "אחחחחחח", map[string]int{}},
+		// Suggest validates first: a four-letter answer's typo band is cut before its own search is.
+		{"suggest after a cut match search", true, "four", "אטטט", 2, "", map[string]int{"match": 1, "suggest": 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := New(store, 64, tt.limit)
+			cuts := map[string]int{}
+			v.OnTruncated(func(c Truncation) {
+				cuts[c.Use]++
+				if c.Category != tt.category || c.Letter != "א" || c.Limit != tt.limit {
+					t.Errorf("Truncation = %+v, want category %q, letter א, limit %d", c, tt.category, tt.limit)
+				}
+			})
+			var got string
+			if tt.suggest {
+				var err error
+				if got, err = v.Suggest(context.Background(), tt.category, "א", tt.answer); err != nil {
+					t.Fatalf("Suggest() error: %v", err)
+				}
+			} else {
+				out, err := v.Validate(context.Background(), tt.category, "א", tt.answer)
+				if err != nil {
+					t.Fatalf("Validate() error: %v", err)
+				}
+				got = out.Entry
+			}
+			if got != tt.want {
+				t.Errorf("entry = %q, want %q", got, tt.want)
+			}
+			if !maps.Equal(cuts, tt.wantCuts) {
+				t.Errorf("truncations = %v, want %v", cuts, tt.wantCuts)
+			}
+		})
+	}
+}
+
+// Without a function set, a cut search still answers from the first entries.
+func TestFuzzyCandidatesTruncatedWithoutHook(t *testing.T) {
+	v := New(&fakeStore{words: map[string][]string{"four": {"אבגד", "אבגה", "אחחח"}}}, 64, 2)
+	out, err := v.Validate(context.Background(), "four", "א", "אבגז")
+	if err != nil {
+		t.Fatalf("Validate() error: %v", err)
+	}
+	if out.Result != Valid || out.Entry != "אבגד" {
+		t.Errorf("Validate() = %+v, want a fuzzy match on אבגד", out)
 	}
 }

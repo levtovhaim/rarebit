@@ -21,9 +21,11 @@ import (
 )
 
 // Validator checks one answer, or finds the entry closest to it (validate.Validator in production).
+// New hands it the function that counts and logs a typo search cut at the candidate limit.
 type Validator interface {
 	Validate(ctx context.Context, category, letter, answer string) (validate.Outcome, error)
 	Suggest(ctx context.Context, category, letter, answer string) (string, error)
+	OnTruncated(func(validate.Truncation))
 }
 
 // Catalog lists the playable categories (store.Store in production).
@@ -82,6 +84,7 @@ type Server struct {
 	draining     atomic.Bool
 	answers      *prometheus.CounterVec
 	suggestions  *prometheus.CounterVec
+	truncated    *prometheus.CounterVec
 	suggestSlots chan struct{}
 	handler      http.Handler
 }
@@ -107,6 +110,13 @@ func New(opts Options) *Server {
 		Name: "validator_suggestions_total",
 		Help: "Suggestion requests by outcome: suggested, none, busy (refused: too many at once), timeout.",
 	}, []string{"outcome"})
+	s.truncated = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "validator_fuzzy_candidates_truncated_total",
+		Help: "Typo searches that found more entries than VALIDATOR_FUZZY_CANDIDATES and compared only the first ones, by use: match, suggest.",
+	}, []string{"use"})
+	for _, use := range []string{validate.TruncatedMatch, validate.TruncatedSuggest} {
+		s.truncated.WithLabelValues(use) // both series from the start, at 0, so increase() sees the first one
+	}
 	draining := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "validator_draining", Help: "1 while the process is shutting down and /readyz fails.",
 	}, func() float64 { return boolGauge(s.draining.Load()) })
@@ -114,7 +124,8 @@ func New(opts Options) *Server {
 		Name: "validator_content_normalizer_mismatch",
 		Help: "1 when the loaded word-list keys came from another normalizer version than this binary's.",
 	}, func() float64 { return boolGauge(s.normalizerMismatch()) })
-	reg.MustRegister(requests, duration, s.answers, s.suggestions, draining, mismatch)
+	reg.MustRegister(requests, duration, s.answers, s.suggestions, s.truncated, draining, mismatch)
+	opts.Validator.OnTruncated(s.fuzzyCandidatesTruncated)
 
 	mux := http.NewServeMux()
 	route := func(pattern, name string, h http.HandlerFunc) {
@@ -283,6 +294,15 @@ func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
 	}
 	s.suggestions.WithLabelValues(outcome).Inc()
 	writeJSON(w, http.StatusOK, body)
+}
+
+// fuzzyCandidatesTruncated counts and logs a typo search that compared only the first
+// VALIDATOR_FUZZY_CANDIDATES entries of its band: a typo of an entry after them is reported
+// unknown, or gets no suggestion. The answer stays out of the log; the letter is one of the 22.
+func (s *Server) fuzzyCandidatesTruncated(t validate.Truncation) {
+	s.truncated.WithLabelValues(t.Use).Inc()
+	s.opts.Log.Warn("typo search cut at the candidate limit: entries after it can't match",
+		"use", t.Use, "category", t.Category, "letter", t.Letter, "limit", t.Limit)
 }
 
 func (s *Server) categories(w http.ResponseWriter, r *http.Request) {

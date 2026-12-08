@@ -33,7 +33,7 @@ The answer comes back `valid`, `invalid` or `unknown`. The game sends unknown an
 | `invalid` | `reason`: `wrong_letter`, `empty` (nothing left after normalizing) or `too_long` | ישראל for the letter ב → `wrong_letter` |
 | `unknown` | | not in the list |
 
-Every response carries `key`, the answer's normalized form (empty for `too_long`). The lookup order is the one the library's README prescribes: exact, then variant, then fuzzy among entries with the same first letter and a length within one. That's up to four indexed queries per answer, the category check included.
+Every response carries `key`, the answer's normalized form (empty for `too_long`). The lookup order is the one the library's README prescribes: exact, then variant, then fuzzy among entries with the same first letter and a length within one (at most `VALIDATOR_FUZZY_CANDIDATES` of them, see Configuration). That's up to four indexed queries per answer, the category check included.
 
 Errors from `/v1/validate` are JSON, `{"error": "<code>", "message": "..."}`:
 
@@ -78,6 +78,7 @@ The game caches it; it changes only with a content load. A 503 means Postgres fa
 | `validator_http_request_duration_seconds` | `route`, `code` | latency |
 | `validator_answers_total` | `result`, `detail` (the match or the reason) | the share of `unknown` answers shows thin word lists |
 | `validator_suggestions_total` | `outcome`: `suggested`, `none`, `busy`, `timeout` | how often a "did you mean …?" finds a word; `busy` and `timeout` are lookups refused to protect validation |
+| `validator_fuzzy_candidates_truncated_total` | `use`: `match` (the typo match), `suggest` (a "did you mean …?" lookup) | typo searches whose length band held more entries than `VALIDATOR_FUZZY_CANDIDATES`, so only the first ones (alphabetically) were compared: a typo of a later entry came back `unknown`, or got no offer. Each one also logs a warning with the category, the letter and the limit. Expected to stay 0 ([runbook](../../docs/runbooks/validator.md#fix)) |
 | `validator_draining` | | 1 during shutdown |
 | `validator_content_normalizer_mismatch` | | 1 when the loaded keys came from another normalizer version than this binary's: expected briefly during a rollout, a problem if it lasts ([issue 24](https://github.com/levtovhaim/rarebit/issues/24)) |
 
@@ -94,7 +95,7 @@ Environment variables, all checked at startup; the process exits with every prob
 | `VALIDATOR_DATA_DIR` | `/data` | `migrate` only: the directory that holds `categories/` |
 | `VALIDATOR_MIGRATE_DB_WAIT` | `10m` | `migrate` only: how long it waits for the database to accept connections (0–30m), trying again after 1 s, 2 s, 4 s … then every 10 s. A wrong password or database name fails at once. On a fresh cluster the Job starts before Postgres exists; waiting inside one pod keeps the Job's retries for real failures |
 | `VALIDATOR_MAX_ANSWER_RUNES` | `64` | longer answers are `invalid`/`too_long` (1–256) |
-| `VALIDATOR_FUZZY_CANDIDATES` | `500` | the most entries compared for a typo (1–5000) |
+| `VALIDATOR_FUZZY_CANDIDATES` | `500` | the most entries compared for a typo or a suggestion (1–5000): those of the category and the answer's first letter within its length band, the first ones alphabetically. The word-list check (`data/tools/check_data.py`) reads this default and refuses a category with more words than it under one letter, so with the default nothing is ever cut; a lower value can cut, and `validator_fuzzy_candidates_truncated_total` counts it. rarebit-cli mirrors the default (`kFuzzyCandidates`). |
 | `DB_MAX_CONNS` | `10` | request pool size per pod (1–100); the readiness check uses one connection more |
 | `VALIDATOR_DRAIN_DELAY` | `5s` | how long `/readyz` fails, with keep-alives off, before the server stops accepting connections |
 | `VALIDATOR_SHUTDOWN_TIMEOUT` | `20s` | how long in-flight requests get after that |

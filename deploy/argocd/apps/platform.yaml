@@ -57,6 +57,9 @@ spec:
           - CreateNamespace={{ .createNamespace }}
           # Server-side apply: the operators' CRDs are too big for the annotation client-side apply keeps.
           - ServerSideApply=true
+          # The fields an add-on file lists under ignoreDifferences (below) keep their live value on every
+          # sync too, not only in the comparison (ADR 0124).
+          - RespectIgnoreDifferences=true
         # A namespace Argo CD creates gets the restricted Pod Security Standard, like the app namespace.
         managedNamespaceMetadata:
           labels:
@@ -100,4 +103,9 @@ spec:
           helm:
             values: {{ . | toJson }}
           {{- end }}
+      {{- end }}
+      {{- /* Fields a chart makes anew at every render, such as a webhook's generated certificate (ADR 0124):
+      Argo CD doesn't compare them, and keeps the live value on every sync (RespectIgnoreDifferences). */}}
+      {{- if hasKey . "ignoreDifferences" }}
+      ignoreDifferences: {{ .ignoreDifferences | toJson }}
       {{- end }}
