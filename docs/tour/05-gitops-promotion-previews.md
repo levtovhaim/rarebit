@@ -25,6 +25,7 @@ How a change gets from a pull request to a cluster.
 | CI publishes preview state after the push | a preview never points at an image that isn't there | [0082](../adr/0082-preview-state-from-ci-by-digest.md) |
 | A hostname per preview | previews share no browser storage or origin | [0080](../adr/0080-a-hostname-per-preview.md) |
 | A native admission fence | a pull request's chart can't reach outside its preview | [0086](../adr/0086-a-native-admission-fence-for-previews.md) |
+| A chart's generated certificate is made once | a new render can't split a webhook's CA from its key | [0124](../adr/0124-argo-cd-keeps-the-certificate-a-chart-makes-at-render-time.md) |
 
 ## From pull request to prod
 
@@ -56,6 +57,7 @@ The promotion pull request may change only `image-tags.yaml` files. `ci-ok` runs
 | A sync uses up its retries | it stays failed until someone starts it again | [kind runbook](../runbooks/kind.md) |
 | A service's folder is removed from git | its workloads keep running until someone deletes them | [ADR 0058](../adr/0058-services-keep-their-workloads-when-their-application-goes.md) |
 | kind's ECR token expires (12 hours) | new previews can't pull until `make kind-up` runs again | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
+| An add-on's webhook certificate split across two renders (2026-12-08) | the API server refuses the webhook; for the ALB controller, the game's pods never reach the ALB (503, the page stays on "connecting") | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 
 ## Limits
 

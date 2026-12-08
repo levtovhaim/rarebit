@@ -250,6 +250,32 @@ The order matters. The LB controller made the ALB, its target groups and securit
 ## Roll back or escalate
 
 - **A release that breaks:** revert its commit on main (or the promotion's `image-tags.yaml` change); Argo CD rolls back within a minute or two.
+- **The page loads but the game stays on "connecting" (מתחברים…):** the ALB has no game pod to send `/socket.io` to.
+  - **Confirm:**
+    - `curl -s -o /dev/null -w '%{http_code}\n' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H "Sec-WebSocket-Key: $(head -c16 /dev/urandom | base64)" "http://$alb/socket.io/?EIO=4&transport=websocket"` prints `503` (healthy: `101`).
+    - `aws elbv2 describe-target-health --target-group-arn <arn>` lists no targets. The ARN is in `kubectl -n rarebit get targetgroupbindings -o wide`.
+  - **If the controller's log shows `x509: certificate signed by unknown authority`** (`kubectl -n aws-load-balancer-controller logs deploy/aws-load-balancer-controller | grep x509`): its webhook's CA and its serving certificate came from two different renders of its chart (ADR 0124, postmortem 2026-12-08). Compare the two CAs:
+
+    ```bash
+    kubectl -n aws-load-balancer-controller get secret aws-load-balancer-tls -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -fingerprint -sha256
+    kubectl get mutatingwebhookconfiguration aws-load-balancer-webhook -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | base64 -d | openssl x509 -noout -fingerprint -sha256
+    ```
+
+  - **If they differ, repair it** (writes in prod: a person runs them, rule 2):
+    1. Delete the three objects in one command, and Argo CD recreates them from one render within a minute or two:
+
+       ```bash
+       kubectl -n aws-load-balancer-controller delete secret/aws-load-balancer-tls mutatingwebhookconfiguration/aws-load-balancer-webhook validatingwebhookconfiguration/aws-load-balancer-webhook
+       ```
+
+    2. Run the two fingerprints again until they match.
+    3. Restart the controller so it serves the new certificate:
+
+       ```bash
+       kubectl -n aws-load-balancer-controller rollout restart deployment/aws-load-balancer-controller
+       ```
+
+    Within a minute the target group shows the game's pods `healthy`, and the handshake prints `101`.
 - **A destroy stuck on the VPC:** find what's left with `aws ec2 describe-network-interfaces --filters Name=vpc-id,Values=<vpc>`. It's usually an ALB's, a Karpenter instance's or the NAT instance's interface. Delete its owner, not the interface, then destroy again.
 - **The nightly teardown failed half way:** its run's log names the step; prod is partly down and may still bill. Run `bash platform/env.sh down` from your machine, which picks up where it stopped.
   - **To find out why:** the log prints Terraform's first error lines. A call the teardown role was refused shows in CloudTrail under the run's session name: `aws cloudtrail lookup-events --lookup-attributes AttributeKey=Username,AttributeValue=gha-<run id>-teardown --start-time <when the step began>`, then look for `"errorCode": "AccessDenied"`. A call EKS makes on the role's behalf shows `invokedBy: AWS Internal`.
