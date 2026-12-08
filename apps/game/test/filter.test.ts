@@ -16,6 +16,13 @@ describe("filter normalization", () => {
     expect(fold("ＦüＣk​")).toBe("fuck");
   });
 
+  it("reads Cyrillic and Greek letters drawn like Latin ones as those letters, by case", () => {
+    expect(fold("Сех")).toBe("cex");
+    expect(fold("Ηη")).toBe("hn");
+    expect(fold("ё")).toBe("e");
+    expect(fold("жψ")).toBe("жψ");
+  });
+
   it("reads a text three ways", () => {
     expect(form("שלום, עולם?", "plain")).toBe("שלומ. עולמ.");
     expect(form("sh1t v", "plain")).toBe("shit u");
@@ -62,6 +69,13 @@ describe("isBlocked", () => {
   it("lets every bot name through as a nickname", () => {
     expect(BOT_NAMES.filter((n) => isBlocked(n, "nickname"))).toEqual([]);
   });
+
+  // Each "㎯" decomposes into six characters: 64 of them hold no term but are too long to read.
+  it("refuses a text that decomposes into too many characters", () => {
+    expect(isBlocked("㎯".repeat(42), "answer")).toBe(false);
+    expect(isBlocked("㎯".repeat(43), "answer")).toBe(true);
+    expect(isBlocked("㎯".repeat(64), "answer")).toBe(true);
+  });
 });
 
 describe("blocklist.json", () => {
@@ -88,6 +102,13 @@ describe("blocklist.json", () => {
   it("allows only words that hold a term", () => {
     const keys = terms.map(({ t }) => plain(t));
     expect(list.allow.filter((w) => !keys.some((k) => plain(w).includes(k)))).toEqual([]);
+  });
+
+  // Prefix letters and then a term read as the term ("of a" + term), even inside a phrase.
+  it("allows no word that is Hebrew prefix letters and then a term", () => {
+    const keys = terms.map(({ t }) => plain(t));
+    const prefixed = (w: string) => keys.some((k) => w.endsWith(k) && /^[הובכלמש]{1,3}$/.test(w.slice(0, -k.length)));
+    expect(list.allow.filter((w) => prefixed(plain(w)))).toEqual([]);
   });
 
   it("lists each term and allowed word once, as the filter reads them", () => {

@@ -25,10 +25,11 @@ export type FilterField = "nickname" | "answer";
 const Blocklist = z.strictObject({
   source: z.string().min(1),
   license: z.enum(["MIT", "CC0-1.0"]),
-  anywhere: z.array(z.string()),
-  inNickname: z.array(z.string()),
-  word: z.array(z.string()),
-  nicknameWord: z.array(z.string()),
+  // An emptied kind would fail open, so each must keep a term.
+  anywhere: z.array(z.string()).min(1),
+  inNickname: z.array(z.string()).min(1),
+  word: z.array(z.string()).min(1),
+  nicknameWord: z.array(z.string()).min(1),
   allow: z.array(z.string()),
 });
 type Kind = "anywhere" | "inNickname" | "word" | "nicknameWord";
@@ -38,6 +39,14 @@ const KINDS: readonly Kind[] = ["anywhere", "inNickname", "word", "nicknameWord"
 const PREFIX = /^[הובכלמש]{1,3}$/;
 /** A form other than `plain` reads a Hebrew term only when it keeps this many distinct letter runs: shorter ones meet everyday words. */
 const MIN_RUNS_OUTSIDE_PLAIN = 4;
+/**
+ * A text longer than this once decomposed is refused unread. A character that decomposes into
+ * Hebrew or Latin letters gives at most four (Ⅷ, ㎉), so a 64-character answer of them fits; only
+ * symbols that decompose into more characters, such as ㎯ (six), get past it.
+ */
+const MAX_FOLDED = 256;
+/** A letter of any other script, after the look-alikes are mapped: the filter can't read it. */
+const OTHER_LETTER = /(?![a-zא-ת])\p{L}/u;
 
 interface Runs {
   /** Each run's letter, in order. */
@@ -187,12 +196,28 @@ function blockedIn(r: Reading, terms: Term[], field: FilterField, acrossWords: b
   });
 }
 
+function blockedAs(folded: string, f: Compiled, field: FilterField): boolean {
+  const r = new Reading(form(folded, f.kind), f.kind !== "layout", f.allow);
+  return !r.empty && blockedIn(r, f.terms, field, f.kind === "plain");
+}
+
+/** A word with both Hebrew and Latin letters, such as a Latin term with ו for its i. */
+function mixesScripts(folded: string): boolean {
+  return folded.split(/\P{L}+/u).some((w) => /[a-z]/.test(w) && /[א-ת]/.test(w));
+}
+
+/**
+ * Whether a nickname or an answer is refused. Besides the terms, it refuses what the filter
+ * can't read: a text that decomposes into too many characters, a word that mixes Hebrew and
+ * Latin letters, and an answer with a letter of another script (no answer is one; a nickname
+ * can't hold one, cleanNickname refuses it).
+ */
 export function isBlocked(text: string, field: FilterField): boolean {
   const folded = fold(text);
+  if (folded.length > MAX_FOLDED || mixesScripts(folded)) return true;
+  if (field === "answer" && OTHER_LETTER.test(folded)) return true;
   const latinLetters = /[a-z]/.test(folded);
-  return FORMS.some((f) => {
-    if (f.kind === "layout" && !latinLetters) return false;
-    const r = new Reading(form(folded, f.kind), f.kind !== "layout", f.allow);
-    return !r.empty && blockedIn(r, f.terms, field, f.kind === "plain");
-  });
+  if (FORMS.some((f) => (f.kind !== "layout" || latinLetters) && blockedAs(folded, f, field))) return true;
+  // 1 is written for l as well as for i: a text with one is also read with l.
+  return folded.includes("1") && blockedAs(folded.replaceAll("1", "l"), FORMS[0]!, field);
 }

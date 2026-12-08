@@ -21,13 +21,18 @@
   - `word`: a whole word, or a word with prefix letters, in nicknames and answers (terms that hide inside many innocent words);
   - `nicknameWord`: a whole word in nicknames only (everyday words that are also real answers).
 
-  `allow` lists innocent words that hold a term: a match inside one of them doesn't count, but a whole word on its own always does. The server validates the file when it loads (zod) and refuses to start on a bad one.
+  `allow` lists innocent words that hold a term: a match inside one of them doesn't count, but a whole word on its own always does. No allowed word may be Hebrew prefix letters and then a term (a test): after another word it reads as the term. The commonest Hebrew terms are also listed as they are typed in Latin letters. The server validates the file when it loads (zod: each kind keeps at least one term, since an emptied kind would fail open) and refuses to start on a bad one.
 - **Normalization**, in TypeScript, following `native/hebrew-normalize` for Hebrew:
   1. NFC, then compatibility decomposition: presentation forms, wide and full-width letters, accents;
   2. the Yiddish ligatures spelled out;
   3. marks (niqqud, cantillation, accents) and format characters (zero-width, bidi marks, soft hyphen) dropped;
-  4. lowercase, final letters as regular ones;
-  5. digits and symbols written for Latin letters (0→o, 1→i, @→a, $→s, ...), v for u, ph for f.
+  4. Cyrillic and Greek letters drawn like Latin ones read as those letters, before lowercasing, where the cases differ (a capital eta is H, a small one n);
+  5. lowercase, final letters as regular ones;
+  6. digits and symbols written for Latin letters (0→o, 1→i, 6 and 9→g, @→a, $→s, ...), v for u, ph for f. A text with a 1 is read a second time with l for it.
+- **What the filter can't read is refused:**
+  - a text that decomposes into more than 256 characters. A character that decomposes into Hebrew or Latin letters gives at most four, so only symbols get there;
+  - a word that mixes Hebrew and Latin letters, such as a Latin term with a Hebrew letter for one of its own;
+  - an answer with a letter of any other script. The results show every answer that isn't blocked to the whole room, and no word in the lists has one, so such an answer is hidden and is a strike like any other invalid one. A nickname can't hold one: `cleanNickname` allows only Hebrew and Latin letters, digits and a few signs.
 - **Three readings** of the text:
   - `plain`, as normalized;
   - `skeleton`, without vav and yod, so full and defective spellings meet. Only Hebrew terms that keep at least 4 letter runs this way take part: shorter ones meet everyday words;
@@ -40,15 +45,16 @@
 ## Alternatives
 
 - **A moderation library or service:** a dependency and a cost per call, weak Hebrew support, and players' text sent to a third party. A service also needs the trust layer (#294) more than a list does.
-- **An open, permissively licensed list:** the widely used one (LDNOOBW) has no Hebrew, and its CC-BY-4.0 isn't one of the licenses `data/` allows. Its English list is mostly sexual vocabulary, which as substrings blocks innocent words. The list stays curated by hand and short: 65 terms (40 before), 27 allowed words.
+- **An open, permissively licensed list:** the widely used one (LDNOOBW) has no Hebrew, and its CC-BY-4.0 isn't one of the licenses `data/` allows. Its English list is mostly sexual vocabulary, which as substrings blocks innocent words. The list stays curated by hand and short: 72 terms (40 before), 26 allowed words.
 - **Fuzzy matching (edit distance):** most Hebrew words are short, and one letter off one term is another everyday word.
 - **Hebrew sound-alike folds** (כ/ק, ט/ת, א/ע) **and c/ck/q for k:** they merge different words (קושי, "difficulty", with a term; Fukushima with an English one), and an allowlist in a folded form would then excuse the term itself.
 
 ## Consequences
 
-- **Measured on the same 135-case table** (`apps/game/test/filter-cases.ts`): the old filter blocked 50 of 77 evasions and let 57 of 58 innocent texts through; this one blocks 77 and lets 58 through.
+- **Measured on the same 163-case table** (`apps/game/test/filter-cases.ts`): the old filter blocked 50 of 98 evasions and let 64 of 65 innocent texts through; this one blocks 98 and lets 65 through.
 - **No word in the word lists is blocked as an answer** (all 2,908, a test); as a nickname, one is, as before: a nickname-only word.
 - **Still a list.** A new spelling or a new word needs a pull request: the filter narrows evasion, it doesn't end it. Each new `inNickname` or `anywhere` term can block innocent words, so its pull request adds a passing case and, if needed, an allowed word.
-- **Known gaps:** a whole-word term split by spaces inside a longer nickname ("ab cd ef" where "cd ef" is a term); a term written with one of its doubled letters dropped; sound-alike Hebrew letters; any script other than Hebrew and Latin (nicknames allow only those two, answers are checked by the validator).
+- **Known gaps:** a whole-word term split by spaces inside a longer nickname ("ab cd ef" where "cd ef" is a term); a term written with one of its doubled letters dropped; sound-alike Hebrew letters; Latin spellings of Hebrew terms other than the few listed.
+- **Some innocent text is refused:** a rare Hebrew word that is prefix letters and then a term (the filter reads it as the term), and a word that mixes Hebrew and Latin letters. An answer in another script now shows as blocked rather than invalid, and the blocked-answer metric counts it.
 - **The engine's grouping key for unknown answers** (`filterCompact`) is unchanged, so scoring is unchanged.
-- **Cost:** 35 µs a call on average over the test table, about 0.2 ms for a 61-character answer with Latin words (all three readings), measured under vitest on a laptop. Answers are at most 64 characters and nicknames 16, and each is checked a few times at most (at submit for a "did you mean", at the round's end), so a full room's round costs a few milliseconds.
+- **Cost**, measured under vitest on a shared laptop: 37 µs a call on average over the test table; 0.2 to 0.35 ms for a 64-character answer of letters; about 0.7 ms for the slowest input found, 64 characters that each decompose into four Latin letters. A text that decomposes further is refused before it's read (under 0.1 ms). Answers are at most 64 characters and nicknames 16. An answer is checked at each submit with four Hebrew letters or more (for a "did you mean") and once at the round's end, and a socket may send 5 events a second (`socket.ts`), so one socket can cost at most about 0.4 % of a core.

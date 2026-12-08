@@ -2,17 +2,33 @@
 // native/hebrew-normalize: compatibility decomposition turns presentation forms and wide letters
 // into plain letters, the Yiddish ligatures are spelled out, points and cantillation go, and
 // final letters compare as regular ones. On top of that, for a filter: zero-width and other
-// format characters go, digits and symbols written for Latin letters become those letters, and
-// a text can also be read as Hebrew typed on the Latin keys of a Hebrew keyboard.
+// format characters go, digits, symbols and Cyrillic or Greek letters written for Latin letters
+// become those letters, and a text can also be read as Hebrew typed on the Latin keys of a
+// Hebrew keyboard.
 
 const FINALS: Record<string, string> = { "ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ" };
 /** The Yiddish ligatures have no Unicode decomposition (native/hebrew-normalize spells them out too). */
 const LIGATURES: Record<string, string> = { "װ": "וו", "ױ": "וי", "ײ": "יי" };
 /** Digits and symbols written for Latin letters, and v written for u. */
 const LOOKALIKES: Record<string, string> = {
-  "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "9": "g",
+  "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "6": "g", "7": "t", "8": "b", "9": "g",
   "@": "a", "$": "s", "!": "i", "|": "l", "v": "u",
 };
+/**
+ * Cyrillic and Greek letters drawn like Latin ones. Compatibility decomposition leaves them as
+ * they are, so they are mapped before lowercasing, where the two cases can look different (Η, η).
+ */
+const CONFUSABLES: Record<string, string> = {
+  "А": "a", "а": "a", "В": "b", "в": "b", "Е": "e", "е": "e", "Һ": "h", "һ": "h", "Н": "h", "н": "h",
+  "І": "i", "і": "i", "Ӏ": "l", "ӏ": "l", "Ј": "j", "ј": "j", "К": "k", "к": "k", "М": "m", "м": "m",
+  "О": "o", "о": "o", "Р": "p", "р": "p", "Ԛ": "q", "ԛ": "q", "С": "c", "с": "c", "Ѕ": "s", "ѕ": "s",
+  "Т": "t", "т": "t", "У": "y", "у": "y", "Ү": "y", "ү": "y", "Ԝ": "w", "ԝ": "w", "Х": "x", "х": "x",
+  "ԁ": "d",
+  "Α": "a", "α": "a", "Β": "b", "β": "b", "Ε": "e", "ε": "e", "Ζ": "z", "Η": "h", "η": "n", "Ι": "i",
+  "ι": "i", "Κ": "k", "κ": "k", "Μ": "m", "μ": "u", "Ν": "n", "ν": "v", "Ο": "o", "ο": "o", "Ρ": "p",
+  "ρ": "p", "Τ": "t", "τ": "t", "Υ": "y", "υ": "u", "Χ": "x", "χ": "x", "ω": "w", "Ϲ": "c", "ϲ": "c",
+};
+const SCRIPTS = /[Ͱ-ϿЀ-ԯ]/g;
 /** What the keys of a US keyboard type in the standard Israeli layout (SI 1452). */
 const LAYOUT: Record<string, string> = {
   a: "ש", b: "נ", c: "ב", d: "ג", e: "ק", f: "כ", g: "ע", h: "י", i: "ן", j: "ח", k: "ל", l: "ך", m: "צ",
@@ -24,13 +40,14 @@ const MARKS = /[\p{M}\p{Cf}]/gu;
 const LETTER = /^[a-zא-ת]$/;
 const SPACE = /^\s$/u;
 
-/** Every form starts here: NFC, then compatibility decomposition, no marks, lowercase. */
+/** Every form starts here: NFC, then compatibility decomposition, no marks, Latin look-alikes, lowercase. */
 export function fold(text: string): string {
   return text
     .normalize("NFC")
     .normalize("NFKD")
     .replace(/[װ-ײ]/g, (c) => LIGATURES[c] ?? c)
     .replace(MARKS, "")
+    .replace(SCRIPTS, (c) => CONFUSABLES[c] ?? c)
     .toLowerCase()
     .replace(MARKS, "");
 }
