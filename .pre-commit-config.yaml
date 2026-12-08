@@ -125,7 +125,14 @@ repos:
         name: word lists (data/categories)
         entry: python data/tools/check_data.py
         language: system
-        files: ^data/
+        # The check reads the validator's typo-search limit (VALIDATOR_FUZZY_CANDIDATES) from its config
+        files: ^(data/|apps/validator/internal/config/config\.go$)
+        pass_filenames: false
+      - id: word-lists-tests
+        name: word-list check tests (data/tools)
+        entry: python -m unittest discover -s data/tools -p "test_*.py"
+        language: system
+        files: ^(data/|apps/validator/internal/config/config\.go$)
         pass_filenames: false
       - id: gofmt
         name: gofmt

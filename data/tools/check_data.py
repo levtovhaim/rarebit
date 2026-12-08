@@ -9,12 +9,18 @@ A category file holds an id (its file name), a Hebrew name, a kind (regular or c
 or more lists. Each list names its source and license and holds words that are already clean
 (see words.py), sorted, and unique within the whole category. Words from the first list win
 when --fix drops duplicates, so put the authoritative source first.
+
+No starting letter of a category may hold more words than the validator's typo search reads
+(VALIDATOR_FUZZY_CANDIDATES, its default read from the validator's config): past that, a typo of
+a word late in the alphabet would be reported unknown.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from words import LETTERS, LICENSES, clean
@@ -26,6 +32,19 @@ TOP_KEYS = {"id", "name", "kind", "lists"}
 LIST_KEYS = {"source", "license", "words"}
 OPTIONAL_LIST_KEYS = {"url", "query", "retrieved"}
 THIN = 3  # fewer words than this for a letter: the game skips that letter for the category
+
+# The validator's typo search (apps/validator/internal/validate) reads at most this many entries of
+# one category and first letter, alphabetically; rarebit-cli mirrors the cut. The default in the
+# validator's config is the one source of the number.
+VALIDATOR_CONFIG = ROOT / "apps" / "validator" / "internal" / "config" / "config.go"
+FUZZY_DEFAULT = re.compile(r'intIn\(getenv, "VALIDATOR_FUZZY_CANDIDATES", (\d+), ')
+
+# The validator files a word under the first letter of its normalized key (content.Keys, through
+# native/hebrew-normalize). A clean word (words.clean) starts with a Hebrew letter, and
+# normalizing never drops a letter: it only reads a final form as the regular one. So for a clean
+# word, its first character with finals mapped is exactly the validator's letter. A word that
+# isn't clean is already an error here, and the files don't pass at all.
+REGULAR_FORM = str.maketrans("ךםןףץ", "כמנפצ")
 
 
 def fix(doc: dict) -> None:
@@ -77,6 +96,49 @@ def check(path: Path, doc: dict) -> list[str]:
     return errors
 
 
+def fuzzy_candidate_limit(config: Path = VALIDATOR_CONFIG) -> int:
+    """The default of VALIDATOR_FUZZY_CANDIDATES in the validator's config; ValueError if unreadable."""
+    try:
+        found = FUZZY_DEFAULT.findall(config.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError(f"can't read {config}: {error}") from error
+    if len(found) != 1 or int(found[0]) < 1:
+        raise ValueError(
+            f"can't find the default of VALIDATOR_FUZZY_CANDIDATES in {config} "
+            '(one intIn(getenv, "VALIDATOR_FUZZY_CANDIDATES", <n>, ...) call): '
+            "update FUZZY_DEFAULT in data/tools/check_data.py to match it"
+        )
+    return int(found[0])
+
+
+def first_letter(word: str) -> str:
+    """The round letter the validator files a clean word under (see REGULAR_FORM)."""
+    return word[:1].translate(REGULAR_FORM)
+
+
+def check_letter_groups(path: Path, doc: dict, limit: int) -> list[str]:
+    """Words per first letter must fit in the validator's typo search (VALIDATOR_FUZZY_CANDIDATES).
+
+    The search reads at most limit entries of the category and the answer's first letter, those
+    within one or two letters of its length, alphabetically. A letter with at most limit words can
+    never be cut, whatever the length; one with more can, and a typo of a word after the cut would
+    be reported unknown, silently. Every word counts, duplicates included: the validator stores a
+    row per word, and a duplicate is an error of its own.
+    """
+    where = path.relative_to(ROOT).as_posix()
+    lists = [lst for lst in doc.get("lists", []) if isinstance(lst, dict)]  # check() reports the rest
+    counts = Counter(first_letter(w) for lst in lists for w in lst.get("words", []) if isinstance(w, str))
+    return [
+        f"{where}: {n} words start with {letter}, more than the {limit} the validator's typo search "
+        f"reads (VALIDATOR_FUZZY_CANDIDATES): a typo of a word past the first {limit} would be "
+        "reported unknown. Split the category into narrower ones, or raise the default in "
+        "apps/validator/internal/config/config.go (a validator deploy; rarebit-cli's kFuzzyCandidates "
+        "mirrors it)"
+        for letter, n in sorted(counts.items())
+        if n > limit
+    ]
+
+
 def coverage(docs: dict[str, dict]) -> None:
     print("words per starting letter (" + f"< {THIN}: the game skips the letter)")
     print("category    total  " + " ".join(LETTERS))
@@ -95,6 +157,11 @@ def main(argv: list[str]) -> int:
     if not paths:
         print("no category files in data/categories/", file=sys.stderr)
         return 1
+    try:
+        limit = fuzzy_candidate_limit()
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
     docs: dict[str, dict] = {}
     errors: list[str] = []
     for path in paths:
@@ -107,6 +174,7 @@ def main(argv: list[str]) -> int:
             fix(doc)
             path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         errors += check(path, doc)
+        errors += check_letter_groups(path, doc, limit)
         docs[path.stem] = doc
     for error in errors:
         print(error, file=sys.stderr)

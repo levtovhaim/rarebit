@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -28,6 +29,16 @@ func (f fakeValidator) Validate(context.Context, string, string, string) (valida
 func (f fakeValidator) Suggest(context.Context, string, string, string) (string, error) {
 	return f.suggestion, f.err
 }
+
+func (fakeValidator) OnTruncated(func(validate.Truncation)) {}
+
+// truncatingValidator keeps the function New hands it, so a test can report a cut search.
+type truncatingValidator struct {
+	fakeValidator
+	report func(validate.Truncation)
+}
+
+func (v *truncatingValidator) OnTruncated(f func(validate.Truncation)) { v.report = f }
 
 type fakeReady struct {
 	err        error
@@ -182,6 +193,51 @@ func TestVersionAndMetrics(t *testing.T) {
 	}
 }
 
+// A typo search cut at the candidate limit is counted by its use and logged once, at warn, with
+// what's needed to find the band; both series exist from the start.
+func TestFuzzyCandidatesTruncated(t *testing.T) {
+	tests := []struct {
+		use           string
+		want, wantNot string
+	}{
+		{validate.TruncatedMatch, `validator_fuzzy_candidates_truncated_total{use="match"} 1`, `validator_fuzzy_candidates_truncated_total{use="suggest"} 0`},
+		{validate.TruncatedSuggest, `validator_fuzzy_candidates_truncated_total{use="suggest"} 1`, `validator_fuzzy_candidates_truncated_total{use="match"} 0`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.use, func(t *testing.T) {
+			v := &truncatingValidator{}
+			var logs bytes.Buffer
+			s := New(Options{
+				Validator: v, Catalog: fakeCatalog{}, Ready: fakeReady{}, Log: slog.New(slog.NewJSONHandler(&logs, nil)),
+				BodyLimit: 256, RequestTimeout: time.Second, ReadyTimeout: time.Second, ReadHeaderTimeout: time.Second,
+			})
+			if v.report == nil {
+				t.Fatal("New didn't hand the validator a function for cut searches")
+			}
+			_, before := do(t, s, "GET", "/metrics", "")
+			for _, use := range []string{"match", "suggest"} {
+				if want := `validator_fuzzy_candidates_truncated_total{use="` + use + `"} 0`; !strings.Contains(before, want) {
+					t.Errorf("/metrics before any cut is missing %s", want)
+				}
+			}
+			v.report(validate.Truncation{Use: tt.use, Category: "object", Letter: "מ", Limit: 500})
+			_, body := do(t, s, "GET", "/metrics", "")
+			if !strings.Contains(body, tt.want) || !strings.Contains(body, tt.wantNot) {
+				t.Errorf("/metrics after one %s cut: want %s and %s", tt.use, tt.want, tt.wantNot)
+			}
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			if len(lines) != 1 {
+				t.Fatalf("got %d log lines, want 1:\n%s", len(lines), logs.String())
+			}
+			for _, want := range []string{`"level":"WARN"`, `"use":"` + tt.use + `"`, `"category":"object"`, `"letter":"מ"`, `"limit":500`} {
+				if !strings.Contains(lines[0], want) {
+					t.Errorf("log line %s is missing %s", lines[0], want)
+				}
+			}
+		})
+	}
+}
+
 func TestNormalizerMismatchMetric(t *testing.T) {
 	tests := []struct {
 		name, loaded, want string
@@ -222,6 +278,8 @@ func (b blockingValidator) Validate(ctx context.Context, _, _, _ string) (valida
 func (b blockingValidator) Suggest(context.Context, string, string, string) (string, error) {
 	return "", nil
 }
+
+func (blockingValidator) OnTruncated(func(validate.Truncation)) {}
 
 func TestRunDrains(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

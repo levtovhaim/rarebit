@@ -87,6 +87,7 @@ Match the error in the log:
 | `the database doesn't accept connections yet; trying again` (WARN), repeated | normal while Postgres starts: `migrate` waits up to `VALIDATOR_MIGRATE_DB_WAIT` (10 min) for it, without failing the Job's pod | none while Postgres is coming up; if it lasts, as for "not ready" above |
 | `the database didn't accept connections within 10m0s: failed to connect ...` | Postgres didn't come up within the wait | as for "not ready" above, then rerun the Job |
 | `failed to connect ...` with `password authentication failed` or `database "…" does not exist` | the wrong credentials or database name: `migrate` doesn't wait for these, since waiting won't fix them | fix the Secret that `DATABASE_URL` comes from, then rerun the Job |
+| `typo search cut at the candidate limit: entries after it can't match` (WARN, with `use`, `category`, `letter`, `limit`), and `validator_fuzzy_candidates_truncated_total{use="match"\|"suggest"}` rising | the entries of that category and first letter within one letter of the answer's length (`match`) or two (`suggest`) are more than `VALIDATOR_FUZZY_CANDIDATES`, so only the first ones alphabetically were compared: a typo of a later entry was reported `unknown` (it went to the room vote) or got no "did you mean …?". The word-list check keeps every letter of a category within the default (500), so with the default this means the deployed value is lower | compare the deployed `VALIDATOR_FUZZY_CANDIDATES` with `limit` in the log and with the words under that letter (`python data/tools/check_data.py --coverage`). A lowered value: put the default back (a PR to the values). Otherwise split the category into narrower ones, or raise the default in `apps/validator/internal/config/config.go` and rarebit-cli's `kFuzzyCandidates` together (a validator deploy). Nothing is lost meanwhile: votes settle the answers |
 
 Rerunning the migrate Job is always safe: applied migrations are skipped, and an unchanged content load does nothing.
 
@@ -112,6 +113,6 @@ In a shared environment a human runs them or approves the exact command (CLAUDE.
 
 ## Prevention
 
-- `make check` runs the word-list check on every data change, before the loader ever sees it.
+- `make check` runs the word-list check on every data change, before the loader ever sees it. It also refuses a category with more words under one first letter than the typo search reads (the default of `VALIDATOR_FUZZY_CANDIDATES`), so no list can grow past the search unnoticed.
 - The migrate Job will run before each rollout (ADR 0014, a follow-up with the chart), so new pods never start against an unmigrated schema; readiness also refuses a schema older than the image.
 - The alerts above, each linked to its section (ADR 0100).
