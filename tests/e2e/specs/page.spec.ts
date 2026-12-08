@@ -76,7 +76,7 @@ test("the privacy and terms page opens from the home screen, passes axe, and lea
   await page.getByRole("link", { name: "פרטיות ותנאי שימוש" }).click();
   const heading = page.getByRole("heading", { level: 1, name: "פרטיות ותנאי שימוש" });
   await expect(heading).toBeVisible();
-  await expect(page).toHaveURL(//#privacy$/);
+  await expect(page).toHaveURL(/\/#privacy$/);
   await expect.poll(() => focused(page), "the page's heading takes focus").toBe("h1 פרטיות ותנאי שימוש");
   for (const name of ["מה נשמר בשרת", "כתובת IP ויומנים", "מה נשמר בטלפון שלכם", "מה לא קורה", "תנאי שימוש", "שאלות"]) {
     await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
@@ -88,7 +88,7 @@ test("the privacy and terms page opens from the home screen, passes axe, and lea
   await expect(home).toBeVisible();
   await expect.poll(() => focused(page), "back home, the home heading takes focus").toMatch(/^h1 טיק טאק אות/);
   // The address is left clean, without the fragment.
-  await expect(page).toHaveURL(//$/);
+  await expect(page).toHaveURL(/\/$/);
   // The browser's back button opens the page again.
   await page.goBack();
   await expect(heading).toBeVisible();
