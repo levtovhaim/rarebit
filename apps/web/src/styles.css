@@ -853,9 +853,17 @@ h2.lead {
   text-align: center;
 }
 
+/* Reduced motion: nothing moves. No animation or transition runs, the ones above and any added later,
+   and a change of state shows at once instead. The round's last seconds still stand out without motion,
+   by size and shape (the urgent squares stay larger, with a thicker outline; the number grows and gains
+   a "!"), not by colour alone. A pressed button keeps its shadow change but doesn't shift down. */
 @media (prefers-reduced-motion: reduce) {
-  .sq-urgent {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 
   .button-ink:active {
