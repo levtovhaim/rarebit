@@ -36,7 +36,7 @@
 | Manual screen-reader testing only | Not repeatable on every pull request. Still needed (below), since axe finds only part of what fails WCAG |
 | axe's default mode (a run per frame, finished in a blank page) | Three times slower in WebKit, where a 5-second screen sometimes changed before the run ended; and a page opened in the player's context during the test |
 | Fail on "incomplete" too | Undecidable cases (a one-letter text, a name the sticky bar covers) differ from one engine and run to another: the check would flake |
-| Leave the gradients on | Every text on the notebook comes back "incomplete": contrast checked on buttons and fields only |
+| Leave the gradients on | Text straight on the notebook comes back "incomplete": contrast is checked only where an element has a solid background of its own (buttons, fields, the home page's example card). In a control with the soft graphite turned light grey, axe flagged nine elements on the home page with the gradients off and six with them on: the tagline, the "RAREBIT" line and the divider above the room code went unchecked |
 
 ## Consequences
 

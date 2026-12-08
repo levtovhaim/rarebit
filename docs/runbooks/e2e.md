@@ -3,7 +3,7 @@
 - **Alert(s):** none; a failed `e2e` or `e2e-fake` check on a pull request (`.github/workflows/ci.yml`), and so a failed `ci-ok`; on `main`, the issue "e2e-fake: the browser tests failed on main".
 - **Service:** the browser tests, [`tests/e2e`](../../tests/e2e) (ADR 0119), against the local stack ([`compose/`](../../compose)), and against the fake game ([`tests/fake-game`](../../tests/fake-game), ADR 0120) on Linux, Windows and macOS
 - **Severity:** ticket (the pull request waits; running environments aren't touched)
-- **Last fired on purpose:** 2026-12-03, locally, each restored after: the page served with `dir="ltr"` (the right-to-left test failed on every engine); an inline style the CSP blocks (every test failed on the page check); the stack's password planted in a file, in a trace's zip and in a zip embedded in the HTML report (each time the scan removed both folders, naming the file, never the value).
+- **Last fired on purpose:** 2026-12-03, locally, each restored after: the page served with `dir="ltr"` (the right-to-left test failed on every engine); an inline style the CSP blocks (every test failed on the page check); the stack's password planted in a file, in a trace's zip and in a zip embedded in the HTML report (each time the scan removed both folders, naming the file, never the value). 2026-12-08, `specs/a11y.spec.ts` on Chromium against the fake, each restored after: the nickname field without its label and placeholder (`label (critical)` at `#nickname` on the home screen); `--graphite-soft` at `#a0a4ad` (`color-contrast (serious)`, 2.43:1, nine elements on the home screen; six with the gradients left on); no `useScreenFocus` (`the lobby's heading takes focus`, focus on `body`).
 
 The suite plays the web UI the way two players do: two browser contexts on a phone's screen, in Chromium, Firefox and WebKit, against the stack `make up` starts. Every test also fails on a Content-Security-Policy violation or an uncaught error on the page, and `specs/a11y.spec.ts` plays a whole game checking every screen with axe-core's WCAG 2 A and AA rules and where focus goes on each screen change (ADR 0126, [below](#an-axe-failure)). Tests tagged `@stack` need the real validator; `E2E_TARGET=fake` skips them.
 
@@ -101,10 +101,13 @@ Before the upload, `make e2e` checks the report and the traces, archives inside 
 **Reading it.** The error names the screen, then one entry per rule:
 
 ```
-axe: WCAG 2 A and AA violations on the home screen
-  "label (critical): Form elements must have labels
-    https://dequeuniversity.com/rules/axe/4.14/label?application=playwright
-    at #nickname: Fix any of the following: Element does not have an implicit (wrapped) <label> …"
+Error: axe: WCAG 2 A and AA violations on the home screen
+…
++ Array [
++   "label (critical): Form elements must have labels
++   https://dequeuniversity.com/rules/axe/4.14/label?application=playwright
++   at #nickname: Fix any of the following: Element does not have an implicit (wrapped) <label> Element does not have an explicit <label> …",
++ ]
 ```
 
 The rule id (`label`), its impact, what it asks, its help page (what the rule checks, how to fix it, which WCAG criterion), and each element as a CSS selector with axe's own reason. The trace shows the page at that moment.
@@ -125,7 +128,7 @@ The rule id (`label`), its impact, what it asks, its help page (what the rule ch
 
 **Exclusions.** None today. If a violation can't be fixed in the pull request that found it, exclude that one selector in the spec (`checkA11y(page, screen, marker, ["<selector>"])`) with a comment naming the issue that fixes it, never a whole rule.
 
-**Slow machine.** A round, the vote and the results last 5 seconds in the short games. If axe is still running when the screen changes, the spec checks that screen again in the next round (the report says `axe: the screen changed while axe ran`), and fails only if it changed in every round. One axe run takes about 250 ms in WebKit on a 4-core Windows workstation; if a runner takes seconds, look at its load (`peak memory in use` in the e2e-fake log) before the test.
+**Slow machine.** A round, the vote and the results last 5 seconds in the short games. If axe is still running when the screen changes, the spec checks that screen again in the next round (the report says `axe: the screen changed while axe ran`), and fails only if it changed in every round. One axe run takes about 250 ms in WebKit on a 4-core Windows workstation; if a runner takes seconds, look at its load (`peak memory in use` in the e2e-fake log) before the test. A loaded machine misses the round itself too: on an 8-thread Windows workstation busy with other work, WebKit with four workers (`--repeat-each 3`) failed in `answer()` (`✓ נקלטה` not shown before the round ended) in 3 of 3 runs of this spec and 2 of 3 of `game.spec.ts`; with `--workers=1`, 6 of 6 passed.
 
 **Focus.** The same spec checks that each new screen's heading has focus, and a round's answer field. A failure there means `useScreenFocus` (`apps/web/src/screen.ts`) no longer runs on that screen change, a screen lost its `<h1>`, or another element took focus first. The unit tests in `apps/web/test/screen.test.ts` cover the decision; the trace shows which element had focus.
 
