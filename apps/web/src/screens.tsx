@@ -474,8 +474,9 @@ function Standings(props: { state: State }) {
           <span className="name">
             <bdi className={p.id === props.state.seat?.playerId ? "mine" : undefined}>{p.nickname}</bdi>
           </span>
+          {/* role="img": a label on a plain span isn't read (screen readers read the ✗ marks instead). */}
           {p.strikes > 0 ? (
-            <span className="strikes" aria-label={`${p.strikes} ${T.strike}`}>
+            <span className="strikes" role="img" aria-label={`${p.strikes} ${T.strike}`}>
               {"✗".repeat(p.strikes)}
             </span>
           ) : null}
@@ -493,11 +494,21 @@ export function Results(props: ScreenProps) {
   const r = room.lastResults;
   // The last round's results show like every round's; then the final ranking instead of a round.
   const final = isFinalResults(room);
+  // This player's own line, read with the heading when the screen focuses it (src/screen.ts), so a screen
+  // reader user hears their answer, verdict and points without going through everyone's.
+  const mine = r?.answers.find((a) => a.playerId === props.state.seat?.playerId);
   return (
     <main className="sheet">
       <Head room={room} state={props.state} />
       <div className="sheet-body">
-        <h1 className="display title">{T.resultsTitle(r?.round ?? room.round)}</h1>
+        <h1 className="display title" aria-describedby={mine ? "my-result" : undefined}>
+          {T.resultsTitle(r?.round ?? room.round)}
+        </h1>
+        {mine ? (
+          <p id="my-result" className="sr-only">
+            {T.myResult(mine)}
+          </p>
+        ) : null}
         {final ? <p className="lead">{T.lastRound}</p> : null}
         {r ? (
           <ul className="results">

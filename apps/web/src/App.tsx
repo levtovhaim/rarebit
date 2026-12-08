@@ -2,6 +2,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { GameConnection } from "./connection";
 import { basePath, roomFromSearch, socketPath } from "./location";
+import { screenKey, screenOf, useScreenFocus } from "./screen";
 import { End, Home, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
 import { loadSeat, saveSeat } from "./session";
 import { initialState, reducer } from "./store";
@@ -11,6 +12,8 @@ export function App() {
   const conn = useRef<GameConnection | null>(null);
   // A join link (?room=CODE) fills in the code once; then the address is cleaned.
   const [prefillCode] = useState(() => roomFromSearch(location.search));
+  // A new screen takes focus to its heading, so a screen reader says which screen it is (src/screen.ts).
+  useScreenFocus(screenKey(state));
 
   useEffect(() => {
     if (prefillCode) history.replaceState(null, "", location.pathname);
@@ -23,17 +26,32 @@ export function App() {
   const c = conn.current;
   if (!c) return null;
   const props = { state, conn: c };
-  const room = state.room;
 
   let screen;
-  if (state.lost) screen = <Lost {...props} />;
-  else if (!state.seat || !room) screen = <Home {...props} prefillCode={prefillCode} />;
-  else if (room.phase === "lobby" || room.phase === "countdown") screen = <Lobby {...props} />;
-  // A new round is a new screen: the answer being typed starts empty.
-  else if (room.phase === "round") screen = <Round key={room.round} {...props} />;
-  else if (room.phase === "voting") screen = <Vote {...props} />;
-  else if (room.phase === "results") screen = <Results {...props} />;
-  else screen = <End {...props} />;
+  switch (screenOf(state)) {
+    case "lost":
+      screen = <Lost {...props} />;
+      break;
+    case "home":
+      screen = <Home {...props} prefillCode={prefillCode} />;
+      break;
+    case "lobby":
+      screen = <Lobby {...props} />;
+      break;
+    case "round":
+      // A new round is a new screen: the answer being typed starts empty.
+      screen = <Round key={state.room!.round} {...props} />;
+      break;
+    case "vote":
+      screen = <Vote {...props} />;
+      break;
+    case "results":
+      screen = <Results {...props} />;
+      break;
+    case "end":
+      screen = <End {...props} />;
+      break;
+  }
 
   return (
     <>
