@@ -66,6 +66,9 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
     async tokenHash(code: string, playerId: string) {
       return tokens.get(code)?.get(playerId) ?? null;
     },
+    async deleteToken(code: string, playerId: string) {
+      tokens.get(code)?.delete(playerId);
+    },
     async acceptAnswer(code: string, round: number, playerId: string, answer: string) {
       const r = read(code);
       if (!r) return "not_found";

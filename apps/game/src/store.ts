@@ -232,6 +232,11 @@ export function createStore(redis: Redis, opts: StoreOptions) {
       return (await redis.hGet(tokensKey(code), playerId)) ?? null;
     },
 
+    /** Drops a player's token: a seat given up can't be resumed with it (ADR 0131). */
+    async deleteToken(code: string, playerId: string): Promise<void> {
+      await redis.hDel(tokensKey(code), playerId);
+    },
+
     /** "ok", or the GameError code the answer is refused with. */
     async acceptAnswer(code: string, round: number, playerId: string, answer: string): Promise<string> {
       return String(

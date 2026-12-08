@@ -140,7 +140,7 @@ describe("each screen's heading", () => {
 
   function render(name: string, phase: Phase | null, over: Partial<RoomSnapshot> = {}): string {
     const state = phase === null ? { ...initialState, connection: "online" as const } : inRoom({ phase, ...over });
-    const props = { state, conn };
+    const props = { state, conn, askLeave: () => {} };
     const el =
       name === "home"
         ? createElement(Home, { ...props, prefillCode: null })
@@ -176,6 +176,31 @@ describe("each screen's heading", () => {
     const players = [player("p1", "דני"), { ...player("p2", "רותי"), strikes: 2 }];
     const html = render("end", "ended", { deadline: null, winners: ["p1"], players });
     expect(html).toContain('<span class="strikes" role="img" aria-label="2 פסילה">✗✗</span>');
+  });
+
+  // Leaving a game in progress (ADR 0131): a quiet control at the end of the top line, far from the
+  // answer field and the clock, on every screen of a game; the lobby keeps its own button at the bottom.
+  it.each<[string, Phase | null, Partial<RoomSnapshot>, boolean]>([
+    ["home", null, {}, false],
+    ["lobby", "lobby", { round: 0, deadline: null }, false],
+    ["round", "round", {}, true],
+    ["vote", "voting", { voting: [{ playerId: "p2", nickname: "רותי", answer: "בבבב" }] }, true],
+    ["results", "results", { lastResults: results([line({})]) }, true],
+    ["end", "ended", { deadline: null, winners: ["p1"] }, true],
+  ])("%s: the way out of the game in the top line: %s", (name, phase, over, shown) => {
+    const html = render(name, phase, over);
+    const control = `<button type="button" class="button button-quiet head-leave" aria-label="${T.leaveGameLabel}">${T.leaveGame}</button>`;
+    expect(html.includes(control)).toBe(shown);
+    if (shown) expect(html.indexOf(control)).toBeLessThan(html.indexOf("</header>"));
+  });
+
+  it("the standings rank a player who left after everyone who stayed, tagged, with their points", () => {
+    const players = [{ ...player("p2", "רותי"), score: 40, left: true, connected: false }, player("p1", "דני"), { ...player("p3", "נועה"), score: 5 }];
+    const html = render("end", "ended", { deadline: null, winners: ["p1"], players });
+    const table = html.slice(html.indexOf('<ul class="players">'));
+    expect(table.indexOf("דני")).toBeLessThan(table.indexOf("נועה"));
+    expect(table.indexOf("נועה")).toBeLessThan(table.indexOf("רותי"));
+    expect(table).toContain(`<li class="gone"><span class="name"><bdi>רותי</bdi></span><span class="tag">${T.left}</span><span class="score">40</span></li>`);
   });
 
   it("the results of a player with no line (out of the game) describe nothing", () => {

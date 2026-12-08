@@ -95,6 +95,14 @@ export function createEngine(d: EngineDeps) {
   const hasBots = (r: Room) => r.players.some(isBot);
   /** No human is left in the room: bots alone don't keep it (ADR 0127). */
   const noHumans = (r: Room) => r.players.every((p) => p.left || isBot(p));
+  /** The first person still in the room, who takes the host role over: never a bot. */
+  const firstHuman = (players: Player[]) => players.find((p) => !p.left && !isBot(p))?.id ?? null;
+  /** Whether someone still in the room can vote on this player's answer: a person, not its author (bots never vote). */
+  const canVote = (r: Room, author: string) => r.players.some((p) => !isBot(p) && !p.left && p.id !== author);
+  /** Whether this player left the game (ADR 0131): their answer is out of the round. */
+  const hasLeft = (r: Room, id: string) => r.players.some((p) => p.id === id && p.left);
+  /** When a seat was given up, for game_leaves_total (ADR 0131). */
+  const leftWhen = (r: Room) => (r.round === 0 ? "lobby" : r.phase === "ended" ? "ended" : "game");
 
   /** For work after a room change was written: a failure is logged, and the change stands. */
   async function bestEffort(what: string, code: string, work: Promise<unknown>): Promise<void> {
@@ -268,7 +276,8 @@ export function createEngine(d: EngineDeps) {
         const ended = await d.store.getRoom(code);
         if (!ended) throw new GameError("not_found");
         const me = ended.players.find((p) => p.id === id);
-        if (!me || me.left) throw new GameError("not_in_room");
+        // A seat given up from the final ranking stays in it (ADR 0131), but it can't move.
+        if (!me || me.left || me.gaveUp) throw new GameError("not_in_room");
         if (ended.phase !== "ended") throw new GameError("not_allowed");
         const seen = ended.rematch ?? null;
         const already = seen?.moved[id];
@@ -310,7 +319,7 @@ export function createEngine(d: EngineDeps) {
           recorded = false;
           const p = r.players.find((x) => x.id === id);
           const current = r.rematch ?? null;
-          if (r.phase !== "ended" || !p || p.left) return null;
+          if (r.phase !== "ended" || !p || p.left || p.gaveUp) return null;
           if (current?.moved[id]) return null; // moved meanwhile, from another tab: that seat counts
           if (current ? current.code !== seat.room.code : seen !== null) return null; // another room won the race
           recorded = true;
@@ -326,7 +335,7 @@ export function createEngine(d: EngineDeps) {
           return seat;
         }
         // Not recorded: the seat is in a room that lost the race, or a second one. Give it back and look again.
-        if (seen) await engine.leave(seat.room.code, seat.player.id);
+        if (seen) await release(seat.room.code, seat.player.id, false);
         else await bestEffort("delete a rematch room that lost the race", seat.room.code, d.store.deleteRoom(seat.room.code));
       }
       throw new GameError("busy");
@@ -381,8 +390,9 @@ export function createEngine(d: EngineDeps) {
       let previousConn: string | null = null;
       const room = await d.store.updateRoom(code, (r) => {
         const p = r.players.find((x) => x.id === id);
-        // A bot has no token, so the check above already refuses it; refused here too (ADR 0127).
-        if (!p || p.left || isBot(p)) throw new GameError("not_found");
+        // A bot has no token, so the check above already refuses it; refused here too (ADR 0127). So is a
+        // seat given up (ADR 0131), if this resume read its token before the leave dropped it.
+        if (!p || p.left || p.gaveUp || isBot(p)) throw new GameError("not_found");
         previousConn = p.conn && p.conn !== conn ? p.conn : null;
         return quickplayPhase({ ...r, players: r.players.map((x) => (x.id === id ? { ...x, connected: true, conn } : x)) });
       });
@@ -505,36 +515,12 @@ export function createEngine(d: EngineDeps) {
       if (result !== "ok") throw new GameError(result);
     },
 
+    /**
+     * The player gives up their seat for good (ADR 0131): in the lobby, during the game, or from the
+     * final ranking. Its token is dropped, so it can't be resumed, and asking again does nothing.
+     */
     async leave(code: string, id: string): Promise<void> {
-      let empty = false;
-      const room = await d.store.updateRoom(code, (r) => {
-        const p = r.players.find((x) => x.id === id);
-        if (!p || p.left) return null;
-        let next: Room;
-        if (r.round === 0) {
-          // Not started: the player is simply gone, and the host role moves on (never to a bot).
-          const players = r.players.filter((x) => x.id !== id);
-          const host = players.find((x) => !isBot(x))?.id ?? null;
-          next = quickplayPhase({ ...r, players, hostId: r.hostId === id ? host : r.hostId });
-        } else {
-          // In a game: out of it, keeping their points.
-          next = { ...r, players: r.players.map((x) => (x.id === id ? { ...x, left: true, connected: false, conn: null } : x)) };
-        }
-        // Bots alone don't keep a room: the last human out ends it.
-        empty = noHumans(next);
-        return next;
-      });
-      if (!room) return;
-      if (empty) {
-        await bestEffort("delete an empty room", code, d.store.deleteRoom(code));
-        if (room.type === "public") await bestEffort("close quick play", code, d.store.closeQuickplay(code));
-        return;
-      }
-      if (room.type === "public" && room.round === 0 && !hasBots(room)) {
-        // A seat came free: send quick play here again, unless another room is open by now.
-        await bestEffort("reopen quick play", code, d.store.claimOpenQuickplay("", code));
-      }
-      broadcast(room);
+      await release(code, id, true);
     },
 
     async sync(code: string): Promise<Room> {
@@ -564,6 +550,67 @@ export function createEngine(d: EngineDeps) {
       }
     },
   };
+
+  /**
+   * Gives up a seat (ADR 0131); `counted` for a player's own leave (game_leaves_total), not the engine's.
+   *   - Before the game: the player is gone from the room, and the host role moves on (never to a bot).
+   *   - During it: out of the game, keeping the points won so far, but not a winner (rules.ts), and
+   *     nothing waits on them: their answer in a running round or vote no longer counts, and a vote
+   *     left with nothing anyone here can vote on ends now. A private room's host role moves on.
+   *   - From the final ranking: still in it as they finished, only disconnected, and marked given up:
+   *     no resume or rematch can take it back.
+   * Bots alone don't keep a room: the last human out ends it, and it's deleted (ADR 0127).
+   */
+  async function release(code: string, id: string, counted: boolean): Promise<void> {
+    let empty = false;
+    let found = false;
+    const room = await d.store.updateRoom(code, (r) => {
+      const p = r.players.find((x) => x.id === id);
+      found = p !== undefined && !isBot(p);
+      if (!p || p.left || isBot(p)) return null;
+      let next: Room;
+      if (r.round === 0) {
+        const players = r.players.filter((x) => x.id !== id);
+        next = quickplayPhase({ ...r, players, hostId: r.hostId === id ? firstHuman(players) : r.hostId });
+      } else if (r.phase === "ended") {
+        // Asked again (a resend, another tab): already given up.
+        if (p.gaveUp) return null;
+        // Marked here, in the room's one write, so a resume or a rematch racing this leave (another tab)
+        // is refused by its own write, whatever the order of the token's deletion and its new token.
+        next = { ...r, players: r.players.map((x) => (x.id === id ? { ...x, gaveUp: true, connected: false, conn: null } : x)) };
+      } else {
+        const players = r.players.map((x) => (x.id === id ? { ...x, left: true, connected: false, conn: null } : x));
+        next = { ...r, players, hostId: r.hostId === id ? firstHuman(players) : r.hostId };
+        if (r.phase === "voting") {
+          const pending = (r.pending ?? []).filter((e) => e.playerId !== id);
+          const open = pending.some((e) => e.verdict === "unknown" && canVote(next, e.playerId));
+          // Nothing left that anyone here can vote on: the sweeper finishes the vote now.
+          next = { ...next, pending, deadline: open ? r.deadline : Math.min(r.deadline ?? now(), now()) };
+        }
+      }
+      // Bots alone don't keep a room: the last human out ends it.
+      empty = noHumans(next);
+      return next;
+    });
+    // The seat's token goes too, so a resume is refused before it reaches the room. After the room change:
+    // a failure here leaves the seat given up all the same (the room's write refuses it), and asking again
+    // deletes it then.
+    if (found) await bestEffort("drop a token", code, d.store.deleteToken(code, id));
+    if (!room) return;
+    const when = leftWhen(room);
+    if (counted) d.metrics.leavesTotal.inc({ when });
+    if (when === "game") roomLog(room).info({ empty }, "a player left the game");
+    if (empty) {
+      await bestEffort("delete an empty room", code, d.store.deleteRoom(code));
+      if (room.type === "public") await bestEffort("close quick play", code, d.store.closeQuickplay(code));
+      return;
+    }
+    if (room.type === "public" && room.round === 0 && !hasBots(room)) {
+      // A seat came free: send quick play here again, unless another room is open by now.
+      await bestEffort("reopen quick play", code, d.store.claimOpenQuickplay("", code));
+    }
+    broadcast(room);
+  }
 
   async function startRound(seen: Room): Promise<void> {
     // Bots don't play alone (ADR 0127). New pods delete a room once its last person leaves, but a room
@@ -656,54 +703,67 @@ export function createEngine(d: EngineDeps) {
     // its author could vote on any unknown answer, there's no vote. They're rejected, as an answer
     // nobody voted for is; but one the validator couldn't check (it was down) costs no strike: the
     // vote that covers an outage in other rooms can't happen here.
-    const canVote = (author: string) => seen.players.some((p) => !isBot(p) && !p.left && p.id !== author);
-    if (hasBots(seen) && !open.some((e) => canVote(e.playerId))) {
+    if (hasBots(seen) && !open.some((e) => canVote(seen, e.playerId))) {
       return finish(
         seen,
         evaluated.map((e) => (e.verdict === "unknown" ? { ...e, accepted: false, excused: e.unchecked === true } : e)),
       );
     }
-    const deadline = now() + c.VOTE_SECONDS * 1000;
-    const room = await d.store.updateRoom(seen.code, (r) =>
-      same(r, seen) ? { ...r, phase: "voting", pending: evaluated, deadline } : null,
-    );
+    const room = await d.store.updateRoom(seen.code, (r) => {
+      if (!same(r, seen)) return null;
+      // A leave can land after the round was read (ADR 0131): the leaver's answer stays out of the vote,
+      // and a vote that nobody still here can vote on ends at once, as when the leave lands in the vote.
+      const pending = evaluated.filter((e) => !hasLeft(r, e.playerId));
+      const open = pending.some((e) => e.verdict === "unknown" && canVote(r, e.playerId));
+      return { ...r, phase: "voting", pending, deadline: open ? now() + c.VOTE_SECONDS * 1000 : now() };
+    });
     if (!room) return;
-    const items = evaluated
-      .filter((e) => e.verdict === "unknown")
+    const items = room
+      .pending!.filter((e) => e.verdict === "unknown")
       .map(({ playerId, nickname, answer }) => ({ playerId, nickname, answer }));
-    d.emit(room.code, "vote:start", { round: room.round, items, deadline, serverNow: now() });
+    d.emit(room.code, "vote:start", { round: room.round, items, deadline: room.deadline, serverNow: now() });
     broadcast(room);
   }
 
   async function finishVote(seen: Room): Promise<void> {
     const votes = await d.store.votes(seen.code, seen.round);
-    const evaluated = (seen.pending ?? []).map((p) =>
-      p.verdict === "unknown" ? { ...p, accepted: voteAccepted(votes.get(p.playerId) ?? []) } : p,
-    );
+    // Votes cast count, by whoever cast them. An answer that got none and that nobody still here could vote
+    // on (the others left, ADR 0131) is rejected, as one nobody voted for is; but one the validator couldn't
+    // check costs no strike, as in a game with bots (ADR 0127). A leaver's own answer is taken out by
+    // finish(), against the room it writes.
+    const evaluated = (seen.pending ?? []).map((p) => {
+      if (p.verdict !== "unknown") return p;
+      const cast = votes.get(p.playerId) ?? [];
+      if (cast.length === 0 && !canVote(seen, p.playerId)) return { ...p, accepted: false, excused: p.unchecked === true };
+      return { ...p, accepted: voteAccepted(cast) };
+    });
     return finish(seen, evaluated);
   }
 
   async function finish(seen: Room, evaluated: PendingAnswer[]): Promise<void> {
     const nicknames = new Map(evaluated.map((e) => [e.playerId, e.nickname]));
-    const scored: Scored[] = scoreRound(evaluated);
-    const result: RoundResult = {
-      round: seen.round,
-      letter: seen.letter!,
-      category: seen.category!,
-      answers: scored.map((s) => ({
-        playerId: s.playerId,
-        nickname: nicknames.get(s.playerId) ?? "",
-        answer: s.answer,
-        verdict: s.verdict,
-        final: s.final,
-        points: s.points,
-        strike: s.strike,
-      })),
-    };
+    let scored: Scored[] = [];
     // Every round, the last one included, shows its results for RESULTS_SECONDS (ADR 0121); the
     // sweeper then starts the next round or, after the last one, ends the game (endGame).
     const room = await d.store.updateRoom(seen.code, (r) => {
       if (!same(r, seen)) return null;
+      // Scored against the room written, not the one read: a leave that landed in between takes the
+      // leaver's answer out of the round (ADR 0131), so it shares no points and shows no line.
+      scored = scoreRound(evaluated.filter((e) => !hasLeft(r, e.playerId)));
+      const result: RoundResult = {
+        round: seen.round,
+        letter: seen.letter!,
+        category: seen.category!,
+        answers: scored.map((s) => ({
+          playerId: s.playerId,
+          nickname: nicknames.get(s.playerId) ?? "",
+          answer: s.answer,
+          verdict: s.verdict,
+          final: s.final,
+          points: s.points,
+          strike: s.strike,
+        })),
+      };
       return {
         ...r,
         players: applyScores(r.players, scored, c.MAX_STRIKES),
@@ -716,6 +776,7 @@ export function createEngine(d: EngineDeps) {
       };
     });
     if (!room) return;
+    const result = room.lastResults!;
 
     // Counted once, after the round's result is written. Bots' answers have counters of their own
     // (ADR 0127), so the players' figures and dashboards aren't skewed by them.
@@ -766,7 +827,7 @@ export function createEngine(d: EngineDeps) {
   }
 
   function table(room: Room) {
-    return standings(room.players).map(({ id, nickname, score, strikes, eliminated }) => ({ id, nickname, score, strikes, eliminated }));
+    return standings(room.players).map(({ id, nickname, score, strikes, eliminated, left }) => ({ id, nickname, score, strikes, eliminated, left }));
   }
 
   return engine;

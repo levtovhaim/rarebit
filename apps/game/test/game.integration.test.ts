@@ -212,6 +212,65 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(entries.every((e) => e.message.player === joined.playerId)).toBe(true);
   });
 
+  it("plays on without a player who left on another pod, scored by the other pod's sweeper (ADR 0131)", async () => {
+    const [a, b] = [await pod("a"), await pod("b")];
+    const { host, guest, created, joined } = await privateRoom(a, b);
+    const third = await player(a);
+    const thirdJoined = await call(third, "room:join", { roomCode: created.roomCode, nickname: "נועה" });
+    expect(thirdJoined.ok).toBe(true);
+    const started = next(host, "round:start");
+    await call(host, "game:start");
+    await started;
+    await call(host, "answer:submit", { round: 1, answer: "אוסטריה" });
+    await call(guest, "answer:submit", { round: 1, answer: "אוסטריה" }); // would share the host's points
+    await call(third, "answer:submit", { round: 1, answer: "ארגנטינה" });
+
+    // The guest leaves on pod b; pod a's players see it, and the seat's token is gone from Redis.
+    const seen = next(host, "room:state", (s) => s.players.some((p: any) => p.id === joined.playerId && p.left));
+    expect(await call(guest, "room:leave")).toEqual({ ok: true });
+    await seen;
+    expect(Number(await redis.hExists(`rb:room:${created.roomCode}:t`, joined.playerId))).toBe(0);
+    const metrics = await (await fetch(`http://127.0.0.1:${b.port}/metrics`)).text();
+    expect(metrics).toContain('game_leaves_total{when="game"} 1');
+    const again = await player(a);
+    expect((await call(again, "room:resume", { roomCode: created.roomCode, playerId: joined.playerId, token: joined.token })).error).toBe("bad_token");
+
+    // Pod b goes away: only pod a's sweeper is left to score the round, without the guest.
+    await b.server.close();
+    pods = pods.filter((p) => p !== b);
+    const results = await next(host, "round:results");
+    expect(results.answers.map((l: any) => l.playerId).sort()).toEqual([created.playerId, thirdJoined.playerId].sort());
+    expect(results.answers.find((l: any) => l.playerId === created.playerId).points).toBe(10);
+
+    // Round 2 and the end: the guest ranks last, tagged as left, and can't win.
+    await next(host, "round:start");
+    await call(host, "answer:submit", { round: 2, answer: "ארגנטינה" });
+    const end = await next(host, "game:end", () => true, 15_000);
+    expect(end.winners).toEqual([created.playerId]);
+    expect(end.standings.map((s: any) => [s.id, s.left])).toEqual([
+      [created.playerId, false],
+      [thirdJoined.playerId, false],
+      [joined.playerId, true],
+    ]);
+  });
+
+  it("ends a game with bots, and removes its room, when its last player leaves (ADR 0131)", async () => {
+    const a = await pod("a", testConfig(), () => 0);
+    const me = await player(a);
+    const joined = await call(me, "quickplay:join", { nickname: "דני" });
+    const started = next(me, "round:start");
+    expect(await call(me, "quickplay:bots")).toEqual({ ok: true });
+    await started;
+    expect(await call(me, "room:leave")).toEqual({ ok: true });
+    expect(await redis.exists(`rb:room:${joined.roomCode}`)).toBe(0);
+    expect(await redis.exists(`rb:room:${joined.roomCode}:t`)).toBe(0);
+    expect(await redis.zScore("rb:deadlines", joined.roomCode)).toBeNull();
+    // A new player isn't matched into it.
+    const other = await player(a);
+    const fresh = await call(other, "quickplay:join", { nickname: "רותי" });
+    expect(fresh.roomCode).not.toBe(joined.roomCode);
+  });
+
   it("sends an unknown answer to the room vote", async () => {
     const [a, b] = [await pod("a"), await pod("b")];
     const { host, guest, created, joined } = await privateRoom(a, b);

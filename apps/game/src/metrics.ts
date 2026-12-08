@@ -73,6 +73,11 @@ export function createMetrics(gauges: Gauges) {
       "Players moved to a new game with the same players, by outcome: opened (the first, who hosts it), joined.",
       ["outcome"],
     ),
+    leavesTotal: counter(
+      "game_leaves_total",
+      "Players who gave up their seat, by when (ADR 0131): lobby (before round 1), game (during it), ended (from the final ranking).",
+      ["when"],
+    ),
     botGamesTotal: counter("game_bot_games_total", "Games started with bots in them (ADR 0127)."),
     botAnswersTotal: counter(
       "game_bot_answers_total",
@@ -102,6 +107,9 @@ export function createMetrics(gauges: Gauges) {
       1, 2.5, 5, 10, 15, 30, 60, 120, 300,
     ]),
   };
+
+  // Both types from the start, so a rate over the counter has a series before the first room opens.
+  for (const type of ["private", "public"]) m.roomsCreatedTotal.inc({ type }, 0);
 
   new client.Gauge({
     name: "game_rooms_active",
