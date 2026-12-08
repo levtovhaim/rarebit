@@ -51,10 +51,12 @@ func (v *truncatingValidator) OnTruncated(f func(validate.Truncation)) { v.repor
 type fakeReady struct {
 	err        error
 	normalizer string
+	words      map[string]int
 }
 
-func (f fakeReady) Ready(context.Context) error { return f.err }
-func (f fakeReady) ContentNormalizer() string   { return f.normalizer }
+func (f fakeReady) Ready(context.Context) error   { return f.err }
+func (f fakeReady) ContentNormalizer() string     { return f.normalizer }
+func (f fakeReady) WordsLoaded() map[string]int { return f.words }
 
 func newServer(v Validator, ready ReadyChecker) *Server {
 	return New(Options{
@@ -319,6 +321,37 @@ func TestNormalizerMismatchMetric(t *testing.T) {
 			}
 			if _, body := do(t, s, "GET", "/metrics", ""); !strings.Contains(body, tt.want) {
 				t.Errorf("/metrics is missing %q", tt.want)
+			}
+		})
+	}
+}
+
+func TestWordsLoadedMetric(t *testing.T) {
+	tests := []struct {
+		name    string
+		words   map[string]int
+		want    []string
+		wantNot string
+	}{
+		{"nothing counted yet", nil, nil, "validator_words_loaded"},
+		{"each live category", map[string]int{"country": 245, "city": 180},
+			[]string{`validator_words_loaded{category="city"} 180`, `validator_words_loaded{category="country"} 245`}, ""},
+		{"a category left with no words", map[string]int{"country": 245, "surname": 0},
+			[]string{`validator_words_loaded{category="surname"} 0`}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, body := do(t, newServer(fakeValidator{}, fakeReady{words: tt.words}), "GET", "/metrics", "")
+			for _, want := range tt.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("/metrics is missing %s", want)
+				}
+			}
+			if tt.wantNot != "" && strings.Contains(body, tt.wantNot) {
+				t.Errorf("/metrics has %s before any count", tt.wantNot)
+			}
+			if got := strings.Count(body, "\nvalidator_words_loaded{"); got != len(tt.words) {
+				t.Errorf("/metrics has %d validator_words_loaded series, want %d", got, len(tt.words))
 			}
 		})
 	}

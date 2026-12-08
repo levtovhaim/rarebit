@@ -106,7 +106,8 @@ In a shared environment a human runs them or approves the exact command (CLAUDE.
 - a sample answer: `curl -s -X POST <service>/v1/validate -d '{"category":"country","letter":"י","answer":"ישראל"}'` → `"result":"valid"`;
 - the playable categories: `curl -s <service>/v1/categories` → a non-empty `categories` list;
 - the bots' words: `curl -s -X POST <service>/v1/words -d '{"category":"country","letter":"י","count":3}'` → up to 3 words in `words`;
-- the migrate Job log ends with `"msg":"migrate done"`, and a rerun shows `"migrations_applied":0,"content_changed":false`.
+- the migrate Job log ends with `"msg":"migrate done"`, and a rerun shows `"migrations_applied":0,"content_changed":false`;
+- after a content load, each pod's `/metrics` shows the new counts within a readiness period: `validator_words_loaded{category="…"}` per live category, the same value on every pod once the rollout ends. No series at all means no readiness check has succeeded since the pod started.
 
 ## Roll back or escalate
 
