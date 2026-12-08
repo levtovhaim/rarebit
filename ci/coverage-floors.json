@@ -1,6 +1,6 @@
 {
-  "bots": 0,
-  "game": 0,
-  "validator": 0,
-  "web": 0
+  "bots": 24,
+  "game": 64,
+  "validator": 62,
+  "web": 68
 }
