@@ -1,4 +1,4 @@
-// The forms the offensive-word filter compares (ADR 0128). The Hebrew rules follow
+// The forms the offensive-word filter compares (ADR 0129). The Hebrew rules follow
 // native/hebrew-normalize: compatibility decomposition turns presentation forms and wide letters
 // into plain letters, the Yiddish ligatures are spelled out, points and cantillation go, and
 // final letters compare as regular ones. On top of that, for a filter: zero-width and other

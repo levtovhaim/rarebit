@@ -45,7 +45,9 @@ describe("validator client", () => {
       want: { result: "invalid", key: "x" },
       calls: 2,
     },
-    { name: "503 twice: unavailable", replies: [{ status: 503 }, { status: 503 }], want: { result: "unavailable", key: "" }, calls: 2 },
+    { name: "503 every time: unavailable after three attempts", replies: [{ status: 503 }], want: { result: "unavailable", key: "" }, calls: 3 },
+    { name: "a 502 is retried too", replies: [{ status: 502 }, { status: 200, body: { result: "valid", key: "x" } }], want: { result: "valid", key: "x" }, calls: 2 },
+    { name: "a 500 is not retried", replies: [{ status: 500 }], want: { result: "unavailable", key: "" }, calls: 1 },
     { name: "a 400 is not retried", replies: [{ status: 400, body: { error: "bad_letter" } }], want: { result: "unavailable", key: "" }, calls: 1 },
     { name: "a body that isn't JSON", replies: [{ status: 200, raw: "<html>bad gateway" }], want: { result: "unavailable", key: "" }, calls: 1 },
     { name: "an unknown result", replies: [{ status: 200, body: { result: "maybe" } }], want: { result: "unavailable", key: "" }, calls: 1 },
@@ -61,7 +63,9 @@ describe("validator client", () => {
     const client = createValidatorClient(v.url, log, metrics);
     const started = Date.now();
     expect(await client.validate("country", "י", "ישראל")).toEqual({ result: "unavailable", key: "" });
-    expect(Date.now() - started).toBeLessThan(9000); // two attempts of 3.5 s
+    // One attempt of 3.5 s: a timeout isn't repeated (the validator is slow; another request adds to it).
+    expect(Date.now() - started).toBeLessThan(4500);
+    expect(v.calls()).toBe(1);
   });
 
   describe("suggest", () => {
@@ -104,13 +108,14 @@ describe("validator client", () => {
       { name: "junk entries dropped", replies: [{ status: 200, body: { words: ["נפאל", "", 7, null] } }], want: ["נפאל"] },
       { name: "not a list", replies: [{ status: 200, body: { words: "נפאל" } }], want: [] },
       { name: "a validator without the endpoint (404)", replies: [{ status: 404 }], want: [] },
-      { name: "a 503 is not retried", replies: [{ status: 503 }, { status: 200, body: { words: ["x"] } }], want: [] },
+      { name: "a 503 is retried once", replies: [{ status: 503 }, { status: 200, body: { words: ["x"] } }], want: ["x"], calls: 2 },
+      { name: "503 twice: none", replies: [{ status: 503 }], want: [], calls: 2 },
       { name: "a body that isn't JSON", replies: [{ status: 200, raw: "<html>bad gateway" }], want: [] },
-    ])("$name", async ({ replies, want }: { replies: Reply[]; want: string[] }) => {
+    ])("$name", async ({ replies, want, calls = 1 }: { replies: Reply[]; want: string[]; calls?: number }) => {
       const v = await fake(replies);
       const client = createValidatorClient(v.url, log, metrics);
       expect(await client.words("country", "נ", 3)).toEqual(want);
-      expect(v.calls()).toBe(1);
+      expect(v.calls()).toBe(calls);
     });
 
     it("gives up within 1.5 s, so a round's start isn't held", { timeout: 5_000 }, async () => {
@@ -147,7 +152,7 @@ describe("validator client", () => {
     it("caches the list for a minute", async () => {
       const v = await fake([{ status: 200, body: { categories: list } }]);
       const c = clock();
-      const client = createValidatorClient(v.url, log, metrics, c.now);
+      const client = createValidatorClient(v.url, log, metrics, { now: c.now });
       expect(await client.categories()).toEqual(want);
       c.advance(59_000);
       expect(await client.categories()).toEqual(want);
@@ -160,34 +165,39 @@ describe("validator client", () => {
     it("falls back to the cached list when the validator fails", async () => {
       const v = await fake([{ status: 200, body: { categories: list } }, { status: 503 }]);
       const c = clock();
-      const client = createValidatorClient(v.url, log, metrics, c.now);
+      const client = createValidatorClient(v.url, log, metrics, { now: c.now });
       await client.categories();
       c.advance(61_000);
       expect(await client.categories()).toEqual(want);
-      expect(v.calls()).toBe(2); // it did ask, and got a 503
+      expect(v.calls()).toBe(3); // it did ask, and got a 503 twice
     });
 
     it("treats an empty list as a failure and keeps the last good one", async () => {
       const v = await fake([{ status: 200, body: { categories: list } }, { status: 200, body: { categories: [] } }]);
       const c = clock();
-      const client = createValidatorClient(v.url, log, metrics, c.now);
+      const client = createValidatorClient(v.url, log, metrics, { now: c.now });
       await client.categories();
       c.advance(61_000);
       expect(await client.categories()).toEqual(want);
     });
 
     it("fails when the list was never fetched, without asking again for 5 s", async () => {
-      const v = await fake([{ status: 503 }, { status: 200, body: { categories: [] } }, { status: 200, body: { categories: list } }]);
+      const v = await fake([
+        { status: 503 },
+        { status: 503 },
+        { status: 200, body: { categories: [] } },
+        { status: 200, body: { categories: list } },
+      ]);
       const c = clock();
-      const client = createValidatorClient(v.url, log, metrics, c.now);
+      const client = createValidatorClient(v.url, log, metrics, { now: c.now });
+      await expect(client.categories()).rejects.toThrow("status 503"); // two attempts
       await expect(client.categories()).rejects.toThrow("status 503");
-      await expect(client.categories()).rejects.toThrow("status 503");
-      expect(v.calls()).toBe(1);
+      expect(v.calls()).toBe(2);
       c.advance(5_001);
       await expect(client.categories()).rejects.toThrow("no categories"); // an empty list isn't cached
       c.advance(5_001);
       expect(await client.categories()).toEqual(want);
-      expect(v.calls()).toBe(3);
+      expect(v.calls()).toBe(4);
     });
 
     it("sends one request for many rooms asking at once", async () => {

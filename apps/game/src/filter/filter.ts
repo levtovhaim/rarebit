@@ -1,4 +1,4 @@
-// The offensive-word filter for nicknames and answers (ADR 0128). A blocked nickname is refused at
+// The offensive-word filter for nicknames and answers (ADR 0129). A blocked nickname is refused at
 // join; a blocked answer is scored as invalid (a strike), like any other answer that isn't a word.
 // The terms are data (blocklist.json), reviewed like any other content; this file only matches.
 //

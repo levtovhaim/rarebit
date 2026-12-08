@@ -1,4 +1,4 @@
-# 0128. The word filter matches normalized letter runs from a reviewed list, read three ways, with an allowlist
+# 0129. The word filter matches normalized letter runs from a reviewed list, read three ways, with an allowlist
 
 - **Status:** accepted
 - **Date:** 2026-12-08
