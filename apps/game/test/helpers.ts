@@ -1,11 +1,31 @@
 // Test helpers: game servers as in-process "pods" against one Redis, and Socket.IO clients.
 import { io as connect, type Socket } from "socket.io-client";
+import { describe } from "vitest";
 import { createGameServer, type GameServer } from "../src/app.js";
 import { loadConfig, type Config } from "../src/config.js";
 import { createLogger } from "../src/log.js";
 import type { ValidatorClient } from "../src/validator.js";
 
 export const REDIS_URL = process.env.TEST_REDIS_URL ?? "";
+
+const set = (v: string | undefined) => !!v && !["0", "false", "no"].includes(v.trim().toLowerCase());
+
+/**
+ * How to declare the Redis tests: describe when TEST_REDIS_URL is set. Without it, a run that needs them fails
+ * here instead of skipping them: CI (GitHub Actions sets CI) or make game-integration (RAREBIT_REQUIRE_INTEGRATION=1),
+ * so a renamed variable or target can't pass with no test run (ADR 0133). A local run without Docker skips them,
+ * and says so.
+ */
+export function redisSuite() {
+  if (REDIS_URL) return describe;
+  if (set(process.env.CI) || set(process.env.RAREBIT_REQUIRE_INTEGRATION)) {
+    throw new Error(
+      "TEST_REDIS_URL isn't set, and this run needs the Redis tests (CI or RAREBIT_REQUIRE_INTEGRATION): run make game-integration",
+    );
+  }
+  console.warn("\n*** SKIPPED: the game's Redis tests. TEST_REDIS_URL isn't set; make game-integration runs them (Docker). ***\n");
+  return describe.skip;
+}
 
 export function testConfig(over: Record<string, string> = {}): Config {
   return loadConfig({

@@ -8,6 +8,7 @@ import { screenKey, screenOf, useScreenFocus } from "./screen";
 import { End, Home, LeaveDialog, Legal, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
 import { loadSeat, saveSeat } from "./session";
 import { initialState, reducer } from "./store";
+import { useTabTitle } from "./title";
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
@@ -18,6 +19,8 @@ export function App() {
   const legal = useLegalPage();
   // A new screen takes focus to its heading, so a screen reader says which screen it is (src/screen.ts).
   useScreenFocus(legal ? "legal" : screenKey(state));
+  // The room code leads the tab's title while the player is in a room (src/title.ts).
+  useTabTitle(state.seat && state.room ? state.seat.roomCode : null);
   // "Leave the game?" (ADR 0131): asked for here, above the screens, so a new phase doesn't close it. It
   // closes by itself once leaving would cost nothing (the game ended) or the seat is gone.
   const [askingToLeave, setAskingToLeave] = useState(false);

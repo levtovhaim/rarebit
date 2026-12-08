@@ -74,6 +74,10 @@ export function engineHarness(env: Record<string, string> = {}, over: Partial<Va
     metrics,
     events,
     now,
+    /** Moves the clock forward by `ms`. */
+    tick(ms: number) {
+      t += ms;
+    },
     /** The events emitted to `room`, by name, in order. */
     names: (room: string) => events.filter((e) => e.room === room).map((e) => e.event),
     /** Moves the clock past the room's deadline (and the sweeper's grace) and advances it, as a sweep would. */

@@ -33,6 +33,7 @@ A squared school notebook, the paper the game is played on:
 - **The timer:** one notebook square per second of the phase, crossed out as time passes, and the seconds beside it. It's drawn from the server's deadline and clock (`serverNow`), never from the phone's. In a round's last 5 seconds, the number grows, gains a "!" and turns red, and the remaining squares get a red outline and grow.
 - **Reduced motion:** with `prefers-reduced-motion: reduce`, nothing on the page animates or transitions (one rule in `src/styles.css` covers every element, so a new animation is covered too); a change of state shows at once. The last seconds still stand out without the pulse, by size and shape: larger squares with a thicker outline, a larger number with a "!". The browser tests check both on Chromium, Firefox and WebKit (`tests/e2e/specs/motion.spec.ts`).
 - **Never by color alone:** verdicts carry a mark and a word (✓ correct, ✗ incorrect, accepted or rejected by vote, – no answer, ⊘ blocked); strikes are ✗ marks and the word.
+- **The tab's title** leads with the room code while the player is in a room (`K7Q2MX · טיק טאק אות · ארץ עיר`, `src/title.ts`), so the game's tab stands out among others; leaving the room, or losing the seat, puts the page's own title back.
 - **Phones:** designed at 360–414 px, tap targets of 44 px or more, the answer field and the buttons at the bottom within thumb reach (and above the keyboard: `interactive-widget=resizes-content`), safe-area insets, no horizontal scroll.
 
 ## Accessibility

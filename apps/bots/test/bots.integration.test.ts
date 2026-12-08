@@ -1,10 +1,10 @@
 // The bots against the real game server: two game processes (apps/game/dist) on one Redis, and a
 // fake validator. `make bots-integration` starts a throwaway Redis and sets TEST_REDIS_URL;
-// without it these tests are skipped. They cover the drills the bots exist for: a pod killed
+// without it a CI run fails and a local one skips (redisSuite). They cover the drills the bots exist for: a pod killed
 // mid-round, a pod drained, and every pod gone (the run must fail, not hang).
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import type { GameDeps } from "../src/game.js";
 import { playGame } from "../src/game.js";
 import { silent } from "../src/log.js";
@@ -13,11 +13,10 @@ import { run, type Controls } from "../src/run.js";
 import { Stats } from "../src/stats.js";
 import { scripted, type Strategy } from "../src/strategy.js";
 import { loadWords, wordsFor } from "../src/words.js";
-import { ORIGIN, WORDS_DIR, startFakeValidator, startGamePod, stopGamePod, type GamePod } from "./harness.js";
+import { ORIGIN, REDIS_URL, WORDS_DIR, redisSuite, startFakeValidator, startGamePod, stopGamePod, type GamePod } from "./harness.js";
 import { loadConfig } from "../src/config.js";
 
-const REDIS_URL = process.env.TEST_REDIS_URL ?? "";
-const maybe = REDIS_URL ? describe : describe.skip;
+const maybe = redisSuite();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const words = loadWords(WORDS_DIR);
 const BOTS_MAIN = fileURLToPath(new URL("../dist/main.js", import.meta.url));

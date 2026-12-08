@@ -35,6 +35,8 @@ type Store struct {
 	wantSchema int
 	schemaOK   atomic.Bool  // the schema and a first load were seen; neither goes back
 	normalizer atomic.Value // string: the normalizer version of the latest load, as of the last check
+	countedID  atomic.Int64 // the content load the word counts are from; 0 before the first count
+	words      atomic.Pointer[map[string]int]
 }
 
 var _ validate.Store = (*Store)(nil)
@@ -95,7 +97,8 @@ func (s *Store) Close() {
 
 // Ready succeeds when Postgres answers on the probe connection, the schema is at least at this
 // binary's newest migration, and the word lists were loaded at least once. Once those two
-// hold, later checks only read the latest load's normalizer version (ContentNormalizer).
+// hold, later checks only read the latest load's normalizer version (ContentNormalizer), and
+// count the words per category when that load is one they haven't counted yet (WordsLoaded).
 func (s *Store) Ready(ctx context.Context) error {
 	return s.probe.do(ctx, func(conn *pgx.Conn) error {
 		if !s.schemaOK.Load() {
@@ -114,14 +117,56 @@ func (s *Store) Ready(ctx context.Context) error {
 			}
 			s.schemaOK.Store(true)
 		}
+		var id int64
 		var normalizer string
-		err := conn.QueryRow(ctx, "SELECT normalizer_version FROM content_loads ORDER BY id DESC LIMIT 1").Scan(&normalizer)
+		err := conn.QueryRow(ctx, "SELECT id, normalizer_version FROM content_loads ORDER BY id DESC LIMIT 1").Scan(&id, &normalizer)
 		if err != nil {
 			return err
 		}
 		s.normalizer.Store(normalizer)
+		if id != s.countedID.Load() {
+			// Once per load per process: a few thousand rows on the index. A failed count leaves the
+			// last one in place and doesn't fail readiness (it's a metric); the next check tries again.
+			if words, err := countWords(ctx, conn); err == nil {
+				s.words.Store(&words)
+				s.countedID.Store(id)
+			}
+		}
 		return nil
 	})
+}
+
+// countWords counts the entries of every live category; one left with none counts 0.
+func countWords(ctx context.Context, conn *pgx.Conn) (map[string]int, error) {
+	rows, err := conn.Query(ctx, `SELECT c.id, count(w.word) FROM categories c
+		LEFT JOIN words w ON w.category_id = c.id
+		WHERE c.retired_at IS NULL
+		GROUP BY c.id`)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		ID    string
+		Words int
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
+	if err != nil {
+		return nil, err
+	}
+	words := make(map[string]int, len(found))
+	for _, r := range found {
+		words[r.ID] = r.Words
+	}
+	return words, nil
+}
+
+// WordsLoaded is how many entries each live category has, as counted at the latest content load a
+// successful Ready saw, or nil before the first count. The map is never changed once returned.
+func (s *Store) WordsLoaded() map[string]int {
+	if words := s.words.Load(); words != nil {
+		return *words
+	}
+	return nil
 }
 
 // probe is the readiness check's own connection. It isn't a pool: a pool keeps a broken
