@@ -46,6 +46,20 @@ TEST(Match, EmptyIsNeverAMatch) {
   EXPECT_EQ(match("", ""), MatchKind::none);
 }
 
+TEST(Match, NiqqudOnlyIsNeverAMatch) {
+  // Marks alone normalize to an empty key, which is treated like empty input.
+  EXPECT_EQ(match("ִָ", "א"), MatchKind::none);
+  EXPECT_EQ(match("ִָ", "ִָ"), MatchKind::none);
+  EXPECT_EQ(match("ְִַָ", "ירושלים"), MatchKind::none);
+}
+
+TEST(Match, WhitespaceAroundTheAnswerStillMatches) {
+  EXPECT_EQ(match("  ירושלים\t", "ירושלים"),
+            MatchKind::exact);
+  EXPECT_EQ(match(" ירושלם ", "ירושלים"),
+            MatchKind::variant);
+}
+
 TEST(EditDistance, Basics) {
   EXPECT_EQ(edit_distance("", ""), 0U);
   EXPECT_EQ(edit_distance("אבג", "אבג"), 0U);
