@@ -103,6 +103,21 @@ h1[tabindex="-1"]:focus {
   font-size: 15px;
 }
 
+/* The points, then the way out of a game (ADR 0131): at the line's end, top left, far from the answer
+   field at the bottom. A quiet link-like button, 44 px tall, its margin pulling it back into the line. */
+.head-end {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.head-leave {
+  margin-block: -12px;
+  margin-inline-end: -10px;
+  padding-inline: 10px;
+  font-size: 15px;
+}
+
 .sheet-body {
   display: flex;
   flex-direction: column;
@@ -510,6 +525,15 @@ h2.lead {
   font-weight: 600;
 }
 
+/* Left the game (ADR 0131): still ranked, with its points, below everyone who stayed. */
+.players li.gone {
+  color: var(--graphite-soft);
+}
+
+.players li.gone .name {
+  font-weight: 400;
+}
+
 .tag {
   font-size: 13px;
   padding: 2px 8px;
@@ -829,12 +853,62 @@ h2.lead {
   text-align: center;
 }
 
+/* Reduced motion: nothing moves. No animation or transition runs, the ones above and any added later,
+   and a change of state shows at once instead. The round's last seconds still stand out without motion,
+   by size and shape (the urgent squares stay larger, with a thicker outline; the number grows and gains
+   a "!"), not by colour alone. A pressed button keeps its shadow change but doesn't shift down. */
 @media (prefers-reduced-motion: reduce) {
-  .sq-urgent {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 
   .button-ink:active {
     transform: none;
   }
+}
+
+/* ---- "Leave the game?" (ADR 0131) ---------------------------------------------------------- */
+
+/* A sheet at the bottom of the screen, in thumb reach, over a dimmed game that goes on behind it. */
+.dialog {
+  box-sizing: border-box;
+  width: min(100% - 24px, 30rem);
+  max-width: none;
+  margin-block: auto max(12px, env(safe-area-inset-bottom, 0px));
+  margin-inline: auto;
+  padding: 20px;
+  border: 2px solid var(--graphite);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--graphite);
+  box-shadow: 0 4px 0 var(--graphite);
+}
+
+.dialog::backdrop {
+  background: rgb(38 40 44 / 0.55);
+}
+
+.dialog-title {
+  margin: 0 0 8px;
+  font-family: var(--display);
+  font-size: 36px;
+  font-weight: 400;
+  line-height: 1.1;
+}
+
+.dialog-body p {
+  margin: 0 0 12px;
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.dialog-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-block-start: 8px;
 }
