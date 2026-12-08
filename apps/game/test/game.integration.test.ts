@@ -35,8 +35,8 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     sockets = [];
   });
 
-  async function pod(name: string, config = testConfig()) {
-    const p = await startPod(name, config);
+  async function pod(name: string, config = testConfig(), rng?: () => number) {
+    const p = await startPod(name, config, rng);
     pods.push(p);
     return p;
   }
@@ -164,6 +164,51 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(results.round).toBe(1);
     expect(results.answers.find((x: any) => x.playerId === created.playerId).points).toBe(10);
     void guest;
+  });
+
+  it("finishes a game with bots when the pod that started its round dies mid-round (ADR 0127)", async () => {
+    // No bot misses (rng 0), so the bots' answers are known: the two list words and one empty.
+    const a = await pod("a", testConfig(), () => 0);
+    const me = await player(a);
+    const joined = await call(me, "quickplay:join", { nickname: "דני" });
+    expect(joined.ok).toBe(true);
+    const started = next(me, "round:start");
+    const filled = next(me, "room:state", (s) => s.players.length === 4);
+    expect(await call(me, "quickplay:bots")).toEqual({ ok: true });
+    const state = await filled;
+    const bots = state.players.filter((p: any) => p.bot).map((p: any) => p.id);
+    expect(bots).toHaveLength(3);
+    expect(state.players.find((p: any) => p.id === joined.playerId).bot).toBe(false);
+    expect((await started).round).toBe(1); // started by pod a, the only pod: it decided the bots' answers
+    // A bot's seat can't be taken over.
+    expect((await call(await player(a), "room:resume", { roomCode: joined.roomCode, playerId: bots[0], token: "x".repeat(32) })).error).toBe("bad_token");
+    expect(await call(me, "answer:submit", { round: 1, answer: "ארגנטינה" })).toMatchObject({ ok: true });
+
+    // Pod b comes up, then pod a dies mid-round; the player resumes on b.
+    const b = await pod("b");
+    const dropped = new Promise((resolve) => (me.connected ? me.once("disconnect", resolve) : resolve(null)));
+    await a.server.close();
+    pods = pods.filter((p) => p !== a);
+    await dropped;
+    const back = await player(b);
+    const resumed = await call(back, "room:resume", { roomCode: joined.roomCode, playerId: joined.playerId, token: joined.token });
+    expect(resumed).toMatchObject({ ok: true, state: { phase: "round", round: 1 } });
+
+    // Pod b's sweeper evaluates the round with the answers pod a planned for the bots.
+    const results = await next(back, "round:results");
+    const lines = new Map(results.answers.map((l: any) => [l.playerId, l]));
+    expect(lines.get(joined.playerId)).toMatchObject({ answer: "ארגנטינה", points: 5 }); // a bot said it too
+    const botLines = bots.map((id: string) => lines.get(id));
+    expect(botLines.map((l: any) => l.answer).sort()).toEqual(["", "אוסטריה", "ארגנטינה"]);
+    expect(botLines.filter((l: any) => l.verdict === "valid")).toHaveLength(2);
+
+    // And plays on to the end without pod a.
+    const end = await next(back, "game:end", () => true, 20_000);
+    expect(end.standings).toHaveLength(4);
+    // Only the player's answers reached the answers stream.
+    const entries = (await redis.xRange("rb:answers", "-", "+")) ?? [];
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every((e) => e.message.player === joined.playerId)).toBe(true);
   });
 
   it("sends an unknown answer to the room vote", async () => {

@@ -8,17 +8,22 @@ import { createMetrics } from "../src/metrics.js";
 import type { ValidatorClient } from "../src/validator.js";
 import { memoryStore } from "./memory-store.js";
 
-/** One category, one letter: אוסטריה and ארגנטינה are valid, anything else invalid. */
+/** One category, one letter: אוסטריה and ארגנטינה are valid, אטלנטיס unknown, anything else invalid. */
 const validator: ValidatorClient = {
   async categories() {
     return [{ id: "country", name: "ארץ", letters: ["א"] }];
   },
   async validate(_category, _letter, answer) {
     if (answer === "אוסטריה" || answer === "ארגנטינה") return { result: "valid", key: answer };
+    if (answer === "אטלנטיס") return { result: "unknown", key: answer };
     return { result: "invalid", key: answer };
   },
   async suggest() {
     return null;
+  },
+  /** The bots' words (ADR 0127): the two valid ones. */
+  async words(_category, _letter, count) {
+    return ["אוסטריה", "ארגנטינה"].slice(0, count);
   },
 };
 
@@ -28,7 +33,7 @@ export interface Emitted {
   payload: any;
 }
 
-export function engineHarness(env: Record<string, string> = {}) {
+export function engineHarness(env: Record<string, string> = {}, over: Partial<ValidatorClient> = {}) {
   let t = 1_700_000_000_000;
   const now = () => t;
   const store = memoryStore(now);
@@ -53,7 +58,7 @@ export function engineHarness(env: Record<string, string> = {}) {
   });
   const engine = createEngine({
     store,
-    validator,
+    validator: { ...validator, ...over },
     emit: (room, event, payload) => events.push({ room, event, payload }),
     config,
     metrics,
@@ -66,6 +71,7 @@ export function engineHarness(env: Record<string, string> = {}) {
     engine,
     store,
     config,
+    metrics,
     events,
     now,
     /** The events emitted to `room`, by name, in order. */

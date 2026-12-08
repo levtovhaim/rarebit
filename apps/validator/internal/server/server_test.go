@@ -19,6 +19,7 @@ import (
 type fakeValidator struct {
 	out        validate.Outcome
 	suggestion string
+	words      []string // the entries Words picks from, the first count of them
 	err        error
 }
 
@@ -28,6 +29,13 @@ func (f fakeValidator) Validate(context.Context, string, string, string) (valida
 
 func (f fakeValidator) Suggest(context.Context, string, string, string) (string, error) {
 	return f.suggestion, f.err
+}
+
+func (f fakeValidator) Words(_ context.Context, _, _ string, count int) ([]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.words[:min(count, len(f.words))], nil
 }
 
 func (fakeValidator) OnTruncated(func(validate.Truncation)) {}
@@ -157,6 +165,62 @@ func TestSuggestBusy(t *testing.T) {
 	}
 }
 
+func TestWords(t *testing.T) {
+	fruit := fakeValidator{words: []string{"אגס", "אננס", "אפרסק"}}
+	tests := []struct {
+		name     string
+		v        fakeValidator
+		body     string
+		wantCode int
+		wantBody string
+	}{
+		{"fewer than the list holds", fruit, `{"category":"fruit","letter":"א","count":2}`, 200, `{"words":["אגס","אננס"]}`},
+		{"more than the list holds: all of it", fruit, `{"category":"fruit","letter":"א","count":8}`, 200, `{"words":["אגס","אננס","אפרסק"]}`},
+		{"count 1", fruit, `{"category":"fruit","letter":"א","count":1}`, 200, `{"words":["אגס"]}`},
+		{"none: an empty array", fakeValidator{}, `{"category":"fruit","letter":"ג","count":3}`, 200, `{"words":[]}`},
+		{"count 0", fruit, `{"category":"fruit","letter":"א","count":0}`, 400, `"bad_request"`},
+		{"count missing", fruit, `{"category":"fruit","letter":"א"}`, 400, `"bad_request"`},
+		{"count 9", fruit, `{"category":"fruit","letter":"א","count":9}`, 400, `"bad_request"`},
+		{"count negative", fruit, `{"category":"fruit","letter":"א","count":-1}`, 400, `"bad_request"`},
+		{"count not a whole number", fruit, `{"category":"fruit","letter":"א","count":2.5}`, 400, `"bad_request"`},
+		{"count as a string", fruit, `{"category":"fruit","letter":"א","count":"2"}`, 400, `"bad_request"`},
+		{"an answer field", fruit, `{"category":"fruit","letter":"א","count":2,"answer":"אגס"}`, 400, `"bad_request"`},
+		{"malformed json", fruit, `{"category":`, 400, `"bad_request"`},
+		{"body too large", fruit, `{"category":"` + strings.Repeat("א", 200) + `"}`, 413, `"too_large"`},
+		{"unknown category", fakeValidator{err: validate.ErrUnknownCategory}, `{"category":"planet","letter":"א","count":2}`, 400, `"unknown_category"`},
+		{"bad letter", fakeValidator{err: validate.ErrBadLetter}, `{"category":"fruit","letter":"ם","count":2}`, 400, `"bad_letter"`},
+		{"store down", fakeValidator{err: errors.New("connection refused")}, `{"category":"fruit","letter":"א","count":2}`, 503, `"unavailable"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, body := do(t, newServer(tt.v, fakeReady{}), "POST", "/v1/words", tt.body)
+			if code != tt.wantCode || !strings.Contains(body, tt.wantBody) {
+				t.Errorf("got %d %s, want %d with %s", code, body, tt.wantCode, tt.wantBody)
+			}
+		})
+	}
+	if code, _ := do(t, newServer(fruit, fakeReady{}), "GET", "/v1/words", ""); code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /v1/words = %d, want 405", code)
+	}
+}
+
+// /v1/words is counted and timed by route, like the other API routes.
+func TestWordsMetrics(t *testing.T) {
+	s := newServer(fakeValidator{words: []string{"אגס"}}, fakeReady{})
+	do(t, s, "POST", "/v1/words", `{"category":"fruit","letter":"א","count":1}`)
+	do(t, s, "POST", "/v1/words", `{"category":"fruit","letter":"א","count":9}`)
+	_, body := do(t, s, "GET", "/metrics", "")
+	for _, want := range []string{
+		`validator_http_requests_total{code="200",method="post",route="/v1/words"} 1`,
+		`validator_http_requests_total{code="400",method="post",route="/v1/words"} 1`,
+		`validator_http_request_duration_seconds_count{code="200",route="/v1/words"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics is missing %s", want)
+		}
+	}
+}
+
 func TestReadyz(t *testing.T) {
 	s := newServer(fakeValidator{}, fakeReady{})
 	if code, _ := do(t, s, "GET", "/readyz", ""); code != 200 {
@@ -277,6 +341,10 @@ func (b blockingValidator) Validate(ctx context.Context, _, _, _ string) (valida
 
 func (b blockingValidator) Suggest(context.Context, string, string, string) (string, error) {
 	return "", nil
+}
+
+func (b blockingValidator) Words(context.Context, string, string, int) ([]string, error) {
+	return nil, nil
 }
 
 func (blockingValidator) OnTruncated(func(validate.Truncation)) {}

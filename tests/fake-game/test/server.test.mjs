@@ -165,6 +165,33 @@ test("a rematch over the WebSocket: both players into one new room, seated like 
   await Promise.all([host.close(), guest.close()]);
 });
 
+test("quick play against bots over the WebSocket (ADR 0127)", async () => {
+  const c = connect(base);
+  await c.ready;
+  assert.deepEqual(await c.emit("quickplay:bots", {}), { ok: false, error: "not_in_room" });
+  const created = await c.emit("room:create", { nickname: "דנה" });
+  assert.deepEqual(await c.emit("quickplay:bots", {}), { ok: false, error: "not_allowed" }); // a private room
+  await c.emit("room:leave", {});
+  const joined = await c.emit("quickplay:join", { nickname: "דנה" });
+  assert.equal(joined.ok, true);
+  assert.notEqual(joined.roomCode, created.roomCode);
+  assert.deepEqual(
+    joined.state.players.map((p) => p.bot),
+    [false],
+  );
+
+  const withBots = c.next("room:state", (s) => s.players.some((p) => p.bot));
+  const roundStart = c.next("round:start", () => true, 2000); // at once, not after a countdown
+  assert.deepEqual(await c.emit("quickplay:bots", {}), { ok: true });
+  const s = await withBots;
+  assert.equal(s.players.filter((p) => p.bot).length, 3);
+  assert.equal(s.phase, "countdown");
+  await roundStart;
+  assert.deepEqual(await c.emit("quickplay:bots", {}), { ok: true }); // asked again: nothing changes
+  assert.equal((await c.emit("room:sync", {})).state.players.length, 4);
+  await c.close();
+});
+
 test("the protocol: bad payloads, no seat, no ack, the rate limit", async () => {
   const c = connect(base);
   await c.ready;

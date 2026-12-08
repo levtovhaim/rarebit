@@ -31,7 +31,7 @@
 
 - **No ready pod:** nobody can join, and connected players' actions fail with `unavailable`.
 - **A stalled room:** its countdown reaches zero and nothing happens. Clients ask with `room:sync` after 1.5 s.
-- **Validator down:** every answer needs a vote, so rounds are slower but still scored. New rounds start as long as some pod has the categories cached or shared.
+- **Validator down:** every answer needs a vote, so rounds are slower but still scored. In a game with bots and no second person to vote, those answers are rejected with no strike, and the bots sit the round out (ADR 0127). New rounds start as long as some pod has the categories cached or shared.
 - **A rollout:** every new pod starts at once (`maxSurge: "100%"`, ADR 0106), the old ones drain together once the new ones are ready, and each player reconnects once, onto a new pod: a pause of the client's 0–2 s jitter plus the reconnect (the old pod keeps serving its players through the drain delay). The bots count it (`players_by_reconnects` in a run's summary; `docs/benchmarks/game-load.md`).
 
 ## Diagnose (first 5 minutes)
@@ -53,7 +53,7 @@
    redis-cli --scan --pattern 'rb:lease:*'        # who is advancing what (value = pod id)
    ```
 3. Which pod holds which connection: `redis-cli CLIENT LIST | grep rarebit-game` (each is named `rarebit-game:<pod>`, `...:sub` or `...:pub`).
-4. One room: `redis-cli GET rb:room:<CODE>`. It's JSON: `phase`, `round`, `deadline` (epoch ms, Redis's clock), `notice`, the players; an ended room's `rematch` is the new game with the same players: its code and who moved (ADR 0123).
+4. One room: `redis-cli GET rb:room:<CODE>`. It's JSON: `phase`, `round`, `deadline` (epoch ms, Redis's clock), `notice`, the players; an ended room's `rematch` is the new game with the same players: its code and who moved (ADR 0123). In a game with bots, each bot is a player with `"bot":true`, and `botAnswers` holds the running round's planned answers with that round's number (ADR 0127).
 5. Metrics (PromQL):
    - `sum(rate(game_redis_errors_total[5m]))` rising;
    - `min(game_draining) == 1`: every pod is draining;
@@ -94,6 +94,8 @@ The p95 of answer acknowledgement has been over 250 ms for 10 minutes. The ackno
 | Validator down | Fix the validator; nothing to do in the game. |
 | A game played one round more than `MAX_ROUNDS` | Expected only while pods from before ADR 0121 and after it sweep rooms together (the first rollout of that change): an old pod starts a round from the last round's results pause. The extra round ends the game normally. Outside such a rollout it's a bug in the end check (`isGameOver` in `apps/game/src/engine.ts`). |
 | The end screen's "משחק חוזר עם אותם שחקנים" (a new game with the same players) shows "unavailable" about 12 s after the tap | Pods from before ADR 0123 never answer `room:rematch` (only while that change rolls out). Otherwise Redis errors (`game_redis_errors_total`), or `busy`: five lost races in a row on one ended room | Wait for the rollout; Redis, as above. Players can still open a room and share its code. `game_rematches_total` shows rematches going through |
+| In games with bots, the bots answer nothing (every bot line `empty`, round after round); `game_bot_word_lookups_total{outcome="failed"}` rising | The game can't get the bots' words: the validator is down or slow (over 1.5 s), or it predates `POST /v1/words` (404 in the warning `no words for the bots`). The game goes on; the bots sit those rounds out, with no strike | Fix the validator, or finish its rollout. Nothing to do in the game |
+| "שחקו נגד בוטים" (play against bots) shows "unavailable" | Pods from before ADR 0127 never answer `quickplay:bots` (only while that change rolls out); otherwise Redis errors, as above | Wait for the rollout. `game_bot_games_total` shows bot games starting |
 | `exec: "/bin/sh": ... no such file or directory` at container start, or `FailedPreStopHook` | Something runs a shell in an image that has none (ADR 0022): a shell-form command, an `exec` probe or a shell `preStop`. Use `httpGet` probes, and exec form for any command; for a command health check, `/nodejs/bin/node /app/dist/check-ready.js`. |
 | `Cannot use import statement outside a module`, or `ERR_MODULE_NOT_FOUND` at start | The image is missing `package.json` (its `"type": "module"`) or a production dependency: an image not built from `apps/game/Dockerfile` as committed. Rebuild it. |
 | Pods killed during rollouts without `server:draining` reaching players (no `"msg":"draining"` in the log before the pod went) | The server isn't PID 1 (a wrapper such as `npm start` or a shell is in between), or `terminationGracePeriodSeconds` is shorter than the drain (apps/game/README.md → Shutdown). |

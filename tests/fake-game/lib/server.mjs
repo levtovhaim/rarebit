@@ -28,6 +28,7 @@ const schemas = {
     return code && isString(p.nickname, 64) ? { roomCode: code, nickname: p.nickname } : null;
   },
   "quickplay:join": (p) => (isString(p.nickname, 64) ? { nickname: p.nickname } : null),
+  "quickplay:bots": () => ({}),
   "room:resume": (p) => {
     const code = roomCode(p.roomCode);
     return code && typeof p.playerId === "string" && UUID.test(p.playerId) && isString(p.token, 64, 16)
@@ -161,6 +162,12 @@ export function createFakeGame(options) {
     on("quickplay:join", ({ nickname }) => {
       notClosing();
       return seat(engine.joinQuickplay(nickname, socket.id));
+    });
+    // Quick play now: bots take the free seats and round 1 starts (ADR 0127); the room:state that follows shows them.
+    on("quickplay:bots", () => {
+      notClosing();
+      const { code, playerId } = bound();
+      engine.addBots(code, playerId);
     });
     on("room:resume", ({ roomCode: code, playerId, token }) => {
       notClosing();

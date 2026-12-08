@@ -20,7 +20,7 @@
 
 ## Impact on players
 
-With no ready validator pod, the Service has no endpoints. The game treats every answer as `unknown` and sends it to the room vote: rounds still finish, but every answer needs a vote. New rounds start from the category list the game pods cached or shared; a game pod with neither can't start a round until a validator pod is ready ([game runbook](game.md)). Nothing is lost, and validation works again as soon as one pod is ready.
+With no ready validator pod, the Service has no endpoints. The game treats every answer as `unknown` and sends it to the room vote: rounds still finish, but every answer needs a vote. New rounds start from the category list the game pods cached or shared; a game pod with neither can't start a round until a validator pod is ready ([game runbook](game.md)). In games with bots, the bots sit each round out while the validator is away, with no strike, and where no second person can vote, the answers it couldn't check are rejected with no strike either (ADR 0127): the game goes on, and nobody is eliminated by the outage. Nothing is lost, and validation works again as soon as one pod is ready.
 
 A ready pod whose `/v1/suggest` answers 503 `busy` or `timeout` (`validator_suggestions_total{outcome=~"busy|timeout"}`) is a different thing: it refuses "did you mean …?" lookups to keep validation fast (ADR 0050), and only the offers are missing. Lasting `timeout`s mean slow Postgres queries; check `validator_http_request_duration_seconds` for `/v1/validate` too.
 
@@ -39,7 +39,7 @@ A ready pod whose `/v1/suggest` answers 503 `busy` or `timeout` (`validator_sugg
    - `relation "schema_migrations" does not exist`: never migrated; see the migrate Job.
    - `the schema is at migration N and this binary needs M`: this image is newer than the schema; the migrate Job for this release didn't run or failed.
    - `no word lists loaded yet`: the schema exists but no content load finished.
-   - `validation failed`, `suggestion failed` or `listing categories failed` (level ERROR): a request to `/v1/validate`, `/v1/suggest` or `/v1/categories` hit a Postgres error; the cause is in `err`.
+   - `validation failed`, `suggestion failed`, `picking words failed` or `listing categories failed` (level ERROR): a request to `/v1/validate`, `/v1/suggest`, `/v1/words` or `/v1/categories` hit a Postgres error; the cause is in `err`.
 3. The migrate Job:
    ```bash
    kubectl -n <namespace> get jobs -l app.kubernetes.io/name=validator-migrate
@@ -103,6 +103,7 @@ In a shared environment a human runs them or approves the exact command (CLAUDE.
 - `curl -s <pod or service>/readyz` → `{"status":"ready"}`;
 - a sample answer: `curl -s -X POST <service>/v1/validate -d '{"category":"country","letter":"י","answer":"ישראל"}'` → `"result":"valid"`;
 - the playable categories: `curl -s <service>/v1/categories` → a non-empty `categories` list;
+- the bots' words: `curl -s -X POST <service>/v1/words -d '{"category":"country","letter":"י","count":3}'` → up to 3 words in `words`;
 - the migrate Job log ends with `"msg":"migrate done"`, and a rerun shows `"migrations_applied":0,"content_changed":false`.
 
 ## Roll back or escalate

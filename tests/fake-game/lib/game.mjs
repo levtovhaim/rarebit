@@ -17,6 +17,7 @@ import {
   voteAccepted,
   winners,
 } from "./rules.mjs";
+import { botAnswers, botCount, newBot, newBots } from "./bots.mjs";
 import { suggest as suggestWord, validate } from "./words.mjs";
 
 /** The real game advances a room up to this long after its deadline (its sweeper's grace). */
@@ -65,6 +66,11 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
 
   const present = (r) => r.players.filter((p) => !p.left).length;
   const connected = (r) => r.players.filter((p) => !p.left && p.connected).length;
+  const withBots = (r) => r.players.some((p) => p.bot === true);
+  /** Whether a person (bots never vote) other than the answer's owner can vote on it. */
+  const canBeVotedOn = (r, ownerId) => r.players.some((p) => p.bot !== true && !p.left && p.id !== ownerId);
+  /** The answers the room votes on: unknown ones, except those no one could vote on (ADR 0127). */
+  const toVote = (evaluated) => evaluated.filter((e) => e.verdict === "unknown" && !e.unvoted);
 
   function snapshot(room) {
     return {
@@ -72,7 +78,7 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       type: room.type,
       phase: room.phase,
       hostId: room.hostId,
-      players: room.players.map(({ id, nickname, score, strikes, eliminated, left, connected: c }) => ({
+      players: room.players.map(({ id, nickname, score, strikes, eliminated, left, connected: c, bot }) => ({
         id,
         nickname,
         score,
@@ -80,6 +86,7 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
         eliminated,
         left,
         connected: c,
+        bot: bot === true,
       })),
       round: room.round,
       maxRounds: room.maxRounds,
@@ -89,7 +96,7 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       serverNow: now(),
       voting:
         room.phase === "voting" && room.pending
-          ? room.pending.filter((p) => p.verdict === "unknown").map(({ playerId, nickname, answer }) => ({ playerId, nickname, answer }))
+          ? toVote(room.pending).map(({ playerId, nickname, answer }) => ({ playerId, nickname, answer }))
           : null,
       lastResults: room.lastResults,
       winners: room.winners,
@@ -180,9 +187,12 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
     room.players.push(player);
   }
 
-  /** A public room before its first round: the countdown runs while enough players are connected. */
+  /**
+   * A public room before its first round: the countdown runs while enough players are connected. Not once
+   * bots are in: then round 1 starts at once, whoever is connected.
+   */
   function quickplayPhase(room) {
-    if (room.type !== "public" || room.round !== 0) return;
+    if (room.type !== "public" || room.round !== 0 || withBots(room)) return;
     const enough = connected(room) >= config.quickplayMinPlayers;
     if (room.phase === "lobby" && enough) {
       const full = present(room) >= MAX_PLAYERS;
@@ -218,6 +228,12 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
     room.notice = null;
     room.answers = new Map();
     room.votes = new Map();
+    // The bots answer as the round starts: a word of its list each (nobody sees an answer before the results).
+    const bots = room.players.filter((p) => p.bot === true && isActive(p));
+    if (bots.length > 0) {
+      const words = category.entries.filter((e) => e.key[0] === letter).map((e) => e.word);
+      for (const [id, word] of botAnswers(bots, words)) room.answers.set(id, word);
+    }
     if (room.round === 1 && room.type === "public" && openQuickplay === room.code) openQuickplay = null;
     emit(room.code, "round:start", { round: room.round, letter, category: room.category, deadline: room.deadline, serverNow: now() });
     changed(room);
@@ -230,20 +246,22 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       const base = { playerId: p.id, nickname: p.nickname, answer };
       if (answer === "") return { ...base, verdict: "empty", key: "" };
       const { verdict, key } = validate(category, room.letter, answer);
+      // With bots, an unknown answer no person could vote on is rejected at once, without a vote (ADR 0127).
+      if (verdict === "unknown" && withBots(room) && !canBeVotedOn(room, p.id)) return { ...base, verdict, key, accepted: false, unvoted: true };
       return { ...base, verdict, key };
     });
-    if (!evaluated.some((e) => e.verdict === "unknown")) return finish(room, evaluated);
+    if (toVote(evaluated).length === 0) return finish(room, evaluated);
     room.phase = "voting";
     room.pending = evaluated;
     room.deadline = now() + config.voteSeconds * 1000;
-    const items = evaluated.filter((e) => e.verdict === "unknown").map(({ playerId, nickname: n, answer }) => ({ playerId, nickname: n, answer }));
+    const items = toVote(evaluated).map(({ playerId, nickname: n, answer }) => ({ playerId, nickname: n, answer }));
     emit(room.code, "vote:start", { round: room.round, items, deadline: room.deadline, serverNow: now() });
     changed(room);
   }
 
   function finishVote(room) {
     const evaluated = (room.pending ?? []).map((p) =>
-      p.verdict === "unknown" ? { ...p, accepted: voteAccepted([...(room.votes.get(p.playerId)?.values() ?? [])]) } : p,
+      p.verdict === "unknown" && !p.unvoted ? { ...p, accepted: voteAccepted([...(room.votes.get(p.playerId)?.values() ?? [])]) } : p,
     );
     finish(room, evaluated);
   }
@@ -362,6 +380,8 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
         broadcast(next);
       } else {
         next = newRoom("private", player); // the first, or the room before it emptied: a new one
+        // The same bots come along (new ids, same names), so its host can start at once (ADR 0127).
+        for (const b of ended.players.filter((p) => p.bot === true)) addPlayer(next, newBot(b.nickname), true);
         arm(next);
       }
       const token = issueToken(next, player.id);
@@ -389,6 +409,26 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       openQuickplay = room.code;
       const token = issueToken(room, player.id);
       return joined(room, player, token);
+    },
+
+    /**
+     * Quick play now (ADR 0127): bots fill the public room up to BOT_TABLE players (at least one, at most the
+     * free seats), and round 1 starts at once; the room leaves matchmaking. Asking again once they're in
+     * changes nothing.
+     */
+    addBots(code, playerId) {
+      const room = rooms.get(code);
+      if (!room?.players.some((p) => p.id === playerId && !p.left)) throw new GameError("not_in_room");
+      if (room.type !== "public") throw new GameError("not_allowed");
+      if (withBots(room)) return;
+      if (room.round !== 0 || (room.phase !== "lobby" && room.phase !== "countdown")) throw new GameError("already_started");
+      const free = MAX_PLAYERS - present(room);
+      if (free <= 0) throw new GameError("not_allowed");
+      for (const bot of newBots(botCount(present(room), free), room.players.map((p) => p.nickname))) room.players.push(bot);
+      if (openQuickplay === code) openQuickplay = null;
+      room.phase = "countdown";
+      room.deadline = now(); // round 1 starts right away
+      changed(room);
     },
 
     /** Back into a room after a reconnect: a new token, and the seat's older connection to close. */
@@ -477,16 +517,17 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       if (!player || player.left) return;
       if (room.round === 0) {
         room.players = room.players.filter((p) => p.id !== playerId);
-        if (room.hostId === playerId) room.hostId = room.players[0]?.id ?? null;
+        if (room.hostId === playerId) room.hostId = room.players.find((p) => p.bot !== true)?.id ?? null;
         quickplayPhase(room);
       } else {
         player.left = true;
         player.connected = false;
         player.conn = null;
       }
-      if (room.players.every((p) => p.left)) return forget(code);
-      // A seat came free in quick play: send players here again, unless another room is open.
-      if (room.type === "public" && room.round === 0 && openQuickplay === null) openQuickplay = code;
+      // No one left to play for: bots don't play alone.
+      if (room.players.every((p) => p.left || p.bot === true)) return forget(code);
+      // A seat came free in quick play: send players here again, unless another room is open (or bots are in).
+      if (room.type === "public" && room.round === 0 && openQuickplay === null && !withBots(room)) openQuickplay = code;
       changed(room);
     },
 

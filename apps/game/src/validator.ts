@@ -1,6 +1,6 @@
 // The validator's HTTP API (apps/validator/README.md): one answer per POST /v1/validate, the
-// "did you mean …?" entry from POST /v1/suggest, and the playable categories from
-// GET /v1/categories, cached.
+// "did you mean …?" entry from POST /v1/suggest, a few list words for the bots from POST /v1/words,
+// and the playable categories from GET /v1/categories, cached.
 import type { Logger } from "./log.js";
 import type { Metrics } from "./metrics.js";
 import type { CategoryInfo } from "./rules.js";
@@ -15,11 +15,15 @@ export interface ValidatorClient {
   /** The word-list entry closest to an answer that matched nothing, or null (ADR 0050). Never throws. */
   suggest(category: string, letter: string, answer: string): Promise<string | null>;
   categories(): Promise<CategoryInfo[]>;
+  /** Up to `count` random list words for a category and letter, for the bots (ADR 0127); [] on any failure. Never throws. */
+  words(category: string, letter: string, count: number): Promise<string[]>;
 }
 
 const REQUEST_TIMEOUT_MS = 3500; // the validator gives up on Postgres after 3 s
 /** A player waits on the answer's acknowledgement for this, at most: a suggestion is a bonus. */
 const SUGGEST_TIMEOUT_MS = 1000;
+/** A round's start waits on the bots' words for this, at most; past it the bots answer nothing that round. */
+const WORDS_TIMEOUT_MS = 1500;
 const CATEGORIES_TTL_MS = 60_000;
 /** After a failed fetch with nothing cached, callers get the failure without a new request for this long. */
 const CATEGORIES_RETRY_MS = 5_000;
@@ -127,6 +131,35 @@ export function createValidatorClient(
         metrics.suggestionsTotal.inc({ outcome: "failed" });
         log.warn({ err: String(err), category }, "no suggestion: the validator didn't answer");
         return null;
+      }
+    },
+
+    // One attempt: the round is about to start, and bots that miss a round only take a strike.
+    async words(category, letter, count) {
+      try {
+        const res = await fetch(`${base}/v1/words`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ category, letter, count }),
+          signal: AbortSignal.timeout(WORDS_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+          // A validator older than the endpoint answers 404 or 405: the bots answer nothing.
+          await res.body?.cancel();
+          metrics.botWordLookupsTotal.inc({ outcome: "failed" });
+          log.warn({ status: res.status, category }, "no words for the bots: the validator refused");
+          return [];
+        }
+        const out = (await res.json()) as { words?: unknown };
+        const words = Array.isArray(out.words)
+          ? out.words.filter((w): w is string => typeof w === "string" && w !== "").slice(0, count)
+          : [];
+        metrics.botWordLookupsTotal.inc({ outcome: "ok" });
+        return words;
+      } catch (err) {
+        metrics.botWordLookupsTotal.inc({ outcome: "failed" });
+        log.warn({ err: String(err), category }, "no words for the bots: the validator didn't answer");
+        return [];
       }
     },
 
