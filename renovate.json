@@ -43,6 +43,21 @@
       "additionalBranchPrefix": "{{packageFileDir}}-"
     },
     {
+      "description": "vitest and its coverage plugin in one PR per app on a major too: @vitest/coverage-v8 needs vitest's exact version (ADR 0138)",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "vitest",
+        "@vitest/**"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": "vitest ({{packageFileDir}})",
+      "additionalBranchPrefix": "{{packageFileDir}}-"
+    },
+    {
       "description": "Terraform providers and modules",
       "matchManagers": [
         "terraform"
