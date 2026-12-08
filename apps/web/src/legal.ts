@@ -5,7 +5,8 @@
 // what is kept or for how long:
 //   apps/game/src/store.ts       the room keys and their TTLs, the rb:answers stream and its cap
 //   apps/game/src/config.ts      LOBBY_TTL_SECONDS (600) and ROOM_TTL_SECONDS (7200)
-//   apps/game/src/app.ts         what the client address is used for
+//   apps/game/src/app.ts         what the client address is used for: the per-pod connection cap
+//   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
 //   apps/game/src/log.ts         the game's logs (no address, nickname or answer in them)
 //   apps/web/nginx.conf          the web server's access log
 //   apps/web/src/session.ts      what the browser keeps
@@ -62,7 +63,7 @@ export const LEGAL = {
     {
       title: "כתובת IP ויומנים",
       items: [
-        "כתובת ה־IP משמשת להגבלת מספר החיבורים מאותה רשת, נגד הצפה. שרת המשחק מחזיק אותה בזיכרון רק כל עוד החיבור פתוח.",
+        "כתובת ה־IP משמשת להגבלת מספר החיבורים, החדרים והכניסות לחדרים מאותה רשת, נגד הצפה. שרת המשחק מחזיק אותה בזיכרון כל עוד החיבור פתוח, וסופר את הניסיונות ממנה בזיכרון השרתים עד דקה.",
         "שרת האתר רושם ביומן כל בקשה: השעה, כתובת ה־IP, סוג הדפדפן והכתובת שנפתחה, בלי קוד החדר. יומני שרת המשחק לא כוללים כתובות IP, כינויים או תשובות.",
         "היומנים נשארים על השרת שכתב אותם ולא נאספים לשום מאגר. הם נמחקים כשהשרת מוחלף או מכובה.",
         "מדדי התפעול (כמה משחקים, כמה תשובות, זמני תגובה) הם מספרים בלבד, בלי כינויים, תשובות או כתובות.",
