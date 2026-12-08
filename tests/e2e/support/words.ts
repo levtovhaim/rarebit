@@ -42,6 +42,15 @@ export function validAnswers(category: string, letter: string, n: number): strin
 }
 
 /**
+ * An answer that starts with the round's letter and is no word of any list, nor one letter away from one
+ * (the validator accepts one-edit typos from four letters on): the validator can't rule on it, so the room
+ * votes on it. The fake game does the same (tests/fake-game/README.md).
+ */
+export function unknownAnswer(letter: string): string {
+  return `${letter}קשקשבלבל`;
+}
+
+/**
  * A plain listed word for this category that starts with another letter: the validator rules it wrong
  * (wrong_letter) without a vote. Never ו or י, which spelling variants can double or drop.
  */

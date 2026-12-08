@@ -19,7 +19,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 
 | Area | Decisions | Tour |
 |---|---|---|
-| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
+| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120, 0126 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
 | Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
 | Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118 | [04](../tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086 | [05](../tour/05-gitops-promotion-previews.md) |
@@ -138,3 +138,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0121](0121-the-last-rounds-results-get-their-pause-before-the-end.md) | The last round gets a results phase like every other round, and the game ends when that pause ends | accepted |
 | [0122](0122-the-game-hands-back-the-answer-a-player-locked-in.md) | The game hands back the answer a player locked in: `answer:submit`'s acknowledgement carries it as stored, and `room:resume` and `room:sync` replies carry `myAnswer` | accepted |
 | [0123](0123-a-new-game-with-the-same-players.md) | A new game with the same players, from the final ranking: the first to ask opens a private room and hosts it, the others join it, and the ended room records it by compare-and-set | accepted |
+| [0126](0126-axe-checks-every-screen-in-the-browser-tests.md) | axe-core checks every screen of a game in the browser tests, against WCAG 2 A and AA; any violation fails | accepted |

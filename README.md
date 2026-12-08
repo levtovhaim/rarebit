@@ -74,7 +74,7 @@ make smoke   # three bots play a full game through it
 make down    # removes it all
 ```
 
-The browser tests play the same stack as two people would, in Chromium, Firefox and WebKit at phone size ([runbook](docs/runbooks/e2e.md)). Start it with short games for them:
+The browser tests play the same stack as two people would, in Chromium, Firefox and WebKit at phone size, and check every screen of a game for accessibility with axe-core ([runbook](docs/runbooks/e2e.md)). Start it with short games for them:
 
 ```bash
 RAREBIT_ROUND_SECONDS=5 RAREBIT_MAX_ROUNDS=2 make up e2e
