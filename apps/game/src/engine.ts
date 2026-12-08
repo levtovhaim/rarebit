@@ -216,7 +216,10 @@ export function createEngine(d: EngineDeps) {
     for (let attempt = 0; attempt < 5; attempt++) {
       const fresh = newRoom(roomCode(), "private", player);
       const room = { ...fresh, players: [...fresh.players, ...bots] };
-      if (await d.store.createRoom(room, player.id, tokenHash(t))) return joined(room, player, t);
+      if (await d.store.createRoom(room, player.id, tokenHash(t))) {
+        d.metrics.roomsCreatedTotal.inc({ type: "private" });
+        return joined(room, player, t);
+      }
     }
     throw new GameError("busy");
   }
@@ -371,6 +374,7 @@ export function createEngine(d: EngineDeps) {
           await d.store.deleteRoom(fresh.code); // another pod opened a room first: join that one
           continue;
         }
+        d.metrics.roomsCreatedTotal.inc({ type: "public" });
         return joined(fresh, player, t);
       }
       throw new GameError("busy");

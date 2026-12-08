@@ -1,7 +1,7 @@
 # A preview (ADR 0081): one game server, behind the preview's own Ingress (deploy/preview), not the shared
 # chart's. Its extraEnv comes from the previews ApplicationSet (deploy/argocd/apps/previews.yaml), which knows
-# the preview's origin: ALLOWED_ORIGINS, and a per-address connection cap raised for test players, who connect
-# from few addresses.
+# the preview's origin: ALLOWED_ORIGINS, and the per-address cap and rate limits (ADR 0130) raised for test
+# players, who connect from few addresses.
 replicas: 1
 rollout:
   maxSurge: 1

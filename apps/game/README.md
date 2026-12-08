@@ -92,12 +92,18 @@ Limits:
 - a frame is at most 16 KiB; a nickname at most 64 characters as sent (2–16 after cleaning), an answer 256 as sent (64 kept);
 - 10 events in a burst, then 5 a second, per connection;
 - after 5 joins or resumes refused with `not_found` or `bad_token`, the server closes the connection;
-- each pod accepts `MAX_CONNECTIONS_PER_IP` connections per client address; more fail to connect with `too_many_connections`.
+- each pod accepts `MAX_CONNECTIONS_PER_IP` connections per client address; more fail to connect with `too_many_connections`;
+- per client address across all pods, counted in Redis in fixed windows of `RATE_LIMIT_WINDOW_SECONDS` (ADR 0130):
+  - `RATE_LIMIT_CONNECTIONS` connection attempts; more fail to connect with `too_many_attempts`. A refused connection is closed once the refusal is sent, and a connection gets one handshake: a second on the same WebSocket is refused (`too_many_attempts`) and closed;
+  - `RATE_LIMIT_JOINS` seats taken (`room:create`, `room:join`, `quickplay:join`, `room:rematch`); more are refused with `too_many_joins`;
+  - `RATE_LIMIT_ROOMS` rooms opened (`room:create`, and `quickplay:bots`, which takes its room out of matchmaking); more are refused with `too_many_rooms`;
+  - a refused request's reply carries `retryAfterSeconds`, the time left in its window. `room:resume` isn't counted (a drain moves every player at once), and neither are a room's own actions. An IPv6 address counts by its /64, the block one home or phone gets. When Redis can't be asked, the try goes through: the per-pod cap and the per-connection event limit still hold.
 
 Error codes:
 - **requests:** `bad_request`, `rate_limited`;
+- **connecting** (the message of a failed connection, not a reply): `too_many_connections`, `too_many_attempts`;
 - **nicknames:** `bad_nickname` (2–16 Hebrew or Latin letters, digits, spaces, `-`, `_`, `'`), `nickname_blocked`, `nickname_taken`;
-- **joining:** `not_found`, `room_full`, `already_started`, `bad_token`, `not_in_room`;
+- **joining:** `not_found`, `room_full`, `already_started`, `bad_token`, `not_in_room`, `too_many_joins`, `too_many_rooms`;
 - **game actions:** `not_host`, `not_enough_players`, `not_allowed`, `not_accepting`, `too_late`, `not_playing`, `not_voting`;
 - **the server:** `draining` (reconnect elsewhere), `busy` (too many concurrent changes to one room: retry), `unavailable` (Redis failed: retry).
 
@@ -109,6 +115,8 @@ Error codes:
 | `GET /readyz` | 200 when all three Redis connections are up and a write succeeds within 1 s (a write also fails on a read-only replica after a failover); 503 while draining or otherwise. New WebSocket connections are refused while it isn't ready. |
 | `GET /metrics` | Prometheus |
 | `GET /version` | `{ "version": "<sha7>", "node": "v26..." }` |
+
+They answer at these exact paths only, on the port players reach; any other path, and anything under `SOCKET_PATH`, goes to Socket.IO (400 for a request that isn't Socket.IO's). The Ingress sends players only `SOCKET_PATH`, so none of them is public: on the game's domain `/metrics` is the web UI's 404, and `/healthz`, `/readyz` and `/version` are the web UI's own. `make deploy` keeps the Ingress that way, and the integration tests ask for each endpoint under `SOCKET_PATH`.
 
 | Metric | Labels | Meaning |
 |---|---|---|
@@ -135,9 +143,13 @@ Error codes:
 | `game_matchmaking_queue_length` | | players in the open quick-play room |
 | `game_filter_blocked_total` | `field` | `nickname` or `answer` |
 | `game_ws_disconnects_total` | `reason` | Socket.IO's disconnect reasons |
-| `game_redis_errors_total` | | Redis client errors and failed Redis operations |
-| `game_rate_limited_total` | | events refused by the rate limit |
-| `game_connections_refused_total` | `reason` | WebSocket connections refused: `not_ready` (starting, draining or without Redis), `origin` (not in `ALLOWED_ORIGINS`), `per_ip` (over `MAX_CONNECTIONS_PER_IP`) |
+| `game_redis_errors_total` | | Redis client errors and failed Redis operations (a rate limit that couldn't be checked included) |
+| `game_redis_memory_used_bytes` | | Redis's `used_memory`, read at each scrape (0 when it can't be read) |
+| `game_redis_memory_max_bytes` | | Redis's `maxmemory` (0: no cap); at the cap Redis refuses writes (ADR 0130) |
+| `game_rooms_created_total` | `type` | rooms opened: `private` (`room:create`, a rematch's room included) or `public` (quick play) |
+| `game_rate_limited_total` | | events refused by the per-connection rate limit |
+| `game_address_limited_total` | `limit` | tries refused by a per-address limit (ADR 0130): `connections`, `joins` or `rooms` |
+| `game_connections_refused_total` | `reason` | WebSocket connections refused: `not_ready` (starting, draining or without Redis), `origin` (not in `ALLOWED_ORIGINS`), `per_ip` (over `MAX_CONNECTIONS_PER_IP`), `rate_limited` (over `RATE_LIMIT_CONNECTIONS`, or a second handshake on one WebSocket) |
 | `game_draining` | | 1 during shutdown |
 
 The Node.js defaults come too, event-loop lag (`nodejs_eventloop_lag_seconds`) included. Logs are JSON on stdout, with `room_id` and `round`, and never contain answers or tokens.
@@ -176,6 +188,10 @@ Environment variables, checked at startup; the process exits listing every probl
 | `ROOM_TTL_SECONDS` | `7200` | 300–86400: a game's keys expire this long after its last change |
 | `LOBBY_TTL_SECONDS` | `600` | 60–86400: the same for a room that hasn't started, or has ended |
 | `MAX_CONNECTIONS_PER_IP` | `20` | 1–10000, per pod |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | 1–3600: the window the three limits below count in, per client address across all pods (ADR 0130) |
+| `RATE_LIMIT_CONNECTIONS` | `120` | 1–100000 connection attempts per window |
+| `RATE_LIMIT_JOINS` | `30` | 1–100000 seats taken per window |
+| `RATE_LIMIT_ROOMS` | `10` | 1–100000 rooms opened (or quick-play rooms started with bots) per window, at most `RATE_LIMIT_JOINS`. The defaults leave room for a class or an office behind one address; the local stack, kind and previews raise all three, since their players and bots share one address. |
 | `TRUSTED_PROXY_HOPS` | required | 0–5: how many proxies in front of the pod append to `X-Forwarded-For`: behind the ALB 1, behind the local stack's nginx 1, connected directly 0 (the peer address counts). No default: a wrong value behind a load balancer counts every player as the load balancer's address, and `MAX_CONNECTIONS_PER_IP` then refuses all but a few dozen per pod. |
 | `DRAIN_DELAY_SECONDS` | `15` | 0–60: how long readiness fails before players are told to reconnect |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `10` | 1–300: after that and the 1 s for clients to hear `server:draining`, the process gives up waiting and exits 1 |
@@ -189,9 +205,10 @@ All keys start with `rb:`, with no per-environment prefix (environments get a Re
 - **Answers, votes and resume-token hashes:** small hashes beside it. Answers and votes are checked and written in one script, against Redis's clock.
 - **Timers:** every pod sweeps `rb:deadlines` every 200 ms. It takes a 15 s lease on a due room, advances it only if the room is still in the state it read, then puts the room's entry back at its real deadline or removes it. A transition happens once even when two pods race, and an entry for a room that's gone is removed by the first sweep that reaches it. The sweep needs only the command connection: with pub/sub down, a pod still advances rooms (its own players get the events; the others catch up with `room:sync`).
 - **Answer events:** every scored answer goes to the stream `rb:answers` (trimmed near 100,000 entries) for the data pipeline.
-- **Memory:** a room's keys expire `LOBBY_TTL_SECONDS` after its last change before the game starts and after it ends, `ROOM_TTL_SECONDS` during it; plus the stream.
+- **Rate limits:** one counter per limit and client address, `rb:limit:<limit>:<address>` (`src/limits.ts`), which expires with its window.
+- **Memory:** a room's keys expire `LOBBY_TTL_SECONDS` after its last change before the game starts and after it ends, `ROOM_TTL_SECONDS` during it; plus the stream and the rate-limit counters.
 
-The Redis it runs on must use `maxmemory-policy noeviction`: an evicted room key ends a game. Without persistence, a Redis restart ends every running game (players get `not_found` on resume).
+The Redis it runs on must use `maxmemory-policy noeviction`, with a `maxmemory` cap (ADR 0130): an evicted room key ends a game, so a full Redis refuses writes instead. Then no room can be created or advanced, and `/readyz` fails on its write (`GameRedisMemoryHigh` warns at 70%). Memory comes back as keys expire: lobbies within `LOBBY_TTL_SECONDS`, games that can no longer move within `ROOM_TTL_SECONDS`. Without persistence, a Redis restart ends every running game (players get `not_found` on resume).
 
 ## Shutdown
 
