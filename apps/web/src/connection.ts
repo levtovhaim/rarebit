@@ -3,7 +3,8 @@
 //   - after a dropped connection or server:draining: a random 0–2 s wait, then reconnect and
 //     room:resume with the newest token (each resume returns a new one);
 //   - room:sync when a deadline has passed by 1.5 s with no new state (a lost push).
-// A phone that wakes up reconnects at once. Only idempotent actions (answers, votes) are resent.
+// A phone that wakes up reconnects at once. Only idempotent actions (answers, votes) are resent, and an
+// action whose connection drops before its reply is resent as soon as the next one is back.
 import { io, type Socket } from "socket.io-client";
 import { lockedAnswer, type Reply, type RoomSnapshot } from "./protocol";
 import type { Action, Seat } from "./store";
@@ -31,6 +32,11 @@ export class GameConnection {
   private reconnecting: Promise<void> | null = null;
   private wakeUp: (() => void) | null = null;
   private lastSyncAt = 0;
+  /**
+   * What fails each send still waiting for its reply. They all went out on `this.socket`: drop() fails
+   * them, and empties this, whenever the socket changes.
+   */
+  private readonly waiting = new Set<(err: Error) => void>();
   private readonly watchdog: ReturnType<typeof setInterval>;
   private readonly onVisible = () => {
     if (document.visibilityState === "visible") this.wakeUp?.();
@@ -162,7 +168,11 @@ export class GameConnection {
         });
         socket.on("server:draining", () => void this.reconnect("draining", true));
         socket.on("disconnect", () => {
-          if (this.socket === socket && !this.closed) void this.reconnect("dropped", true);
+          if (this.socket !== socket) return;
+          // Its sends fail now, not at their timeout: with a reconnect already under way (this is its
+          // new socket), that includes its room:resume, and the reconnect goes on to its next try.
+          this.failSends();
+          if (!this.closed) void this.reconnect("dropped", true);
         });
         resolve(socket);
       });
@@ -172,8 +182,23 @@ export class GameConnection {
   private drop(): void {
     const s = this.socket;
     this.socket = null;
+    this.failSends();
     s?.removeAllListeners();
     s?.disconnect();
+  }
+
+  /**
+   * Fails every send still waiting for its reply on the socket that's going, so call() resends it as
+   * soon as the next connection is back. No reply can come on a closed socket, and socket.io-client
+   * doesn't always say so: when it finds the connection dead at the moment of sending (engine.io's ping
+   * check, after the clock jumped forward or the tab slept), it holds the packet in its buffer, closes,
+   * and never fails a held packet's reply when the socket closes. Only ACK_TIMEOUT_MS would, 6 s later,
+   * too late for an answer near the end of a round (#287).
+   */
+  private failSends(): void {
+    const sends = [...this.waiting];
+    this.waiting.clear();
+    for (const fail of sends) fail(new Error("connection dropped"));
   }
 
   /** Reconnects (once at a time), with the jitter, and resumes the seat if there is one. */
@@ -235,13 +260,30 @@ export class GameConnection {
     });
   }
 
+  /** An event and its reply; fails after ACK_TIMEOUT_MS without one, or at once if its socket drops first. */
   private async emit(event: string, payload: object): Promise<Reply> {
     const socket = this.socket;
     if (!socket?.connected) throw new Error("not connected");
-    return (await socket.timeout(ACK_TIMEOUT_MS).emitWithAck(event, payload)) as Reply;
+    return new Promise<Reply>((resolve, reject) => {
+      const fail = (err: Error) => {
+        this.waiting.delete(fail);
+        reject(err);
+      };
+      this.waiting.add(fail);
+      socket
+        .timeout(ACK_TIMEOUT_MS)
+        .emitWithAck(event, payload)
+        .then((reply: Reply) => {
+          this.waiting.delete(fail);
+          resolve(reply);
+        }, fail);
+    });
   }
 
-  /** An action; `resend`: if the reply doesn't come (the connection died), send it once more after the reconnect. */
+  /**
+   * An action; `resend`: if the reply doesn't come (no reply in time, or the connection dropped), send it
+   * once more, after the reconnect when there is one.
+   */
   private async call(event: string, payload: object, resend: boolean): Promise<Reply> {
     for (let attempt = 1; ; attempt++) {
       if (this.reconnecting) await this.reconnecting;
