@@ -6,6 +6,28 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { describe } from "vitest";
+
+export const REDIS_URL = process.env.TEST_REDIS_URL ?? "";
+
+const set = (v: string | undefined) => !!v && !["0", "false", "no"].includes(v.trim().toLowerCase());
+
+/**
+ * How to declare the integration tests: describe when TEST_REDIS_URL is set. Without it, a run that needs them fails
+ * here instead of skipping them: CI (GitHub Actions sets CI) or make bots-integration (RAREBIT_REQUIRE_INTEGRATION=1),
+ * so a renamed variable or target can't pass with no test run (ADR 0133). A local run without Docker skips them,
+ * and says so.
+ */
+export function redisSuite() {
+  if (REDIS_URL) return describe;
+  if (set(process.env.CI) || set(process.env.RAREBIT_REQUIRE_INTEGRATION)) {
+    throw new Error(
+      "TEST_REDIS_URL isn't set, and this run needs the integration tests (CI or RAREBIT_REQUIRE_INTEGRATION): run make bots-integration",
+    );
+  }
+  console.warn("\n*** SKIPPED: the bots' integration tests. TEST_REDIS_URL isn't set; make bots-integration runs them (Docker). ***\n");
+  return describe.skip;
+}
 
 export const GAME_MAIN = fileURLToPath(new URL("../../game/dist/main.js", import.meta.url));
 export const WORDS_DIR = fileURLToPath(new URL("../../../data/categories", import.meta.url));

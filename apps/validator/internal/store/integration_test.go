@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -31,6 +32,29 @@ import (
 )
 
 var quiet = slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+// set reports whether an environment variable is set to something other than off.
+func set(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "", "0", "false", "no":
+		return false
+	}
+	return true
+}
+
+// TestMain fails a run that needs these tests and has no database: CI (GitHub Actions sets CI) or make
+// validator-integration (RAREBIT_REQUIRE_INTEGRATION=1). So a renamed variable or target can't pass with every test
+// skipped (ADR 0133). A local run without Docker skips them, and says so.
+func TestMain(m *testing.M) {
+	if os.Getenv("VALIDATOR_TEST_DATABASE_URL") == "" {
+		if set("CI") || set("RAREBIT_REQUIRE_INTEGRATION") {
+			fmt.Fprintln(os.Stderr, "VALIDATOR_TEST_DATABASE_URL isn't set, and this run needs the Postgres tests (CI or RAREBIT_REQUIRE_INTEGRATION): run make validator-integration")
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "\n*** SKIPPED: the validator's Postgres tests. VALIDATOR_TEST_DATABASE_URL isn't set; make validator-integration runs them (Docker). ***")
+	}
+	os.Exit(m.Run())
+}
 
 // freshDatabase creates an empty database and returns its URL.
 func freshDatabase(t *testing.T, ctx context.Context) string {
