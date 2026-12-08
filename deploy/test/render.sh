@@ -526,6 +526,19 @@ for f in "$root"/deploy/platform/dashboards/*.yaml; do
     assert "${f#"$root"/} $key: valid JSON with a title and a uid" \
       bash -c "yq '.data[\"$key\"]' '$f' | jq -e '.title and .uid' >/dev/null"
   done < <(yq '.data | keys | .[]' "$f")
+  # Each game_ or validator_ metric its queries name is one that app registers, by its quoted name in the
+  # one file where the app registers its metrics: a renamed metric leaves a panel empty, with no error
+  # anywhere. A histogram's _bucket, _count and _sum series go by the histogram's name. The deploy check
+  # runs on a change to either file (ci/checks.yaml); a metric registered anywhere else fails here.
+  while IFS= read -r metric; do
+    case "$metric" in
+      game_*) src="$root/apps/game/src/metrics.ts" ;;
+      *) src="$root/apps/validator/internal/server/server.go" ;;
+    esac
+    base="$(sed -E 's/_(bucket|count|sum)$//' <<<"$metric")"
+    assert "${f#"$root"/}: $metric is a metric ${src#"$root"/} registers" \
+      grep -qF -e "\"$metric\"" -e "\"$base\"" "$src"
+  done < <(yq '.data[]' "$f" | jq -r '.. | .expr? // empty' | grep -oE '\b(game|validator)_[a-z0-9_]+' | sort -u)
 done
 # Kyverno's CEL can call out (http.Get, http.Post), read any resource (resource.Get), a global context entry
 # (globalContext.Get) or an image's registry data (imagedata.Get): a policy that does could send what it sees
