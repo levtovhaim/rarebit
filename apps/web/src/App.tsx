@@ -6,6 +6,7 @@ import { screenKey, screenOf, useScreenFocus } from "./screen";
 import { End, Home, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
 import { loadSeat, saveSeat } from "./session";
 import { initialState, reducer } from "./store";
+import { useTabTitle } from "./title";
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState);
@@ -14,6 +15,8 @@ export function App() {
   const [prefillCode] = useState(() => roomFromSearch(location.search));
   // A new screen takes focus to its heading, so a screen reader says which screen it is (src/screen.ts).
   useScreenFocus(screenKey(state));
+  // The room code leads the tab's title while the player is in a room (src/title.ts).
+  useTabTitle(state.seat && state.room ? state.seat.roomCode : null);
 
   useEffect(() => {
     if (prefillCode) history.replaceState(null, "", location.pathname);

@@ -27,6 +27,7 @@ A squared school notebook, the paper the game is played on:
 - **Type, all with real Hebrew glyphs, self-hosted:** Karantina (display: the letter, titles, answers being voted on), IBM Plex Sans Hebrew (text), IBM Plex Mono (room codes, scores, the seconds). The font files are split by script, so a phone downloads only the ones it uses.
 - **The timer:** one notebook square per second of the phase, crossed out as time passes, and the seconds beside it. It's drawn from the server's deadline and clock (`serverNow`), never from the phone's. In a round's last 5 seconds, the number grows, gains a "!" and turns red, and the remaining squares get a red outline and grow. With `prefers-reduced-motion` they don't pulse.
 - **Never by color alone:** verdicts carry a mark and a word (✓ correct, ✗ incorrect, accepted or rejected by vote, – no answer, ⊘ blocked); strikes are ✗ marks and the word.
+- **The tab's title** leads with the room code while the player is in a room (`K7Q2MX · טיק טאק אות · ארץ עיר`, `src/title.ts`), so the game's tab stands out among others; leaving the room, or losing the seat, puts the page's own title back.
 - **Phones:** designed at 360–414 px, tap targets of 44 px or more, the answer field and the buttons at the bottom within thumb reach (and above the keyboard: `interactive-widget=resizes-content`), safe-area insets, no horizontal scroll.
 
 ## Accessibility
