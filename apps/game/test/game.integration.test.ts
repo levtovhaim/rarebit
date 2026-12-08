@@ -619,21 +619,41 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     return counts;
   }
 
+  // The limit tests keep a window long enough that a slow machine can't end it in the middle of a test, and
+  // end it on cue with endLimitWindows: a window that ran out by the clock mid-test let a try through (#307).
+  const LIMIT_WINDOW_SECONDS = 60;
+
+  /**
+   * Ends every limit window now, the way the window's end does it: each `rb:limit:*` key must carry an expiry no
+   * longer than the window (so it would end on its own), then gets 1 ms of it left, and the test waits until Redis
+   * has dropped the key.
+   */
+  async function endLimitWindows() {
+    const keys = await redis.keys("rb:limit:*");
+    expect(keys.length).toBeGreaterThan(0);
+    for (const key of keys) {
+      const ttl = await redis.pTTL(key);
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(LIMIT_WINDOW_SECONDS * 1000);
+      await redis.pExpire(key, 1);
+    }
+    await until(async () => (await redis.exists(keys)) === 0);
+  }
+
   // ADR 0130: the counts are in Redis, so a client that moves between pods meets the same limit.
   it("limits the rooms and seats one address takes across pods, and admits it again after the window", async () => {
-    const limits = { RATE_LIMIT_WINDOW_SECONDS: "3", RATE_LIMIT_JOINS: "4", RATE_LIMIT_ROOMS: "2" };
+    const limits = { RATE_LIMIT_WINDOW_SECONDS: String(LIMIT_WINDOW_SECONDS), RATE_LIMIT_JOINS: "4", RATE_LIMIT_ROOMS: "2" };
     const [a, b] = [await pod("a", testConfig(limits)), await pod("b", testConfig(limits))];
     const [onA, onB] = [await player(a), await player(b)];
 
     // Rooms: two, one on each pod; the third is refused on either pod, with the window's remaining time.
-    const windowStart = Date.now();
     expect((await call(onA, "room:create", { nickname: "דני" })).ok).toBe(true);
     expect((await call(onB, "room:create", { nickname: "רותי" })).ok).toBe(true);
     for (const s of [onA, onB]) {
       const refused = await call(s, "room:create", { nickname: "גיל" });
       expect(refused).toMatchObject({ ok: false, error: "too_many_rooms" });
       expect(refused.retryAfterSeconds).toBeGreaterThanOrEqual(1);
-      expect(refused.retryAfterSeconds).toBeLessThanOrEqual(3);
+      expect(refused.retryAfterSeconds).toBeLessThanOrEqual(LIMIT_WINDOW_SECONDS);
     }
     // Seats: those 2 rooms and 2 refused tries made 4 tries, all 4 seats: quick play is refused too.
     expect(await call(onB, "quickplay:join", { nickname: "נועה" })).toMatchObject({ ok: false, error: "too_many_joins" });
@@ -641,7 +661,7 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(await limited(b)).toEqual({ rooms: 1, joins: 1 });
 
     // A new window: the same address is admitted again, on either pod.
-    await sleep(windowStart + 3300 - Date.now());
+    await endLimitWindows();
     expect((await call(onB, "room:create", { nickname: "גיל" })).ok).toBe(true);
     expect((await call(onA, "quickplay:join", { nickname: "נועה" })).ok).toBe(true);
   });
@@ -675,9 +695,8 @@ run("the game against Redis", { timeout: 60_000 }, () => {
   });
 
   it("refuses connections from one address past its limit across pods, and admits it again after the window", async () => {
-    const limits = { RATE_LIMIT_WINDOW_SECONDS: "3", RATE_LIMIT_CONNECTIONS: "3", MAX_CONNECTIONS_PER_IP: "3" };
+    const limits = { RATE_LIMIT_WINDOW_SECONDS: String(LIMIT_WINDOW_SECONDS), RATE_LIMIT_CONNECTIONS: "3", MAX_CONNECTIONS_PER_IP: "3" };
     const [a, b] = [await pod("a", testConfig(limits)), await pod("b", testConfig(limits))];
-    const windowStart = Date.now();
     await player(a);
     await player(b);
     await player(a);
@@ -689,7 +708,7 @@ run("the game against Redis", { timeout: 60_000 }, () => {
 
     // A refused handshake gives its place under MAX_CONNECTIONS_PER_IP back: pod a holds 2 sockets of 3, so
     // in the next window one more connects there, and a fourth is the per-pod cap's.
-    await sleep(windowStart + 3300 - Date.now());
+    await endLimitWindows();
     expect((await player(a)).connected).toBe(true);
     await expect(player(a)).rejects.toThrow("too_many_connections");
   });
