@@ -260,7 +260,9 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
   }
 
   function finishVote(room) {
-    const evaluated = (room.pending ?? []).map((p) =>
+    // An answer whose author left is out of the round, even if the leave and the vote's end crossed (ADR 0131).
+    const gone = new Set(room.players.filter((p) => p.left).map((p) => p.id));
+    const evaluated = (room.pending ?? []).filter((p) => !gone.has(p.playerId)).map((p) =>
       p.verdict === "unknown" && !p.unvoted ? { ...p, accepted: voteAccepted([...(room.votes.get(p.playerId)?.values() ?? [])]) } : p,
     );
     finish(room, evaluated);
@@ -305,7 +307,7 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
   }
 
   function table(room) {
-    return standings(room.players).map(({ id, nickname: n, score, strikes, eliminated }) => ({ id, nickname: n, score, strikes, eliminated }));
+    return standings(room.players).map(({ id, nickname: n, score, strikes, eliminated, left }) => ({ id, nickname: n, score, strikes, eliminated, left }));
   }
 
   /** Moves a room whose phase ended to its next phase. */
@@ -360,7 +362,8 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
     rematch(code, playerId, conn) {
       const ended = getRoom(code);
       const me = ended.players.find((p) => p.id === playerId);
-      if (!me || me.left) throw new GameError("not_in_room");
+      // A seat given up from the final ranking stays in it (ADR 0131), but it can't move.
+      if (!me || me.left || me.gaveUp) throw new GameError("not_in_room");
       if (ended.phase !== "ended") throw new GameError("not_allowed");
       let next = ended.rematch ? (rooms.get(ended.rematch.code) ?? null) : null;
       const moved = next ? ended.rematch.moved[playerId] : undefined;
@@ -437,7 +440,7 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       const stored = room?.tokens.get(playerId);
       if (!stored || !timingSafeEqual(stored, hash(rawToken))) throw new GameError("bad_token");
       const player = room.players.find((p) => p.id === playerId);
-      if (!player || player.left) throw new GameError("not_found");
+      if (!player || player.left || player.gaveUp) throw new GameError("not_found");
       const previousConn = player.conn && player.conn !== conn ? player.conn : null;
       player.connected = true;
       player.conn = conn;
@@ -510,19 +513,36 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       room.votes.get(ownerId).set(voterId, accept);
     },
 
-    /** Before the game the player is gone (the host role moves on); during it they're out, keeping their points. */
+    /**
+     * The seat is given up for good, its token dropped (ADR 0131). Before the game the player is gone (the
+     * host role moves on); during it they're out, keeping their points, ranked last, and nothing waits on
+     * them; from the final ranking they stay in it as they finished, only disconnected.
+     */
     leave(code, playerId) {
       const room = rooms.get(code);
       const player = room?.players.find((p) => p.id === playerId);
-      if (!player || player.left) return;
+      if (!player || player.left || player.bot === true) return;
+      room.tokens.delete(playerId);
+      const firstPerson = () => room.players.find((p) => p.bot !== true && !p.left)?.id ?? null;
       if (room.round === 0) {
         room.players = room.players.filter((p) => p.id !== playerId);
-        if (room.hostId === playerId) room.hostId = room.players.find((p) => p.bot !== true)?.id ?? null;
+        if (room.hostId === playerId) room.hostId = firstPerson();
         quickplayPhase(room);
+      } else if (room.phase === "ended") {
+        if (player.gaveUp) return;
+        player.gaveUp = true;
+        player.connected = false;
+        player.conn = null;
       } else {
         player.left = true;
         player.connected = false;
         player.conn = null;
+        if (room.hostId === playerId) room.hostId = firstPerson();
+        if (room.phase === "voting") {
+          // Their answer leaves the vote; with nothing left that someone still here can vote on, it ends now.
+          room.pending = (room.pending ?? []).filter((e) => e.playerId !== playerId);
+          if (!toVote(room.pending).some((e) => canBeVotedOn(room, e.playerId))) room.deadline = Math.min(room.deadline ?? now(), now());
+        }
       }
       // No one left to play for: bots don't play alone.
       if (room.players.every((p) => p.left || p.bot === true)) return forget(code);
