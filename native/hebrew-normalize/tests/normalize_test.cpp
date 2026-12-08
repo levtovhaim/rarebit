@@ -70,6 +70,31 @@ TEST(Normalize, EmptyAndWhitespaceOnly) {
   EXPECT_EQ(normalize("  \t\n"), "");
 }
 
+TEST(Normalize, NiqqudOnlyIsEmpty) {
+  // Points with no letter under them: every mark is dropped, so the key is empty.
+  EXPECT_EQ(normalize("ְִַָֹּׁׂ"), "");
+  EXPECT_EQ(normalize("ֽ֑֥"), "");  // cantillation marks and meteg
+  EXPECT_EQ(normalize(" ָ ִ "), "");     // marks between spaces
+}
+
+TEST(Normalize, WhitespaceAroundAWordIsDropped) {
+  EXPECT_EQ(normalize("  תפוז  "), "תפוז");
+  EXPECT_EQ(normalize("\tתפוז\n"), "תפוז");
+  // A no-break space, as a phone keyboard may insert, and a right-to-left mark.
+  EXPECT_EQ(normalize(" תפוז "), "תפוז");
+  EXPECT_EQ(normalize("‏תפוז‏"), "תפוז");
+}
+
+TEST(SpellingKey, EmptyAndNiqqudOnlyAreEmpty) {
+  EXPECT_EQ(spelling_key(""), "");
+  EXPECT_EQ(spelling_key("  \t\n"), "");
+  EXPECT_EQ(spelling_key("ְִַָ"), "");
+}
+
+TEST(SpellingKey, WhitespaceAroundAWordIsDropped) {
+  EXPECT_EQ(spelling_key("  שולחן "), spelling_key("שלחן"));
+}
+
 TEST(SpellingKey, FullAndDefectiveSpellingAgree) {
   EXPECT_EQ(spelling_key("שולחן"), spelling_key("שלחן"));
   EXPECT_EQ(spelling_key("תוכנית"), spelling_key("תכנית"));
