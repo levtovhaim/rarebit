@@ -8,3 +8,20 @@ chart:
   repoURL: https://aws.github.io/eks-charts
   name: aws-load-balancer-controller
   version: 3.6.3 # app v3.6.3, 2026-11-13
+# The chart makes its webhook's CA and serving certificate with Helm's genCA, new at every render, and Argo
+# CD renders again whenever its manifest cache misses. One sync applied the webhook configurations from a
+# new render and kept the Secret from the first: the API server then refused the controller's own calls,
+# and no game pod reached the ALB (ADR 0124, postmortem 2026-12-08). The pair made when the objects were
+# created stays: Argo CD doesn't compare these fields, and keeps them as they are on every sync.
+ignoreDifferences:
+  - kind: Secret
+    name: aws-load-balancer-tls
+    jsonPointers: [/data]
+  - group: admissionregistration.k8s.io
+    kind: MutatingWebhookConfiguration
+    name: aws-load-balancer-webhook
+    jqPathExpressions: ['.webhooks[]?.clientConfig.caBundle']
+  - group: admissionregistration.k8s.io
+    kind: ValidatingWebhookConfiguration
+    name: aws-load-balancer-webhook
+    jqPathExpressions: ['.webhooks[]?.clientConfig.caBundle']
