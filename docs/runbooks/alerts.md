@@ -132,6 +132,7 @@ amtool --alertmanager.url=http://127.0.0.1:9093 alert add DeliveryTest severity=
 | `ValidatorNormalizerMismatch` | A test branch with a changed normalizer version, and its migrate Job removed. |
 | `PolicyViolation` | `kubectl -n rarebit run tagged --image=redis:8 --restart=Never` (an image by tag), then delete the pod. |
 | `KedaScaledObjectFallback` | A NetworkPolicy made by hand in `monitoring` that denies ingress to Prometheus from the `keda` namespace, for 15 minutes; then delete it. **Restart KEDA's operator after applying it** (`kubectl -n keda rollout restart deploy/keda-operator`): a NetworkPolicy doesn't cut a connection that's already open, and KEDA keeps one open to Prometheus. |
+| `ProdUpOvernight` | Not on kind: it counts only EC2 nodes. Its unit tests cover it; in prod it fires by itself the first morning prod is still up. |
 
 ## Roll back or escalate
 
