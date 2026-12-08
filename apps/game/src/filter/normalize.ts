@@ -1,23 +1,109 @@
-// The forms the offensive-word filter compares. Coarser than native/hebrew-normalize on purpose:
-// it only has to see through niqqud, final letters, spacing, punctuation, case and digit swaps.
+// The forms the offensive-word filter compares (ADR 0128). The Hebrew rules follow
+// native/hebrew-normalize: compatibility decomposition turns presentation forms and wide letters
+// into plain letters, the Yiddish ligatures are spelled out, points and cantillation go, and
+// final letters compare as regular ones. On top of that, for a filter: zero-width and other
+// format characters go, digits and symbols written for Latin letters become those letters, and
+// a text can also be read as Hebrew typed on the Latin keys of a Hebrew keyboard.
 
-const NIQQUD = /[֑-ֽֿ-ׇ]/g; // points and cantillation
 const FINALS: Record<string, string> = { "ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ" };
-const LOOKALIKES: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s" };
+/** The Yiddish ligatures have no Unicode decomposition (native/hebrew-normalize spells them out too). */
+const LIGATURES: Record<string, string> = { "װ": "וו", "ױ": "וי", "ײ": "יי" };
+/** Digits and symbols written for Latin letters, and v written for u. */
+const LOOKALIKES: Record<string, string> = {
+  "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "9": "g",
+  "@": "a", "$": "s", "!": "i", "|": "l", "v": "u",
+};
+/** What the keys of a US keyboard type in the standard Israeli layout (SI 1452). */
+const LAYOUT: Record<string, string> = {
+  a: "ש", b: "נ", c: "ב", d: "ג", e: "ק", f: "כ", g: "ע", h: "י", i: "ן", j: "ח", k: "ל", l: "ך", m: "צ",
+  n: "מ", o: "ם", p: "פ", q: "/", r: "ר", s: "ד", t: "א", u: "ו", v: "ה", w: "'", x: "ס", y: "ט", z: "ז",
+  ",": "ת", ".": "ץ", ";": "ף",
+};
+/** Marks (niqqud, cantillation, accents after decomposition) and format characters (zero-width, bidi). */
+const MARKS = /[\p{M}\p{Cf}]/gu;
+const LETTER = /^[a-zא-ת]$/;
+const SPACE = /^\s$/u;
 
-/** The words of a text, each reduced to Hebrew letters (no finals) and lowercase a-z. */
-export function filterTokens(text: string): string[] {
-  const s = text
+/** Every form starts here: NFC, then compatibility decomposition, no marks, lowercase. */
+export function fold(text: string): string {
+  return text
+    .normalize("NFC")
     .normalize("NFKD")
-    .replace(NIQQUD, "")
-    .replace(/\p{M}/gu, "") // Latin accents, after NFKD
+    .replace(/[װ-ײ]/g, (c) => LIGATURES[c] ?? c)
+    .replace(MARKS, "")
     .toLowerCase()
-    .replace(/[ךםןףץ]/g, (c) => FINALS[c] ?? c)
-    .replace(/[013457@$]/g, (c) => LOOKALIKES[c] ?? c);
-  return s.split(/[^a-zא-ת]+/).filter(Boolean);
+    .replace(MARKS, "");
 }
 
-/** All the words run together: catches spaced-out or punctuated spellings. */
+/**
+ * The ways a folded text is read:
+ * - `plain`: as written, with the look-alikes mapped;
+ * - `skeleton`: `plain` without vav and yod, so full and defective spellings meet;
+ * - `layout`: its Latin keys read as the Hebrew letters they type.
+ */
+export type Form = "plain" | "skeleton" | "layout";
+
+/** A folded text in one form: letters, " " between words, "." for any other character. */
+export function form(folded: string, kind: Form): string {
+  let out = "";
+  for (const c of folded) {
+    let ch = kind === "layout" ? (LAYOUT[c] ?? c) : (LOOKALIKES[c] ?? c);
+    ch = FINALS[ch] ?? ch;
+    if (kind === "skeleton" && (ch === "ו" || ch === "י")) continue;
+    out += LETTER.test(ch) ? ch : SPACE.test(ch) ? " " : ".";
+  }
+  return out;
+}
+
+export interface Words {
+  /** The words, read three ways: split at any non-letter; joined across punctuation; single letters run together. */
+  tokens: string[];
+  /** All the letters run together. */
+  compact: string;
+}
+
+/** The words of a text in one form. `latin` folds ph to f, which only the Latin-letter forms read. */
+export function words(formed: string, latin: boolean): Words {
+  const swap = (w: string) => (latin ? w.replaceAll("ph", "f") : w);
+  const pieces = formed.split(/[ .]+/).filter(Boolean);
+  const joined = formed.replaceAll(".", "").split(" ").filter(Boolean);
+  const tokens = new Set([...pieces, ...joined, ...singlesRunTogether(pieces)].map(swap));
+  return { tokens: [...tokens], compact: swap(pieces.join("")) };
+}
+
+/** "f u c k" → "fuck": runs of two or more one-letter words. */
+function singlesRunTogether(pieces: string[]): string[] {
+  const out: string[] = [];
+  let run = "";
+  for (const p of pieces) {
+    if (p.length === 1) {
+      run += p;
+      continue;
+    }
+    if (run.length > 1) out.push(run);
+    run = "";
+  }
+  if (run.length > 1) out.push(run);
+  return out;
+}
+
+const KEY_NIQQUD = /[֑-ֽֿ-ׇ]/g; // points and cantillation
+const KEY_LOOKALIKES: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s" };
+
+/**
+ * All the letters of a text run together: Hebrew without niqqud or final letters, lowercase a-z,
+ * a few digit look-alikes. The engine groups unknown answers by it, so changing it changes
+ * scoring: the filter has its own forms above.
+ */
 export function filterCompact(text: string): string {
-  return filterTokens(text).join("");
+  return text
+    .normalize("NFKD")
+    .replace(KEY_NIQQUD, "")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[ךםןףץ]/g, (c) => FINALS[c] ?? c)
+    .replace(/[013457@$]/g, (c) => KEY_LOOKALIKES[c] ?? c)
+    .split(/[^a-zא-ת]+/)
+    .filter(Boolean)
+    .join("");
 }

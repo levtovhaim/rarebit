@@ -24,6 +24,10 @@ Operating it: [runbook](../../docs/runbooks/game.md).
 - **Validation:** answers that are empty or blocked by the offensive-word filter are invalid; a blocked answer's text is never shown to the other players. The validator checks the others: `valid`, `invalid` or `unknown`.
   - Unknown answers go to a `VOTE_SECONDS` room vote; a majority of the votes cast accepts, and a tie or no votes rejects. The author doesn't vote on their own answer.
   - When the validator can't give a verdict (no answer within 3.5 s, a connection error or a 503, each retried once; any other error), the answer counts as unknown too.
+- **The offensive-word filter** ([ADR 0128](../../docs/adr/0128-the-word-filter-matches-normalized-letter-runs.md)) checks nicknames (refused as `nickname_blocked`) and answers (`blocked`). It's a filter, not moderation: it narrows evasion, it doesn't end it.
+  - **The list is data:** [`src/filter/blocklist.json`](src/filter/blocklist.json), curated by hand (MIT), 65 terms and 27 allowed words. Each term is `anywhere` (inside any text), `inNickname` (a whole word, or inside any word of a nickname), `word` (a whole word) or `nicknameWord` (a whole word, in nicknames only). Hebrew `inNickname` and `word` terms also match after prefix letters (ה ו ב כ ל מ ש). `allow` lists innocent words that hold a term: a match inside one of them doesn't count. The server validates the file at startup and won't start on a bad one.
+  - **What it sees through:** niqqud and cantillation, presentation forms and ligatures, final letters, case, accents and full-width letters, zero-width and bidi characters, dots, dashes, underscores and apostrophes inside a word, spaced-out letters, repeated letters, digit and symbol look-alikes (0→o, 1→i, @→a, $→s, ...), v for u, ph for f, defective spelling (no vav or yod), and Hebrew typed on the Latin keys of a Hebrew keyboard. The last two only for Hebrew terms of 4 letters or more.
+  - **To change the list:** edit the JSON, add a case to `test/filter-cases.ts` (a spelling it must block, or an innocent word it must let through), and run `make game`. The tests fail when a word in `data/categories` would be blocked as an answer, a bot name as a nickname, a term isn't blocked on its own, an allowed word holds no term, or two entries read the same.
 - **Scoring:**
   - valid and unique in the room: 10; valid and shared (same comparison key): 5;
   - plus a rarity bonus of 0–5 (0 until the rarity table exists);
@@ -190,7 +194,7 @@ make game-image-smoke  # the image, non-root and read-only, against a throwaway 
 
 The unit tests cover:
 - the rules (scoring, strikes, elimination, the end, winners, ties, the vote, picking rounds, nicknames);
-- the filter;
+- the filter: a table of spellings it must block and innocent text it must let through (`test/filter-cases.ts`), every word in `data/categories` as an answer, every bot name, and the list file itself;
 - config (origins included);
 - the validator client against a fake HTTP server: retries, a 503, a validator that never answers, a body that isn't JSON; the categories cache, its fallback, an empty list, one request for many callers, no new request for 5 s after a failure.
 
