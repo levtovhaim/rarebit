@@ -29,6 +29,8 @@ run_case() {
   shift 3
   printf '%s\n' "$@" >"$tmp/hosts"
   : >"$tmp/log"
+  # The stubs and domain_wait are used by env.sh's point_domain, which shellcheck can't follow into lib.sh.
+  # shellcheck disable=SC2034,SC2329
   (
     # shellcheck disable=SC1091
     source "$tmp/lib.sh"
@@ -72,63 +74,65 @@ run_case() {
   )
 }
 
+# Checks on the last case's output
+is() { grep -qx -- "$1" <<<"$out"; }    # an exact line
+has() { grep -q -- "$1" <<<"$out"; }    # a line that matches
+lacks() { ! grep -q -- "$1" <<<"$out"; } # no line that matches
+sleeps() { grep -c '^sleep' <<<"$out"; }
+
 zone=/hostedzone/Z0123456789ABCDEFGHIJ
 lb_zone=Z215JYRZR1TBD5
 
 # No domain anywhere: plain HTTP on the ALB's address, and nothing asks AWS.
 out="$(run_case "" "" "" "")"
-grep -qx "host= origin=http://$alb" <<<"$out" && ! grep -q '^aws ' <<<"$out" && ! grep -q '^sleep' <<<"$out" &&
-  ok || bad "no domain: $out"
+if is "host= origin=http://$alb" && lacks '^aws ' && lacks '^sleep'; then ok; else bad "no domain: $out"; fi
 
 # A domain the Ingress already names: one alias record to this ALB, in the domain's zone, then HTTPS.
 out="$(run_case example.com "$zone" "$lb_zone" example.com)"
-grep -qx "host=example.com origin=https://example.com" <<<"$out" && ! grep -q '^sleep' <<<"$out" &&
-  ok || bad "domain: $out"
+if is "host=example.com origin=https://example.com" && lacks '^sleep'; then ok; else bad "domain: $out"; fi
 batch="$(grep '^aws route53 change-resource-record-sets' <<<"$out" | sed 's/.*--change-batch //')"
-jq -e --arg alb "$alb." '.Changes == [{"Action":"UPSERT","ResourceRecordSet":{"Name":"example.com.","Type":"A",
-  "AliasTarget":{"HostedZoneId":"Z215JYRZR1TBD5","DNSName":$alb,"EvaluateTargetHealth":false}}}]' <<<"$batch" >/dev/null &&
-  ok || bad "domain: the change batch: $batch"
-grep -q -- "--hosted-zone-id $zone" <<<"$out" && ok || bad "domain: not in the domain's zone: $out"
-grep -q '^aws route53 wait resource-record-sets-changed --id /change/C0001' <<<"$out" && ok || bad "domain: no wait for INSYNC: $out"
+if jq -e --arg alb "$alb." '.Changes == [{"Action":"UPSERT","ResourceRecordSet":{"Name":"example.com.","Type":"A",
+  "AliasTarget":{"HostedZoneId":"Z215JYRZR1TBD5","DNSName":$alb,"EvaluateTargetHealth":false}}}]' <<<"$batch" >/dev/null; then
+  ok
+else bad "domain: the change batch: $batch"; fi
+if has "--hosted-zone-id $zone"; then ok; else bad "domain: not in the domain's zone: $out"; fi
+if has '^aws route53 wait resource-record-sets-changed --id /change/C0001'; then ok; else bad "domain: no wait for INSYNC: $out"; fi
 
 # The race (prod, 2026-12-08): gitops has written the domain, Argo CD hasn't synced the Ingress yet. It waits,
 # then points the domain.
 out="$(run_case example.com "$zone" "$lb_zone" "" "" example.com)"
-grep -qx "host=example.com origin=https://example.com" <<<"$out" && [ "$(grep -c '^sleep' <<<"$out")" = 2 ] &&
-  grep -q 'waiting for Argo CD to give the web Ingress its host: example.com (now none)' <<<"$out" &&
-  grep -q '^aws route53 change-resource-record-sets' <<<"$out" && ok || bad "Ingress late: $out"
+if is "host=example.com origin=https://example.com" && [ "$(sleeps)" = 2 ] &&
+  has 'waiting for Argo CD to give the web Ingress its host: example.com (now none)' &&
+  has '^aws route53 change-resource-record-sets'; then ok; else bad "Ingress late: $out"; fi
 
 # The domain removed on a running cluster: it waits for the Ingress to drop the host, then points nothing.
 out="$(run_case "" "" "" example.com "")"
-grep -qx "host= origin=http://$alb" <<<"$out" && [ "$(grep -c '^sleep' <<<"$out")" = 1 ] && ! grep -q '^aws ' <<<"$out" &&
-  ok || bad "domain removed: $out"
+if is "host= origin=http://$alb" && [ "$(sleeps)" = 1 ] && lacks '^aws '; then ok; else bad "domain removed: $out"; fi
 
 # Argo CD never gets there: it stops with what it saw, before any AWS call.
 out="$(WAIT=0 run_case example.com "$zone" "$lb_zone" "")"
-grep -q "the web Ingress names 'no host', not 'example.com'" <<<"$out" && ! grep -q '^aws ' <<<"$out" &&
-  ! grep -q '^host=' <<<"$out" && ok || bad "never synced: $out"
+if has "the web Ingress names 'no host', not 'example.com'" && lacks '^aws ' && lacks '^host='; then
+  ok
+else bad "never synced: $out"; fi
 out="$(WAIT=0 run_case example.com "$zone" "$lb_zone" other.example.com)"
-grep -q "the web Ingress names 'other.example.com', not 'example.com'" <<<"$out" && ! grep -q '^aws ' <<<"$out" &&
-  ok || bad "another host: $out"
+if has "the web Ingress names 'other.example.com', not 'example.com'" && lacks '^aws '; then
+  ok
+else bad "another host: $out"; fi
 
 # A read that fails stops it; it never carries on as if there were no domain.
 out="$(SECRET_FAILS=1 run_case example.com "$zone" "$lb_zone" example.com)"
-grep -q "can't read Argo CD's cluster Secret" <<<"$out" && ! grep -q '^aws ' <<<"$out" && ! grep -q '^host=' <<<"$out" &&
-  ok || bad "Secret unreadable: $out"
+if has "can't read Argo CD's cluster Secret" && lacks '^aws ' && lacks '^host='; then ok; else bad "Secret unreadable: $out"; fi
 out="$(INGRESS_FAILS=1 run_case example.com "$zone" "$lb_zone" example.com)"
-! grep -q '^host=' <<<"$out" && ! grep -q '^aws ' <<<"$out" && ! grep -qx 'exit=0' <<<"$out" &&
-  ok || bad "Ingress unreadable: $out"
+if lacks '^host=' && lacks '^aws ' && ! is 'exit=0'; then ok; else bad "Ingress unreadable: $out"; fi
 
 # Every value is checked before AWS sees it.
 out="$(run_case example.com None "$lb_zone" example.com)"
-grep -q "no hosted zone for example.com" <<<"$out" && ! grep -q change-resource-record-sets <<<"$out" &&
-  ok || bad "no zone: $out"
+if has "no hosted zone for example.com" && lacks change-resource-record-sets; then ok; else bad "no zone: $out"; fi
 out="$(run_case example.com "$zone" None example.com)"
-grep -q "no load balancer named" <<<"$out" && ! grep -q change-resource-record-sets <<<"$out" &&
-  ok || bad "no ALB: $out"
+if has "no load balancer named" && lacks change-resource-record-sets; then ok; else bad "no ALB: $out"; fi
 quoted='example.com","Type":"TXT'
 out="$(run_case "$quoted" "$zone" "$lb_zone" "$quoted")"
-grep -q "isn't a domain" <<<"$out" && ! grep -q '^aws ' <<<"$out" && ok || bad "a host with quotes: $out"
+if has "isn't a domain" && lacks '^aws '; then ok; else bad "a host with quotes: $out"; fi
 
 echo "platform/env.sh point_domain: $pass passed, $fail failed"
 [ "$fail" = 0 ]
