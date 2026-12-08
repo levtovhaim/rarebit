@@ -41,6 +41,11 @@ export function createMetrics(gauges: Gauges) {
       "Players moved to a new game with the same players, by outcome: opened (the first, who hosts it), joined.",
       ["outcome"],
     ),
+    leavesTotal: counter(
+      "game_leaves_total",
+      "Players who gave up their seat, by when (ADR 0131): lobby (before round 1), game (during it), ended (from the final ranking).",
+      ["when"],
+    ),
     botGamesTotal: counter("game_bot_games_total", "Games started with bots in them (ADR 0127)."),
     botAnswersTotal: counter(
       "game_bot_answers_total",

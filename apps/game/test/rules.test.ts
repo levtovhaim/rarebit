@@ -6,6 +6,7 @@ import {
   isGameOver,
   pickRound,
   scoreRound,
+  standings,
   voteAccepted,
   winners,
   type Evaluated,
@@ -117,8 +118,30 @@ describe("winners", () => {
       players: [player("a", { score: 30, strikes: 1 }), player("b", { score: 30, strikes: 1 }), player("c", { score: 5 })],
       want: ["a", "b"],
     },
+    {
+      name: "a player who left keeps their points but can't win",
+      players: [player("a", { score: 40, left: true }), player("b", { score: 20 }), player("c", { score: 10 })],
+      want: ["b"],
+    },
+    {
+      name: "everyone left: the best of them, so the game still has a result",
+      players: [player("a", { score: 40, left: true }), player("b", { score: 20, left: true })],
+      want: ["a"],
+    },
   ])("$name", ({ players, want }) => {
     expect(winners(players).sort()).toEqual(want);
+  });
+});
+
+describe("standings", () => {
+  it("ranks those who stayed by score, then those who left by score", () => {
+    const players = [
+      player("a", { score: 40, left: true }),
+      player("b", { score: 20 }),
+      player("c", { score: 30, eliminated: true, strikes: 3 }),
+      player("d", { score: 5, left: true }),
+    ];
+    expect(standings(players).map((p) => p.id)).toEqual(["c", "b", "a", "d"]);
   });
 });
 

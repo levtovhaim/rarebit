@@ -13,10 +13,12 @@ The game on a phone: Hebrew, right to left, one hand. React + Vite, built to sta
 | Vote | `voting` | each unknown answer, accept or reject |
 | Results | `results` | every answer with its verdict as a mark and a word, the points, strikes, the standings, and the time to the next round; after the last round the same, named as the last, with the time to the final ranking |
 | End | `ended` | the winners (a tie shows them all), the standings; a new game with the same players, with who is already waiting there and "במשחק החוזר" beside them in the standings (ADR 0123); a new game from home |
-| Reconnecting | the connection dropped, or the server drains | a banner over the screen; the game goes on underneath once the player is back |
+| Reconnecting | the connection dropped, or the server drains | a banner over the screen; the game goes on underneath once the player is back. Its way home asks first during a game, as יציאה does (below) |
 | Lost | the room can't be rejoined | what happened, and the way home |
 
 **Bots** (ADR 0127): the snapshot marks a bot (`bot: true`; a game from before bots sends nothing, read as a person). Wherever a screen names a player, a bot has a בוט tag beside its name, like the host and "you" tags: the lobby, a round's results and standings, an answer being voted on, the final ranking and its winners. Results lines and vote items carry only a player id, so the tag is looked up in the room's players (`src/bots.ts`).
+
+**Leaving a game** (ADR 0131): a quiet יציאה (leave) at the end of the top line of a round, the vote, the results and the final ranking, away from the answer field and the timer. During a game it asks first in a modal dialog at the bottom of the screen, לצאת מהמשחק? (the points stay in the ranking, no coming back and no winning; alone with bots, the game ends), with להמשיך לשחק (keep playing) first and focused; Escape keeps the seat too. The dialog sits above the screens (`App.tsx`), so a new phase behind it doesn't close it. Leaving sends `room:leave` (again if its reply is lost, but never once it went home; after the reconnect if one is under way, at most 5 s), forgets the seat, and goes home; the room's broadcasts that still arrive are ignored. Unless the game said yes, the connection is replaced by one that holds no seat, so a late reply or a resume that lands after going home can't touch the next seat. The standings rank a player who left after everyone who stayed, with their points and a יצא/ה (left) tag (`src/leave.ts`).
 
 Every screen renders from the room snapshot the server pushes. The app adds only what the server doesn't keep for this player: the connection, the answer sent and any suggestion for it (an `answer:suggest` for an older answer or round is dropped), the votes cast.
 

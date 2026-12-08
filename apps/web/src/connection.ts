@@ -12,6 +12,8 @@ import type { Action, Seat } from "./store";
 const ACK_TIMEOUT_MS = 6000;
 const WATCHDOG_LATE_MS = 1500;
 const WATCHDOG_REPEAT_MS = 3000;
+/** How long leaving waits for the game to take it (through a reconnect, if one is under way) before going home anyway. */
+const LEAVE_WAIT_MS = 5000;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -114,15 +116,55 @@ export class GameConnection {
   async vote(round: number, owner: string, accept: boolean): Promise<void> {
     const reply = await this.call("vote:cast", { round, playerId: owner, accept }, true);
     if (reply.ok) this.o.dispatch({ type: "voted", round, owner, accept });
-    else this.o.dispatch({ type: "error", code: String(reply.error) });
+    // not_found: its author left, and the answer left the vote with them (ADR 0131); the next room:state
+    // drops it from the screen. Nothing to tell the voter.
+    else if (reply.error !== "not_found") this.o.dispatch({ type: "error", code: String(reply.error) });
   }
 
-  /** Leaves the room (or forgets a room we can't get back to). */
+  /**
+   * Leaves the room for good (ADR 0131), or forgets a room we can't get back to. The game is told, and
+   * sent it again if the reply is lost; while a reconnect is under way it's sent once the seat is back,
+   * so the seat doesn't stay in the game to collect strikes. After LEAVE_WAIT_MS it goes home anyway.
+   * Unless the game said yes, this connection is dropped then and a new one opened, holding no seat: the
+   * seat is a disconnected one, as after closing the tab, and nothing still on its way on the old
+   * connection (a late reply, a slow leave) can touch a seat taken next.
+   */
   async leave(): Promise<void> {
-    if (this.seat && this.socket?.connected) await this.call("room:leave", {}, false);
+    const seat = this.seat;
+    let done = seat === null;
+    if (seat && (this.socket?.connected || this.reconnecting)) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const wait = new Promise<false>((r) => (timer = setTimeout(() => r(false), LEAVE_WAIT_MS)));
+      done = await Promise.race([this.sendLeave(seat), wait]);
+      clearTimeout(timer);
+    }
     this.setSeat(null);
     this.room = null;
     this.o.dispatch({ type: "left" });
+    if (!done && !this.closed) {
+      if (this.reconnecting) return; // it opens a connection with no seat in it (doReconnect)
+      void this.reconnect(null, false);
+    }
+  }
+
+  /**
+   * room:leave, sent again once if its reply is lost, as call() does, but only while `seat` is still ours:
+   * after leave() went home, a resend could reach a seat taken since. True when the game took it.
+   */
+  private async sendLeave(seat: Seat): Promise<boolean> {
+    const ours = () => this.seat?.roomCode === seat.roomCode && this.seat.playerId === seat.playerId;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (this.reconnecting) await this.reconnecting;
+      if (!ours()) return false;
+      try {
+        const reply = await this.emit("room:leave", {});
+        // not_in_room: this connection holds no seat (it was already given up): nothing to drop.
+        return reply.ok || reply.error === "not_in_room";
+      } catch {
+        await sleep(300);
+      }
+    }
+    return false;
   }
 
   // ---- internals ---------------------------------------------------------------------------
@@ -165,7 +207,10 @@ export class GameConnection {
       });
       socket.once("connect", () => {
         socket.removeAllListeners("connect_error");
-        socket.on("room:state", (room: RoomSnapshot) => this.onState(room));
+        // Only for a seat: after leaving, the room's broadcasts can still arrive for a moment.
+        socket.on("room:state", (room: RoomSnapshot) => {
+          if (this.seat) this.onState(room);
+        });
         // "Did you mean …?" for an answer sent: the store keeps it only for the latest one (ADR 0050).
         socket.on("answer:suggest", (p: { round?: unknown; answer?: unknown; suggestion?: unknown }) => {
           if (typeof p?.round === "number" && typeof p.answer === "string" && typeof p.suggestion === "string" && p.suggestion !== "") {
@@ -229,6 +274,14 @@ export class GameConnection {
         if (!this.seat) break;
         const seat = this.seat;
         const reply = await this.emit("room:resume", { roomCode: seat.roomCode, playerId: seat.playerId, token: seat.token });
+        if (!this.seat) {
+          // leave() went home while the resume was on its way (ADR 0131): the screen stays there. A seat
+          // resumed anyway is dropped with this socket (it's a disconnected one again), and the next
+          // connection holds no seat; one that failed left this socket holding none.
+          if (!reply.ok) break;
+          this.drop();
+          continue;
+        }
         if (reply.ok) {
           const next = { ...seat, token: String(reply.token) };
           this.setSeat(next);
