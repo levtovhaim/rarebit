@@ -22,6 +22,11 @@ export function createMetrics(gauges: Gauges) {
   const m = {
     registry,
     roundsTotal: counter("game_rounds_total", "Rounds finished."),
+    roomsCreatedTotal: counter(
+      "game_rooms_created_total",
+      "Rooms created, by mode: private (a host's room, or a new game with the same players), quickplay.",
+      ["mode"],
+    ),
     answersTotal: counter("game_answers_total", "Answers scored, by result.", ["result"]),
     filterBlockedTotal: counter("game_filter_blocked_total", "Nicknames and answers the offensive-word filter blocked.", ["field"]),
     wsDisconnectsTotal: counter("game_ws_disconnects_total", "WebSocket disconnects, by reason.", ["reason"]),
@@ -84,6 +89,9 @@ export function createMetrics(gauges: Gauges) {
       1, 2.5, 5, 10, 15, 30, 60, 120, 300,
     ]),
   };
+
+  // Both modes from the start, so a rate over the counter has a series before the first room.
+  for (const mode of ["private", "quickplay"]) m.roomsCreatedTotal.inc({ mode }, 0);
 
   new client.Gauge({
     name: "game_rooms_active",
