@@ -19,7 +19,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 
 | Area | Decisions | Tour |
 |---|---|---|
-| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120, 0126 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
+| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120, 0126, 0138 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
 | Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
 | Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118, 0125 | [04](../tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086, 0124 | [05](../tour/05-gitops-promotion-previews.md) |
@@ -145,3 +145,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0128](0128-limits-between-the-game-and-the-validator.md) | Limits between the game and the validator: each game pod caps its calls in flight and queued, retries connection errors and 502/503/504 with `Retry-After` and full jitter inside a time budget, and stops calling while a circuit breaker is open; each validator replica serves `VALIDATOR_MAX_IN_FLIGHT` requests at once and sheds the rest with 503 and `Retry-After` | accepted |
 | [0129](0129-the-word-filter-matches-normalized-letter-runs.md) | The word filter matches normalized letter runs from a reviewed list (`apps/game/src/filter/blocklist.json`), read as written, without vav and yod, and as Latin keys typed for Hebrew, with an allowlist for innocent words that hold a term | accepted |
 | [0130](0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md) | Per-address limits on connection attempts, seats and rooms, counted in Redis in fixed windows so every game pod shares them; Redis keeps `noeviction` under a cap everywhere, with an alert at 70 %; `make deploy` keeps the game's Ingress to its Socket.IO path | accepted |
+| [0138](0138-a-unit-test-coverage-floor-per-app.md) | Each app's unit tests keep their coverage at or above a floor in `ci/coverage-floors.json` (line coverage of `src/` from vitest, statement coverage from `go test`), checked by `ci/coverage-floor.sh` in `make game`, `bots`, `web` and `validator`; the floors start half a point below today, rounded down, and rise by hand | accepted |

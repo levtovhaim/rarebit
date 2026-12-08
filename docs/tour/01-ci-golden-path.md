@@ -28,6 +28,7 @@ Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_b
 | Dependency updates from Renovate, never younger than 7 days | [0063](../adr/0063-dependency-updates-with-renovate.md) |
 | Services found by their folders | [0102](../adr/0102-new-services-from-one-template-found-by-their-folders.md) |
 | macOS builds on `main` and manual runs, not on pull requests | [0103](../adr/0103-macos-builds-on-main-not-on-pull-requests.md) |
+| Each app's unit tests keep their coverage at or above a floor, kept in `ci/` | [0138](../adr/0138-a-unit-test-coverage-floor-per-app.md) |
 
 ## How it fails
 
@@ -40,6 +41,7 @@ Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_b
 | The image scan fails, or a tag already holds other content | [ci-checks: what it means](../runbooks/ci-checks.md#what-it-means) |
 | A job can't take its AWS role | [github-oidc: what it means](../runbooks/github-oidc.md#what-it-means) |
 | A `heavy-build` job stays queued | [ci-runner-fallback](../runbooks/ci-runner-fallback.md#what-it-means) |
+| An app's check fails with `unit-test coverage is N%, below its floor` | [ci-checks: fix](../runbooks/ci-checks.md#fix) |
 
 Limits:
 - A pull request runs its own version of `ci.yml` and `ci/`. Code owners are requested on those paths, but approval isn't enforced yet ([CLAUDE.md → Review](../../CLAUDE.md#review)). A job that a pull request can run with a GitHub write token may only run scripts from reviewed commits ([test](../../ci/test-write-jobs.sh)).
