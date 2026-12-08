@@ -1,22 +1,29 @@
 // A socket.io-client stand-in for the connection's tests: it connects at once and answers each event
-// from `fake.replies`, by event name; what was sent is in `fake.sent`. In a test file:
+// from `fake.replies`, by event name; what was sent is in `fake.sent`, and each socket's own events in its
+// `events`. In a test file:
 //   vi.mock("socket.io-client", async () => ({ io: (await import("./fake-socket")).fakeIo }));
 type Handler = (...args: any[]) => void;
 
 export const fake = {
   replies: {} as Record<string, (payload: any) => unknown>,
   sent: [] as Array<{ event: string; payload: any }>,
+  /** Every socket the connection opened, oldest first. */
+  sockets: [] as FakeSocket[],
   reset() {
     this.replies = {};
     this.sent.length = 0;
+    this.sockets.length = 0;
   },
 };
 
 export class FakeSocket {
   connected = true;
+  /** The events sent on this socket, in order. */
+  readonly events: string[] = [];
   private handlers = new Map<string, Handler[]>();
 
   constructor() {
+    fake.sockets.push(this);
     setTimeout(() => this.fire("connect"), 0);
   }
 
@@ -44,11 +51,29 @@ export class FakeSocket {
     return this;
   }
 
-  timeout() {
+  /**
+   * As socket.io-client's: the reply, or "operation has timed out" once `ms` pass without one. Closing the
+   * socket doesn't fail a reply still to come: socket.io-client doesn't either, for a packet it held in its
+   * buffer because it found the connection dead at the moment of sending.
+   */
+  timeout(ms: number) {
     return {
-      emitWithAck: async (event: string, payload: any) => {
+      emitWithAck: (event: string, payload: any) => {
         fake.sent.push({ event, payload });
-        return fake.replies[event]?.(payload) ?? { ok: false, error: "bad_request" };
+        this.events.push(event);
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("operation has timed out")), ms);
+          Promise.resolve(fake.replies[event]?.(payload) ?? { ok: false, error: "bad_request" }).then(
+            (reply) => {
+              clearTimeout(timer);
+              resolve(reply);
+            },
+            (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          );
+        });
       },
     };
   }
