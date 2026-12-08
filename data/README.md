@@ -26,6 +26,7 @@ One file per category in `categories/`, named by its id:
   - no niqqud;
   - 2–30 letters.
 - Each list is sorted, and a word appears once per category, across all its lists.
+- A category holds at most as many words under one starting letter (a final form counts as its regular letter) as the validator's typo search reads: the default of `VALIDATOR_FUZZY_CANDIDATES` in [its config](../apps/validator/internal/config/config.go), 500 today (`--coverage` below shows the counts). Past it, the search compares only the first words alphabetically, and a typo of a later word would come back unknown. The check reads the number from the validator's config and fails when a letter goes over it. Then split the category into narrower ones, or raise the default (a validator change and deploy; rarebit-cli's `kFuzzyCandidates` mirrors it).
 
 ### Which spellings to list
 
@@ -53,7 +54,7 @@ Open data (Wikidata, CC0) is planned as a second source, through a script that a
 ## Change the content
 
 1. Edit the right list.
-2. Run `python data/tools/check_data.py --fix`, which sorts the lists and drops duplicates (the first list wins), then `make check`. The `word-lists` hook runs the same check.
+2. Run `python data/tools/check_data.py --fix`, which sorts the lists and drops duplicates (the first list wins), then `make check`. The `word-lists` hook runs the same check, and `word-lists-tests` runs its tests (`python -m unittest discover -s data/tools -p "test_*.py"`).
 3. Open a PR. The word counts per starting letter are worth a look in review:
 
 ```bash
