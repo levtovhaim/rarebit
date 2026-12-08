@@ -86,6 +86,10 @@ maybe("the bots against the game server", { timeout: 180_000 }, () => {
       DRAIN_DELAY_SECONDS: "1",
       SHUTDOWN_TIMEOUT_SECONDS: "5",
       MAX_CONNECTIONS_PER_IP: "500",
+      // Every bot connects from this machine (ADR 0130): the per-address limits raised past the tests' load.
+      RATE_LIMIT_CONNECTIONS: "10000",
+      RATE_LIMIT_JOINS: "10000",
+      RATE_LIMIT_ROOMS: "10000",
       LOG_LEVEL: "warn",
     };
     await Promise.all([pod("a"), pod("b")]);

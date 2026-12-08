@@ -34,8 +34,9 @@ spec:
             description: "Every game pod fails /readyz: draining, or without Redis. Players can't join, and connected players' actions fail."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamenotready
         # Players turned away, by reason: not_ready (pods starting, draining or without Redis), origin (the
-        # page's origin isn't allowed) or per_ip (over MAX_CONNECTIONS_PER_IP). A rollout refuses a few for a
-        # moment; 3 a minute for 10 minutes is no rollout.
+        # page's origin isn't allowed), per_ip (over MAX_CONNECTIONS_PER_IP) or rate_limited (over the address's
+        # RATE_LIMIT_CONNECTIONS, ADR 0130). A rollout refuses a few for a moment; 3 a minute for 10 minutes is
+        # no rollout.
         - alert: GameConnectionsRefused
           expr: sum by (namespace, reason) (rate(game_connections_refused_total[5m])) > 0.05
           for: 10m
@@ -56,6 +57,34 @@ spec:
             summary: "The game in {{ $labels.namespace }} keeps getting Redis errors."
             description: "game_redis_errors_total has risen for 5 minutes. Rounds may stall and broadcasts may miss the other pods."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gamerediserrors
+        # Seats and rooms refused by the per-address limits every pod shares (ADR 0130), for 10 minutes: a script
+        # opening rooms or taking seats from one address, or many real players behind one shared address. The
+        # connection limit's refusals are GameConnectionsRefused's (reason rate_limited).
+        - alert: GameAddressLimited
+          expr: sum by (namespace, limit) (rate(game_address_limited_total{limit!="connections"}[5m])) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The game in {{ $labels.namespace }} refuses {{ printf "%.2f" $value }} tries a second over the per-address {{ $labels.limit }} limit.'
+            description: "Some client address keeps going over a per-address limit (rooms opened or seats taken) for 10 minutes: a script, or many players behind one shared address."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameaddresslimited
+        # Redis refuses every write once it reaches maxmemory (noeviction, ADR 0130): no room can be created or
+        # moved on, and every game pod fails readiness (its check is a write). 70 % for 5 minutes leaves time to
+        # find what grows. Every game pod reports the same Redis; a Redis with no cap (0) is left out.
+        - alert: GameRedisMemoryHigh
+          expr: |
+            max by (namespace) (game_redis_memory_used_bytes)
+              / on (namespace)
+            max by (namespace) (game_redis_memory_max_bytes > 0)
+              > 0.7
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Redis for the game in {{ $labels.namespace }} is {{ $value | humanizePercentage }} full."
+            description: "Redis refuses writes when full rather than evict a game's keys: rooms can't be created or advanced, and the game pods fail readiness."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameredismemoryhigh
         # Players wait for their answers. The threshold is the SLO's (docs/runbooks/answer-ack-slo.md): this is
         # the symptom now, the budget burn is how fast the month's allowance goes.
         - alert: GameAnswerAckSlow
