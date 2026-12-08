@@ -51,6 +51,9 @@ fake_registry=000000000000.dkr.ecr.eu-central-1.amazonaws.com
 zeros="$(printf '0%.0s' $(seq 64))"
 fake_tag="main-0000000@sha256:$zeros"
 fake_pr_tag="pr-1-0000000@sha256:$zeros"
+# Ingress annotations that send a path somewhere else or rewrite it on the way (#56): an ALB action, condition or
+# transform, a Traefik middleware. Dots as [.], so the pattern reads the same inside jq's and yq's strings.
+path_rewrites='^alb[.]ingress[.]kubernetes[.]io/(actions|conditions|transforms)[.]|^traefik[.]ingress[.]kubernetes[.]io/router[.]middlewares$'
 
 ours() { [ -z "$(yq '.image.registry // ""' "$apps/$1/values.yaml")" ]; }
 # has_prometheus <env>: the environment runs kube-prometheus-stack (an add-on file of that chart)
@@ -750,6 +753,10 @@ if preview_render >"$preview_out" 2>"$preview_out.err"; then
   assert "deploy/preview: one Ingress, on the preview's own host: /socket.io to the game, the rest to the web UI" \
     pq '[select(.kind == "Ingress")] | ((length == 1) and (.[0].spec.rules | length == 1) and (.[0].spec.rules[0].host == "pr-12.preview.localhost") and
       ((.[0].spec.rules[0].http.paths | map(.path + "=" + .backend.service.name) | join(",")) == "/socket.io=game,/=web"))'
+  # #56, as for each environment's Ingresses (below): the game by a Prefix on its Socket.IO path, no path rewritten.
+  assert "deploy/preview: the game's path is a Prefix, and no annotation forwards or rewrites a path" \
+    pq "[select(.kind == \"Ingress\")] | ((([.[0].spec.rules[0].http.paths[] | select(.backend.service.name == \"game\") | .pathType] | join(\",\")) == \"Prefix\") and
+      ([(.[0].metadata.annotations // {}) | keys | .[] | select(test(\"$path_rewrites\"))] | length == 0))"
   assert "deploy/preview: nothing guarded from deletion (a preview goes whole)" \
     test -z "$(yq ea -N '.metadata.annotations["argocd.argoproj.io/sync-options"] // "" | select(test("Delete=false|Prune=false"))' "$preview_out")"
   assert "deploy/preview: its Postgres runs deploy/platform/postgres's image" \
@@ -913,7 +920,7 @@ done
 for set in - "${environments[@]}"; do
   ingresses="$(for id in "${renders[@]}"; do
     [ "${id%%/*}" = "$set" ] || continue
-    yq ea -o=json -I0 'select(.kind == "Ingress") | {"svc": "'"${id#*/}"'", "class": .spec.ingressClassName, "a": .metadata.annotations, "paths": [.spec.rules[].http.paths[] | .path], "ports": [.spec.rules[].http.paths[].backend.service.port.name]}' "$tmp/${set}_${id#*/}.yaml"
+    yq ea -o=json -I0 'select(.kind == "Ingress") | {"svc": "'"${id#*/}"'", "class": .spec.ingressClassName, "a": .metadata.annotations, "paths": [.spec.rules[].http.paths[] | .path], "types": [.spec.rules[].http.paths[] | .pathType], "ports": [.spec.rules[].http.paths[].backend.service.port.name]}' "$tmp/${set}_${id#*/}.yaml"
   done | jq -s -c 'map(select(has("svc")))')" # yq prints an empty object for a file with no Ingress
   label="${set/#-/deploy\/apps}"
   [ "$set" != - ] && [ "$ingresses" = "[]" ] && continue
@@ -931,6 +938,28 @@ for set in - "${environments[@]}"; do
   assert "$label: the game takes /socket.io, before the web UI's /" \
     test "$(jq -c 'map({(.svc): {paths, order: (.a["alb.ingress.kubernetes.io/group.order"] | tonumber)}}) | add | [.game.paths, .web.paths, .game.order < .web.order]' <<<"$ingresses")" = '[["/socket.io"],["/"],true]'
   assert "$label: no Ingress routes to a metrics port" test "$(jq '[.[].ports[]] | index("metrics") == null' <<<"$ingresses")" = true
+  # #56: the game answers /metrics, /readyz, /healthz and /version on the port players reach, at those exact
+  # paths only. Players reach it through its Socket.IO path alone: a Prefix rule on the path the game serves
+  # Socket.IO at (anything under it goes to Socket.IO, never to those endpoints), and no rule on any Ingress
+  # that forwards elsewhere or rewrites a path on the way (an ALB action, condition or transform; a Traefik
+  # middleware).
+  if [ -f "$tmp/${set}_game.yaml" ]; then
+    socket_path="$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "SOCKET_PATH") | .value' "$tmp/${set}_game.yaml")"
+    assert "$label: the game's one Ingress path is a Prefix on its SOCKET_PATH (${socket_path:-/socket.io})" \
+      test "$(jq -c '[.[] | select(.svc == "game") | [.paths, .types]] | first' <<<"$ingresses")" = "[[\"${socket_path:-/socket.io}\"],[\"Prefix\"]]"
+    # The game counts players by the X-Forwarded-For entry its one proxy appends (ADR 0130). Another hop count,
+    # or a load balancer writing that header another way, and every player counts as a load balancer address.
+    hops="$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "TRUSTED_PROXY_HOPS") | .value' "$tmp/${set}_game.yaml")"
+    assert "$label: the game trusts one proxy, the one in front of it (TRUSTED_PROXY_HOPS ${hops:-unset})" test "$hops" = 1
+  fi
+  assert "$label: no Ingress changes how the ALB writes X-Forwarded-For (no xff load-balancer attribute)" \
+    test "$(jq '[.[].a["alb.ingress.kubernetes.io/load-balancer-attributes"] // "" | test("xff")] | any' <<<"$ingresses")" = false
+  if [ "$set" = prod ] && [ -f "$tmp/prod_game.yaml" ]; then
+    overrides="$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | .name | select(test("^RATE_LIMIT_|^MAX_CONNECTIONS_PER_IP$"))' "$tmp/prod_game.yaml" | tr '\n' ' ')"
+    assert "prod: the game runs the default per-address limits (overridden: ${overrides:-none})" test -z "$overrides"
+  fi
+  assert "$label: no Ingress forwards or rewrites a path by annotation" \
+    test "$(jq "[.[].a // {} | keys[] | select(test(\"$path_rewrites\"))] | length" <<<"$ingresses")" = 0
 done
 
 # --- Part 3: shutdown timing (each service's README), on deploy/apps ----------------------------------
@@ -1032,6 +1061,16 @@ if has redis; then
   assert "redis: its memory request equals its limit" \
     test "$(timing redis '.containers[0].resources | .requests.memory == .limits.memory')" = true
   assert "redis: requires a password" bash -c "yq ea '$pod | .containers[0].args | join(\" \")' '$tmp/-_redis.yaml' | grep -q -- '--requirepass \$(REDIS_PASSWORD)'"
+  redis_args=" $(timing redis '.containers[0].args | join(" ")') "
+  assert "redis: refuses writes when full, never evicts a game's key (noeviction, ADR 0130)" \
+    test "$(grep -c -- ' --maxmemory-policy noeviction ' <<<"$redis_args")" = 1
+  # A cap well under the container's limit: past the limit the kernel kills Redis and every room goes with
+  # it; at the cap Redis refuses writes, and the game says so (GameRedisMemoryHigh first, ADR 0130).
+  cap_mb="$(grep -oE -- ' --maxmemory [0-9]+mb ' <<<"$redis_args" | grep -oE '[0-9]+')"
+  limit_mi="$(timing redis '.containers[0].resources.limits.memory' | sed -n 's/^\([0-9][0-9]*\)Mi$/\1/p')"
+  cap_ok=false
+  if [ -n "$cap_mb" ] && [ -n "$limit_mi" ] && [ $((cap_mb * 10)) -le $((limit_mi * 7)) ]; then cap_ok=true; fi
+  assert "redis: a memory cap (${cap_mb:-none} MB) of at most 70% of its memory limit (${limit_mi:-?} Mi)" test "$cap_ok" = true
 else
   bad "redis didn't render, so it wasn't checked"
 fi

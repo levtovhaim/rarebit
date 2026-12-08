@@ -10,6 +10,11 @@ import { lockedAnswer, type Reply, type RoomSnapshot } from "./protocol";
 import type { Action, Seat } from "./store";
 
 const ACK_TIMEOUT_MS = 6000;
+/**
+ * Handshakes the game refuses with a reason the player can act on (too many from this network, ADR 0130):
+ * shown while the connection keeps trying, and cleared once it's back.
+ */
+const REFUSALS = new Set(["too_many_attempts", "too_many_connections"]);
 const WATCHDOG_LATE_MS = 1500;
 const WATCHDOG_REPEAT_MS = 3000;
 
@@ -219,9 +224,14 @@ export class GameConnection {
     this.drop();
     if (reason) this.o.dispatch({ type: "reconnecting", reason });
     if (jitter) await this.wait(Math.random() * 2000);
+    let refused = false;
     for (let attempt = 1; !this.closed; attempt++) {
       try {
         this.socket = await this.open();
+        if (refused) {
+          refused = false;
+          this.o.dispatch({ type: "clearError" });
+        }
         if (this.closed) {
           this.drop(); // closed while connecting
           return;
@@ -242,8 +252,13 @@ export class GameConnection {
           this.o.dispatch({ type: "lost" });
           break;
         }
-      } catch {
-        // no connection yet: try again
+      } catch (err) {
+        // No connection yet: try again. A refusal with a reason is shown meanwhile.
+        const code = err instanceof Error ? err.message : "";
+        if (REFUSALS.has(code)) {
+          refused = true;
+          this.o.dispatch({ type: "error", code });
+        }
       }
       this.drop();
       await this.wait(Math.min(500 * 2 ** attempt, 5000));
