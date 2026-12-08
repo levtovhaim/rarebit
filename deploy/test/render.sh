@@ -523,6 +523,15 @@ for f in "$root"/deploy/platform/dashboards/*.yaml; do
     assert "${f#"$root"/} $key: valid JSON with a title and a uid" \
       bash -c "yq '.data[\"$key\"]' '$f' | jq -e '.title and .uid' >/dev/null"
   done < <(yq '.data | keys | .[]' "$f")
+  # Each game_ or validator_ metric its queries name is one that app registers (a quoted name in
+  # apps/<app>, tests aside): a renamed metric leaves a panel empty, with no error anywhere. A
+  # histogram's _bucket, _count and _sum series go by the histogram's name.
+  while IFS= read -r metric; do
+    app="${metric%%_*}" base="$(sed -E 's/_(bucket|count|sum)$//' <<<"$metric")"
+    assert "${f#"$root"/}: $metric is a metric apps/$app registers" \
+      grep -rqF --include='*.go' --include='*.ts' --exclude='*_test.go' --exclude='*.test.ts' \
+      --exclude-dir=node_modules --exclude-dir=dist -e "\"$metric\"" -e "\"$base\"" "$root/apps/$app"
+  done < <(yq '.data[]' "$f" | jq -r '.. | .expr? // empty' | grep -oE '\b(game|validator)_[a-z0-9_]+' | sort -u)
 done
 # Kyverno's CEL can call out (http.Get, http.Post), read any resource (resource.Get), a global context entry
 # (globalContext.Get) or an image's registry data (imagedata.Get): a policy that does could send what it sees
