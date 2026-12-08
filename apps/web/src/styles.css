@@ -131,7 +131,8 @@ h1[tabindex="-1"]:focus {
 }
 
 .wordmark {
-  font-size: 76px;
+  /* The name stays on one line down to 320 px wide phones: 76 px from about 345 px wide up. */
+  font-size: min(76px, 22vw);
   color: var(--ink);
   letter-spacing: 0.01em;
 }
