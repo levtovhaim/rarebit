@@ -1,0 +1,83 @@
+# Unit tests for deploy/platform/alerts/teardown.yaml (promtool test rules, run by deploy/test/alerts.sh).
+# A test starts at 1970-01-01 00:00 UTC, so eval_time is also the time of day.
+rule_files:
+  - teardown.yaml
+evaluation_interval: 1m
+tests:
+  # ProdUpOvernight: prod came up at 21:00 the day before (its kube-system namespace 3 hours before the test
+  # starts) and nothing took it down. Quiet until 05:00, firing until 09:00, and a few minutes past it
+  # (keep_firing_for), then quiet again.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_created{namespace="kube-system"}'
+        values: "-10800x600"
+      - series: 'kube_node_info{node="ip-10-0-1-10.eu-central-1.compute.internal", provider_id="aws:///eu-central-1a/i-0123456789abcdef0"}'
+        values: "1x600"
+    alert_rule_test:
+      - eval_time: 4h59m
+        alertname: ProdUpOvernight
+        exp_alerts: [] # before the window
+      - eval_time: 5h
+        alertname: ProdUpOvernight
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Prod is still up this morning: the cluster has been up for 8h 0m 0s."
+              description: "EC2 nodes have run for more than 6 hours, between 05:00 and 09:00 UTC: last night's teardown didn't take prod down, unless KEEP_ALIVE_UNTIL kept it up on purpose."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/eks.md#produpovernight
+      - eval_time: 8h59m
+        alertname: ProdUpOvernight
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Prod is still up this morning: the cluster has been up for 11h 59m 0s."
+              description: "EC2 nodes have run for more than 6 hours, between 05:00 and 09:00 UTC: last night's teardown didn't take prod down, unless KEEP_ALIVE_UNTIL kept it up on purpose."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/eks.md#produpovernight
+      - eval_time: 9h15m
+        alertname: ProdUpOvernight
+        exp_alerts: [] # after the window and keep_firing_for
+
+  # kube-state-metrics restarts at 06:00: both series gone for 3 minutes (stale), then back. It keeps firing
+  # through the gap instead of resolving and firing again.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_created{namespace="kube-system"}'
+        values: "-10800x359 stale _x2 -10800x240"
+      - series: 'kube_node_info{node="ip-10-0-1-10.eu-central-1.compute.internal", provider_id="aws:///eu-central-1a/i-0123456789abcdef0"}'
+        values: "1x359 stale _x2 1x240"
+    alert_rule_test:
+      - eval_time: 6h2m
+        alertname: ProdUpOvernight
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Prod is still up this morning: the cluster has been up for 8h 59m 0s."
+              description: "EC2 nodes have run for more than 6 hours, between 05:00 and 09:00 UTC: last night's teardown didn't take prod down, unless KEEP_ALIVE_UNTIL kept it up on purpose."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/eks.md#produpovernight
+
+  # A kind cluster left running overnight: its nodes aren't EC2 instances. Quiet.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_created{namespace="kube-system"}'
+        values: "-10800x600"
+      - series: 'kube_node_info{node="rarebit-control-plane", provider_id="kind://docker/rarebit/rarebit-control-plane"}'
+        values: "1x600"
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: ProdUpOvernight
+        exp_alerts: []
+
+  # Prod brought up at 04:00 for a morning session: under 6 hours old through the whole window. Quiet.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_created{namespace="kube-system"}'
+        values: "14400x600"
+      - series: 'kube_node_info{node="ip-10-0-1-10.eu-central-1.compute.internal", provider_id="aws:///eu-central-1a/i-0123456789abcdef0"}'
+        values: "1x600"
+    alert_rule_test:
+      - eval_time: 8h59m
+        alertname: ProdUpOvernight
+        exp_alerts: []

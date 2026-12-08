@@ -1,6 +1,6 @@
 # Runbook: bring prod's EKS environment up, and tear it all down
 
-- **Alert(s):** none yet. Monitoring comes with the observability stack. Until then, this runbook is the procedure, and its "What it means" table covers what goes wrong in it.
+- **Alert(s):** [`ProdUpOvernight`](#produpovernight) (a ticket), from [`deploy/platform/alerts/teardown.yaml`](../../deploy/platform/alerts/teardown.yaml): prod still up in the morning. Otherwise this runbook is the procedure, and its "What it means" table covers what goes wrong in it.
 - **Service:** prod (ADRs 0046, 0047, 0070–0075):
   - `infra/live/prod/network`, `infra/live/prod/eks` and `infra/live/prod/gitops` (Argo CD and the root);
   - from git, through Argo CD: the add-ons in `deploy/envs/prod/platform` and the services in `deploy/apps` with `deploy/envs/prod`;
@@ -8,7 +8,7 @@
   - `infra/live/_global/alerting`, where Alertmanager's notifications go: the Slack webhook and the heartbeat check, read by External Secrets on every up (ADR 0110);
   - `infra/live/_global/dns`, the domain players open, if it has one: its hosted zone and certificate (ADR 0125, The domain).
 - **Severity:** page while players are on it, ticket otherwise
-- **Last fired on purpose:** 2026-11-27, by hand with Helm (before Argo CD): the game played on a phone and by the bots, and torn down with a clean leak check. On Argo CD: see the sprint's pull request.
+- **Last fired on purpose:** 2026-11-27, by hand with Helm (before Argo CD): the game played on a phone and by the bots, and torn down with a clean leak check. On Argo CD: see the sprint's pull request. `ProdUpOvernight`: only in its unit tests (`deploy/test/alerts/teardown.test.yaml`); firing it for real means leaving prod up overnight, a few dollars.
 
 Everything here changes AWS or the cluster, so a person runs it (CLAUDE.md rule 2), in WSL, from the repo root (mise sets `AWS_PROFILE=rarebit` there), with `aws login --profile rarebit` done; or the nightly teardown runs `down` (ADR 0075). Two values come from `.mise.local.toml`, which git ignores:
 - `RAREBIT_AWS_ACCOUNT_ID`;
@@ -65,6 +65,20 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | `terragrunt destroy` in `network` hangs on the VPC | Something a controller created is still there: an ALB, a target group, a security group, a Karpenter instance's network interface (Tear down, step 3) |
 | The page loads but the game says it can't connect | `ALLOWED_ORIGINS` doesn't match the page's origin: the ConfigMap `game-origin` (Bring up, step 4) |
 | `push-images.sh` fails part way | Run it again: images already pushed for that commit are kept, the rest are built |
+
+## Alerts
+
+### ProdUpOvernight
+
+Between 05:00 and 09:00 UTC, prod's cluster has EC2 nodes and has been up for more than 6 hours (its `kube-system` namespace's age): it stayed up through the night, and bills about $0.37 to $0.56 an hour until someone takes it down (ADR 0135). One Slack message when it fires, and a "resolved" one at about 09:10 UTC, when the window ends: that one doesn't mean prod went down.
+
+**It's informational.** The rule runs inside the cluster and can't read `KEEP_ALIVE_UNTIL`, a GitHub repository variable: a prod kept up on purpose fires it too. It also can't see what a failed teardown left after the cluster was gone (the NAT instance, an address, a volume): the teardown's failure issue, the daily budget and `bash platform/env.sh status` cover those.
+
+1. **Kept up on purpose?** `gh variable get KEEP_ALIVE_UNTIL`. A time still ahead, and someone meant it: nothing to do.
+2. **Otherwise, why didn't the teardown run or finish?**
+   - `gh run list --workflow teardown.yml --limit 5`: a failed or cancelled run has an issue "teardown: a run failed, prod may still be up" (What it means); one that ran but left prod up "outside the nightly window" was a late scheduled run (The nightly trigger).
+   - No run at all last night: the trigger didn't fire. `kubectl -n teardown-trigger get jobs` and its log (`KubeJobFailed` in What it means), and GitHub's schedule skips most nights anyway.
+3. **Take it down** (rule 2: a person runs it): `bash platform/env.sh down`, or from CI `gh workflow run teardown.yml -f force=true`. Then `bash platform/env.sh status` shows nothing.
 
 ## Impact on players
 

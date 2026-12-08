@@ -1,4 +1,4 @@
-# The alerts: PrometheusRules for the game, the validator, the SLO, Kyverno and KEDA (deploy/platform/alerts,
+# The alerts: PrometheusRules for the game, the validator, the SLO, Kyverno, KEDA and the nightly teardown (deploy/platform/alerts,
 # ADR 0100). Kinds from kube-prometheus-stack's CRDs: the first syncs wait for that add-on, then retry.
 addon: alerts
 namespace: monitoring
