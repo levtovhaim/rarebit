@@ -2,6 +2,7 @@
 // (ADR 0020): the reducer adds what the server doesn't keep for this player (the connection, the
 // answer being typed, the votes cast) and forgets it when a new round begins.
 import { clockOffset } from "./clock";
+import { forRoom, noModeration, type Moderation } from "./moderation";
 import type { RoomSnapshot } from "./protocol";
 
 export interface Seat {
@@ -33,6 +34,8 @@ export interface State {
   error: string | null;
   /** We couldn't get back into the room (resume refused). */
   lost: boolean;
+  /** Players this browser muted, and the ones it reported, in the room it's in (ADR 0134). */
+  moderation: Moderation;
 }
 
 export type Action =
@@ -47,6 +50,8 @@ export type Action =
   | { type: "suggested"; round: number; answer: string; word: string }
   | { type: "dismissSuggestion" }
   | { type: "voted"; round: number; owner: string; accept: boolean }
+  | { type: "muted"; playerId: string; muted: boolean }
+  | { type: "reported"; playerId: string }
   | { type: "error"; code: string }
   | { type: "clearError" }
   | { type: "lost" }
@@ -64,6 +69,7 @@ export const initialState: State = {
   votes: { round: 0, byOwner: {} },
   error: null,
   lost: false,
+  moderation: noModeration,
 };
 
 function withRoom(state: State, room: RoomSnapshot, receivedAt: number): State {
@@ -101,6 +107,8 @@ export function reducer(state: State, action: Action): State {
         seat: action.seat,
         error: null,
         lost: false,
+        // A new room (a join, a rematch) starts with no one muted; the same room keeps its lists.
+        moderation: forRoom(state.moderation, action.seat.roomCode),
       };
     case "state":
       // A snapshot for another room (a late push from one we left) is ignored.
@@ -134,6 +142,19 @@ export function reducer(state: State, action: Action): State {
           byOwner: { ...(state.votes.round === action.round ? state.votes.byOwner : {}), [action.owner]: action.accept },
         },
       };
+    case "muted": {
+      // Only for the room on screen: a tap that lands as the seat moves changes nothing.
+      if (!state.seat) return state;
+      const m = forRoom(state.moderation, state.seat.roomCode);
+      const muted = m.muted.filter((id) => id !== action.playerId);
+      return { ...state, moderation: { ...m, muted: action.muted ? [...muted, action.playerId] : muted } };
+    }
+    case "reported": {
+      if (!state.seat) return state;
+      const m = forRoom(state.moderation, state.seat.roomCode);
+      if (m.reported.includes(action.playerId)) return state;
+      return { ...state, error: null, moderation: { ...m, reported: [...m.reported, action.playerId] } };
+    }
     case "error":
       return { ...state, error: action.code };
     case "clearError":

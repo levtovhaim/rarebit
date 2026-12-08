@@ -251,6 +251,27 @@ test("one seat per connection, resume with a new token, the old tab closed, the 
   await b.close();
 });
 
+test("a report over the WebSocket: the game's checks, once per player, the per-connection limit (ADR 0134)", async () => {
+  const a = connect(base);
+  const b = connect(base);
+  const c = connect(base);
+  await Promise.all([a.ready, b.ready, c.ready]);
+  const host = await a.emit("room:create", { nickname: "דנה" });
+  const guest = await b.emit("room:join", { roomCode: host.roomCode, nickname: "אבי" });
+  const stranger = "00000000-0000-4000-8000-000000000000";
+  assert.deepEqual(await c.emit("player:report", { playerId: host.playerId }), { ok: false, error: "not_in_room" });
+  assert.deepEqual(await b.emit("player:report", { playerId: "not-an-id" }), { ok: false, error: "bad_request" });
+  assert.deepEqual(await b.emit("player:report", { playerId: host.playerId }), { ok: true });
+  assert.deepEqual(await b.emit("player:report", { playerId: host.playerId }), { ok: true }); // again: no second report
+  assert.deepEqual(await b.emit("player:report", { playerId: guest.playerId }), { ok: false, error: "not_allowed" });
+  assert.deepEqual(await b.emit("player:report", { playerId: stranger }), { ok: false, error: "not_allowed" });
+  // Three tries in the window, the refused ones included.
+  assert.deepEqual(await b.emit("player:report", { playerId: "00000000-0000-4000-8000-000000000001" }), { ok: false, error: "too_many_reports" });
+  assert.deepEqual(await b.emit("player:report", { playerId: host.playerId }), { ok: true }); // a repeat still costs nothing
+  assert.deepEqual(await a.emit("player:report", { playerId: guest.playerId }), { ok: true }); // each connection on its own
+  await Promise.all([a.close(), b.close(), c.close()]);
+});
+
 test("server.mjs: starts, serves, refuses bad options, and stops cleanly on SIGTERM", { timeout: 15_000 }, async (t) => {
   const bad = spawn(process.execPath, ["server.mjs", "--round-seconds", "1"], { cwd: fileURLToPath(new URL("..", import.meta.url)) });
   assert.equal(await new Promise((resolve) => bad.on("exit", resolve)), 2);

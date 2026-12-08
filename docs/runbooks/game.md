@@ -78,6 +78,16 @@ Each pod caps its calls to the validator, retries some of them within a budget, 
 | `sum by (reason) (rate(game_validator_calls_refused_total[5m]))` | Answers, words and categories only (skipped suggestions count in `game_answer_suggestions_total`). `queue_full`: more than `VALIDATOR_MAX_IN_FLIGHT` + `VALIDATOR_MAX_QUEUED` calls at once on a pod; `queue_timeout`: calls waited a whole budget for a slot, so the validator holds them long (`game_validation_seconds`); `circuit_open`: the breaker, above | A burst: more game pods (KEDA scales on players) or a higher queue. Slow answers: the validator's latency (`validator_http_request_duration_seconds`) and its database |
 | `max(game_validator_calls_in_flight)` near `VALIDATOR_MAX_IN_FLIGHT` for minutes, `game_validator_calls_queued` above 0 | The pod's slots stay full: the validator answers slower than the game asks | As `queue_timeout` above |
 
+### Reading player reports
+
+A player can report another player in the room from the game (ADR 0134). Nothing is stored: each report is one log line on the pod that took it, so read it before that pod is replaced (a rollout, a scale-down, a node gone).
+
+```bash
+kubectl -n <namespace> logs -l app.kubernetes.io/name=game --prefix --since=24h --tail=-1 --max-log-requests=10 | grep '"msg":"player reported"'
+```
+
+Each line has `room_id`, `room_type`, `round`, `phase`, `reporter_id` and `reporter_nickname`, `reported_id` and `reported_nickname`, and `reported_answer`: the reported player's answer that round as the game stored it (blocked text included; empty before round 1 or before they answered). There's no free text. `sum(increase(game_player_reports_total[1d]))` counts them. A player can't be banned (there are no accounts); what a report can lead to is a word added to the filter's list (ADR 0129) or a rule change.
+
 ## Alerts
 
 Each alert links to its section here (ADR 0100). A page is `severity: critical`, a ticket `severity: warning`; [alerts.md](alerts.md) says where they go and how to silence one.

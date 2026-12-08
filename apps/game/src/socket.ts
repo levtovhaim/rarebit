@@ -9,6 +9,7 @@ import { ROOM_CODE } from "./ids.js";
 import type { LimitName, Limits } from "./limits.js";
 import type { Logger } from "./log.js";
 import type { Metrics } from "./metrics.js";
+import { checkReport, recordReport, type Reports } from "./reports.js";
 import { snapshot } from "./room.js";
 import { GameError } from "./store.js";
 
@@ -33,6 +34,7 @@ const schemas = {
   "room:leave": z.object({}),
   "room:sync": z.object({}),
   "room:rematch": z.object({}),
+  "player:report": z.object({ playerId: id }),
 } as const;
 
 type EventName = keyof typeof schemas;
@@ -68,6 +70,8 @@ interface SocketData {
   suggest?: { key: string; lookups: number; pending: boolean; shown: boolean };
   /** A rematch being asked for on this connection: a second ask waits for it instead of racing it (ADR 0123). */
   rematch?: Promise<Joined>;
+  /** The reports this connection made (ADR 0134). */
+  reports?: Reports;
 }
 
 /** Per round and connection: at most this many lookups, one at a time, and one suggestion shown. */
@@ -293,6 +297,18 @@ export function attachSockets(
       });
       const joined = await data.rematch;
       return seat(joined, false);
+    });
+
+    // A report of another player in this room (ADR 0134): a log line, never stored. Limited per connection,
+    // and once per reported player and room; a repeat is acknowledged without a second line.
+    on("player:report", async ({ playerId: target }) => {
+      const { code, playerId } = bound();
+      const checked = checkReport(data.reports, code, target, now());
+      data.reports = checked.reports;
+      if (checked.verdict === "again") return;
+      if (checked.verdict === "limited") throw new GameError("too_many_reports");
+      await engine.report(code, playerId, target);
+      data.reports = recordReport(data.reports, code, target);
     });
 
     on("room:sync", async () => {

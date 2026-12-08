@@ -514,6 +514,20 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
     },
 
     /**
+     * A report of another player in the room (ADR 0134), with the game's checks: the reporter still holds
+     * a seat in it; the reported player is someone else in it, not a bot. Nothing changes in the room. The
+     * game writes one log line for it; the fake returns the nicknames, and the server logs that much.
+     */
+    report(code, reporterId, reportedId) {
+      const room = rooms.get(code);
+      const reporter = room?.players.find((p) => p.id === reporterId);
+      if (!reporter || reporter.left || reporter.gaveUp) throw new GameError("not_in_room");
+      const reported = room.players.find((p) => p.id === reportedId);
+      if (!reported || reported.id === reporterId || reported.bot === true) throw new GameError("not_allowed");
+      return { reporter: reporter.nickname, reported: reported.nickname };
+    },
+
+    /**
      * The seat is given up for good, its token dropped (ADR 0131). Before the game the player is gone (the
      * host role moves on); during it they're out, keeping their points, ranked last, and nothing waits on
      * them; from the final ranking they stay in it as they finished, only disconnected.

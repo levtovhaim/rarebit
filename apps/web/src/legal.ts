@@ -7,9 +7,10 @@
 //   apps/game/src/config.ts      LOBBY_TTL_SECONDS (600) and ROOM_TTL_SECONDS (7200)
 //   apps/game/src/app.ts         what the client address is used for: the per-pod connection cap
 //   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
-//   apps/game/src/log.ts         the game's logs (no address, nickname or answer in them)
+//   apps/game/src/log.ts         the game's logs (no address; nicknames and an answer only in a report)
+//   apps/game/src/engine.ts      report(): the fields of a player report's log line (ADR 0134)
 //   apps/web/nginx.conf          the web server's access log
-//   apps/web/src/session.ts      what the browser keeps
+//   apps/web/src/session.ts      what the browser keeps (the seat, the nickname, whom it muted or reported)
 //   deploy/apps/redis            Redis keeps nothing on disk
 //   deploy/apps/web              the load balancer's stickiness cookie
 // Postgres holds the word lists only: answers aren't written there today.
@@ -47,7 +48,7 @@ export const LEGAL = {
   /** The home screen's link. */
   link: "פרטיות ותנאי שימוש",
   title: "פרטיות ותנאי שימוש",
-  updated: "עדכון אחרון: 8 בדצמבר 2026",
+  updated: "עדכון אחרון: 9 בדצמבר 2026",
   intro: "טיק טאק אות הוא משחק מילים חינמי, בלי הרשמה ובלי חשבונות. כאן כתוב מה נשמר כשמשחקים, לכמה זמן, ומה הכללים.",
   sections: [
     {
@@ -64,15 +65,22 @@ export const LEGAL = {
       title: "כתובת IP ויומנים",
       items: [
         "כתובת ה־IP משמשת להגבלת מספר החיבורים, החדרים והכניסות לחדרים מאותה רשת, נגד הצפה. שרת המשחק מחזיק אותה בזיכרון כל עוד החיבור פתוח, וסופר את הניסיונות ממנה בזיכרון השרתים עד דקה.",
-        "שרת האתר רושם ביומן כל בקשה: השעה, כתובת ה־IP, סוג הדפדפן והכתובת שנפתחה, בלי קוד החדר. יומני שרת המשחק לא כוללים כתובות IP, כינויים או תשובות.",
+        "שרת האתר רושם ביומן כל בקשה: השעה, כתובת ה־IP, סוג הדפדפן והכתובת שנפתחה, בלי קוד החדר. יומני שרת המשחק לא כוללים כתובות IP. כינויים ותשובות נכנסים אליהם רק בדיווח על שחקן (למטה).",
         "היומנים נשארים על השרת שכתב אותם ולא נאספים לשום מאגר. הם נמחקים כשהשרת מוחלף או מכובה.",
-        "מדדי התפעול (כמה משחקים, כמה תשובות, זמני תגובה) הם מספרים בלבד, בלי כינויים, תשובות או כתובות.",
+        "מדדי התפעול (כמה משחקים, כמה תשובות, כמה דיווחים, זמני תגובה) הם מספרים בלבד, בלי כינויים, תשובות או כתובות.",
+      ],
+    },
+    {
+      title: "השתקה ודיווח",
+      items: [
+        "אפשר להשתיק שחקן אחר מרשימת השחקנים: השם והתשובות שלו לא יוצגו אצלכם עד שתעזבו את החדר. ההשתקה לא נשלחת לשרת, ואף אחד לא מקבל עליה הודעה.",
+        "דיווח על שחקן נרשם ביומן של שרת המשחק: קוד החדר, הסיבוב, המזהים והכינויים שלכם ושל השחקן, והתשובה שלו בסיבוב הזה. אין בו טקסט חופשי ולא כתובת IP, והשחקן לא מקבל עליו הודעה. הוא נמחק עם היומן.",
       ],
     },
     {
       title: "מה נשמר בטלפון שלכם",
       items: [
-        "הדפדפן שומר את הכינוי האחרון, ואת קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
+        "הדפדפן שומר את הכינוי האחרון, את קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון, ואת מי השתקתם ועל מי דיווחתם בחדר הזה. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
         "שרת הכניסה (load balancer) שם עוגייה טכנית אחת (AWSALB) לשעה, כדי שכל קובצי הדף יגיעו מאותו שרת בזמן עדכון גרסה. אין בה מידע עליכם.",
       ],
     },

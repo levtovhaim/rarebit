@@ -28,6 +28,8 @@ export const ERRORS: Record<string, string> = {
   too_many_attempts: "יותר מדי ניסיונות חיבור מהרשת הזאת. ננסה שוב בעוד רגע…",
   too_many_joins: "יותר מדי כניסות לחדרים מהרשת הזאת. נסו שוב בעוד דקה.",
   too_many_rooms: "נפתחו יותר מדי חדרים מהרשת הזאת. נסו שוב בעוד דקה.",
+  // Reports, per connection (ADR 0134): by default 3 in 10 minutes.
+  too_many_reports: "דיווחתם כמה פעמים בזמן קצר. אפשר לדווח שוב בעוד כמה דקות.",
   connect_failed: "אין חיבור לשרת. בדקו את האינטרנט ונסו שוב.",
 };
 
@@ -98,6 +100,19 @@ export const T = {
   leaving: "יוצאים…",
   leaveNo: "להמשיך לשחק",
   left: "יצא/ה",
+  // Mute and report (ADR 0134): a control on each other player's line, then a dialog.
+  playerActions: "⋯",
+  playerActionsLabel: (name: string) => `השתקה או דיווח: ${name}`,
+  mute: "השתקה",
+  unmute: "ביטול השתקה",
+  muteBody: "בהשתקה השם והתשובות שלו/ה לא יוצגו לכם עד סוף החדר. זה רק אצלכם: אף אחד לא מקבל הודעה.",
+  report: "דיווח",
+  reporting: "מדווחים…",
+  reported: "דיווחתם",
+  reportBody: "דיווח נרשם ביומן של השרת עם שני הכינויים והתשובה של השחקן/ית בסיבוב הזה, כדי שאפשר יהיה לבדוק. לא כותבים בו כלום.",
+  close: "סגירה",
+  mutedName: "שחקן/ית מושתק/ת",
+  hiddenAnswer: "מוסתר",
   send: "שליחה",
   yourAnswer: "התשובה שלכם",
   locked: "נקלטה",

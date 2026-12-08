@@ -1,10 +1,14 @@
 // The seat, kept in localStorage so a reload or a dropped connection gets the player back into
-// their room. Storage can be missing or throw (private windows, blocked storage): the game still
+// their room, and whom the player muted or reported there. Storage can be missing or throw (private windows, blocked storage): the game still
 // works, only a reload loses the seat.
+import { noModeration, type Moderation } from "./moderation";
 import type { Seat } from "./store";
 
 const SEAT = "rarebit.seat";
 const NICKNAME = "rarebit.nickname";
+const MODERATION = "rarebit.moderation";
+/** More ids than a room has players (8): a longer list wasn't written by this page. */
+const MAX_IDS = 16;
 
 function read(key: string): string | null {
   try {
@@ -42,4 +46,24 @@ export function loadNickname(): string {
 
 export function saveNickname(nickname: string): void {
   write(NICKNAME, nickname);
+}
+
+/**
+ * Whom this browser muted and reported in its room (ADR 0134), so a reload in the middle of a room keeps
+ * them. It holds player ids only, for one room; a new room or leaving clears it (src/moderation.ts).
+ */
+export function loadModeration(): Moderation {
+  try {
+    const m = JSON.parse(read(MODERATION) ?? "null") as Partial<Moderation> | null;
+    const ids = (v: unknown) => Array.isArray(v) && v.length <= MAX_IDS && v.every((id) => typeof id === "string" && id.length <= 64);
+    return m && typeof m.room === "string" && ids(m.muted) && ids(m.reported)
+      ? { room: m.room, muted: m.muted as string[], reported: m.reported as string[] }
+      : noModeration;
+  } catch {
+    return noModeration;
+  }
+}
+
+export function saveModeration(m: Moderation): void {
+  write(MODERATION, m.room !== null && (m.muted.length > 0 || m.reported.length > 0) ? JSON.stringify(m) : null);
 }

@@ -69,6 +69,7 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `room:leave` | `{}` | the seat is given up for good, its token dropped (ADR 0131). Before the game the player is gone; during it they're out (`left`), keeping their points but ranked last and out of the win, with no strikes and nothing waiting on them (their answer leaves a running vote); from the final ranking they stay in it as they finished, only disconnected, and the seat can't be resumed or move to a rematch. A leave that lands while a sweep scores the round counts as if it came first. When no person is left in the room (a game with bots), it ends at once. Asking again does nothing |
 | `room:sync` | `{}` | `state, myAnswer`, for a client that suspects it missed an event (`myAnswer` as in `room:resume`) |
 | `room:rematch` | `{}` | `roomCode, playerId, token, state`: from an ended room, a seat in a new private room with the same players (ADR 0123). The first to ask opens it and hosts it, the next ones join it; asking again gives the same seat with a new token |
+| `player:report` | `{ playerId }` | `{}`: a report of another person in the room, written to the log as one `"msg":"player reported"` line and counted; nothing is stored and the room doesn't change (ADR 0134). The reporter must still hold the seat (`not_in_room`); the reported player must be someone else in the room, who may have left it since, and not a bot (`not_allowed`). The same player again in the same room is acknowledged without a second report. Mute has no event: it stays in the browser |
 
 | Server → client | Payload |
 |---|---|
@@ -92,6 +93,7 @@ Limits:
 - a frame is at most 16 KiB; a nickname at most 64 characters as sent (2–16 after cleaning), an answer 256 as sent (64 kept);
 - 10 events in a burst, then 5 a second, per connection;
 - after 5 joins or resumes refused with `not_found` or `bad_token`, the server closes the connection;
+- 3 `player:report` tries in 10 minutes per connection, refused ones included (a repeat for a player already reported in the room costs none); more are refused with `too_many_reports`;
 - each pod accepts `MAX_CONNECTIONS_PER_IP` connections per client address; more fail to connect with `too_many_connections`;
 - per client address across all pods, counted in Redis in fixed windows of `RATE_LIMIT_WINDOW_SECONDS` (ADR 0130):
   - `RATE_LIMIT_CONNECTIONS` connection attempts; more fail to connect with `too_many_attempts`. A refused connection is closed once the refusal is sent, and a connection gets one handshake: a second on the same WebSocket is refused (`too_many_attempts`) and closed;
@@ -104,7 +106,7 @@ Error codes:
 - **connecting** (the message of a failed connection, not a reply): `too_many_connections`, `too_many_attempts`;
 - **nicknames:** `bad_nickname` (2–16 Hebrew or Latin letters, digits, spaces, `-`, `_`, `'`), `nickname_blocked`, `nickname_taken`;
 - **joining:** `not_found`, `room_full`, `already_started`, `bad_token`, `not_in_room`, `too_many_joins`, `too_many_rooms`;
-- **game actions:** `not_host`, `not_enough_players`, `not_allowed`, `not_accepting`, `too_late`, `not_playing`, `not_voting`;
+- **game actions:** `not_host`, `not_enough_players`, `not_allowed`, `not_accepting`, `too_late`, `not_playing`, `not_voting`, `too_many_reports`;
 - **the server:** `draining` (reconnect elsewhere), `busy` (too many concurrent changes to one room: retry), `unavailable` (Redis failed: retry).
 
 ## Runtime endpoints
@@ -138,6 +140,7 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_validator_circuit_opened_total` | | times the breaker opened after failed calls in a row |
 | `game_rematches_total` | `outcome` | players moved to a new game with the same players (ADR 0123): `opened` (the first, who hosts it) or `joined` |
 | `game_bot_games_total` | | games started with bots in them (ADR 0127) |
+| `game_player_reports_total` | | reports of a player that passed the checks and were logged (ADR 0134) |
 | `game_leaves_total` | `when` | seats given up with `room:leave` (ADR 0131): `lobby` (before round 1), `game` (during it) or `ended` (from the final ranking) |
 | `game_bot_answers_total` | `result` | bots' answers scored, with `game_answers_total`'s results; `game_answers_total` counts players' answers only |
 | `game_bot_word_lookups_total` | `outcome` | asking the validator for the bots' words at a round's start: `ok`, `failed` (that round the bots sit out, with no strike) |
@@ -154,7 +157,7 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_connections_refused_total` | `reason` | WebSocket connections refused: `not_ready` (starting, draining or without Redis), `origin` (not in `ALLOWED_ORIGINS`), `per_ip` (over `MAX_CONNECTIONS_PER_IP`), `rate_limited` (over `RATE_LIMIT_CONNECTIONS`, or a second handshake on one WebSocket) |
 | `game_draining` | | 1 during shutdown |
 
-The Node.js defaults come too, event-loop lag (`nodejs_eventloop_lag_seconds`) included. Logs are JSON on stdout, with `room_id` and `round`, and never contain answers or tokens.
+The Node.js defaults come too, event-loop lag (`nodejs_eventloop_lag_seconds`) included. Logs are JSON on stdout, with `room_id` and `round`, and never contain tokens or client addresses. They contain no nicknames or answers either, with one exception: a player report's line (ADR 0134), which carries both players' ids and nicknames and the reported player's answer that round.
 
 ## Calls to the validator
 

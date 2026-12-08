@@ -8,6 +8,7 @@ import { T, errorText, verdictText } from "./copy";
 import { lastPerson, ranking } from "./leave";
 import { LEGAL, LEGAL_HASH } from "./legal";
 import { basePath, joinLink, normalizeCode } from "./location";
+import { canModerate, isMuted, isReported, shownAnswer, shownName } from "./moderation";
 import { isFinalResults } from "./phase";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
 import { Qr } from "./Qr";
@@ -169,23 +170,27 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
 
 // ---- The lobby ----------------------------------------------------------------------------
 
-function PlayerList(props: { players: PublicPlayer[]; state: State; showScore?: boolean }) {
+function PlayerList(props: { players: PublicPlayer[]; state: State; conn: GameConnection }) {
   const room = props.state.room!;
+  const [acting, setActing] = useState<string | null>(null);
   return (
-    <ul className="players">
-      {props.players.map((p) => (
-        <li key={p.id}>
-          <span className="name">
-            <bdi className={p.id === props.state.seat?.playerId ? "mine" : undefined}>{p.nickname}</bdi>
-          </span>
-          {p.bot ? <span className="tag">{T.bot}</span> : null}
-          {p.id === props.state.seat?.playerId ? <span className="tag tag-ink">{T.you}</span> : null}
-          {p.id === room.hostId ? <span className="tag">{T.host}</span> : null}
-          {!p.connected && !p.left ? <span className="tag">{T.offline}</span> : null}
-          {props.showScore ? <span className="score">{p.score}</span> : null}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="players">
+        {props.players.map((p) => (
+          <li key={p.id}>
+            <span className="name">
+              <bdi className={p.id === props.state.seat?.playerId ? "mine" : undefined}>{shownName(props.state, p.id, p.nickname)}</bdi>
+            </span>
+            {p.bot ? <span className="tag">{T.bot}</span> : null}
+            {p.id === props.state.seat?.playerId ? <span className="tag tag-ink">{T.you}</span> : null}
+            {p.id === room.hostId ? <span className="tag">{T.host}</span> : null}
+            {!p.connected && !p.left ? <span className="tag">{T.offline}</span> : null}
+            <PlayerMore state={props.state} player={p} onOpen={setActing} />
+          </li>
+        ))}
+      </ul>
+      <PlayerActions state={props.state} conn={props.conn} playerId={acting} onClose={() => setActing(null)} />
+    </>
   );
 }
 
@@ -257,7 +262,7 @@ export function Lobby(props: ScreenProps) {
           </>
         )}
         <h2 className="lead">{T.players(present.length, MAX_PLAYERS)}</h2>
-        <PlayerList players={present} state={props.state} />
+        <PlayerList players={present} state={props.state} conn={props.conn} />
         <ErrorNote code={props.state.error} />
       </div>
       <div className="thumb">
@@ -444,10 +449,10 @@ export function Vote(props: ScreenProps) {
         {others.map((item) => (
           <div className="vote-item" key={item.playerId}>
             <span className="answer">
-              <bdi>{item.answer}</bdi>
+              <bdi>{shownAnswer(props.state, item.playerId, item.answer)}</bdi>
             </span>
             <span className="lead">
-              <bdi>{item.nickname}</bdi>
+              <bdi>{shownName(props.state, item.playerId, item.nickname)}</bdi>
               {isBot(room, item.playerId) ? <span className="tag">{T.bot}</span> : null}
             </span>
             <div className="row">
@@ -471,28 +476,33 @@ export function Vote(props: ScreenProps) {
 // ---- Results and the end ------------------------------------------------------------------
 
 /** Everyone who stayed, by the game's ranking; those who left after them, with their points (ADR 0131). */
-function Standings(props: { state: State }) {
+function Standings(props: { state: State; conn: GameConnection }) {
   const room = props.state.room!;
+  const [acting, setActing] = useState<string | null>(null);
   return (
-    <ul className="players">
-      {ranking(room.players).map((p) => (
-        <li key={p.id} className={p.left ? "gone" : undefined}>
-          <span className="name">
-            <bdi className={p.id === props.state.seat?.playerId ? "mine" : undefined}>{p.nickname}</bdi>
-          </span>
-          {p.bot ? <span className="tag">{T.bot}</span> : null}
-          {/* role="img": a label on a plain span isn't read (screen readers read the ✗ marks instead). */}
-          {p.strikes > 0 ? (
-            <span className="strikes" role="img" aria-label={`${p.strikes} ${T.strike}`}>
-              {"✗".repeat(p.strikes)}
+    <>
+      <ul className="players">
+        {ranking(room.players).map((p) => (
+          <li key={p.id} className={p.left ? "gone" : undefined}>
+            <span className="name">
+              <bdi className={p.id === props.state.seat?.playerId ? "mine" : undefined}>{shownName(props.state, p.id, p.nickname)}</bdi>
             </span>
-          ) : null}
-          {p.left ? <span className="tag">{T.left}</span> : p.eliminated ? <span className="tag tag-red">נפסל/ה</span> : null}
-          {inRematch(room, p.id) ? <span className="tag tag-ink">{T.inRematch}</span> : null}
-          <span className="score">{p.score}</span>
-        </li>
-      ))}
-    </ul>
+            {p.bot ? <span className="tag">{T.bot}</span> : null}
+            {/* role="img": a label on a plain span isn't read (screen readers read the ✗ marks instead). */}
+            {p.strikes > 0 ? (
+              <span className="strikes" role="img" aria-label={`${p.strikes} ${T.strike}`}>
+                {"✗".repeat(p.strikes)}
+              </span>
+            ) : null}
+            {p.left ? <span className="tag">{T.left}</span> : p.eliminated ? <span className="tag tag-red">נפסל/ה</span> : null}
+            {inRematch(room, p.id) ? <span className="tag tag-ink">{T.inRematch}</span> : null}
+            <span className="score">{p.score}</span>
+            <PlayerMore state={props.state} player={p} onOpen={setActing} />
+          </li>
+        ))}
+      </ul>
+      <PlayerActions state={props.state} conn={props.conn} playerId={acting} onClose={() => setActing(null)} />
+    </>
   );
 }
 
@@ -524,11 +534,11 @@ export function Results(props: ScreenProps) {
               return (
                 <li key={a.playerId}>
                   <span className="who">
-                    <bdi className={a.playerId === props.state.seat?.playerId ? "mine" : undefined}>{a.nickname}</bdi>
+                    <bdi className={a.playerId === props.state.seat?.playerId ? "mine" : undefined}>{shownName(props.state, a.playerId, a.nickname)}</bdi>
                     {isBot(room, a.playerId) ? <span className="tag">{T.bot}</span> : null}
                   </span>
                   <span className={a.answer ? "answer" : "answer answer-empty"}>
-                    <bdi>{a.answer || "—"}</bdi>
+                    <bdi>{shownAnswer(props.state, a.playerId, a.answer) || "—"}</bdi>
                   </span>
                   <span className={a.final === "valid" ? "verdict" : "verdict verdict-bad"}>
                     {v.mark} {v.word}
@@ -541,7 +551,7 @@ export function Results(props: ScreenProps) {
           </ul>
         ) : null}
         <h2 className="lead">{T.standings}</h2>
-        <Standings state={props.state} />
+        <Standings state={props.state} conn={props.conn} />
       </div>
       <div className="thumb">
         {room.deadline !== null && props.state.phase ? (
@@ -557,8 +567,8 @@ export function Results(props: ScreenProps) {
 
 export function End(props: ScreenProps) {
   const room = props.state.room!;
-  const winners = (room.winners ?? []).map((id) => ({ id, nickname: room.players.find((p) => p.id === id)?.nickname ?? "" }));
-  const waiting = waitingForRematch(room);
+  const winners = (room.winners ?? []).map((id) => ({ id, nickname: shownName(props.state, id, room.players.find((p) => p.id === id)?.nickname ?? "") }));
+  const waiting = waitingForRematch(room, (p) => shownName(props.state, p.id, p.nickname));
   const [asking, setAsking] = useState(false);
   const error = props.state.error;
 
@@ -584,7 +594,7 @@ export function End(props: ScreenProps) {
           </span>
         ))}
         <h2 className="lead">{T.standings}</h2>
-        <Standings state={props.state} />
+        <Standings state={props.state} conn={props.conn} />
       </div>
       <div className="thumb">
         <div className="rematch">
@@ -738,6 +748,113 @@ export function LeaveDialog(props: ScreenProps & { open: boolean; onClose: () =>
           {busy ? T.leaving : T.leaveYes}
         </button>
       </div>
+    </dialog>
+  );
+}
+
+/** The ⋯ at the end of another person's row: their actions, mute and report (ADR 0134). Not on bots or on you. */
+function PlayerMore(props: { state: State; player: PublicPlayer; onOpen: (playerId: string) => void }) {
+  if (!canModerate(props.state, props.player)) return null;
+  return (
+    <button
+      type="button"
+      className="button player-more"
+      aria-haspopup="dialog"
+      aria-label={T.playerActionsLabel(shownName(props.state, props.player.id, props.player.nickname))}
+      onClick={() => props.onOpen(props.player.id)}
+    >
+      <span aria-hidden="true">{T.playerActions}</span>
+    </button>
+  );
+}
+
+/**
+ * A player's actions (ADR 0134): mute them on this phone until the room ends, or report them to the game.
+ * Mute is first and has the focus, so a stray Enter does only what the same button undoes; a report can't
+ * be taken back, so it's a second, separate tap. Closes by itself if the player leaves the list.
+ */
+function PlayerActions(props: { state: State; conn: GameConnection; playerId: string | null; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const first = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const [reporting, setReporting] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const player = props.playerId === null ? undefined : props.state.room?.players.find((p) => p.id === props.playerId);
+  const open = player !== undefined;
+
+  useEffect(() => {
+    const d = dialog.current;
+    if (!d) return;
+    if (open && !d.open) {
+      d.showModal();
+      first.current?.focus();
+    } else if (!open && d.open) {
+      d.close();
+    }
+  }, [open]);
+
+  function onClose() {
+    setFailed(false);
+    props.onClose();
+  }
+
+  async function report(playerId: string) {
+    setFailed(false);
+    setReporting(true);
+    try {
+      const sent = await props.conn.report(playerId);
+      setFailed(!sent);
+      // The button is disabled from now on: the focus moves on instead of falling to the page.
+      if (sent) close.current?.focus();
+    } finally {
+      setReporting(false);
+    }
+  }
+
+  const muted = player ? isMuted(props.state, player.id) : false;
+  const reported = player ? isReported(props.state, player.id) : false;
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog"
+      aria-labelledby="player-title"
+      aria-describedby="player-body"
+      onCancel={(e) => {
+        e.preventDefault(); // Escape: closed through onClose, like the button
+        onClose();
+      }}
+      // Closed some other way (a browser may close it on a second Escape): the list forgets it too, so the
+      // same ⋯ opens it again.
+      onClose={() => {
+        if (open) onClose();
+      }}
+    >
+      {player ? (
+        <>
+          <h2 id="player-title" className="dialog-title">
+            <bdi>{shownName(props.state, player.id, player.nickname)}</bdi>
+          </h2>
+          <div id="player-body" className="dialog-body">
+            <p>{T.muteBody}</p>
+            <p>{T.reportBody}</p>
+          </div>
+          <div className="dialog-actions">
+            <button ref={first} type="button" className="button button-ink" onClick={() => props.conn.mute(player.id, !muted)}>
+              {muted ? T.unmute : T.mute}
+            </button>
+            <button type="button" className="button button-paper" disabled={reported || reporting} onClick={() => void report(player.id)}>
+              {reported ? T.reported : reporting ? T.reporting : T.report}
+            </button>
+            <p className="sr-only" role="status">
+              {reported ? T.reported : ""}
+            </p>
+            {failed ? <ErrorNote code={props.state.error} /> : null}
+            <button ref={close} type="button" className="button button-quiet" onClick={onClose}>
+              {T.close}
+            </button>
+          </div>
+        </>
+      ) : null}
     </dialog>
   );
 }

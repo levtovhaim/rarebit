@@ -487,6 +487,37 @@ export function createEngine(d: EngineDeps) {
     },
 
     /**
+     * A player reports another in the same room (ADR 0134): one structured log line and a count, nothing
+     * stored. The reporter must still hold their seat; the reported player must be in the room (one who
+     * left can still be reported), not be the reporter and not be a bot. No free text reaches the log:
+     * only the room, the two ids and nicknames, and the reported player's answer this round as the game
+     * stored it, blocked text included (it stays in the room's answers until they expire).
+     */
+    async report(code: string, reporterId: string, reportedId: string): Promise<void> {
+      const room = await d.store.getRoom(code);
+      const reporter = room?.players.find((p) => p.id === reporterId);
+      if (!room || !reporter || reporter.left || reporter.gaveUp) throw new GameError("not_in_room");
+      const reported = room.players.find((p) => p.id === reportedId);
+      if (!reported || reported.id === reporter.id || isBot(reported)) throw new GameError("not_allowed");
+      const answer = room.round > 0 ? ((await d.store.answers(code, room.round)).get(reported.id) ?? "") : "";
+      d.metrics.playerReportsTotal.inc();
+      d.log.info(
+        {
+          room_id: room.code,
+          room_type: room.type,
+          round: room.round,
+          phase: room.phase,
+          reporter_id: reporter.id,
+          reporter_nickname: reporter.nickname,
+          reported_id: reported.id,
+          reported_nickname: reported.nickname,
+          reported_answer: answer,
+        },
+        "player reported",
+      );
+    },
+
+    /**
      * "Did you mean …?" for an answer just stored (ADR 0050): the closest list entry, or null. Only
      * for a suggestible answer, while its round runs with a second or more left, and never a word
      * the filter would block. Never throws: a suggestion is a bonus.

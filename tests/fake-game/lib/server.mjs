@@ -10,6 +10,10 @@ import { webHandler } from "./web.mjs";
 const MAX_HTTP_BUFFER = 16 * 1024;
 const MAX_FAILED_JOINS = 5;
 const MAX_SUGGEST_LOOKUPS = 3;
+// Reports per connection, as apps/game/src/reports.ts (ADR 0134): 3 tries in 10 minutes, the refused
+// ones included; the same player again in the same room is acknowledged and costs nothing.
+const MAX_REPORTS = 3;
+const REPORT_WINDOW_MS = 10 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Payload checks, as the game's zod schemas: each returns the parsed payload or null.
@@ -44,6 +48,7 @@ const schemas = {
   "room:leave": () => ({}),
   "room:sync": () => ({}),
   "room:rematch": () => ({}),
+  "player:report": (p) => (typeof p.playerId === "string" && UUID.test(p.playerId) ? { playerId: p.playerId } : null),
 };
 
 /** 10 events in a burst, then 5 a second, per connection. */
@@ -208,6 +213,19 @@ export function createFakeGame(options) {
     on("room:sync", () => {
       const { code, playerId } = bound();
       return { state: engine.sync(code), myAnswer: engine.lockedAnswer(code, playerId) };
+    });
+    on("player:report", ({ playerId: target }) => {
+      const { code, playerId } = bound();
+      const t = Date.now();
+      const r = data.reports?.room === code ? data.reports : { room: code, ids: [], at: data.reports?.at ?? [] };
+      r.at = r.at.filter((at) => t - at < REPORT_WINDOW_MS);
+      data.reports = r;
+      if (r.ids.includes(target)) return;
+      if (r.at.length >= MAX_REPORTS) throw new GameError("too_many_reports");
+      r.at.push(t);
+      const names = engine.report(code, playerId, target);
+      r.ids.push(target);
+      log("info", { msg: "player reported", room_id: code, reporter_id: playerId, reported_id: target, ...names });
     });
 
     /** At most one suggestion a round per connection, after at most MAX_SUGGEST_LOOKUPS lookups. */
