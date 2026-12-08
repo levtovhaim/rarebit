@@ -104,6 +104,12 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
         .filter((r) => r.deadline !== null && r.deadline <= before)
         .map((r) => r.code);
     },
+    async overdueRooms(before: number) {
+      return [...rooms.values()].filter((raw) => {
+        const d = (JSON.parse(raw) as Room).deadline;
+        return d !== null && d <= before;
+      }).length;
+    },
     async claim() {
       return true;
     },
