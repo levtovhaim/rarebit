@@ -45,7 +45,8 @@ describe("the page", () => {
 describe("the home screen", () => {
   it("links to the page by its fragment, so it works under any path prefix", () => {
     (globalThis as { location?: unknown }).location = { origin: "https://rarebit.example", pathname: "/", search: "" };
-    const props = { state: { ...initialState, connection: "online" as const }, conn: {} as GameConnection, prefillCode: null };
+    const state = { ...initialState, connection: "online" as const };
+    const props = { state, conn: {} as GameConnection, askLeave: () => {}, prefillCode: null };
     const html = renderToStaticMarkup(createElement(Home, props));
     expect(LEGAL_HASH).toBe("#privacy");
     expect(html).toContain(`<a class="quiet-link" href="#privacy">${LEGAL.link}</a>`);
