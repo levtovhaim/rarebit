@@ -31,6 +31,11 @@ x-game: &game
     ALLOWED_ORIGINS: http://localhost:${RAREBIT_PORT:-8080},http://127.0.0.1:${RAREBIT_PORT:-8080},http://localhost:5173
     # nginx appends the client's address to X-Forwarded-For: one trusted hop.
     TRUSTED_PROXY_HOPS: "1"
+    # Every local player, browser test and bot comes from this machine's one address, so the per-address
+    # limits (ADR 0130) are raised far past what the browser tests use; the counting still runs.
+    RATE_LIMIT_CONNECTIONS: "10000"
+    RATE_LIMIT_JOINS: "10000"
+    RATE_LIMIT_ROOMS: "10000"
     # Shorter games than the defaults, for a local stack; override in the environment.
     ROUND_SECONDS: ${RAREBIT_ROUND_SECONDS:-15}
     MAX_ROUNDS: ${RAREBIT_MAX_ROUNDS:-3}
@@ -112,8 +117,9 @@ services:
   redis:
     <<: *hardened
     image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
-    # As the game expects (ADR 0019): never evict a key; no persistence in a local stack.
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "noeviction"]
+    # As the game expects (ADR 0019): never evict a key; no persistence in a local stack. The same
+    # memory cap as in the cluster (deploy/apps/redis): full, it refuses writes (ADR 0130).
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "160mb", "--maxmemory-policy", "noeviction"]
     # The image's redis user. Started as root, its entrypoint would need capabilities to switch.
     user: "999:1000"
     tmpfs: [/data]

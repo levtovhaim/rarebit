@@ -81,7 +81,7 @@ The built-in `scripted` strategy answers with a listed word 75% of the time, a m
 
 - **One URL** behind the load balancer; the bots don't need to know the pods.
 - **`--origin`** must be in the game's `ALLOWED_ORIGINS`.
-- **Load tests come from a few addresses:** the game accepts `MAX_CONNECTIONS_PER_IP` connections per address per pod (default 20). Raise it on the target, or connections fail with `too_many_connections`.
+- **Load tests come from a few addresses:** the game accepts `MAX_CONNECTIONS_PER_IP` connections per address per pod (default 20), and per address across its pods `RATE_LIMIT_CONNECTIONS` connection attempts, `RATE_LIMIT_JOINS` seats and `RATE_LIMIT_ROOMS` rooms a minute (defaults 120, 30 and 10, ADR 0130). Raise them on the target, or bots fail to connect with `too_many_connections` or `too_many_attempts`, or to join with `too_many_joins` or `too_many_rooms`. The local stack, kind and previews raise the per-address ones already.
 - **Rooms are real rooms:** they live in the game's Redis until their TTL (10 minutes after a game ends).
 
 ## Image

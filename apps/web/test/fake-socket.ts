@@ -9,10 +9,13 @@ export const fake = {
   sent: [] as Array<{ event: string; payload: any }>,
   /** Every socket the connection opened, oldest first. */
   sockets: [] as FakeSocket[],
+  /** The next sockets' handshakes the game refuses, with these messages (connect_error), in order. */
+  refusals: [] as string[],
   reset() {
     this.replies = {};
     this.sent.length = 0;
     this.sockets.length = 0;
+    this.refusals.length = 0;
   },
 };
 
@@ -24,7 +27,8 @@ export class FakeSocket {
 
   constructor() {
     fake.sockets.push(this);
-    setTimeout(() => this.fire("connect"), 0);
+    const refusal = fake.refusals.shift();
+    setTimeout(() => (refusal ? this.fire("connect_error", new Error(refusal)) : this.fire("connect")), 0);
   }
 
   on(event: string, fn: Handler) {
