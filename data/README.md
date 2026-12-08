@@ -50,8 +50,16 @@ Different words can share a spelling key, e.g. שירה / שרה, תומר / ת�
 | Source | License | How it gets here |
 |---|---|---|
 | Rarebit contributors | MIT (this repository) | Written by hand: common everyday words and spellings |
+| Wikidata | CC0-1.0 | [`tools/wikidata_seed.py`](tools/wikidata_seed.py), for country and city so far ([ADR 0137](../docs/adr/0137-open-data-words-come-from-a-script-and-a-reviewed-exclusion-list.md)) |
 
-Open data (Wikidata, CC0) is planned as a second source, through a script that adds a separate list per category.
+The Wikidata list is the last list in its file and holds only the words no other list has; the script never changes the hand-written lists. Labels that aren't answers (districts, neighborhoods, topics, long official names) go into [`tools/wikidata_exclude.json`](tools/wikidata_exclude.json), by reason, so a refresh drops them again. To refresh, or to add a category (its queries in the script, then read every new word before the PR):
+
+```bash
+python data/tools/wikidata_seed.py          # every category the script has queries for
+python data/tools/wikidata_seed.py city     # one category
+```
+
+The script runs one query at a time, 20 s apart, and backs off when the service answers 429 or 503. Animals and plants aren't there yet: their queries walk the taxon tree, which times out on the query service.
 
 ## Change the content
 
