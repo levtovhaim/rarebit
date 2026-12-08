@@ -33,6 +33,30 @@ mock_provider "aws" {
   }
 }
 
+# The same provider as a real plan sees it: what AWS computes (the zone's ID, ACM's validation records) stays
+# unknown until apply. The mock above fills those in during plan too, which hid an invalid for_each from the
+# runs that use it; the first real apply caught it.
+mock_provider "aws" {
+  alias = "unknown_until_apply"
+}
+
+run "plans_while_acm_has_not_answered_yet" {
+  command = plan
+
+  providers = {
+    aws = aws.unknown_until_apply
+  }
+
+  variables {
+    domain = "example.com"
+  }
+
+  assert {
+    condition     = toset(keys(aws_route53_record.validation)) == toset(["example.com", "*.example.com"])
+    error_message = "The validation records' keys are the certificate's names, known before ACM answers."
+  }
+}
+
 run "makes_nothing_without_a_domain" {
   command = plan
 

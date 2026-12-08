@@ -3,6 +3,13 @@
 # while ACM renews it through the validation records below.
 locals {
   enabled = var.domain != ""
+  # The names the certificate covers. The validation records are keyed by them: for_each's keys must be known
+  # when Terraform plans, and ACM's own records are known only after it has made the certificate.
+  names = local.enabled ? [var.domain, "*.${var.domain}"] : []
+  # ACM's record for each name, once it has answered (unknown until then: only the values wait for it)
+  acm_records = {
+    for o in flatten([for c in aws_acm_certificate.this : c.domain_validation_options]) : o.domain_name => o
+  }
 }
 
 resource "aws_route53_zone" "this" {
@@ -32,8 +39,8 @@ resource "aws_route53_record" "caa" {
 resource "aws_acm_certificate" "this" {
   count = local.enabled ? 1 : 0
 
-  domain_name               = var.domain
-  subject_alternative_names = ["*.${var.domain}"]
+  domain_name               = local.names[0]
+  subject_alternative_names = [local.names[1]]
   validation_method         = "DNS"
 
   lifecycle {
@@ -48,14 +55,12 @@ resource "aws_acm_certificate" "this" {
 # delegates the domain to this zone, which happens by hand after the first apply. ACM keeps checking for
 # 72 hours, and the certificate turns ISSUED on its own (docs/runbooks/eks.md → The domain).
 resource "aws_route53_record" "validation" {
-  for_each = {
-    for o in flatten([for c in aws_acm_certificate.this : c.domain_validation_options]) : o.domain_name => o
-  }
+  for_each = toset(local.names)
 
   zone_id         = aws_route53_zone.this[0].zone_id
-  name            = each.value.resource_record_name
-  type            = each.value.resource_record_type
-  records         = [each.value.resource_record_value]
+  name            = local.acm_records[each.key].resource_record_name
+  type            = local.acm_records[each.key].resource_record_type
+  records         = [local.acm_records[each.key].resource_record_value]
   ttl             = 300
   allow_overwrite = true
 }
