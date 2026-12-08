@@ -120,7 +120,7 @@ The rule id (`label`), its impact, what it asks, its help page (what the rule ch
 | Rule | Usual cause here | Fix |
 |---|---|---|
 | `color-contrast` | a color from the palette on the paper, or a new one, under 4.5:1 (3:1 for large text) | darken it in `src/styles.css`; the palette's ratios are in ADR 0126 |
-| `label`, `button-name`, `svg-img-alt` | a field, a button or an image with no name a screen reader can say | a `<label htmlFor>`, the button's own text, or `aria-label` (Hebrew, in `src/copy.ts`) |
+| `label`, `button-name`, `svg-img-alt` | a field, a button or an image with no name a screen reader can say | a `<label htmlFor>`, the button's own text, or `aria-label` (Hebrew, in the locale: `src/locales/he.ts`) |
 | `aria-prohibited-attr` | `aria-label` on a plain `<span>` or `<div>`, which screen readers ignore | give it the role it is (`role="img"` for marks such as ✗), or put the words in the text |
 | `aria-valid-attr-value`, `duplicate-id-aria` | an `aria-describedby` or `htmlFor` that points at a missing or repeated id | one id per element, rendered whenever something points at it |
 | `target-size` | a control smaller than 24 × 24 px (the design's own rule is 44 px) | the button's padding or size |
