@@ -72,6 +72,7 @@ inputs = {
 | [aws_ssm_parameter.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/ssm_parameter) | resource |
 | [helm_release.argocd](https://registry.terraform.io/providers/hashicorp/helm/3.3.0/docs/resources/release) | resource |
 | [helm_release.bootstrap](https://registry.terraform.io/providers/hashicorp/helm/3.3.0/docs/resources/release) | resource |
+| [aws_acm_certificate.domain](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/acm_certificate) | data source |
 | [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/caller_identity) | data source |
 | [aws_eks_cluster.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/eks_cluster) | data source |
 | [aws_eks_cluster_auth.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/eks_cluster_auth) | data source |
@@ -91,6 +92,7 @@ inputs = {
 | env | The environment's name: the cluster Secret's rarebit/env label, which picks deploy/envs/<env>/ (ADR 0051). | `string` | n/a | yes |
 | parameter\_path | This environment's path in SSM Parameter Store, e.g. /rarebit/prod (External Secrets' role reads only under it, infra/modules/eks). | `string` | n/a | yes |
 | root\_manifests | The root project and Application, as YAML documents (deploy/argocd/root.yaml). Its Application's targetRevision is set to revision. | `string` | n/a | yes |
+| domain | The domain players open the game at (ADR 0125), from infra/live/\_global/shared.hcl. Written on the cluster Secret as rarebit/domain, which the services' Ingresses take as their host, once its certificate (the \_global/dns unit's) is issued. Empty: no domain, and the game is on the load balancer's own address over HTTP. | `string` | `""` | no |
 | generated\_secrets | The parameters to create under parameter\_path, each a random 32-character password (deploy/platform/external-secrets-config reads them). | `list(string)` | `[]` | no |
 | restore\_from | Which backup generation a new Postgres cluster restores from: empty for the newest with a base backup, none to start empty, or a generation's name (pg-<14 digits>) to choose one (docs/runbooks/eks.md). Used only when the cluster is created. | `string` | `""` | no |
 | revision | The git branch Argo CD deploys: main for prod; another branch only to try a change before it merges (docs/runbooks/eks.md). | `string` | `"main"` | no |

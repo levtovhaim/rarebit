@@ -236,6 +236,27 @@ applications() {
   for f in deploy/apps/*/; do basename "$f"; done
 }
 
+# With a domain (ADR 0125), the Ingresses name it as their host, and players open https://<domain>. Each up
+# makes a new load balancer, so the domain's alias record is pointed at this one; down leaves it pointing at
+# a load balancer that's gone (its name is AWS's, with a random part no one else can take).
+point_domain() { # point_domain <the ALB's address>: sets the caller's host and origin
+  local alb="$1" zone lb_zone change
+  host="$(kc -n "$ns" get ingress web -o jsonpath='{.spec.rules[0].host}')"
+  origin="http://$alb"
+  [ -n "$host" ] || return 0
+  step "The domain: $host to the ALB"
+  [[ $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "the web Ingress's host isn't a domain: $host"
+  zone="$(aws route53 list-hosted-zones-by-name --dns-name "$host." --max-items 1 \
+    --query "HostedZones[?Name=='$host.'] | [0].Id" --output text)"
+  [[ $zone =~ ^/hostedzone/Z[A-Z0-9]+$ ]] || die "no hosted zone for $host (runbook eks.md: The domain)"
+  lb_zone="$(aws elbv2 describe-load-balancers --query "LoadBalancers[?DNSName=='$alb'] | [0].CanonicalHostedZoneId" --output text)"
+  [[ $lb_zone =~ ^Z[A-Z0-9]+$ ]] || die "no load balancer named $alb"
+  change="$(aws route53 change-resource-record-sets --hosted-zone-id "$zone" --query ChangeInfo.Id --output text --change-batch \
+    "{\"Comment\":\"rarebit: the domain to this up's ALB (ADR 0125)\",\"Changes\":[{\"Action\":\"UPSERT\",\"ResourceRecordSet\":{\"Name\":\"$host.\",\"Type\":\"A\",\"AliasTarget\":{\"HostedZoneId\":\"$lb_zone\",\"DNSName\":\"$alb.\",\"EvaluateTargetHealth\":false}}}]}")"
+  aws route53 wait resource-record-sets-changed --id "$change"
+  origin="https://$host"
+}
+
 up() {
   # Before anything bills: every image prod pins must be in ECR, or the rollouts wait for nothing.
   step "Images"
@@ -294,8 +315,10 @@ up() {
       -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status} {end}' 2>/dev/null || true)"
     sleep 20
   done
+  local host origin
+  point_domain "$alb"
+
   step "The game's origin"
-  local origin="http://$alb"
   if ! kc -n "$ns" get configmap game-origin >/dev/null 2>&1; then
     kc -n "$ns" create configmap game-origin --from-literal=origins="$origin"
   elif [ "$(kc -n "$ns" get configmap game-origin -o jsonpath='{.data.origins}')" != "$origin" ]; then
@@ -307,10 +330,19 @@ up() {
   mapfile -t apps < <(applications)
   wait_synced 25 root "${apps[@]}"
 
-  # A new ALB's name takes a minute or two to resolve.
+  # A new ALB's name takes a minute or two to resolve. The domain's own name may still be cached as missing
+  # here, from before this up: its check goes straight to the ALB, with the domain's name and certificate.
   step "Check"
-  curl -fsS --retry 30 --retry-delay 10 --retry-all-errors --max-time 10 "$origin/" | grep -q 'id="root"' ||
+  local via=()
+  [ -z "$host" ] || via=(--connect-to "$host:443:$alb:443")
+  curl -fsS ${via[@]+"${via[@]}"} --retry 30 --retry-delay 10 --retry-all-errors --max-time 10 "$origin/" | grep -q 'id="root"' ||
     die "the page at $origin doesn't answer"
+  if [ -n "$host" ]; then
+    [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "Host: $host" "http://$alb/")" = 301 ] ||
+      die "HTTP on the ALB doesn't redirect to HTTPS"
+    curl -fsSI "${via[@]}" --max-time 10 "$origin/" | grep -qi '^strict-transport-security:' ||
+      die "the page at $origin has no Strict-Transport-Security header"
+  fi
   printf '\nRarebit is up: %s\n' "$origin"
   printf 'It costs about %s/h until: bash platform/env.sh down, or the nightly teardown (docs/cost.md)\n' "\$0.37"
   [ "$alerts_missing" = 0 ] ||
@@ -534,9 +566,12 @@ status() {
   if [ "$state" = ACTIVE ]; then
     use_cluster
     kc get nodes --no-headers -L karpenter.sh/capacity-type,node.kubernetes.io/instance-type
-    local alb
+    local alb host
     alb="$(kc -n "$ns" get ingress web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
-    if [ -n "$alb" ]; then echo "link: http://$alb"; else echo "link: none (no Ingress yet)"; fi
+    host="$(kc -n "$ns" get ingress web -o jsonpath='{.spec.rules[0].host}' 2>/dev/null || true)"
+    if [ -n "$alb" ] && [ -n "$host" ]; then echo "link: https://$host (the ALB: $alb)"
+    elif [ -n "$alb" ]; then echo "link: http://$alb"
+    else echo "link: none (no Ingress yet)"; fi
     echo "Argo CD:"
     kc -n argocd get applications -o custom-columns=NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status --no-headers 2>/dev/null ||
       echo "  no Argo CD yet"

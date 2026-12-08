@@ -8,7 +8,7 @@ Where the game runs in AWS, and how the whole environment comes and goes.
 
 Prod is an EKS 1.37 cluster in eu-central-1 (Frankfurt). It exists only while it's needed: `plat env up` builds it and `plat env down` removes it. Both call one script, [`platform/env.sh`](../../platform/env.sh).
 
-- **Network:** one VPC across two zones. Nodes and pods are in private subnets. A NAT instance gives them outbound access, and one ALB takes players in.
+- **Network:** one VPC across two zones. Nodes and pods are in private subnets. A NAT instance gives them outbound access, and one ALB takes players in: over HTTPS on the project's domain once one is set, otherwise over HTTP on the ALB's own address.
 - **Nodes:** one on-demand managed node holds Karpenter and the system pods. Karpenter starts every other node, spot first, under an 8 vCPU ceiling ([NodePool](../../deploy/platform/karpenter-nodes/nodepool.yaml)).
 - **Bootstrap:** Terraform makes the network and the cluster, installs Argo CD, and stops. Argo CD deploys the rest from git ([page 5](05-gitops-promotion-previews.md)).
 - **State:** room state is in Redis, so any game pod serves any room. Postgres runs on CloudNativePG and writes its backups to S3.
@@ -26,6 +26,7 @@ Prod is an EKS 1.37 cluster in eu-central-1 (Frankfurt). It exists only while it
 | Karpenter, spot first | capacity follows the pods; on-demand is the fallback | [0072](../adr/0072-karpenter-nodes-spot-first.md) |
 | One backup folder per cluster generation | a new cluster restores the last one and never writes over it | [0073](../adr/0073-postgres-backups-by-cluster-generation.md) |
 | Nightly teardown from CI | a forgotten cluster stops billing | [0075](../adr/0075-nightly-teardown-from-ci.md), [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
+| One domain value, HTTPS on the ALB | a link that stays the same every day, TLS where it ends, and one value to set; the zone and certificate outlive prod, and `env.sh up` points the record at each new ALB | [0125](../adr/0125-the-game-on-its-own-domain-over-https.md) |
 | Prod starts that teardown itself | GitHub's schedule created 3 of about 49 scheduled runs; a CronJob in the cluster runs while prod is up | [0118](../adr/0118-prod-starts-its-own-nightly-teardown.md) |
 
 ## Teardown
@@ -59,6 +60,7 @@ flowchart TD
 | Postgres doesn't restore | restore from an older generation | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | Postgres's last backup fails | an unattended run goes on only with an earlier backup, or keeps the volume | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | A teardown stops half way | prod may still bill; run `down` again | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
+| The domain's certificate isn't issued | `up` stops at `gitops`, before the cluster names the domain | [eks: the domain](../runbooks/eks.md#the-domain) |
 
 The first run of `teardown.yml` stopped at one EKS add-on. Deleting it made EKS change a Pod Identity association with the role's rights, which the role doesn't have ([postmortem](../postmortems/2026-12-01-teardown-stops-at-the-ebs-add-on.md)).
 

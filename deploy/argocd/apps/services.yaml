@@ -58,11 +58,15 @@ spec:
             # Last and strongest: what git can't hold, from the cluster's own settings. Every service
             # gets our registry (it holds the account ID, ADR 0035), which the chart uses for our images
             # only: redis names its own (ADR 0070). A tag only where the bootstrap built the image (kind);
-            # elsewhere it comes from git (image-tags.yaml). Each value goes in as a JSON string, so
-            # nothing in an annotation can add a Helm value of its own.
+            # elsewhere it comes from git (image-tags.yaml). The domain only where the bootstrap checked
+            # its certificate is issued (infra/modules/gitops, ADR 0125): the Ingresses' host, over HTTPS.
+            # Each value goes in as a JSON string, so nothing in an annotation can add a Helm value of its own.
             values: |
               global:
                 registry: {{ or (index .metadata.annotations "rarebit/registry") (fail "the cluster Secret has no rarebit/registry annotation") | toJson }}
+                {{- with index .metadata.annotations "rarebit/domain" }}
+                domain: {{ . | toJson }}
+                {{- end }}
               {{- with index .metadata.annotations (printf "rarebit/image-%s" .path.basename) }}
               image:
                 tag: {{ . | toJson }}

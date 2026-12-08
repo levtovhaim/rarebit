@@ -24,6 +24,11 @@ mock_provider "aws" {
     defaults = { region = "eu-central-1" }
   }
 
+  # The domain's issued certificate (ADR 0125)
+  mock_data "aws_acm_certificate" {
+    defaults = { domain = "example.com" }
+  }
+
   # Three older generations and one newer (a clock skew, say), each with a base backup; and a folder
   # that isn't a generation.
   mock_data "aws_s3_objects" {
@@ -122,6 +127,48 @@ run "bootstraps_the_cluster" {
     condition     = helm_release.argocd.version == "10.19.1" && helm_release.argocd.namespace == "argocd"
     error_message = "Argo CD comes from the pinned chart, into argocd."
   }
+}
+
+run "names_no_domain_without_one" {
+  command = plan
+
+  assert {
+    condition     = length(data.aws_acm_certificate.domain) == 0
+    error_message = "No domain: no certificate is looked up."
+  }
+
+  assert {
+    condition     = !contains(keys(yamldecode(helm_release.bootstrap.values[0]).manifests[0].metadata.annotations), "rarebit/domain")
+    error_message = "No domain: the cluster Secret has no rarebit/domain, so the Ingresses keep plain HTTP."
+  }
+}
+
+run "names_the_domain_once_its_certificate_is_issued" {
+  command = plan
+
+  variables {
+    domain = "example.com"
+  }
+
+  assert {
+    condition     = data.aws_acm_certificate.domain[0].domain == "example.com" && toset(data.aws_acm_certificate.domain[0].statuses) == toset(["ISSUED"])
+    error_message = "Only an issued certificate for the domain counts."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.bootstrap.values[0]).manifests[0].metadata.annotations["rarebit/domain"] == "example.com"
+    error_message = "The cluster Secret names the domain for the services' Ingresses."
+  }
+}
+
+run "refuses_a_url_as_the_domain" {
+  command = plan
+
+  variables {
+    domain = "https://example.com"
+  }
+
+  expect_failures = [var.domain]
 }
 
 run "deploys_another_branch_when_asked" {

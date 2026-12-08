@@ -21,7 +21,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 |---|---|---|
 | CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120, 0126 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
 | Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
-| Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118 | [04](../tour/04-runtime-on-eks.md) |
+| Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118, 0125 | [04](../tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086, 0124 | [05](../tour/05-gitops-promotion-previews.md) |
 | Observability, alerts and autoscaling | 0053, 0055, 0059, 0100, 0101, 0105–0107, 0110, 0112, 0113 | [06](../tour/06-observability-alerts-autoscaling.md) |
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
@@ -61,7 +61,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0026](0026-web-ui-static-bundle-from-the-snapshot.md) | Build the web UI as one static bundle that renders from the room snapshot | accepted |
 | [0027](0027-web-image-nginx-any-path.md) | Serve the web UI from its own nginx-unprivileged image, under any path prefix | accepted; the base image superseded by 0031 |
 | [0028](0028-web-caching.md) | Cache the web UI's hashed assets for a year, and revalidate the page on every load | accepted |
-| [0029](0029-web-security-headers.md) | Send a strict Content-Security-Policy and security headers on every web response | accepted |
+| [0029](0029-web-security-headers.md) | Send a strict Content-Security-Policy and security headers on every web response | accepted; `Strict-Transport-Security` comes from the load balancer since 0125 |
 | [0030](0030-rarebit-cli-in-cpp.md) | Write rarebit-cli in C++, judging answers offline with the validator's rules | accepted |
 | [0031](0031-web-image-slim-base-with-pinned-alpine-updates.md) | Build the web image on the slim nginx-unprivileged base, with pinned Alpine security updates | accepted |
 | [0032](0032-terraform-state-in-s3-with-native-locking.md) | Keep Terraform state in one S3 bucket with native locking | accepted; locking for pull request plans superseded by 0038 |
@@ -100,7 +100,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0065](0065-runner-measurements-from-the-actions-api.md) | The runner measurements run in their own workflow, and their timings come from the Actions API, not from the jobs | accepted |
 | [0066](0066-plat-cli-in-python-with-typer-and-uv.md) | `plat`, the platform's command line, is Python with Typer, its dependencies locked by uv with a rolling 7-day floor | accepted |
 | [0067](0067-runner-policy-check-accepts-a-dropped-probe-whose-label-is-proven.md) | The runner policy check accepts a probe GitHub dropped, when another probe proved its label | accepted |
-| [0070](0070-terraform-bootstraps-argo-cd-then-stops.md) | In AWS, Terraform installs Argo CD and the root Application, then stops; Argo CD deploys everything else from git | accepted |
+| [0070](0070-terraform-bootstraps-argo-cd-then-stops.md) | In AWS, Terraform installs Argo CD and the root Application, then stops; Argo CD deploys everything else from git | accepted; the domain joins the cluster Secret by 0125 |
 | [0071](0071-secrets-from-ssm-through-external-secrets.md) | The cluster's secrets come from SSM Parameter Store through External Secrets; Terraform makes them write-only | accepted |
 | [0072](0072-karpenter-nodes-spot-first.md) | Karpenter starts the nodes, spot first, on the instance types the account's plan allows; one managed node holds the system pods | accepted |
 | [0073](0073-postgres-backups-by-cluster-generation.md) | Postgres backs up to S3 continuously, each cluster to its own generation's folder, and a new cluster restores from the last one | accepted |
@@ -139,4 +139,5 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0122](0122-the-game-hands-back-the-answer-a-player-locked-in.md) | The game hands back the answer a player locked in: `answer:submit`'s acknowledgement carries it as stored, and `room:resume` and `room:sync` replies carry `myAnswer` | accepted |
 | [0123](0123-a-new-game-with-the-same-players.md) | A new game with the same players, from the final ranking: the first to ask opens a private room and hosts it, the others join it, and the ended room records it by compare-and-set | accepted |
 | [0124](0124-argo-cd-keeps-the-certificate-a-chart-makes-at-render-time.md) | Argo CD keeps the certificate a chart makes at render time: an add-on lists those fields under `ignoreDifferences`, every add-on syncs with `RespectIgnoreDifferences`, and `make deploy` requires it for generated webhook CAs and TLS keys | accepted |
+| [0125](0125-the-game-on-its-own-domain-over-https.md) | The game on its own domain over HTTPS, from one value: a Route 53 zone and ACM certificate in _global, the domain on the cluster once its certificate is issued, the Ingresses on 443 with a redirect and HSTS, and env.sh pointing the record at each new ALB | accepted |
 | [0126](0126-axe-checks-every-screen-in-the-browser-tests.md) | axe-core checks every screen of a game in the browser tests, against WCAG 2 A and AA; any violation fails | accepted |

@@ -123,6 +123,12 @@
           "description": "Our images' registry: the environment's ECR, or kind's local one",
           "type": "string",
           "pattern": "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001)?$"
+        },
+        "domain": {
+          "description": "The environment's domain (ADR 0125): the Ingress's host, over HTTPS. Empty: the load balancer's own address, over HTTP",
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?)?$"
         }
       }
     },

@@ -10,9 +10,11 @@ mode: deployment
 
 # What the environment gives every service: our images' registry, which Argo CD reads from the cluster
 # (deploy/argocd/apps/services.yaml, ADR 0070). Our ECR registry's host holds the account ID, which stays
-# out of git (ADR 0035).
+# out of git (ADR 0035). And the environment's domain, if it has one (ADR 0125): the Ingress's host, served
+# over HTTPS with its certificate. Empty: the load balancer's own address, over HTTP.
 global:
   registry: ""
+  domain: ""
 
 image:
   # Set only for an upstream image (docker.io); ours take global.registry.

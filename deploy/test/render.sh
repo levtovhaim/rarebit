@@ -668,8 +668,8 @@ for f in "$apps_dir"/*.yaml; do
     grep -vxE 'spec|sources|repoURL|chart|targetRevision|helm|releaseName|valueFiles|ref|path|values|valuesObject|ignoreDifferences')"
   assert "$id: its templatePatch holds only the keys it's known to need${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
   extra="$(yq ea -N 'select(.kind == "ApplicationSet") | .spec.template.spec.sources[]?.helm.values // ""' "$f" | keys |
-    grep -vxE 'global|image|registry|tag')"
-  assert "$id: its Helm values text holds only global.registry and image.tag${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
+    grep -vxE 'global|image|registry|domain|tag')"
+  assert "$id: its Helm values text holds only global.registry, global.domain and image.tag${extra:+ (not: $(tr '\n' ' ' <<<"$extra"))}" test -z "$extra"
 done
 assert "deploy/argocd/apps: the platform, services and previews ApplicationSets were checked ($appsets)" test "$appsets" -ge 3
 assert "deploy/argocd/root.yaml: the root project deploys only AppProjects and ApplicationSets, into argocd here" \

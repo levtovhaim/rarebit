@@ -5,7 +5,8 @@
   - `infra/live/prod/network`, `infra/live/prod/eks` and `infra/live/prod/gitops` (Argo CD and the root);
   - from git, through Argo CD: the add-ons in `deploy/envs/prod/platform` and the services in `deploy/apps` with `deploy/envs/prod`;
   - `infra/live/_global/backups`, where Postgres waits while prod is down (ADR 0073);
-  - `infra/live/_global/alerting`, where Alertmanager's notifications go: the Slack webhook and the heartbeat check, read by External Secrets on every up (ADR 0110).
+  - `infra/live/_global/alerting`, where Alertmanager's notifications go: the Slack webhook and the heartbeat check, read by External Secrets on every up (ADR 0110);
+  - `infra/live/_global/dns`, the domain players open, if it has one: its hosted zone and certificate (ADR 0125, The domain).
 - **Severity:** page while players are on it, ticket otherwise
 - **Last fired on purpose:** 2026-11-27, by hand with Helm (before Argo CD): the game played on a phone and by the bots, and torn down with a clean leak check. On Argo CD: see the sprint's pull request.
 
@@ -38,7 +39,10 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | `env.sh up` stops: `origin has no branch …` | `RAREBIT_PROD_REVISION` names a branch GitHub doesn't have: push it, or unset the variable |
 | The `eks` apply fails creating the teardown's access entry | `gha-teardown` doesn't exist yet: apply `_global/github-oidc` first (Bring up, step 0) |
 | `terragrunt` in `eks` or `gitops` fails with `… is not in private_state_units` | Someone took it out of `infra/live/_global/shared.hcl`: its state would become readable by pull request plans (ADR 0042) |
-| `env.sh up` waits at `The ALB` | The controller isn't up, or can't make the ALB. `kubectl -n argocd get application aws-load-balancer-controller` (Synced/Healthy?), then `kubectl -n aws-load-balancer-controller logs deploy/aws-load-balancer-controller`: a missing subnet tag, its Pod Identity role, or no VPC named `rarebit-prod` |
+| The `gitops` apply fails: `no matching ACM Certificate found` | The domain in `shared.hcl` has no issued certificate yet: its name servers aren't set at the registrar, ACM hasn't checked since, or it gave up after 72 hours (The domain, steps 3 and 4) |
+| `env.sh up` stops: `no hosted zone for …` | `_global/dns` wasn't applied after the domain was set (The domain, step 2) |
+| `env.sh up` stops: `HTTP on the ALB doesn't redirect to HTTPS` or `… no Strict-Transport-Security header` | The ALB has its HTTPS listener but not all of its settings: the controller's log names the one it refused (`kubectl -n aws-load-balancer-controller logs deploy/aws-load-balancer-controller`) |
+| `env.sh up` waits at `The ALB` | The controller isn't up, or can't make the ALB. With a domain, its log may say `no certificate found for host`: the certificate isn't issued (The domain). Otherwise `kubectl -n argocd get application aws-load-balancer-controller` (Synced/Healthy?), then `kubectl -n aws-load-balancer-controller logs deploy/aws-load-balancer-controller`: a missing subnet tag, its Pod Identity role, or no VPC named `rarebit-prod` |
 | Every Application in `rarebit` fails: `namespaces "rarebit" not found` | The app namespace wasn't made before Argo CD's first sync (Bring up, step 2): Argo CD's `namespace` Application shows its own destination namespace as Synced while it's missing, and never makes it. Apply it, then push any commit or sync the Applications again |
 | `kube-prometheus-stack` stays `Progressing`, with no Prometheus pod | The operator started before its CRDs and logged `prometheuses … not installed`: it never runs that controller. `kubectl -n monitoring rollout restart deployment kube-prometheus-stack-operator`. A new cluster syncs CRDs in wave 0, the operator in wave 1 and Prometheus in wave 2, so it doesn't happen there |
 | `kube-prometheus-stack`'s sync stays Running: `waiting for healthy state of …/Prometheus` | A wave order that waits for Prometheus before its operator (fixed in git): end the sync with `kubectl -n argocd patch application kube-prometheus-stack --type merge -p '{"status":{"operationState":{"phase":"Terminating"}}}'`, and Argo CD syncs again from the latest commit |
@@ -110,6 +114,8 @@ When it's down, there's no game at the link. A Redis restart ends the games in p
    echo "http://$alb"
    ```
 
+   With a domain, the origin is `https://<domain>`, and the domain's record points at this ALB first: `env.sh up` does both (The domain).
+
 ## Verify
 
 ```bash
@@ -143,7 +149,14 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```
 
   And the bots' game through the ALB (above) is `ok`: the game, the validator, Redis, Postgres and the ALB's health checks have no policy, so nothing changed for them. If a check fails, the add-on's node agent logs why: `kubectl -n kube-system logs ds/aws-node -c aws-eks-nodeagent`. To turn enforcement off again: `enableNetworkPolicy = "false"` in `infra/modules/eks`, then apply `prod/eks` (rule 2).
-- **The link is plain HTTP for now** (no domain or TLS yet, #45). Resume tokens and answers travel unencrypted, so share it only for testing.
+- **The link:** with a domain, `https://<domain>` (ADR 0125). `env.sh up` already checked the page, the redirect from HTTP and the HSTS header; by hand:
+
+  ```bash
+  curl -sI "https://$domain/" | grep -i '^strict-transport-security'   # max-age=86400
+  curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "http://$domain/"   # 301, to https://<domain>
+  ```
+
+  Without a domain, the link is the ALB's own address over plain HTTP: resume tokens and answers travel unencrypted, so share it only for testing.
 - **The nightly trigger** (ADR 0118): `kubectl -n teardown-trigger get externalsecret teardown-trigger-app` shows `SecretSynced` (or `SecretDeleted` before the trigger is set up), and `kubectl -n teardown-trigger get cronjob` shows `teardown-trigger` (not suspended) and `teardown-trigger-check` (suspended). To prove the App works without taking prod down, run the check (a write in prod: a person runs it, rule 2):
 
   ```bash
@@ -186,6 +199,39 @@ Prod starts its own teardown at 21:17 UTC (ADR 0118): the CronJob `teardown-trig
 **Turn it off:** suspend the App's installation; the nightly Job then fails (`KubeJobFailed`), and only GitHub's schedule is left.
 
 **Outside 21:00 to 02:59 UTC** a teardown that isn't forced leaves prod up ("outside the nightly window"): a late scheduled run can't take prod down mid-session (ADR 0118). To take prod down at another time from CI, run it with `force`.
+
+## The domain
+
+Players open `https://<domain>` once prod has one (ADR 0125); without one, the ALB's own address over plain HTTP. It's one value, `domain` in `infra/live/_global/shared.hcl`, and everything follows from it: the hosted zone and the certificate (`_global/dns`), the cluster's `rarebit/domain` (`prod/gitops`, only once the certificate is issued), the Ingresses' host with HTTPS, the redirect and HSTS (the shared chart), and the record and the game's origin (`env.sh up`). Set it up once, by a person (rule 2):
+
+1. **The domain,** from any registrar that lets you set its name servers. It costs the registrar's yearly price; the hosted zone is $0.50 a month, and the certificate is free (`docs/cost.md`).
+2. **Set it in a pull request, and apply the zone from that pull request's branch, before it merges.** Once main names the domain, every `up` looks for its issued certificate (`prod/gitops`) and stops without it. Nothing in CI checks this: `prod/gitops` keeps private state, so pull requests don't plan it (ADR 0042). So the certificate is issued first, and the merge comes after. In WSL, from the repo root of a checkout of the branch (a fresh clone has no `.mise.local.toml`: `export RAREBIT_AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"` first):
+
+   ```bash
+   cd infra/live/_global/dns
+   terragrunt apply                     # 5 to add: the zone, the certificate, CAA, the validation record (twice)
+   terragrunt output -json name_servers # the zone's four name servers
+   cd -
+   ```
+
+3. **At the registrar,** replace the domain's name servers with those four (custom DNS). Leave every other setting.
+4. **Wait for the certificate.** ACM checks the validation record until it resolves: usually minutes after the registrar's change, at most a few hours. It gives up after 72 hours, and the certificate stays failed: replace it with `terragrunt apply -replace='aws_acm_certificate.this[0]'` in `_global/dns`.
+
+   ```bash
+   dig +short NS <domain>                                                     # the four name servers
+   aws acm list-certificates --certificate-statuses ISSUED --query "CertificateSummaryList[].DomainName"   # the domain
+   ```
+
+5. **Merge the pull request,** once the certificate is `ISSUED` (step 4).
+6. **The next `up`** names the domain on the cluster, the controller adds the HTTPS listener with the certificate it finds by the host, and `env.sh` points the domain at the ALB and checks it. Prod already up: run `env.sh up` again (it applies `gitops` and continues from there).
+
+**Between a `down` and the next `up`,** the domain's record points at the ALB that was deleted: the domain answers nothing, and players get "can't reach this site". No one else can get that name (AWS's, with a random part), and `up` points it at the new ALB.
+
+**HSTS** starts at one day (`max-age=86400`, #45): browsers that visited refuse plain HTTP to the domain for a day. Raise it in `deploy/charts/service/templates/ingress.yaml` once the domain has settled; `includeSubDomains` once the domain's other names are known, and never `preload` without a decision (it can't be taken back quickly).
+
+**Another domain:** set it in `shared.hcl` and apply `_global/dns`. Terraform refuses to replace the zone (`prevent_destroy`): remove the old zone deliberately (the module's lifecycle, a reviewed pull request), because the registrar points at its name servers.
+
+**No domain again:** empty `domain` and run `env.sh up`: the Ingresses lose their host and the HTTPS listener, and the game's origin is the ALB's address again. `_global/dns` then refuses to plan (`prevent_destroy` on the zone) until the zone is removed as above.
 
 ## Tear down
 
