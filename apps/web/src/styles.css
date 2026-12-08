@@ -551,6 +551,20 @@ h2.lead {
   color: var(--ink);
 }
 
+/* A tag inside a line of text (a bot's name in the results, a vote item, the winner): a little apart from
+   the name, in the text face, at its own weight and size. */
+.who .tag,
+.vote-item .tag,
+.winner .tag {
+  display: inline-block;
+  margin-inline-start: 8px;
+  font-family: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  vertical-align: middle;
+}
+
 .tag-red {
   color: var(--red);
 }

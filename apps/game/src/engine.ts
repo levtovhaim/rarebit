@@ -2,6 +2,7 @@
 // through store.updateRoom, and every transition first checks that the room is still in the state
 // it read, so two pods advancing the same room can't both apply it (ADRs 0019, 0021).
 import { timingSafeEqual } from "node:crypto";
+import { SPARE_WORDS, botAnswers, botCount, isBot, newBots, sameBots } from "./bots.js";
 import type { Config } from "./config.js";
 import { isBlocked } from "./filter/filter.js";
 import { filterCompact } from "./filter/normalize.js";
@@ -91,6 +92,9 @@ export function createEngine(d: EngineDeps) {
   const roomLog = (room: Room) => d.log.child({ room_id: room.code, round: room.round });
   const present = (r: Room) => r.players.filter((p) => !p.left).length;
   const connected = (r: Room) => r.players.filter((p) => !p.left && p.connected).length;
+  const hasBots = (r: Room) => r.players.some(isBot);
+  /** No human is left in the room: bots alone don't keep it (ADR 0127). */
+  const noHumans = (r: Room) => r.players.every((p) => p.left || isBot(p));
 
   /** For work after a room change was written: a failure is logged, and the change stands. */
   async function bestEffort(what: string, code: string, work: Promise<unknown>): Promise<void> {
@@ -137,6 +141,7 @@ export function createEngine(d: EngineDeps) {
       notice: null,
       startRetries: 0,
       rematch: null,
+      botAnswers: null,
     };
   }
 
@@ -159,10 +164,11 @@ export function createEngine(d: EngineDeps) {
 
   /**
    * A public room before its first round: the countdown runs while enough players are connected
-   * (it starts at once with a full room), and stops when too few are.
+   * (it starts at once with a full room), and stops when too few are. A room with bots is already
+   * starting (ADR 0127): nothing here moves it.
    */
   function quickplayPhase(r: Room): Room {
-    if (r.type !== "public" || r.round !== 0) return r;
+    if (r.type !== "public" || r.round !== 0 || hasBots(r)) return r;
     const enough = connected(r) >= c.QUICKPLAY_MIN_PLAYERS;
     if (r.phase === "lobby" && enough) {
       const full = present(r) >= MAX_PLAYERS;
@@ -195,11 +201,13 @@ export function createEngine(d: EngineDeps) {
     }
   }
 
-  async function openPrivate(nick: string, conn: string): Promise<Joined> {
+  /** A private room with its host, and any bots it starts with (a rematch of a game with bots). */
+  async function openPrivate(nick: string, conn: string, bots: Player[] = []): Promise<Joined> {
     const player = newPlayer(nick, conn);
     const t = token();
     for (let attempt = 0; attempt < 5; attempt++) {
-      const room = newRoom(roomCode(), "private", player);
+      const fresh = newRoom(roomCode(), "private", player);
+      const room = { ...fresh, players: [...fresh.players, ...bots] };
       if (await d.store.createRoom(room, player.id, tokenHash(t))) return joined(room, player, t);
     }
     throw new GameError("busy");
@@ -289,7 +297,9 @@ export function createEngine(d: EngineDeps) {
             continue;
           }
         } else {
-          seat = await openPrivate(me.nickname, conn);
+          // A game with bots gets the same bots (new ids): its host can start the new one at once,
+          // with nobody to wait for (ADR 0127).
+          seat = await openPrivate(me.nickname, conn, sameBots(ended.players, now()));
         }
 
         let recorded = false;
@@ -330,7 +340,10 @@ export function createEngine(d: EngineDeps) {
           let room: Room | null = null;
           try {
             room = await d.store.updateRoom(open, (r) => {
-              if (r.type !== "public" || r.round !== 0 || (r.phase !== "lobby" && r.phase !== "countdown")) throw new GameError("closed");
+              // A room with bots is closed to matchmaking: it's starting (ADR 0127).
+              if (r.type !== "public" || r.round !== 0 || (r.phase !== "lobby" && r.phase !== "countdown") || hasBots(r)) {
+                throw new GameError("closed");
+              }
               return quickplayPhase(addPlayer(r, player));
             });
           } catch (err) {
@@ -364,7 +377,8 @@ export function createEngine(d: EngineDeps) {
       let previousConn: string | null = null;
       const room = await d.store.updateRoom(code, (r) => {
         const p = r.players.find((x) => x.id === id);
-        if (!p || p.left) throw new GameError("not_found");
+        // A bot has no token, so the check above already refuses it; refused here too (ADR 0127).
+        if (!p || p.left || isBot(p)) throw new GameError("not_found");
         previousConn = p.conn && p.conn !== conn ? p.conn : null;
         return quickplayPhase({ ...r, players: r.players.map((x) => (x.id === id ? { ...x, connected: true, conn } : x)) });
       });
@@ -395,6 +409,38 @@ export function createEngine(d: EngineDeps) {
         return { ...r, phase: "countdown", deadline: now() }; // the sweeper starts round 1 right away
       });
       if (!room) throw new GameError("not_found");
+      broadcast(room);
+    },
+
+    /**
+     * Quick play against bots (ADR 0127): bots fill the waiting room's empty seats (up to BOT_TABLE
+     * players, at least one bot) and the game starts now. The room leaves matchmaking in the same
+     * step: joinQuickplay refuses a room with bots. Asking again once the bots are in does nothing.
+     */
+    async addBots(code: string, id: string): Promise<void> {
+      const room = await d.store.updateRoom(code, (r) => {
+        const p = r.players.find((x) => x.id === id);
+        if (!p || p.left || isBot(p)) throw new GameError("not_in_room");
+        if (r.type !== "public") throw new GameError("not_allowed");
+        if (hasBots(r)) {
+          // Already filled (a second tap, a resend, another player): nothing to do, even once the game
+          // runs. A room with bots in the lobby was put back there by a pod from before bots (it moves
+          // a waiting room back without enough people): start it again.
+          return r.round === 0 && r.phase === "lobby" ? { ...r, phase: "countdown", deadline: now() } : null;
+        }
+        if (r.round !== 0 || (r.phase !== "lobby" && r.phase !== "countdown")) throw new GameError("already_started");
+        const count = botCount(present(r), MAX_PLAYERS - present(r));
+        if (count <= 0) throw new GameError("not_allowed"); // a full room starts by itself
+        const players = r.players.filter((x) => !x.left);
+        const bots = newBots(count, players.map((x) => x.nickname), now(), rng);
+        // The sweeper starts round 1 right away.
+        return { ...r, players: [...r.players, ...bots], phase: "countdown", deadline: now() };
+      });
+      if (!room) {
+        if (!(await d.store.getRoom(code))) throw new GameError("not_found");
+        return;
+      }
+      await bestEffort("close quick play", code, d.store.closeQuickplay(code));
       broadcast(room);
     },
 
@@ -462,14 +508,16 @@ export function createEngine(d: EngineDeps) {
         if (!p || p.left) return null;
         let next: Room;
         if (r.round === 0) {
-          // Not started: the player is simply gone, and the host role moves on.
+          // Not started: the player is simply gone, and the host role moves on (never to a bot).
           const players = r.players.filter((x) => x.id !== id);
-          next = quickplayPhase({ ...r, players, hostId: r.hostId === id ? (players[0]?.id ?? null) : r.hostId });
+          const host = players.find((x) => !isBot(x))?.id ?? null;
+          next = quickplayPhase({ ...r, players, hostId: r.hostId === id ? host : r.hostId });
         } else {
           // In a game: out of it, keeping their points.
           next = { ...r, players: r.players.map((x) => (x.id === id ? { ...x, left: true, connected: false, conn: null } : x)) };
         }
-        empty = next.players.every((x) => x.left);
+        // Bots alone don't keep a room: the last human out ends it.
+        empty = noHumans(next);
         return next;
       });
       if (!room) return;
@@ -478,7 +526,7 @@ export function createEngine(d: EngineDeps) {
         if (room.type === "public") await bestEffort("close quick play", code, d.store.closeQuickplay(code));
         return;
       }
-      if (room.type === "public" && room.round === 0) {
+      if (room.type === "public" && room.round === 0 && !hasBots(room)) {
         // A seat came free: send quick play here again, unless another room is open by now.
         await bestEffort("reopen quick play", code, d.store.claimOpenQuickplay("", code));
       }
@@ -513,6 +561,9 @@ export function createEngine(d: EngineDeps) {
   };
 
   async function startRound(seen: Room): Promise<void> {
+    // Bots don't play alone (ADR 0127). New pods delete a room once its last person leaves, but a room
+    // can still get here with bots only (a failed delete, or a pod from before bots): end it.
+    if (hasBots(seen) && !seen.players.some((p) => !isBot(p) && isActive(p))) return endGame(seen);
     let pick: ReturnType<typeof pickRound> = null;
     try {
       pick = pickRound(await categories(), new Set(seen.used), rng);
@@ -529,13 +580,25 @@ export function createEngine(d: EngineDeps) {
       return;
     }
     const { category, letter } = pick;
+    // The bots' answers, decided now and written with the round (ADR 0127): whichever pod evaluates
+    // it scores them. A word the filter would block never becomes a bot's answer. With no person
+    // connected (a closed tab), there's no lookup: the bots sit the round out, excused, and the
+    // absent player's empty answers end the game within MAX_STRIKES rounds.
+    const bots = seen.players.filter((p) => isBot(p) && isActive(p));
+    let planned: Record<string, string> | null = null;
+    if (bots.length > 0) {
+      const watched = seen.players.some((p) => !isBot(p) && isActive(p) && p.connected);
+      const words = watched ? await d.validator.words(category.id, letter, bots.length + SPARE_WORDS) : [];
+      planned = botAnswers(bots, words.filter((w) => !isBlocked(cleanAnswer(w), "answer")), rng);
+    }
+    const round = seen.round + 1;
     const deadline = now() + c.ROUND_SECONDS * 1000;
     const room = await d.store.updateRoom(seen.code, (r) =>
       same(r, seen)
         ? {
             ...r,
             phase: "round",
-            round: r.round + 1,
+            round,
             letter,
             category: { id: category.id, name: category.name },
             deadline,
@@ -544,13 +607,15 @@ export function createEngine(d: EngineDeps) {
             pending: null,
             notice: null,
             startRetries: 0,
+            botAnswers: planned ? { round, answers: planned } : null,
           }
         : null,
     );
     if (!room) return;
+    if (room.round === 1 && hasBots(room)) d.metrics.botGamesTotal.inc();
     if (room.round === 1 && room.type === "public") {
       await bestEffort("close quick play", room.code, d.store.closeQuickplay(room.code));
-      for (const p of room.players) d.metrics.matchmakingWaitSeconds.observe((now() - p.joinedAt) / 1000);
+      for (const p of room.players) if (!isBot(p)) d.metrics.matchmakingWaitSeconds.observe((now() - p.joinedAt) / 1000);
     }
     d.emit(room.code, "round:start", { round: room.round, letter, category: room.category, deadline, serverNow: now() });
     broadcast(room);
@@ -560,20 +625,39 @@ export function createEngine(d: EngineDeps) {
     const answers = await d.store.answers(seen.code, seen.round);
     const category = seen.category!;
     const letter = seen.letter!;
+    const planned = seen.botAnswers?.round === seen.round ? seen.botAnswers.answers : {};
     const evaluated: PendingAnswer[] = await Promise.all(
       seen.players.filter(isActive).map(async (p): Promise<PendingAnswer> => {
-        const answer = cleanAnswer(answers.get(p.id) ?? "");
+        // A bot's answer was written with the round (ADR 0127); a player's, through answer:submit.
+        // A bot with no entry had no word to give (the lookup failed, the list ran short, or its
+        // planned answers are another round's): excused, no strike.
+        const unplanned = isBot(p) && planned[p.id] === undefined;
+        const answer = cleanAnswer((isBot(p) ? planned[p.id] : answers.get(p.id)) ?? "");
         const base = { playerId: p.id, nickname: p.nickname, answer };
+        if (unplanned) return { ...base, verdict: "empty", key: "", excused: true };
         if (answer === "") return { ...base, verdict: "empty", key: "" };
         // A blocked answer's text never reaches the other players, the results or the stream.
         if (isBlocked(answer, "answer")) return { ...base, answer: "", verdict: "blocked", key: "" };
         const check = await d.validator.validate(category.id, letter, answer);
         // Without the validator's key, group identical answers by the filter's coarser form.
         const key = check.key || `~${filterCompact(answer)}`;
-        return { ...base, verdict: check.result === "unavailable" ? "unknown" : check.result, key };
+        if (check.result === "unavailable") return { ...base, verdict: "unknown", key, unchecked: true };
+        return { ...base, verdict: check.result, key };
       }),
     );
-    if (!evaluated.some((e) => e.verdict === "unknown")) return finish(seen, evaluated);
+    const open = evaluated.filter((e) => e.verdict === "unknown");
+    if (open.length === 0) return finish(seen, evaluated);
+    // Bots never vote, and nothing waits on them (ADR 0127): in a game with bots, when no human but
+    // its author could vote on any unknown answer, there's no vote. They're rejected, as an answer
+    // nobody voted for is; but one the validator couldn't check (it was down) costs no strike: the
+    // vote that covers an outage in other rooms can't happen here.
+    const canVote = (author: string) => seen.players.some((p) => !isBot(p) && !p.left && p.id !== author);
+    if (hasBots(seen) && !open.some((e) => canVote(e.playerId))) {
+      return finish(
+        seen,
+        evaluated.map((e) => (e.verdict === "unknown" ? { ...e, accepted: false, excused: e.unchecked === true } : e)),
+      );
+    }
     const deadline = now() + c.VOTE_SECONDS * 1000;
     const room = await d.store.updateRoom(seen.code, (r) =>
       same(r, seen) ? { ...r, phase: "voting", pending: evaluated, deadline } : null,
@@ -623,23 +707,31 @@ export function createEngine(d: EngineDeps) {
         phase: "results",
         deadline: now() + c.RESULTS_SECONDS * 1000,
         winners: null,
+        botAnswers: null,
       };
     });
     if (!room) return;
 
-    // Counted once, after the round's result is written.
+    // Counted once, after the round's result is written. Bots' answers have counters of their own
+    // (ADR 0127), so the players' figures and dashboards aren't skewed by them.
+    const bots = new Set(room.players.filter(isBot).map((p) => p.id));
     d.metrics.roundsTotal.inc();
     for (const s of scored) {
       const label = s.verdict === "unknown" ? (s.accepted ? "accepted" : "rejected") : s.verdict;
+      if (bots.has(s.playerId)) {
+        d.metrics.botAnswersTotal.inc({ result: label });
+        continue;
+      }
       d.metrics.answersTotal.inc({ result: label });
       if (s.verdict === "blocked") d.metrics.filterBlockedTotal.inc({ field: "answer" });
     }
-    // The game goes on without its analytics record.
+    // The game goes on without its analytics record. Bots' answers never reach it: they'd skew the
+    // rarity the pipeline computes (ADR 0127).
     await bestEffort(
       "append answers to the stream",
       room.code,
       d.store.appendAnswers(
-        scored.map((s) => ({
+        scored.filter((s) => !bots.has(s.playerId)).map((s) => ({
           room: room.code,
           room_type: room.type,
           round: String(room.round),

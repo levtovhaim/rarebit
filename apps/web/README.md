@@ -8,13 +8,15 @@ The game on a phone: Hebrew, right to left, one hand. React + Vite, built to sta
 |---|---|---|
 | Home | no room | the nickname, open a private room, quick play, join with a code (a `?room=CODE` link fills it in) |
 | Lobby, private | before the game | the room code (one notebook square per character, read aloud easily), a QR code of the join link, the link written out, a button that sends it (the share sheet, else a copy, and says which), the players, the host's start button |
-| Lobby, quick play | waiting for players | the players, and the countdown once enough are connected |
+| Lobby, quick play | waiting for players | the players, and the countdown once enough are connected; until the game starts, a button to play now against bots, שחקו נגד בוטים, with its hint (bots take the free seats and the game starts at once, ADR 0127): it sends `quickplay:bots`, and is gone once the bots are in |
 | Round | `round` | the letter and the category, the timer, the answer field in the thumb zone; above it, once an answer is taken, the answer locked in: the text as the game stored it, `✓ נקלטה`, and that it can be changed until the time is up (shown again after a reload or a reconnect, ADR 0122); under the field, "האם התכוונתם ל־X?" when the game has a list word close to the answer just sent (ADR 0050), with כן, לתקן (sends X) and לא, להשאיר את שלי; "eliminated, your points are kept" for a player out of the game |
 | Vote | `voting` | each unknown answer, accept or reject |
 | Results | `results` | every answer with its verdict as a mark and a word, the points, strikes, the standings, and the time to the next round; after the last round the same, named as the last, with the time to the final ranking |
 | End | `ended` | the winners (a tie shows them all), the standings; a new game with the same players, with who is already waiting there and "במשחק החוזר" beside them in the standings (ADR 0123); a new game from home |
 | Reconnecting | the connection dropped, or the server drains | a banner over the screen; the game goes on underneath once the player is back |
 | Lost | the room can't be rejoined | what happened, and the way home |
+
+**Bots** (ADR 0127): the snapshot marks a bot (`bot: true`; a game from before bots sends nothing, read as a person). Wherever a screen names a player, a bot has a בוט tag beside its name, like the host and "you" tags: the lobby, a round's results and standings, an answer being voted on, the final ranking and its winners. Results lines and vote items carry only a player id, so the tag is looked up in the room's players (`src/bots.ts`).
 
 Every screen renders from the room snapshot the server pushes. The app adds only what the server doesn't keep for this player: the connection, the answer sent and any suggestion for it (an `answer:suggest` for an older answer or round is dropped), the votes cast.
 
@@ -111,8 +113,9 @@ The unit tests cover the logic the screens rely on:
 - the server's clock and the timer's squares;
 - the state reducer (seating, a new phase, a new round forgetting the sent answer and votes, a late snapshot of another room, a resume with its rotated token, the seat back after a reload, a lost room);
 - the connection's resends: an answer whose connection drops before its reply goes again as soon as the next connection is back; on a live connection, after 6 s without a reply; an answer that got its reply, never;
-- the copy: a Hebrew message for every error code the game's README lists, and a mark and a word for every verdict.
+- the copy: a Hebrew message for every error code the game's README lists, and a mark and a word for every verdict;
+- bots: the lobby's button (only in quick play before the game, with no bot yet and a seat free) sends `quickplay:bots` and shows a refusal; the בוט tag is beside every bot, and beside no person, in each list that names players.
 
 The build is about 93 KB of JavaScript and 4 KB of CSS, gzipped, plus the font files a phone needs (each one a file, never inlined: ADRs 0028 and 0029).
 
-In browsers, `tests/e2e` plays two players through a private room, a game, a reload and a clock that jumps forward as an answer goes, in Chromium, Firefox and WebKit at phone size, against the whole stack (`make e2e`, [runbook](../../docs/runbooks/e2e.md), ADR 0119).
+In browsers, `tests/e2e` plays two players through a private room, a game, a reload and a clock that jumps forward as an answer goes, and one player against bots in quick play, in Chromium, Firefox and WebKit at phone size, against the whole stack (`make e2e`, [runbook](../../docs/runbooks/e2e.md), ADR 0119).

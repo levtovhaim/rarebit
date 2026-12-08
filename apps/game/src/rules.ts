@@ -21,6 +21,8 @@ export interface Player {
   joinedAt: number;
   /** The socket id of the player's current connection, so a late disconnect from an old one is ignored. */
   conn: string | null;
+  /** A bot the server plays (ADR 0127): no connection, no token, never votes. Absent for players. */
+  bot?: boolean;
 }
 
 /** What evaluation said about one player's answer. */
@@ -34,6 +36,12 @@ export interface Evaluated {
   key: string;
   /** For "unknown" answers, the room vote's outcome. */
   accepted?: boolean;
+  /**
+   * Scores nothing but costs no strike: an answer nobody could judge (ADR 0127). That's a bot left
+   * without a word (the lookup failed or the list ran short), or, in a game with bots and no one to
+   * vote, an answer the validator couldn't check.
+   */
+  excused?: boolean;
 }
 
 export interface Scored extends Evaluated {
@@ -54,8 +62,8 @@ export function isActive(p: Player): boolean {
 
 /**
  * Valid and unique in the room: 10. Valid but shared (same key as another valid answer): 5. Plus a
- * rarity bonus of 0 to 5. Anything not valid scores nothing and is a strike. An unknown answer the
- * room accepted counts as valid.
+ * rarity bonus of 0 to 5. Anything not valid scores nothing and is a strike, unless it's excused. An
+ * unknown answer the room accepted counts as valid.
  */
 export function scoreRound(evaluated: Evaluated[], rarityBonus: (key: string) => number = () => 0): Scored[] {
   const finals = evaluated.map((e) => ({
@@ -69,7 +77,7 @@ export function scoreRound(evaluated: Evaluated[], rarityBonus: (key: string) =>
     if (e.final === "valid") sameKey.set(e.key, (sameKey.get(e.key) ?? 0) + 1);
   }
   return finals.map((e) => {
-    if (e.final === "invalid") return { ...e, points: 0, strike: true };
+    if (e.final === "invalid") return { ...e, points: 0, strike: e.excused !== true };
     const base = sameKey.get(e.key) === 1 ? POINTS_UNIQUE : POINTS_SHARED;
     const bonus = Math.max(0, Math.min(MAX_RARITY_BONUS, Math.round(rarityBonus(e.key))));
     return { ...e, points: base + bonus, strike: false };
@@ -87,9 +95,14 @@ export function applyScores(players: Player[], scored: Scored[], maxStrikes: num
   });
 }
 
-/** The game ends after the last round, or when at most one player is still in it. */
+/**
+ * The game ends after the last round, or when at most one player is still in it. In a game with bots
+ * (ADR 0127) it also ends once no human is still in it: nobody is left to play for.
+ */
 export function isGameOver(players: Player[], round: number, maxRounds: number): boolean {
-  return round >= maxRounds || players.filter(isActive).length <= 1;
+  const active = players.filter(isActive);
+  if (round >= maxRounds || active.length <= 1) return true;
+  return players.some((p) => p.bot === true) && !active.some((p) => p.bot !== true);
 }
 
 /** The highest total wins, eliminated or not; then fewer strikes; still tied, they share the win. */

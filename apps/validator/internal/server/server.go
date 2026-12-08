@@ -20,11 +20,13 @@ import (
 	"github.com/levtovhaim/rarebit/apps/validator/internal/validate"
 )
 
-// Validator checks one answer, or finds the entry closest to it (validate.Validator in production).
-// New hands it the function that counts and logs a typo search cut at the candidate limit.
+// Validator checks one answer, finds the entry closest to it, or picks entries for the game's
+// bots (validate.Validator in production). New hands it the function that counts and logs a typo
+// search cut at the candidate limit.
 type Validator interface {
 	Validate(ctx context.Context, category, letter, answer string) (validate.Outcome, error)
 	Suggest(ctx context.Context, category, letter, answer string) (string, error)
+	Words(ctx context.Context, category, letter string, count int) ([]string, error)
 	OnTruncated(func(validate.Truncation))
 }
 
@@ -77,6 +79,10 @@ const maxConcurrentSuggestions = 4
 // suggestTimeout bounds a suggestion lookup below the game's 1 s wait, so the validator answers
 // "no suggestion in time" before the game gives up on it.
 const suggestTimeout = 800 * time.Millisecond
+
+// maxWords is the most entries one /v1/words request may ask for: the game asks once per round
+// for a few answers for its bots (ADR 0127).
+const maxWords = 8
 
 // Server serves the API. Create it with New.
 type Server struct {
@@ -135,6 +141,7 @@ func New(opts Options) *Server {
 	}
 	route("POST /v1/validate", "/v1/validate", s.validate)
 	route("POST /v1/suggest", "/v1/suggest", s.suggest)
+	route("POST /v1/words", "/v1/words", s.words)
 	route("GET /v1/categories", "/v1/categories", s.categories)
 	route("GET /healthz", "/healthz", s.healthz)
 	route("GET /readyz", "/readyz", s.readyz)
@@ -204,25 +211,38 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
+// wordsRequest is the body of /v1/words.
+type wordsRequest struct {
+	Category string `json:"category"`
+	Letter   string `json:"letter"`
+	Count    int    `json:"count"`
+}
+
 // decode reads a {category, letter, answer} body, or writes the error and returns false.
 func (s *Server) decode(w http.ResponseWriter, r *http.Request) (request, bool) {
 	var req request
+	return req, s.decodeJSON(w, r, &req, "{category, letter, answer}")
+}
+
+// decodeJSON reads a JSON body into v, refusing unknown fields, or writes the error and returns
+// false. shape names the fields the endpoint takes, for the error message.
+func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, v any, shape string) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.opts.BodyLimit))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := dec.Decode(v); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSON(w, http.StatusRequestEntityTooLarge, apiError{"too_large", "request body is too large"})
-			return req, false
+			return false
 		}
-		writeJSON(w, http.StatusBadRequest, apiError{"bad_request", "body must be {category, letter, answer}"})
-		return req, false
+		writeJSON(w, http.StatusBadRequest, apiError{"bad_request", "body must be " + shape})
+		return false
 	}
-	return req, true
+	return true
 }
 
 // failed writes the response for a lookup error and reports whether there was one.
-func (s *Server) failed(w http.ResponseWriter, req request, what string, err error) bool {
+func (s *Server) failed(w http.ResponseWriter, category, what string, err error) bool {
 	switch {
 	case err == nil:
 		return false
@@ -232,7 +252,7 @@ func (s *Server) failed(w http.ResponseWriter, req request, what string, err err
 		writeJSON(w, http.StatusBadRequest, apiError{"bad_letter", err.Error()})
 	default:
 		// The answer text stays out of the logs: it's player input.
-		s.opts.Log.Error(what+" failed", "category", req.Category, "err", err)
+		s.opts.Log.Error(what+" failed", "category", category, "err", err)
 		writeJSON(w, http.StatusServiceUnavailable, apiError{"unavailable", "the word lists can't be read right now"})
 	}
 	return true
@@ -246,7 +266,7 @@ func (s *Server) validate(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RequestTimeout)
 	defer cancel()
 	out, err := s.opts.Validator.Validate(ctx, req.Category, req.Letter, req.Answer)
-	if s.failed(w, req, "validation", err) {
+	if s.failed(w, req.Category, "validation", err) {
 		return
 	}
 	detail := out.Match
@@ -282,7 +302,7 @@ func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{"timeout", "no suggestion in time"})
 		return
 	}
-	if s.failed(w, req, "suggestion", err) {
+	if s.failed(w, req.Category, "suggestion", err) {
 		return
 	}
 	body := struct {
@@ -294,6 +314,30 @@ func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
 	}
 	s.suggestions.WithLabelValues(outcome).Inc()
 	writeJSON(w, http.StatusOK, body)
+}
+
+// words answers {"words": [...]}: up to count distinct entries of the category that start with
+// the letter, picked at random on each call, for the game's bots to answer with (ADR 0127);
+// fewer, or [], when the list has fewer.
+func (s *Server) words(w http.ResponseWriter, r *http.Request) {
+	var req wordsRequest
+	if !s.decodeJSON(w, r, &req, "{category, letter, count}") {
+		return
+	}
+	if req.Count < 1 || req.Count > maxWords {
+		writeJSON(w, http.StatusBadRequest, apiError{"bad_request", fmt.Sprintf("count must be 1 to %d", maxWords)})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.opts.RequestTimeout)
+	defer cancel()
+	list, err := s.opts.Validator.Words(ctx, req.Category, req.Letter, req.Count)
+	if s.failed(w, req.Category, "picking words", err) {
+		return
+	}
+	if list == nil {
+		list = []string{} // an empty array, not null
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"words": list})
 }
 
 // fuzzyCandidatesTruncated counts and logs a typo search that compared only the first

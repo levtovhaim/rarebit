@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -52,7 +52,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0017](0017-validator-image-distroless-cc.md) | Build the validator image in two stages and link glibc and libstdc++ dynamically, on distroless cc | accepted |
 | [0018](0018-word-lists-in-the-validator-image.md) | Ship the word lists in the validator image | accepted |
 | [0019](0019-game-state-in-redis.md) | Keep game state and matchmaking in Redis, changed only by compare-and-set | accepted |
-| [0020](0020-game-client-protocol.md) | Speak to game clients in Socket.IO events with acknowledgements, resume tokens and server deadlines | accepted; `game:end` comes after the last round's results pause since 0121; the answer acknowledgement, `room:resume` and `room:sync` carry the answer locked in since 0122; `room:rematch` and the snapshot's `rematch` added by 0123 |
+| [0020](0020-game-client-protocol.md) | Speak to game clients in Socket.IO events with acknowledgements, resume tokens and server deadlines | accepted; `game:end` comes after the last round's results pause since 0121; the answer acknowledgement, `room:resume` and `room:sync` carry the answer locked in since 0122; `room:rematch` and the snapshot's `rematch` added by 0123; `quickplay:bots` and the players' `bot` flag added by 0127 |
 | [0021](0021-game-timers-swept-with-leases.md) | Run game timers from a deadline set that every pod sweeps, under per-room leases | accepted |
 | [0022](0022-game-image-distroless-nodejs.md) | Run the game image on distroless Node.js, with Node itself as PID 1 | accepted |
 | [0023](0023-bots-protocol-clients-judged-by-failed-games.md) | Build the bots as real protocol clients with a strategy hook, and judge runs by failed games | accepted |
@@ -137,7 +137,8 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0120](0120-browser-tests-on-windows-and-macos-play-a-fake-game.md) | On Windows and macOS the browser tests play a fake game server (`tests/fake-game`), Linux plays both as the drift check, Windows runs on Incredibuild and macOS on `main` only | accepted |
 | [0121](0121-the-last-rounds-results-get-their-pause-before-the-end.md) | The last round gets a results phase like every other round, and the game ends when that pause ends | accepted |
 | [0122](0122-the-game-hands-back-the-answer-a-player-locked-in.md) | The game hands back the answer a player locked in: `answer:submit`'s acknowledgement carries it as stored, and `room:resume` and `room:sync` replies carry `myAnswer` | accepted |
-| [0123](0123-a-new-game-with-the-same-players.md) | A new game with the same players, from the final ranking: the first to ask opens a private room and hosts it, the others join it, and the ended room records it by compare-and-set | accepted |
+| [0123](0123-a-new-game-with-the-same-players.md) | A new game with the same players, from the final ranking: the first to ask opens a private room and hosts it, the others join it, and the ended room records it by compare-and-set | accepted; a game with bots brings its bots along since 0127 |
 | [0124](0124-argo-cd-keeps-the-certificate-a-chart-makes-at-render-time.md) | Argo CD keeps the certificate a chart makes at render time: an add-on lists those fields under `ignoreDifferences`, every add-on syncs with `RespectIgnoreDifferences`, and `make deploy` requires it for generated webhook CAs and TLS keys | accepted |
 | [0125](0125-the-game-on-its-own-domain-over-https.md) | The game on its own domain over HTTPS, from one value: a Route 53 zone and ACM certificate in _global, the domain on the cluster once its certificate is issued, the Ingresses on 443 with a redirect and HSTS, and env.sh pointing the record at each new ALB | accepted |
 | [0126](0126-axe-checks-every-screen-in-the-browser-tests.md) | axe-core checks every screen of a game in the browser tests, against WCAG 2 A and AA; any violation fails | accepted |
+| [0127](0127-quick-play-against-bots.md) | Quick play against bots: a waiting player fills the room's empty seats with scripted bots; their answers are list words from the validator's `POST /v1/words`, decided at each round's start and stored with the round in Redis; bots never vote, hold no token and stay out of the answers stream | accepted |

@@ -102,6 +102,12 @@ if [ "${categories##*$'\n'}" != 200 ] || ! grep -q '"id":"country"' <<<"$categor
   fail "categories: $categories"
 fi
 pass "lists the playable categories"
+words="$(printf '%s' '{"category":"country","letter":"י","count":3}' | curl -s --max-time 5 -w '\n%{http_code}' \
+  -H 'Content-Type: application/json' --data-binary @- "$api/v1/words")"
+if [ "${words##*$'\n'}" != 200 ] || ! grep -q '"words":\["' <<<"$words"; then
+  fail "words: $words"
+fi
+pass "picks list words for the bots"
 docker exec "${id}-serve" /validator check-ready || fail "check-ready inside the container: $(logs)"
 pass "check-ready succeeds inside the running container"
 docker stop -t 30 "${id}-serve" >/dev/null

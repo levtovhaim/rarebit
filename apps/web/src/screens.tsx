@@ -1,6 +1,7 @@
 // The screens. Each renders from the room snapshot (and the few things the reducer adds); none
 // keeps game state of its own beyond what's being typed.
 import { useRef, useState, type FormEvent } from "react";
+import { canAskForBots, isBot } from "./bots";
 import { remainingMs } from "./clock";
 import type { GameConnection } from "./connection";
 import { T, errorText, verdictText } from "./copy";
@@ -190,6 +191,7 @@ function PlayerList(props: { players: PublicPlayer[]; state: State; showScore?: 
           <span className="name">
             <bdi className={p.id === props.state.seat?.playerId ? "mine" : undefined}>{p.nickname}</bdi>
           </span>
+          {p.bot ? <span className="tag">{T.bot}</span> : null}
           {p.id === props.state.seat?.playerId ? <span className="tag tag-ink">{T.you}</span> : null}
           {p.id === room.hostId ? <span className="tag">{T.host}</span> : null}
           {!p.connected && !p.left ? <span className="tag">{T.offline}</span> : null}
@@ -203,6 +205,7 @@ function PlayerList(props: { players: PublicPlayer[]; state: State; showScore?: 
 export function Lobby(props: ScreenProps) {
   const room = props.state.room!;
   const [shared, setShared] = useState<Shared | null>(null);
+  const [askingBots, setAskingBots] = useState(false);
   const linkField = useRef<HTMLInputElement>(null);
   const present = room.players.filter((p) => !p.left);
   const isHost = room.hostId === props.state.seat?.playerId;
@@ -214,6 +217,15 @@ export function Lobby(props: ScreenProps) {
   async function share() {
     const text = `בואו לשחק ארץ עיר. קוד החדר: ${room.code}`;
     setShared(await shareLink({ title: "Rarebit", text, url: link }, browserWays(navigator, () => copyFromInput(linkField.current))));
+  }
+
+  async function playBots() {
+    setAskingBots(true);
+    try {
+      await props.conn.playBots();
+    } finally {
+      setAskingBots(false);
+    }
   }
 
   return (
@@ -280,6 +292,12 @@ export function Lobby(props: ScreenProps) {
               <p className="note note-wait center">{T.waitingForHost}</p>
             )}
           </>
+        ) : canAskForBots(room) ? (
+          // Quick play now, without waiting for people (ADR 0127): gone once the bots are in.
+          <button className="button button-ink choice" disabled={askingBots} onClick={() => void playBots()}>
+            <span>{askingBots ? T.working : T.playBots}</span>
+            <small>{T.playBotsHint}</small>
+          </button>
         ) : null}
         <button className="button button-quiet" onClick={() => void props.conn.leave()}>
           {T.leave}
@@ -443,6 +461,7 @@ export function Vote(props: ScreenProps) {
             </span>
             <span className="lead">
               <bdi>{item.nickname}</bdi>
+              {isBot(room, item.playerId) ? <span className="tag">{T.bot}</span> : null}
             </span>
             <div className="row">
               <button className="button button-ink grow" aria-pressed={cast[item.playerId] === true} onClick={() => void props.conn.vote(room.round, item.playerId, true)}>
@@ -474,6 +493,7 @@ function Standings(props: { state: State }) {
           <span className="name">
             <bdi className={p.id === props.state.seat?.playerId ? "mine" : undefined}>{p.nickname}</bdi>
           </span>
+          {p.bot ? <span className="tag">{T.bot}</span> : null}
           {/* role="img": a label on a plain span isn't read (screen readers read the ✗ marks instead). */}
           {p.strikes > 0 ? (
             <span className="strikes" role="img" aria-label={`${p.strikes} ${T.strike}`}>
@@ -518,6 +538,7 @@ export function Results(props: ScreenProps) {
                 <li key={a.playerId}>
                   <span className="who">
                     <bdi className={a.playerId === props.state.seat?.playerId ? "mine" : undefined}>{a.nickname}</bdi>
+                    {isBot(room, a.playerId) ? <span className="tag">{T.bot}</span> : null}
                   </span>
                   <span className={a.answer ? "answer" : "answer answer-empty"}>
                     <bdi>{a.answer || "—"}</bdi>
@@ -549,7 +570,7 @@ export function Results(props: ScreenProps) {
 
 export function End(props: ScreenProps) {
   const room = props.state.room!;
-  const winners = (room.winners ?? []).map((id) => room.players.find((p) => p.id === id)?.nickname ?? "");
+  const winners = (room.winners ?? []).map((id) => ({ id, nickname: room.players.find((p) => p.id === id)?.nickname ?? "" }));
   const waiting = waitingForRematch(room);
   const [asking, setAsking] = useState(false);
   const error = props.state.error;
@@ -570,8 +591,9 @@ export function End(props: ScreenProps) {
         <h1 className="display title">{T.gameOver}</h1>
         <p className="lead">{winners.length > 1 ? T.tie : T.winner}</p>
         {winners.map((w) => (
-          <span className="winner" key={w}>
-            <bdi>{w}</bdi>
+          <span className="winner" key={w.id}>
+            <bdi>{w.nickname}</bdi>
+            {isBot(room, w.id) ? <span className="tag">{T.bot}</span> : null}
           </span>
         ))}
         <h2 className="lead">{T.standings}</h2>

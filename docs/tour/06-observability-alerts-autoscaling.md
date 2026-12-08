@@ -8,7 +8,7 @@ How the platform watches the game, tells someone, and follows the players.
 
 - **Metrics:** kube-prometheus-stack on kind and in prod: Prometheus, kube-state-metrics, Grafana and Alertmanager. The shared chart renders a ServiceMonitor for each service. Dashboards are files in git.
 - **Alerts:** rules in [`deploy/platform/alerts/`](../../deploy/platform/alerts/). A page (`critical`) repeats every hour, a ticket (`warning`) every 12 hours. A preview's alerts notify nobody.
-- **SLO:** 99% of answers acknowledged within 250 ms. The alert follows how fast the error budget burns, over a long and a short window.
+- **SLO:** 99% of answers acknowledged within 250 ms. The alert follows how fast the error budget burns, over a long and a short window. Bots in quick play never send an answer through the socket, so they never enter it, and their answers have counters of their own ([ADR 0127](../adr/0127-quick-play-against-bots.md)).
 - **Delivery in prod:** alerts go to Slack. An always-firing `Watchdog` pings an outside check, which emails when the pings stop.
 - **Autoscaling:** KEDA keeps 100 players per game pod, with 2 to 6 pods in prod and 2 to 4 on kind. Up at once, down slowly: each removed pod makes its players reconnect.
 

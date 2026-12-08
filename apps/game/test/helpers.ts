@@ -41,6 +41,10 @@ export const fakeValidator: ValidatorClient = {
     if (answer === "אוסטרליה" || answer === "אוסטרייה" || answer === "שרמוטה") return "אוסטריה";
     return null;
   },
+  /** The bots' words (ADR 0127): the two valid ones. */
+  async words(_category, _letter, count) {
+    return ["אוסטריה", "ארגנטינה"].slice(0, count);
+  },
 };
 
 export interface Pod {
@@ -49,8 +53,8 @@ export interface Pod {
   name: string;
 }
 
-export async function startPod(name: string, config = testConfig()): Promise<Pod> {
-  const server = createGameServer(config, createLogger("error", "test"), { validator: fakeValidator, podId: name });
+export async function startPod(name: string, config = testConfig(), rng?: () => number): Promise<Pod> {
+  const server = createGameServer(config, createLogger("error", "test"), { validator: fakeValidator, podId: name, rng });
   const port = await server.start(0);
   return { server, port, name };
 }

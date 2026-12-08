@@ -29,6 +29,8 @@ export interface PublicPlayer {
   eliminated: boolean;
   left: boolean;
   connected: boolean;
+  /** A bot the server plays (ADR 0127). A game from before bots sends nothing: a person. */
+  bot?: boolean;
 }
 
 export type Verdict = "valid" | "invalid" | "unknown" | "empty" | "blocked";

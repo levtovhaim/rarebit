@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,8 +13,9 @@ import (
 
 // fakeStore holds entries per category, keyed the way the real store indexes them.
 type fakeStore struct {
-	words map[string][]string // category -> entries
-	err   error
+	words       map[string][]string // category -> entries
+	err         error
+	randomCalls int // RandomWords calls
 }
 
 func (f *fakeStore) CategoryExists(_ context.Context, c string) (bool, error) {
@@ -56,6 +58,22 @@ func (f *fakeStore) FuzzyCandidates(_ context.Context, c, first string, minLen, 
 		r := []rune(k)
 		if string(r[0]) == first && len(r) >= minLen && len(r) <= maxLen && len(out) < limit {
 			out = append(out, Candidate{Word: w, Key: k})
+		}
+	}
+	return out, nil
+}
+
+// RandomWords returns the entries in list order: the order is the store's business, and the
+// Postgres tests check it's random.
+func (f *fakeStore) RandomWords(_ context.Context, c, first string, limit int) ([]string, error) {
+	f.randomCalls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []string
+	for _, w := range f.words[c] {
+		if k, _ := hebrew.Normalize(w); strings.HasPrefix(k, first) && len(out) < limit {
+			out = append(out, w)
 		}
 	}
 	return out, nil
@@ -177,6 +195,85 @@ func TestSuggestErrors(t *testing.T) {
 	v = New(&fakeStore{words: map[string][]string{"country": {}}, err: boom}, 64, 500)
 	if _, err := v.Suggest(context.Background(), "country", "א", "אבגדה"); !errors.Is(err, boom) {
 		t.Errorf("Suggest() store error = %v, want %v", err, boom)
+	}
+}
+
+func TestWords(t *testing.T) {
+	store := &fakeStore{words: map[string][]string{
+		"fruit":     {"אגס", "בננה", "אֲנָנָס", "אפרסק"}, // niqqud: the key's first letter counts
+		"vegetable": {"אפונה"},
+	}}
+	v := New(store, 64, 500)
+	tests := []struct {
+		name, category, letter string
+		count                  int
+		want                   []string
+	}{
+		{"the letter's entries, up to the count", "fruit", "א", 2, []string{"אגס", "אֲנָנָס"}},
+		{"fewer than the count: all of them", "fruit", "א", 8, []string{"אגס", "אֲנָנָס", "אפרסק"}},
+		{"one entry", "fruit", "ב", 8, []string{"בננה"}},
+		{"none for the letter", "fruit", "ג", 8, nil},
+		{"only the category's own", "vegetable", "א", 8, []string{"אפונה"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := v.Words(context.Background(), tt.category, tt.letter, tt.count)
+			if err != nil {
+				t.Fatalf("Words() error: %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("Words() = %q, want %q", got, tt.want)
+			}
+			// What a bot answers with must be accepted: each entry is an exact match.
+			for _, w := range got {
+				if out, err := v.Validate(context.Background(), tt.category, tt.letter, w); err != nil || out.Result != Valid || out.Match != "exact" {
+					t.Errorf("Validate(%q) = %+v, %v; want valid exact", w, out, err)
+				}
+			}
+		})
+	}
+	before := store.randomCalls
+	if got, err := v.Words(context.Background(), "fruit", "א", 0); err != nil || got != nil {
+		t.Errorf("Words(count 0) = %q, %v; want nothing", got, err)
+	}
+	if store.randomCalls != before {
+		t.Error("Words(count 0) queried the store")
+	}
+}
+
+// Words checks the letter and the category as Validate does, before picking anything.
+func TestWordsRequestErrors(t *testing.T) {
+	store := &fakeStore{words: map[string][]string{"fruit": {"אגס"}}}
+	v := New(store, 64, 500)
+	tests := []struct {
+		name, category, letter string
+		want                   error
+	}{
+		{"unknown category", "planet", "א", ErrUnknownCategory},
+		{"category with a NUL", "\x00", "א", ErrUnknownCategory},
+		{"category in capitals", "Fruit", "א", ErrUnknownCategory},
+		{"final-form letter", "fruit", "ם", ErrBadLetter},
+		{"two letters", "fruit", "אב", ErrBadLetter},
+		{"no letter", "fruit", "", ErrBadLetter},
+		{"latin letter", "fruit", "a", ErrBadLetter},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := v.Words(context.Background(), tt.category, tt.letter, 3); !errors.Is(err, tt.want) || got != nil {
+				t.Errorf("Words() = %q, %v; want %v", got, err, tt.want)
+			}
+		})
+	}
+	if store.randomCalls != 0 {
+		t.Errorf("RandomWords was called %d times for refused requests", store.randomCalls)
+	}
+	failing := &fakeStore{words: map[string][]string{}, err: errors.New("db down")}
+	if _, err := New(failing, 64, 500).Words(context.Background(), "a b", "א", 3); !errors.Is(err, ErrUnknownCategory) {
+		t.Errorf("Words(malformed category) with a failing store = %v, want ErrUnknownCategory (no query)", err)
+	}
+	boom := errors.New("db down")
+	if _, err := New(&fakeStore{words: map[string][]string{"fruit": {}}, err: boom}, 64, 500).Words(context.Background(), "fruit", "א", 3); !errors.Is(err, boom) {
+		t.Errorf("Words() store error = %v, want %v", err, boom)
 	}
 }
 

@@ -17,6 +17,8 @@ export interface CategoryRef {
 
 export interface PendingAnswer extends Evaluated {
   nickname: string;
+  /** The validator couldn't check it (unavailable): "unknown" for want of an answer, not its own. */
+  unchecked?: boolean;
 }
 
 export interface ResultLine {
@@ -71,6 +73,12 @@ export interface Room {
   startRetries: number;
   /** Once the game ended and a player asked for a new game with the same players. Absent in rooms from before ADR 0123. */
   rematch?: Rematch | null;
+  /**
+   * The bots' answers for a round (bot id -> answer, "" for none), decided when the round started and
+   * written with it (ADR 0127). Used only for the round it names: a pod from before bots, starting a
+   * round, would leave an older round's here. Never in a snapshot. Absent in rooms without bots.
+   */
+  botAnswers?: { round: number; answers: Record<string, string> } | null;
 }
 
 export interface PublicPlayer {
@@ -81,6 +89,8 @@ export interface PublicPlayer {
   eliminated: boolean;
   left: boolean;
   connected: boolean;
+  /** A bot the server plays (ADR 0127); clients show it as one. */
+  bot: boolean;
 }
 
 /** What every client in the room may see: no tokens, no answers of the running round. */
@@ -110,7 +120,7 @@ export function snapshot(room: Room, now: number): RoomSnapshot {
     type: room.type,
     phase: room.phase,
     hostId: room.hostId,
-    players: room.players.map(({ id, nickname, score, strikes, eliminated, left, connected }) => ({
+    players: room.players.map(({ id, nickname, score, strikes, eliminated, left, connected, bot }) => ({
       id,
       nickname,
       score,
@@ -118,6 +128,7 @@ export function snapshot(room: Room, now: number): RoomSnapshot {
       eliminated,
       left,
       connected,
+      bot: bot === true,
     })),
     round: room.round,
     maxRounds: room.maxRounds,

@@ -59,6 +59,9 @@ type Store interface {
 	// FuzzyCandidates returns up to limit entries that start with firstLetter and whose keys have
 	// minLen to maxLen letters, in alphabetical order.
 	FuzzyCandidates(ctx context.Context, category, firstLetter string, minLen, maxLen, limit int) ([]Candidate, error)
+	// RandomWords returns up to limit distinct entries of a live category whose keys start with
+	// firstLetter, picked at random on each call.
+	RandomWords(ctx context.Context, category, firstLetter string, limit int) ([]string, error)
 }
 
 // Truncation is a typo search that found more entries than the candidate limit, so it compared
@@ -127,20 +130,29 @@ func (v *Validator) candidates(ctx context.Context, use, category, letter string
 	return found[:v.fuzzyCandidates], nil
 }
 
-// Validate checks one answer.
-func (v *Validator) Validate(ctx context.Context, category, letter, answer string) (Outcome, error) {
+// checkRound refuses a letter a round can't use (ErrBadLetter) and a category that isn't live
+// (ErrUnknownCategory).
+func (v *Validator) checkRound(ctx context.Context, category, letter string) error {
 	if utf8.RuneCountInString(letter) != 1 || !strings.Contains(Letters, letter) {
-		return Outcome{}, ErrBadLetter
+		return ErrBadLetter
 	}
 	if !CategoryID.MatchString(category) { // no query for ids that can't exist (a NUL fails in Postgres)
-		return Outcome{}, ErrUnknownCategory
+		return ErrUnknownCategory
 	}
 	ok, err := v.store.CategoryExists(ctx, category)
 	if err != nil {
-		return Outcome{}, err
+		return err
 	}
 	if !ok {
-		return Outcome{}, ErrUnknownCategory
+		return ErrUnknownCategory
+	}
+	return nil
+}
+
+// Validate checks one answer.
+func (v *Validator) Validate(ctx context.Context, category, letter, answer string) (Outcome, error) {
+	if err := v.checkRound(ctx, category, letter); err != nil {
+		return Outcome{}, err
 	}
 	if utf8.RuneCountInString(answer) > v.maxRunes {
 		return Outcome{Result: Invalid, Reason: "too_long"}, nil
@@ -191,6 +203,20 @@ func (v *Validator) Validate(ctx context.Context, category, letter, answer strin
 
 func valid(word, match, key string) Outcome {
 	return Outcome{Result: Valid, Match: match, Entry: word, Key: key}
+}
+
+// Words returns up to count distinct entries of a live category whose keys start with letter
+// (the first-letter rule Validate applies), picked at random on each call: answers for the
+// game's bots (ADR 0127). Each one validates as an exact match. Fewer, or none, when the list
+// has fewer. It checks the letter and the category as Validate does.
+func (v *Validator) Words(ctx context.Context, category, letter string, count int) ([]string, error) {
+	if err := v.checkRound(ctx, category, letter); err != nil {
+		return nil, err
+	}
+	if count < 1 {
+		return nil, nil
+	}
+	return v.store.RandomWords(ctx, category, letter, count)
 }
 
 // How far an answer that matched nothing may be from the entry the game offers instead ("did

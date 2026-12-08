@@ -41,6 +41,17 @@ export function createMetrics(gauges: Gauges) {
       "Players moved to a new game with the same players, by outcome: opened (the first, who hosts it), joined.",
       ["outcome"],
     ),
+    botGamesTotal: counter("game_bot_games_total", "Games started with bots in them (ADR 0127)."),
+    botAnswersTotal: counter(
+      "game_bot_answers_total",
+      "Bots' answers scored, by result (game_answers_total counts players' answers only).",
+      ["result"],
+    ),
+    botWordLookupsTotal: counter(
+      "game_bot_word_lookups_total",
+      "Asking the validator for the bots' words at a round's start, by outcome: ok, failed (the bots answer nothing).",
+      ["outcome"],
+    ),
     suggestSeconds: histogram("game_answer_suggest_seconds", "\"Did you mean …?\" lookups: reading the room and asking the validator.", [
       0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1,
     ]),
