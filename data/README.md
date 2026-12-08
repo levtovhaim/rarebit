@@ -2,6 +2,8 @@
 
 Game content as files in git: the categories and their word lists. Content changes only by pull request. [`validator migrate`](../apps/validator/README.md#validator-migrate) loads these files into Postgres, and it's the only writer of content into the database.
 
+The offensive-word filter's list is the game's own, not loaded into Postgres: [`apps/game/src/filter/blocklist.json`](../apps/game/src/filter/blocklist.json), with a `source` and `license` like the lists here ([ADR 0129](../docs/adr/0129-the-word-filter-matches-normalized-letter-runs.md)). The game's tests check that it blocks no word listed here.
+
 ## Layout
 
 One file per category in `categories/`, named by its id:

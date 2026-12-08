@@ -489,7 +489,7 @@ export function createEngine(d: EngineDeps) {
         if (!room || room.phase !== "round" || room.round !== round || !room.category || !room.letter) return null;
         if (room.deadline === null || room.deadline - now() < SUGGEST_BEFORE_DEADLINE_MS) return null;
         const word = await d.validator.suggest(room.category.id, room.letter, cleanAnswer(raw));
-        return word && !isBlocked(word, "answer") ? word : null;
+        return word && !isBlocked(cleanAnswer(word), "answer") ? word : null;
       } catch (err) {
         d.metrics.redisErrorsTotal.inc();
         d.metrics.suggestionsTotal.inc({ outcome: "failed" });
