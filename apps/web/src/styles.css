@@ -205,6 +205,52 @@ h2.lead {
   color: var(--ink);
 }
 
+/* ---- Privacy and terms (#privacy) -------------------------------------------------------- */
+
+.quiet-link {
+  color: var(--graphite-soft);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  /* A 44 px tap target without growing the header's text. */
+  padding-block: 12px;
+  margin-block: -12px;
+}
+
+.legal {
+  gap: 16px;
+}
+
+.legal h2 {
+  margin: 8px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.legal ul {
+  margin: 0;
+  padding-inline-start: 1em;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.legal li + li {
+  margin-block-start: 6px;
+}
+
+.legal li::marker {
+  color: var(--ink);
+}
+
+.legal p {
+  margin: 0;
+  font-size: 16px;
+}
+
+.legal a {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 /* ---- Controls --------------------------------------------------------------------------- */
 
 .field {
