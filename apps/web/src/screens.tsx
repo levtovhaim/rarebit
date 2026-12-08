@@ -112,11 +112,9 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
         <span aria-live="polite">{online ? "" : T.connecting}</span>
       </header>
       <div className="sheet-body">
-        <h1 className="display wordmark">
-          ארץ עיר
-          <small dir="ltr" translate="no">
-            RAREBIT
-          </small>
+        <h1 className="display wordmark" translate="no">
+          טיק-טק-אות
+          <small dir="ltr">TikTakOt</small>
         </h1>
         <p className="lead">{T.tagline}</p>
         <Example />
@@ -212,8 +210,8 @@ export function Lobby(props: ScreenProps) {
   const sheet = typeof navigator.share === "function";
 
   async function share() {
-    const text = `בואו לשחק ארץ עיר. קוד החדר: ${room.code}`;
-    setShared(await shareLink({ title: "Rarebit", text, url: link }, browserWays(navigator, () => copyFromInput(linkField.current))));
+    const text = `בואו לשחק טיק-טק-אות. קוד החדר: ${room.code}`;
+    setShared(await shareLink({ title: "טיק-טק-אות", text, url: link }, browserWays(navigator, () => copyFromInput(linkField.current))));
   }
 
   return (

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { joinLink } from "../src/location";
 import { browserWays, shareLink, type LinkToShare, type ShareWays } from "../src/share";
 
-const link: LinkToShare = { title: "Rarebit", text: "בואו לשחק ארץ עיר. קוד החדר: K7Q2MX", url: joinLink("http://203.0.113.7", "/pr-12/", "K7Q2MX") };
+const link: LinkToShare = { title: "טיק-טק-אות", text: "בואו לשחק טיק-טק-אות. קוד החדר: K7Q2MX", url: joinLink("http://203.0.113.7", "/pr-12/", "K7Q2MX") };
 
 const refusal = (name: string) => Object.assign(new Error(name), { name });
 
@@ -24,7 +24,7 @@ describe("sending the room's link", () => {
   it("hands it to the share sheet, with the page's own address, prefix included", async () => {
     const { w, calls } = ways();
     expect(await shareLink(link, w)).toBe("shared");
-    expect(w.share).toHaveBeenCalledWith({ title: "Rarebit", text: link.text, url: "http://203.0.113.7/pr-12/?room=K7Q2MX" });
+    expect(w.share).toHaveBeenCalledWith({ title: "טיק-טק-אות", text: link.text, url: "http://203.0.113.7/pr-12/?room=K7Q2MX" });
     expect(calls).toEqual(["share"]);
   });
 

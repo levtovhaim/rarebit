@@ -70,7 +70,7 @@ test("the share sheet gets the room's link, and the link brings a second player 
   await host.page.getByRole("button", { name: "שליחת קישור" }).click();
   await expect.poll(() => sent(host.page)).toHaveLength(1);
   const [only] = await sent(host.page);
-  expect(only).toEqual({ via: "share", data: { title: "Rarebit", text: expect.stringContaining(code), url: link } });
+  expect(only).toEqual({ via: "share", data: { title: "טיק-טק-אות", text: expect.stringContaining(code), url: link } });
   await expect(shareStatus(host.page)).toHaveText("");
 
   // The guest opens the link: the code is filled in, so a nickname is all it takes.

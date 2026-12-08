@@ -13,7 +13,7 @@ test("every screen of a game passes axe, and a new screen takes focus to its hea
   const page = host.page;
 
   await openHome(page);
-  expect(await checkA11y(page, "home", page.getByRole("heading", { level: 1, name: /ארץ עיר/ }))).toBe("checked");
+  expect(await checkA11y(page, "home", page.getByRole("heading", { level: 1, name: /טיק-טק-אות/ }))).toBe("checked");
 
   const code = await createRoom(host);
   await expect.poll(() => focused(page), "the lobby's heading takes focus").toMatch(/^h1 קוד החדר:/);
