@@ -28,6 +28,7 @@ Prod is an EKS 1.37 cluster in eu-central-1 (Frankfurt). It exists only while it
 | Nightly teardown from CI | a forgotten cluster stops billing | [0075](../adr/0075-nightly-teardown-from-ci.md), [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
 | One domain value, HTTPS on the ALB | a link that stays the same every day, TLS where it ends, and one value to set; the zone and certificate outlive prod, and `env.sh up` points the record at each new ALB | [0125](../adr/0125-the-game-on-its-own-domain-over-https.md) |
 | Prod starts that teardown itself | GitHub's schedule created 3 of about 49 scheduled runs; a CronJob in the cluster runs while prod is up | [0118](../adr/0118-prod-starts-its-own-nightly-teardown.md) |
+| An alert if prod is still up in the morning | a teardown that never started says nothing; prod's own Prometheus can tell, at no cost, exactly while it exists | [0135](../adr/0135-an-alert-when-prod-is-still-up-in-the-morning.md) |
 
 ## Teardown
 
@@ -60,6 +61,7 @@ flowchart TD
 | Postgres doesn't restore | restore from an older generation | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | Postgres's last backup fails | an unattended run goes on only with an earlier backup, or keeps the volume | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | A teardown stops half way | prod may still bill; run `down` again | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
+| No teardown ran last night | `ProdUpOvernight` posts to Slack between 05:00 and 09:00 UTC | [eks: ProdUpOvernight](../runbooks/eks.md#produpovernight) |
 | The domain's certificate isn't issued | `up` stops at `gitops`, before the cluster names the domain | [eks: the domain](../runbooks/eks.md#the-domain) |
 
 The first run of `teardown.yml` stopped at one EKS add-on. Deleting it made EKS change a Pod Identity association with the role's rights, which the role doesn't have ([postmortem](../postmortems/2026-12-01-teardown-stops-at-the-ebs-add-on.md)).
