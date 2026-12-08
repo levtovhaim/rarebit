@@ -1,7 +1,7 @@
 // The game server process: config from the environment, one server, and the shutdown sequence on
 // SIGTERM (a second signal ends the process at once).
 import { createGameServer } from "./app.js";
-import { ConfigError, loadConfig, type Config } from "./config.js";
+import { ConfigError, loadConfig, loggedSettings, type Config } from "./config.js";
 import { createLogger } from "./log.js";
 
 let config: Config;
@@ -14,6 +14,8 @@ try {
 }
 
 const log = createLogger(config.LOG_LEVEL, config.GIT_SHA);
+// What this pod runs with, once: timings and limits, never a URL (loggedSettings in config.ts).
+log.info(loggedSettings(config), "settings");
 const server = createGameServer(config, log);
 
 // A promise no code waited on: logged as a bug, and the server keeps serving the other rooms.

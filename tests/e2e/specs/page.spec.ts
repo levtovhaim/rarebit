@@ -1,6 +1,7 @@
 // The home page: Hebrew, right to left, with the parts that must stay left to right (the room code, the
-// Latin wordmark), and the checks a player meets before any room exists.
-import { expect, openHome, test } from "../support/game";
+// Latin wordmark), the checks a player meets before any room exists, and the privacy and terms page.
+import { checkA11y, focused } from "../support/axe";
+import { expect, loadPage, openHome, test } from "../support/game";
 
 test("the page is Hebrew and right to left", async ({ page }) => {
   await openHome(page);
@@ -68,4 +69,31 @@ test("a code no room has is refused in words", async ({ page }) => {
   await page.getByLabel("קוד חדר").fill("ZZZZ22");
   await page.getByRole("button", { name: "הצטרפות" }).click();
   await expect(page.getByRole("alert")).toHaveText("אין חדר עם הקוד הזה. בדקו את הקוד ונסו שוב.");
+});
+
+test("the privacy and terms page opens from the home screen, passes axe, and leads back", async ({ page }) => {
+  await openHome(page);
+  await page.getByRole("link", { name: "פרטיות ותנאי שימוש" }).click();
+  const heading = page.getByRole("heading", { level: 1, name: "פרטיות ותנאי שימוש" });
+  await expect(heading).toBeVisible();
+  await expect(page).toHaveURL(/\/#privacy$/);
+  await expect.poll(() => focused(page), "the page's heading takes focus").toBe("h1 פרטיות ותנאי שימוש");
+  for (const name of ["מה נשמר בשרת", "כתובת IP ויומנים", "מה נשמר בטלפון שלכם", "מה לא קורה", "תנאי שימוש", "שאלות"]) {
+    await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
+  }
+  expect(await checkA11y(page, "privacy and terms", heading)).toBe("checked");
+
+  await page.getByRole("link", { name: "חזרה למשחק" }).click();
+  const home = page.getByRole("heading", { level: 1, name: /טיק טאק אות/ });
+  await expect(home).toBeVisible();
+  await expect.poll(() => focused(page), "back home, the home heading takes focus").toMatch(/^h1 טיק טאק אות/);
+  // The address is left clean, without the fragment.
+  await expect(page).toHaveURL(/\/$/);
+  // The browser's back button opens the page again.
+  await page.goBack();
+  await expect(heading).toBeVisible();
+
+  // A link straight to the page opens it, with the game's connection up underneath.
+  await loadPage(page, "/#privacy");
+  await expect(heading).toBeVisible();
 });
