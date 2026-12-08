@@ -30,7 +30,7 @@
 ## Impact on players
 
 - **No ready pod:** nobody can join, and connected players' actions fail with `unavailable`.
-- **Over a per-address limit** (ADR 0130): a player sees in Hebrew that too many came from their network, and tries again once the window (a minute by default) ends: `too_many_attempts` (connections; the page keeps retrying by itself), `too_many_joins` (seats taken), `too_many_rooms` (rooms opened). Everyone behind one shared address shares the count.
+- **Over a per-address limit** (ADR 0130): a player sees in Hebrew that too many came from their network, and tries again once the window (a minute by default) ends: `too_many_attempts` (connections; the page keeps retrying by itself), `too_many_joins` (seats taken), `too_many_rooms` (rooms opened), `too_many_reports` (reports of a player, ADR 0134). Everyone behind one shared address shares the count.
 - **Redis full:** Redis refuses every write (`noeviction`): no room can be created or moved on, every game pod fails readiness, `GameNotReady` pages, and the load balancer stops sending players: the game is down. Keys still expire, lobbies within 10 minutes, but games in progress can't move, so theirs take up to `ROOM_TTL_SECONDS` (2 hours). Fix has the faster way back.
 - **A stalled room:** its countdown reaches zero and nothing happens. Clients ask with `room:sync` after 1.5 s.
 - **Validator down:** every answer needs a vote, so rounds are slower but still scored. In a game with bots and no second person to vote, those answers are rejected with no strike, and the bots sit the round out (ADR 0127). New rounds start as long as some pod has the categories cached or shared.
@@ -64,7 +64,7 @@
    - `max(game_validator_circuit_open) == 1`, or `sum by (reason) (rate(game_validator_calls_refused_total[5m])) > 0`: pods aren't asking the validator ([below](#the-validator-is-slow-or-refusing)).
    - `sum by (when) (increase(game_leaves_total[1h]))`: players leaving rooms (ADR 0131). `game` is a leave during a game; a jump in it right after a release can mean a game screen is broken and players give up.
    - `sum by (reason) (rate(game_connections_refused_total[5m]))`: players turned away. `not_ready`: pods starting, draining or without Redis. `origin`: the page's origin isn't in `ALLOWED_ORIGINS`. `per_ip`: over `MAX_CONNECTIONS_PER_IP`; if many players hit it at once, check `TRUSTED_PROXY_HOPS` is 1 behind the ALB (with 0, every player counts as the load balancer's address). `rate_limited`: over the address's `RATE_LIMIT_CONNECTIONS` (ADR 0130).
-   - `sum by (limit) (rate(game_address_limited_total[5m]))`: tries refused by the per-address limits, by `limit` (`connections`, `joins`, `rooms`); `sum by (type) (rate(game_rooms_created_total[5m]))`: rooms opened.
+   - `sum by (limit) (rate(game_address_limited_total[5m]))`: tries refused by the per-address limits, by `limit` (`connections`, `joins`, `rooms`, `reports`); `sum by (type) (rate(game_rooms_created_total[5m]))`: rooms opened.
    - `max(game_redis_memory_used_bytes) / max(game_redis_memory_max_bytes)`: how full Redis is.
 
 ### The validator is slow or refusing
@@ -110,12 +110,12 @@ More than 3 connections a minute refused for 10 minutes, labeled with the `reaso
 
 ### GameAddressLimited
 
-Tries refused by a per-address limit (`limit`: `joins` or `rooms`) at more than 3 a minute for 10 minutes (ADR 0130). The limits count in Redis, per client address (an IPv6 address by its /64) and window, across every pod. Tell a script from a crowd:
+Tries refused by a per-address limit (`limit`: `joins`, `rooms` or `reports`) at more than 3 a minute for 10 minutes (ADR 0130). The limits count in Redis, per client address (an IPv6 address by its /64) and window, across every pod. Tell a script from a crowd:
 - Which addresses, and how far over: `redis-cli --scan --pattern 'rb:limit:*'`, then `GET` and `PTTL` on the ones that matter. A count far above the limit (hundreds where the limit is 10) is a script; one just over it, with players reporting the message, is a shared address (a school, a mobile carrier's NAT).
 - Rooms opened against players: `sum by (type) (rate(game_rooms_created_total[5m]))` next to `game_players_connected`. Rooms rising with few players is a script.
 - Many addresses each just under the limit (rooms rising, few refusals) is an attack the per-address limits can't stop: watch [GameRedisMemoryHigh](#gameredismemoryhigh), and see Fix.
 
-A script needs nothing: it stays refused, and Redis holds one small key per address and limit. Real players refused: raise the limit in the environment's game values (`RATE_LIMIT_JOINS`, `RATE_LIMIT_ROOMS`, `RATE_LIMIT_CONNECTIONS`, `RATE_LIMIT_WINDOW_SECONDS`; apps/game/README.md), a change through a pull request. A load test from one machine gets refused too: raise the limits on its target for the test, or run the bots in the cluster (each pod its own address).
+A script needs nothing: it stays refused, and Redis holds one small key per address and limit. Real players refused: raise the limit in the environment's game values (`RATE_LIMIT_JOINS`, `RATE_LIMIT_ROOMS`, `RATE_LIMIT_CONNECTIONS`, `RATE_LIMIT_REPORTS`, `RATE_LIMIT_WINDOW_SECONDS`; apps/game/README.md), a change through a pull request. A load test from one machine gets refused too: raise the limits on its target for the test, or run the bots in the cluster (each pod its own address).
 
 ### GameRedisMemoryHigh
 

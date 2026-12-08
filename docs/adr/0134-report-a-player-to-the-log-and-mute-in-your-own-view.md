@@ -24,14 +24,14 @@
   - **The checks:**
     - The reporter holds a seat in the room, and hasn't left it or given it up; otherwise `not_in_room`.
     - The reported player is in the same room (they may have left it since), isn't the reporter, and isn't a bot; otherwise `not_allowed`.
-    - Each connection gets **3 tries in 10 minutes**, refused ones included; a fourth is refused with `too_many_reports`. A reconnect starts a new window, and the per-address limits on seats and connections (ADR 0130) bound how many new connections a client gets.
-    - **The same player again in the same room** is acknowledged without a second report, and costs no try.
+    - Each client address gets **`RATE_LIMIT_REPORTS` tries (10 by default) per window** (`RATE_LIMIT_WINDOW_SECONDS`, a minute), counted in Redis across every pod like ADR 0130's limits, refused and repeated ones included; more are refused with `too_many_reports` and the seconds left. A reconnect, or another pod, doesn't start a new count.
+    - **The same reporter reporting the same player again in the room** is acknowledged without a second line or count, from any connection or pod: Redis keeps each pair in a hash next to the room (`rb:room:<code>:r`), written in one step, which expires with the room.
   - **A report that passes writes one JSON log line**, `"msg":"player reported"`, with fixed fields only:
     - the room's code and type, its round and phase;
     - the reporter's and the reported player's ids and nicknames;
-    - the reported player's answer this round as the game stored it. Blocked text is included, since the log is where it's read. Before the first round, or before they answered, the answer is empty.
+    - the reported player's answer this round as the game stored it. Blocked text is included, since the log is where it's read. Before the first round, or before they answered, the answer is empty. Invisible and control characters in it are written out as `\u{…}`, so the line shows what was sent and can't hide or reorder text in a terminal.
   - **No free text:** nothing the reporter types reaches the log.
-  - **Nothing is stored** and the room doesn't change.
+  - **Nothing else is stored**, and the room doesn't change.
   - **`game_player_reports_total` counts** the reports that passed.
 - **Where to read reports:** `kubectl logs` on the game's pods, filtered on the message (runbook `game.md`). With no log store, a report lives as long as the pod that took it.
 - **The control:** a "⋯" at the end of each other person's row in the lobby and the standings opens a dialog with mute (first, and focused: it can be undone) and report (a separate tap: it can't). There's none on bots or on your own row.
@@ -45,7 +45,8 @@
 | Mute on the server (hide a player from one connection's snapshots) | Per-viewer snapshots would break the one broadcast per room the game is built on (ADR 0019). Mute only needs to change the muting player's own view |
 | Host kick | It takes a seat from a player on another player's word, and needs rules for quick play, where there's no host. A later decision |
 | A moderation API | A dependency, a cost and weak Hebrew support, and it would send players' text to a third party, which the privacy page says doesn't happen |
-| A per-address report limit in Redis, like ADR 0130's | Reports write nothing but a log line; a per-connection window, behind the per-address limit on new connections, bounds them without another Redis key per event |
+| A window per connection, in the pod's memory | A reconnect starts a new window, and each new connection can land on another pod, so a client could write many lines a minute across pods and push other lines out of a pod's log before anyone reads them. The per-address count costs one small key per address and window, like the other limits |
+| A repeat check per connection | A reconnect would log the same report again. The pair in Redis holds across connections and pods, and goes with the room |
 
 ## Consequences
 
@@ -55,6 +56,8 @@
   - No new store, dependency or cost.
 - **Bad / risks:**
   - Reports are lost with the pod until logs are collected.
+  - Each room with a report keeps one more small Redis key, the reported pairs, until the room expires.
+  - Players behind one shared address share the report limit, as they share the others.
   - Nothing acts on a report by itself.
   - Mute hides a player from the one browser that muted them, not from the room.
   - Nicknames and an answer now reach the game's log, which before held neither. The privacy page says so, and the log line's fields are fixed by a test.

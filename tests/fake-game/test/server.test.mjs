@@ -23,8 +23,9 @@ const game = {
 
 let app;
 let base;
+const logs = [];
 before(async () => {
-  app = createFakeGame({ categories: loadCategories(wordsDir()), web: webDir(), socketPath: "/socket.io", allowedOrigins: null, game });
+  app = createFakeGame({ categories: loadCategories(wordsDir()), web: webDir(), socketPath: "/socket.io", allowedOrigins: null, game, log: (_level, line) => logs.push(line) });
   base = `http://127.0.0.1:${await app.start(0, "127.0.0.1")}`;
 });
 after(() => app.close());
@@ -251,7 +252,7 @@ test("one seat per connection, resume with a new token, the old tab closed, the 
   await b.close();
 });
 
-test("a report over the WebSocket: the game's checks, once per player, the per-connection limit (ADR 0134)", async () => {
+test("a report over the WebSocket: the game's checks, logged once per reporter, reported player and room (ADR 0134)", async () => {
   const a = connect(base);
   const b = connect(base);
   const c = connect(base);
@@ -265,10 +266,15 @@ test("a report over the WebSocket: the game's checks, once per player, the per-c
   assert.deepEqual(await b.emit("player:report", { playerId: host.playerId }), { ok: true }); // again: no second report
   assert.deepEqual(await b.emit("player:report", { playerId: guest.playerId }), { ok: false, error: "not_allowed" });
   assert.deepEqual(await b.emit("player:report", { playerId: stranger }), { ok: false, error: "not_allowed" });
-  // Three tries in the window, the refused ones included.
-  assert.deepEqual(await b.emit("player:report", { playerId: "00000000-0000-4000-8000-000000000001" }), { ok: false, error: "too_many_reports" });
-  assert.deepEqual(await b.emit("player:report", { playerId: host.playerId }), { ok: true }); // a repeat still costs nothing
-  assert.deepEqual(await a.emit("player:report", { playerId: guest.playerId }), { ok: true }); // each connection on its own
+  assert.deepEqual(await a.emit("player:report", { playerId: guest.playerId }), { ok: true }); // the other way round is another report
+  const reported = logs.filter((l) => l.msg === "player reported" && l.room_id === host.roomCode);
+  assert.deepEqual(
+    reported.map((l) => [l.reporter_id, l.reported_id, l.reporter, l.reported]),
+    [
+      [guest.playerId, host.playerId, "אבי", "דנה"],
+      [host.playerId, guest.playerId, "דנה", "אבי"],
+    ],
+  );
   await Promise.all([a.close(), b.close(), c.close()]);
 });
 

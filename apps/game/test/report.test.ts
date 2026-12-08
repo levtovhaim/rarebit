@@ -1,8 +1,8 @@
 // Reporting a player (ADR 0134): a report that passes the room's checks writes one log line with fixed
-// fields and nothing a reporter typed, counts once, and stores nothing; the connection's own limits
-// (src/reports.ts) bound how many a client can send.
+// fields and nothing a reporter typed, counts once per reporter, reported player and room, and changes
+// nothing in the room. How many a client can send is the address's report limit (src/limits.ts).
 import { describe, expect, it } from "vitest";
-import { checkReport, MAX_REPORTS, recordReport, REPORT_WINDOW_MS } from "../src/reports.js";
+import { visible } from "../src/engine.js";
 import { engineHarness, privateRoom } from "./engine-harness.js";
 
 type Harness = ReturnType<typeof engineHarness>;
@@ -128,42 +128,46 @@ describe("a report", () => {
   });
 });
 
-describe("a connection's reports", () => {
-  const t = 1_700_000_000_000;
-
-  it("allows MAX_REPORTS in the window, then refuses until the oldest leaves it", () => {
-    let r = undefined as ReturnType<typeof checkReport>["reports"] | undefined;
-    for (let i = 0; i < MAX_REPORTS; i++) {
-      const c = checkReport(r, "ROOM", `p${i}`, t + i);
-      expect(c.verdict).toBe("new");
-      r = recordReport(c.reports, "ROOM", `p${i}`);
-    }
-    expect(checkReport(r, "ROOM", "p9", t + 10).verdict).toBe("limited");
-    expect(checkReport(r, "ROOM", "p9", t + REPORT_WINDOW_MS).verdict).toBe("new"); // the first one left the window
+describe("once per reporter, reported player and room", () => {
+  it("logs a repeat from the same reporter once, and the other way round on its own", async () => {
+    const { h, logs, code, host, guest } = await inRound();
+    expect(await h.engine.report(code, host, guest)).toBe(true);
+    expect(await h.engine.report(code, host, guest)).toBe(false); // a reconnect or another pod: the same
+    expect(await h.engine.report(code, guest, host)).toBe(true);
+    expect(reported(logs).map((l) => [l.reporter_id, l.reported_id])).toEqual([
+      [host, guest],
+      [guest, host],
+    ]);
+    expect(await reports(h)).toEqual(["game_player_reports_total 2"]);
   });
 
-  it("acknowledges a player reported again in the same room without a new report, but not in another room", () => {
-    const c = checkReport(undefined, "ROOM", "p1", t);
-    const r = recordReport(c.reports, "ROOM", "p1");
-    const again = checkReport(r, "ROOM", "p1", t + 1);
-    expect(again.verdict).toBe("again");
-    expect(again.reports.at).toHaveLength(1); // costs nothing
-    const elsewhere = checkReport(r, "OTHER", "p1", t + 2);
-    expect(elsewhere.verdict).toBe("new");
-    expect(elsewhere.reports).toEqual({ room: "OTHER", ids: [], at: [t, t + 2] }); // the window follows the connection
+  it("logs one line for two reports sent at once", async () => {
+    const { h, logs, code, host, guest } = await inRound();
+    const results = await Promise.all([h.engine.report(code, host, guest), h.engine.report(code, host, guest)]);
+    expect(results.sort()).toEqual([false, true]);
+    expect(reported(logs)).toHaveLength(1);
   });
 
-  it("counts a refused target against the window, but doesn't mark it reported", () => {
-    let r = undefined as ReturnType<typeof checkReport>["reports"] | undefined;
-    for (let i = 0; i < MAX_REPORTS; i++) r = checkReport(r, "ROOM", "self", t + i).reports; // never recorded
-    expect(r!.ids).toEqual([]);
-    expect(checkReport(r, "ROOM", "p1", t + 10).verdict).toBe("limited");
+  it("refuses before it remembers: a refused report doesn't use up the pair", async () => {
+    const { h, logs, code, host, guest } = await inRound();
+    await expect(h.engine.report(code, host, host)).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await h.engine.report(code, host, guest)).toBe(true);
+    expect(reported(logs)).toHaveLength(1);
+  });
+});
+
+describe("the answer as the log shows it", () => {
+  it("writes out invisible and control characters, and leaves letters, spaces and punctuation alone", () => {
+    expect(visible("אט\u{200b}לנטיס")).toBe("אט\\u{200b}לנטיס");
+    expect(visible("\u{202e}סיטנלטא")).toBe("\\u{202e}סיטנלטא");
+    expect(visible("a\u{7}b\u{2066}c")).toBe("a\\u{7}b\\u{2066}c");
+    expect(visible("ניו יורק, ארה\"ב - 'אמריקה'")).toBe("ניו יורק, ארה\"ב - 'אמריקה'");
   });
 
-  it("records a reported player only in the room the bookkeeping is for", () => {
-    const r = { room: "ROOM", ids: ["p1"], at: [t] };
-    expect(recordReport(r, "OTHER", "p2")).toBe(r);
-    expect(recordReport(r, "ROOM", "p1")).toBe(r);
-    expect(recordReport(r, "ROOM", "p2").ids).toEqual(["p1", "p2"]);
+  it("logs the reported answer with them written out", async () => {
+    const { h, logs, code, host, guest } = await inRound();
+    await h.engine.answer(code, guest, 1, "אט\u{200b}לנטיס");
+    await h.engine.report(code, host, guest);
+    expect(reported(logs)[0]!.reported_answer).toBe("אט\\u{200b}לנטיס");
   });
 });

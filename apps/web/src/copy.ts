@@ -28,8 +28,8 @@ export const ERRORS: Record<string, string> = {
   too_many_attempts: "יותר מדי ניסיונות חיבור מהרשת הזאת. ננסה שוב בעוד רגע…",
   too_many_joins: "יותר מדי כניסות לחדרים מהרשת הזאת. נסו שוב בעוד דקה.",
   too_many_rooms: "נפתחו יותר מדי חדרים מהרשת הזאת. נסו שוב בעוד דקה.",
-  // Reports, per connection (ADR 0134): by default 3 in 10 minutes.
-  too_many_reports: "דיווחתם כמה פעמים בזמן קצר. אפשר לדווח שוב בעוד כמה דקות.",
+  // Reports, a per-address limit like the ones above (ADR 0134): by default 10 a minute.
+  too_many_reports: "יותר מדי דיווחים מהרשת הזאת. אפשר לדווח שוב בעוד דקה.",
   connect_failed: "אין חיבור לשרת. בדקו את האינטרנט ונסו שוב.",
 };
 

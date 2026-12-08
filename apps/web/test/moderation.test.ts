@@ -275,9 +275,15 @@ describe("kept for a reload", () => {
     ["not JSON", "{"],
     ["no room", JSON.stringify({ muted: ["p2"], reported: [] })],
     ["ids that are not strings", JSON.stringify({ room: "K7Q2MX", muted: [1], reported: [] })],
-    ["more ids than a room has", JSON.stringify({ room: "K7Q2MX", muted: Array.from({ length: 17 }, (_, i) => `p${i}`), reported: [] })],
+    ["an id longer than the game makes", JSON.stringify({ room: "K7Q2MX", muted: ["x".repeat(65)], reported: [] })],
   ])("reads %s as no lists", (_name, value) => {
     if (value !== null) stored.set("rarebit.moderation", value);
     expect(loadModeration()).toEqual(noModeration);
+  });
+
+  it("keeps the newest 16 ids of a longer list", () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `p${i}`);
+    stored.set("rarebit.moderation", JSON.stringify({ room: "K7Q2MX", muted: ids, reported: ["p1"] }));
+    expect(loadModeration()).toEqual({ room: "K7Q2MX", muted: ids.slice(4), reported: ["p1"] });
   });
 });

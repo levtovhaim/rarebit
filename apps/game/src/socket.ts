@@ -9,7 +9,6 @@ import { ROOM_CODE } from "./ids.js";
 import type { LimitName, Limits } from "./limits.js";
 import type { Logger } from "./log.js";
 import type { Metrics } from "./metrics.js";
-import { checkReport, recordReport, type Reports } from "./reports.js";
 import { snapshot } from "./room.js";
 import { GameError } from "./store.js";
 
@@ -52,6 +51,7 @@ const COUNTED: Partial<Record<EventName, LimitName[]>> = {
   "quickplay:join": ["joins"],
   "room:rematch": ["joins"],
   "quickplay:bots": ["rooms"],
+  "player:report": ["reports"],
 };
 
 /** The error code a refused event gets back, by the limit it went over; the web UI shows each in Hebrew. */
@@ -59,6 +59,7 @@ const REFUSED: Record<LimitName, string> = {
   connections: "too_many_attempts",
   joins: "too_many_joins",
   rooms: "too_many_rooms",
+  reports: "too_many_reports",
 };
 
 interface SocketData {
@@ -70,8 +71,6 @@ interface SocketData {
   suggest?: { key: string; lookups: number; pending: boolean; shown: boolean };
   /** A rematch being asked for on this connection: a second ask waits for it instead of racing it (ADR 0123). */
   rematch?: Promise<Joined>;
-  /** The reports this connection made (ADR 0134). */
-  reports?: Reports;
 }
 
 /** Per round and connection: at most this many lookups, one at a time, and one suggestion shown. */
@@ -299,16 +298,12 @@ export function attachSockets(
       return seat(joined, false);
     });
 
-    // A report of another player in this room (ADR 0134): a log line, never stored. Limited per connection,
-    // and once per reported player and room; a repeat is acknowledged without a second line.
+    // A report of another player in this room (ADR 0134): a log line, once per reporter, reported player and
+    // room; a repeat is acknowledged without a second one. Each try counts against the address's report
+    // limit (COUNTED), which a reconnect doesn't reset.
     on("player:report", async ({ playerId: target }) => {
       const { code, playerId } = bound();
-      const checked = checkReport(data.reports, code, target, now());
-      data.reports = checked.reports;
-      if (checked.verdict === "again") return;
-      if (checked.verdict === "limited") throw new GameError("too_many_reports");
       await engine.report(code, playerId, target);
-      data.reports = recordReport(data.reports, code, target);
     });
 
     on("room:sync", async () => {

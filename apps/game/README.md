@@ -69,7 +69,7 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `room:leave` | `{}` | the seat is given up for good, its token dropped (ADR 0131). Before the game the player is gone; during it they're out (`left`), keeping their points but ranked last and out of the win, with no strikes and nothing waiting on them (their answer leaves a running vote); from the final ranking they stay in it as they finished, only disconnected, and the seat can't be resumed or move to a rematch. A leave that lands while a sweep scores the round counts as if it came first. When no person is left in the room (a game with bots), it ends at once. Asking again does nothing |
 | `room:sync` | `{}` | `state, myAnswer`, for a client that suspects it missed an event (`myAnswer` as in `room:resume`) |
 | `room:rematch` | `{}` | `roomCode, playerId, token, state`: from an ended room, a seat in a new private room with the same players (ADR 0123). The first to ask opens it and hosts it, the next ones join it; asking again gives the same seat with a new token |
-| `player:report` | `{ playerId }` | `{}`: a report of another person in the room, written to the log as one `"msg":"player reported"` line and counted; nothing is stored and the room doesn't change (ADR 0134). The reporter must still hold the seat (`not_in_room`); the reported player must be someone else in the room, who may have left it since, and not a bot (`not_allowed`). The same player again in the same room is acknowledged without a second report. Mute has no event: it stays in the browser |
+| `player:report` | `{ playerId }` | `{}`: a report of another person in the room, written to the log as one `"msg":"player reported"` line and counted; nothing is stored and the room doesn't change (ADR 0134). The reporter must still hold the seat (`not_in_room`); the reported player must be someone else in the room, who may have left it since, and not a bot (`not_allowed`). The same reporter reporting the same player again in the room is acknowledged without a second line or count: Redis keeps each pair with the room, so a reconnect or another pod doesn't log it twice. Mute has no event: it stays in the browser |
 
 | Server → client | Payload |
 |---|---|
@@ -93,12 +93,12 @@ Limits:
 - a frame is at most 16 KiB; a nickname at most 64 characters as sent (2–16 after cleaning), an answer 256 as sent (64 kept);
 - 10 events in a burst, then 5 a second, per connection;
 - after 5 joins or resumes refused with `not_found` or `bad_token`, the server closes the connection;
-- 3 `player:report` tries in 10 minutes per connection, refused ones included (a repeat for a player already reported in the room costs none); more are refused with `too_many_reports`;
 - each pod accepts `MAX_CONNECTIONS_PER_IP` connections per client address; more fail to connect with `too_many_connections`;
 - per client address across all pods, counted in Redis in fixed windows of `RATE_LIMIT_WINDOW_SECONDS` (ADR 0130):
   - `RATE_LIMIT_CONNECTIONS` connection attempts; more fail to connect with `too_many_attempts`. A refused connection is closed once the refusal is sent, and a connection gets one handshake: a second on the same WebSocket is refused (`too_many_attempts`) and closed;
   - `RATE_LIMIT_JOINS` seats taken (`room:create`, `room:join`, `quickplay:join`, `room:rematch`); more are refused with `too_many_joins`;
   - `RATE_LIMIT_ROOMS` rooms opened (`room:create`, and `quickplay:bots`, which takes its room out of matchmaking); more are refused with `too_many_rooms`;
+  - `RATE_LIMIT_REPORTS` `player:report` tries, refused and repeated ones included; more are refused with `too_many_reports` (ADR 0134);
   - a refused request's reply carries `retryAfterSeconds`, the time left in its window. `room:resume` isn't counted (a drain moves every player at once), and neither are a room's own actions. An IPv6 address counts by its /64, the block one home or phone gets. When Redis can't be asked, the try goes through: the per-pod cap and the per-connection event limit still hold.
 
 Error codes:
@@ -153,7 +153,7 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_redis_memory_max_bytes` | | Redis's `maxmemory` (0: no cap); at the cap Redis refuses writes (ADR 0130) |
 | `game_rooms_created_total` | `type` | rooms opened: `private` (`room:create`, a rematch's room included) or `public` (quick play) |
 | `game_rate_limited_total` | | events refused by the per-connection rate limit |
-| `game_address_limited_total` | `limit` | tries refused by a per-address limit (ADR 0130): `connections`, `joins` or `rooms` |
+| `game_address_limited_total` | `limit` | tries refused by a per-address limit (ADR 0130): `connections`, `joins`, `rooms` or `reports` |
 | `game_connections_refused_total` | `reason` | WebSocket connections refused: `not_ready` (starting, draining or without Redis), `origin` (not in `ALLOWED_ORIGINS`), `per_ip` (over `MAX_CONNECTIONS_PER_IP`), `rate_limited` (over `RATE_LIMIT_CONNECTIONS`, or a second handshake on one WebSocket) |
 | `game_draining` | | 1 during shutdown |
 
@@ -193,10 +193,11 @@ Environment variables, checked at startup; the process exits listing every probl
 | `ROOM_TTL_SECONDS` | `7200` | 300–86400: a game's keys expire this long after its last change |
 | `LOBBY_TTL_SECONDS` | `600` | 60–86400: the same for a room that hasn't started, or has ended |
 | `MAX_CONNECTIONS_PER_IP` | `20` | 1–10000, per pod |
-| `RATE_LIMIT_WINDOW_SECONDS` | `60` | 1–3600: the window the three limits below count in, per client address across all pods (ADR 0130) |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | 1–3600: the window the four limits below count in, per client address across all pods (ADR 0130) |
 | `RATE_LIMIT_CONNECTIONS` | `120` | 1–100000 connection attempts per window |
 | `RATE_LIMIT_JOINS` | `30` | 1–100000 seats taken per window |
-| `RATE_LIMIT_ROOMS` | `10` | 1–100000 rooms opened (or quick-play rooms started with bots) per window, at most `RATE_LIMIT_JOINS`. The defaults leave room for a class or an office behind one address; the local stack, kind and previews raise all three, since their players and bots share one address. |
+| `RATE_LIMIT_ROOMS` | `10` | 1–100000 rooms opened (or quick-play rooms started with bots) per window, at most `RATE_LIMIT_JOINS`. The defaults leave room for a class or an office behind one address; the local stack, kind and previews raise these three, since their players and bots share one address. |
+| `RATE_LIMIT_REPORTS` | `10` | 1–100000 `player:report` tries per window (ADR 0134): reports are log lines, so a flood can't push other lines out of a pod's log |
 | `TRUSTED_PROXY_HOPS` | required | 0–5: how many proxies in front of the pod append to `X-Forwarded-For`: behind the ALB 1, behind the local stack's nginx 1, connected directly 0 (the peer address counts). No default: a wrong value behind a load balancer counts every player as the load balancer's address, and `MAX_CONNECTIONS_PER_IP` then refuses all but a few dozen per pod. |
 | `DRAIN_DELAY_SECONDS` | `15` | 0–60: how long readiness fails before players are told to reconnect |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `10` | 1–300: after that and the 1 s for clients to hear `server:draining`, the process gives up waiting and exits 1 |

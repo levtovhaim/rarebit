@@ -60,6 +60,7 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
   if (!categories.some((c) => c.letters.length > 0)) throw new Error("no playable category: every letter has fewer than 3 words");
   const byId = new Map(categories.map((c) => [c.id, c]));
   const rooms = new Map();
+  const reports = new Set(); // "<room>:<reporter>:<reported>": the reports already logged (ADR 0134)
   const cancels = new Map(); // room code -> cancels its timer
   let openQuickplay = null;
   let closed = false;
@@ -516,7 +517,8 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
     /**
      * A report of another player in the room (ADR 0134), with the game's checks: the reporter still holds
      * a seat in it; the reported player is someone else in it, not a bot. Nothing changes in the room. The
-     * game writes one log line for it; the fake returns the nicknames, and the server logs that much.
+     * game writes one log line for it; the fake returns the nicknames, and the server logs that much. The
+     * same reporter and reported player again in the room returns null: acknowledged, not logged again.
      */
     report(code, reporterId, reportedId) {
       const room = rooms.get(code);
@@ -524,6 +526,9 @@ export function createEngine({ categories, config, emit, now = Date.now, schedul
       if (!reporter || reporter.left || reporter.gaveUp) throw new GameError("not_in_room");
       const reported = room.players.find((p) => p.id === reportedId);
       if (!reported || reported.id === reporterId || reported.bot === true) throw new GameError("not_allowed");
+      const pair = `${code}:${reporterId}:${reportedId}`;
+      if (reports.has(pair)) return null;
+      reports.add(pair);
       return { reporter: reporter.nickname, reported: reported.nickname };
     },
 

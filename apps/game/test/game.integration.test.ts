@@ -579,24 +579,6 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(state.players.map((p: any) => p.id)).not.toContain(joined.playerId);
   });
 
-  it("takes a report of another player in the room once, and limits each connection's reports (ADR 0134)", async () => {
-    const a = await pod("a");
-    const { host, guest, created, joined } = await privateRoom(a, a);
-    const stranger = await player(a);
-    expect((await call(stranger, "player:report", { playerId: created.playerId })).error).toBe("not_in_room");
-    expect(await call(guest, "player:report", { playerId: created.playerId })).toEqual({ ok: true });
-    // The same player again: acknowledged, and not reported a second time.
-    expect(await call(guest, "player:report", { playerId: created.playerId })).toEqual({ ok: true });
-    expect((await call(guest, "player:report", { playerId: joined.playerId })).error).toBe("not_allowed");
-    expect((await call(guest, "player:report", { playerId: crypto.randomUUID() })).error).toBe("not_allowed");
-    // Three tries in the window, the refused ones included: a fourth is refused for the limit.
-    expect((await call(guest, "player:report", { playerId: crypto.randomUUID() })).error).toBe("too_many_reports");
-    // Each connection has its own window.
-    expect(await call(host, "player:report", { playerId: joined.playerId })).toEqual({ ok: true });
-    const metrics = await (await fetch(`http://127.0.0.1:${a.port}/metrics`)).text();
-    expect(metrics).toContain("game_player_reports_total 2");
-  });
-
   it("gives a new token on resume, and closes the connection that held the seat", async () => {
     const [a, b] = [await pod("a"), await pod("b")];
     const { host, created } = await privateRoom(a, a);
@@ -682,6 +664,50 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     await endLimitWindows();
     expect((await call(onB, "room:create", { nickname: "גיל" })).ok).toBe(true);
     expect((await call(onA, "quickplay:join", { nickname: "נועה" })).ok).toBe(true);
+  });
+
+  /** game_player_reports_total from the pod's /metrics. */
+  async function reports(p: Pod): Promise<number> {
+    const text = await (await fetch(`http://127.0.0.1:${p.port}/metrics`)).text();
+    return Number(/^game_player_reports_total (\d+)$/m.exec(text)?.[1] ?? "0");
+  }
+
+  // ADR 0134: a report passes the game's checks once per reporter, reported player and room, on any pod and
+  // connection, and every try counts against the address's report limit in Redis.
+  it("logs a report once per pair across pods and reconnects, and limits an address's report tries", async () => {
+    const limits = { RATE_LIMIT_WINDOW_SECONDS: String(LIMIT_WINDOW_SECONDS), RATE_LIMIT_REPORTS: "5" };
+    const [a, b] = [await pod("a", testConfig(limits)), await pod("b", testConfig(limits))];
+    const { host, guest, created, joined } = await privateRoom(a, b);
+    const stranger = await player(a);
+    expect((await call(stranger, "player:report", { playerId: created.playerId })).error).toBe("not_in_room"); // try 1
+    expect(await call(guest, "player:report", { playerId: created.playerId })).toEqual({ ok: true }); // try 2
+    expect(await reports(b)).toBe(1);
+
+    // The guest comes back on the other pod and reports the host again: acknowledged, not logged or counted again.
+    const closed = new Promise((resolve) => guest.once("disconnect", resolve));
+    const back = await player(a);
+    expect((await call(back, "room:resume", { roomCode: created.roomCode, playerId: joined.playerId, token: joined.token })).ok).toBe(true);
+    await closed; // the old connection, on pod b
+    expect(await call(back, "player:report", { playerId: created.playerId })).toEqual({ ok: true }); // try 3
+    expect(await reports(a)).toBe(0);
+    expect((await call(back, "player:report", { playerId: joined.playerId })).error).toBe("not_allowed"); // try 4: self
+
+    // The other way round is another report.
+    expect(await call(host, "player:report", { playerId: joined.playerId })).toEqual({ ok: true }); // try 5
+    expect(await reports(a)).toBe(1);
+    const reported = `rb:room:${created.roomCode}:r`;
+    expect((await redis.hKeys(reported)).sort()).toEqual([`${created.playerId}:${joined.playerId}`, `${joined.playerId}:${created.playerId}`].sort());
+    expect(await redis.pTTL(reported)).toBeGreaterThan(0);
+
+    // A sixth try from the address is refused on either pod, before any other check, with the window's remaining time.
+    for (const s of [host, await player(b)]) {
+      const refused = await call(s, "player:report", { playerId: joined.playerId });
+      expect(refused).toMatchObject({ ok: false, error: "too_many_reports" });
+      expect(refused.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+      expect(refused.retryAfterSeconds).toBeLessThanOrEqual(LIMIT_WINDOW_SECONDS);
+    }
+    expect(await limited(a)).toEqual({ reports: 1 });
+    expect(await limited(b)).toEqual({ reports: 1 });
   });
 
   it("counts each address on its own (by X-Forwarded-For behind a proxy)", async () => {

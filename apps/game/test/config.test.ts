@@ -16,7 +16,7 @@ describe("loadConfig", () => {
     expect(c).toMatchObject({ MAX_CONNECTIONS_PER_IP: 20, TRUSTED_PROXY_HOPS: 1, DRAIN_DELAY_SECONDS: 15, SHUTDOWN_TIMEOUT_SECONDS: 10 });
     expect(c).toMatchObject({ VALIDATOR_MAX_IN_FLIGHT: 32, VALIDATOR_MAX_QUEUED: 256, VALIDATOR_BUDGET_MS: 4000 });
     expect(c.allowedOrigins).toEqual(["https://rarebit.example"]);
-    expect(c).toMatchObject({ RATE_LIMIT_WINDOW_SECONDS: 60, RATE_LIMIT_CONNECTIONS: 120, RATE_LIMIT_JOINS: 30, RATE_LIMIT_ROOMS: 10 });
+    expect(c).toMatchObject({ RATE_LIMIT_WINDOW_SECONDS: 60, RATE_LIMIT_CONNECTIONS: 120, RATE_LIMIT_JOINS: 30, RATE_LIMIT_ROOMS: 10, RATE_LIMIT_REPORTS: 10 });
   });
 
   it("takes the per-address limits, a room limit up to the seat limit", () => {

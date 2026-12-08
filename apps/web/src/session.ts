@@ -7,7 +7,10 @@ import type { Seat } from "./store";
 const SEAT = "rarebit.seat";
 const NICKNAME = "rarebit.nickname";
 const MODERATION = "rarebit.moderation";
-/** More ids than a room has players (8): a longer list wasn't written by this page. */
+/**
+ * The most ids kept per list. A room seats 8 at once, but players who leave free their seats, so a long
+ * lobby can show more people: a longer list keeps its newest ids instead of being dropped.
+ */
 const MAX_IDS = 16;
 
 function read(key: string): string | null {
@@ -55,9 +58,9 @@ export function saveNickname(nickname: string): void {
 export function loadModeration(): Moderation {
   try {
     const m = JSON.parse(read(MODERATION) ?? "null") as Partial<Moderation> | null;
-    const ids = (v: unknown) => Array.isArray(v) && v.length <= MAX_IDS && v.every((id) => typeof id === "string" && id.length <= 64);
+    const ids = (v: unknown): v is string[] => Array.isArray(v) && v.every((id) => typeof id === "string" && id.length <= 64);
     return m && typeof m.room === "string" && ids(m.muted) && ids(m.reported)
-      ? { room: m.room, muted: m.muted as string[], reported: m.reported as string[] }
+      ? { room: m.room, muted: m.muted.slice(-MAX_IDS), reported: m.reported.slice(-MAX_IDS) }
       : noModeration;
   } catch {
     return noModeration;
