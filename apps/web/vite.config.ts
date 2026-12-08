@@ -1,10 +1,19 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vitest/config";
+import { defineConfig, type Plugin } from "vitest/config";
+import { fillPage, locale } from "./src/locale";
+
+// The page shell's language, direction, title, description and noscript text come from the locale
+// (src/locale.ts, ADR 0136): index.html holds %LOCALE_*% placeholders, filled first, before any other
+// plugin reads the page. A placeholder the locale has no value for fails the build (and the dev server).
+const localePage: Plugin = {
+  name: "rarebit-locale-page",
+  transformIndexHtml: { order: "pre", handler: (html) => fillPage(html, locale) },
+};
 
 export default defineConfig({
   // Relative asset URLs: the same build works at / and under a path prefix (a path-based preview).
   base: "./",
-  plugins: [react()],
+  plugins: [localePage, react()],
   // assetsInlineLimit 0: every asset is a file, never a data: URL inlined into the CSS. The page's
   // Content-Security-Policy allows fonts from its own origin only (apps/web/nginx.conf), and Vite
   // would inline the smallest font subsets; as files they're also cached once across builds.
