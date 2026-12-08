@@ -21,7 +21,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 |---|---|---|
 | CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120, 0126, 0132, 0133, 0138 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
 | Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
-| Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118, 0125 | [04](../tour/04-runtime-on-eks.md) |
+| Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118, 0125, 0135 | [04](../tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086, 0124 | [05](../tour/05-gitops-promotion-previews.md) |
 | Observability, alerts and autoscaling | 0053, 0055, 0059, 0100, 0101, 0105–0107, 0110, 0112, 0113 | [06](../tour/06-observability-alerts-autoscaling.md) |
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
@@ -148,5 +148,6 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0131](0131-leaving-a-game-in-progress.md) | Leaving a game in progress gives the seat up for good: its token is dropped, the leaver keeps their points but ranks last and can't win, nothing waits on them, the host role moves on, and a room with no person left ends at once | accepted |
 | [0132](0132-one-report-for-any-red-check-on-main.md) | One issue for any red check on `main`, `ci: a check failed on main`, commented on while open; a macOS leg GitHub dropped without a runner doesn't fail `main`'s `ci-ok` | accepted |
 | [0133](0133-integration-tests-fail-in-ci-without-their-service.md) | Integration suites fail when their service's URL is missing in CI or under a `make *-integration` target, and skip with a banner anywhere else; deadline tests move the deadline by Redis's clock instead of sleeping until it | accepted |
+| [0135](0135-an-alert-when-prod-is-still-up-in-the-morning.md) | An alert when prod is still up in the morning: a PrometheusRule fires between 05:00 and 09:00 UTC on a cluster with EC2 nodes that is more than 6 hours old, as a ticket to Slack; it can't read `KEEP_ALIVE_UNTIL`, so it informs | accepted |
 | [0136](0136-the-web-ui-strings-in-one-locale-map.md) | The web UI's strings in one locale map: a file per language under `apps/web/src/locales/`, keyed by id, with its `lang` and `dir`; the page shell is filled from it at build; a unit test fails on a Hebrew letter anywhere else in `src/` | accepted |
 | [0138](0138-a-unit-test-coverage-floor-per-app.md) | Each app's unit tests keep their coverage at or above a floor in `ci/coverage-floors.json` (line coverage of `src/` from vitest, statement coverage from `go test`), checked by `ci/coverage-floor.sh` in `make game`, `bots`, `web` and `validator`; the floors start half a point below today, rounded down, and rise by hand | accepted |
