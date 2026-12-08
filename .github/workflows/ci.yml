@@ -216,7 +216,7 @@ jobs:
 
   # The C++ code on every OS it ships for (ADR 0064): Linux and Windows on every pull request and in the merge
   # queue, and macOS too on main and in manual runs (ADR 0103). GitHub's macOS pool drops jobs often enough to
-  # block merges for capacity alone; main runs many times a day, and report-on-main reports a red build there.
+  # block merges for capacity alone; main runs many times a day, and report-on-main reports a red run there.
   native:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'native')
@@ -455,56 +455,9 @@ jobs:
       RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
       INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
 
-  # On main, a red or dropped run of a check whose macOS leg pull requests don't run (native, ADR 0103;
-  # e2e-fake, ADR 0120) opens an issue for that check, or comments on its open one, so it doesn't wait for the
-  # next pull request that touches the check's paths.
-  report-on-main:
-    name: report a failure on main
-    needs: [runners, native, e2e-fake]
-    if: >-
-      always() && github.event_name == 'push' &&
-      (needs.native.result == 'failure' || needs.native.result == 'cancelled' ||
-      needs.e2e-fake.result == 'failure' || needs.e2e-fake.result == 'cancelled')
-    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
-    timeout-minutes: 5
-    permissions:
-      issues: write
-    steps:
-      - name: Open an issue for each failed check, or comment on its open one
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          SHA: ${{ github.sha }}
-          NATIVE: ${{ needs.native.result }}
-          E2E_FAKE: ${{ needs.e2e-fake.result }}
-        run: |
-          report() {
-            local title=$1 body=$2 open
-            open="$(gh issue list --state open --search "\"$title\" in:title" --json number,title |
-              jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')"
-            if [ -n "$open" ]; then
-              gh issue comment "$open" --body "$body"
-            else
-              gh issue create --title "$title" --body "$body"
-            fi
-          }
-          case "$NATIVE" in
-            failure | cancelled)
-              report "native: the build failed on main" \
-                "The native check was ${NATIVE} on main at ${SHA:0:7} (macOS runs only on main, ADR 0103): ${RUN_URL}"
-              ;;
-          esac
-          case "$E2E_FAKE" in
-            failure | cancelled)
-              report "e2e-fake: the browser tests failed on main" \
-                "The e2e-fake check was ${E2E_FAKE} on main at ${SHA:0:7} (macOS runs only on main, ADR 0120): ${RUN_URL}"
-              ;;
-          esac
-
   ci-ok:
     name: ci-ok
-    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, report-on-main, validator, game, web, bots, e2e, e2e-fake, images, preview, promote]
+    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, validator, game, web, bots, e2e, e2e-fake, images, preview, promote]
     # always(), not !cancelled(): GitHub counts a skipped required check as passed, so ci-ok must run,
     # and fail, when the run is cancelled or a job it waits for failed.
     if: always()
@@ -513,6 +466,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # the run's jobs, for the macOS legs GitHub dropped
     steps:
       # GitHub's merge commit and its base (HEAD^1), with deploy/ for the promotion check below.
       - name: Check out ci/ and deploy/
@@ -534,10 +488,61 @@ jobs:
         run: |
           git show 'HEAD^1:ci/promotion-guard.sh' >"$RUNNER_TEMP/promotion-guard.sh"
           bash "$RUNNER_TEMP/promotion-guard.sh" 'HEAD^1'
+      # GitHub's hosted macOS pool sometimes queues a job, then cancels it without ever giving it a runner (ADR 0103).
+      # Such a drop isn't a failure of the code: main's next push runs it again (ADR 0132). Only main and manual runs
+      # have a macOS leg. A failed API call fails ci-ok. Not in a cancelled run: a macOS leg still queued when someone
+      # cancels looks like a drop, and a cancelled run must fail ci-ok.
+      - name: List the macOS legs GitHub dropped
+        id: dropped
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !cancelled()
+        shell: bash # -eo pipefail: a failed page fails the step, instead of passing a partial list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[]' |
+            jq -s . >"$RUNNER_TEMP/jobs.json"
+          checks="$(bash ci/run-jobs.sh dropped-checks "$RUNNER_TEMP/jobs.json")"
+          # A warning per dropped leg on the run's page (names come from main's own workflows; % escaped as GitHub asks).
+          bash ci/run-jobs.sh dropped "$RUNNER_TEMP/jobs.json" | sed 's/%/%25/g; s/^/::warning title=GitHub dropped a macOS leg (no runner)::/'
+          echo "checks=$checks" >>"$GITHUB_OUTPUT"
       - name: Decide
         env:
           NEEDS: ${{ toJSON(needs) }}
           CHECKS: ${{ needs.changes.outputs.checks }}
           IMAGES: ${{ needs.changes.outputs.images }}
           EVENT: ${{ github.event_name }}
+          DROPPED: ${{ steps.dropped.outputs.checks }}
         run: bash ci/ci-ok.sh
+
+  # On main, a red ci-ok opens one issue, "ci: a check failed on main", or comments on the open one: every failed job
+  # with its failed steps, and the run's link (ADR 0132). A macOS leg GitHub dropped isn't a failure: ci-ok passes
+  # over it, and a report names it apart. A run someone cancelled reports nothing. It runs after ci-ok, so ci-ok
+  # doesn't wait for it; on main only, so ci/ is main's own, merged copy.
+  report-on-main:
+    name: report a failure on main
+    needs: [runners, ci-ok]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && !cancelled() && needs.ci-ok.result == 'failure'
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the run's jobs
+      issues: write
+    steps:
+      - name: Check out ci/
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          SHA: ${{ github.sha }}
+        run: bash ci/report-on-main.sh

@@ -38,7 +38,7 @@ verdict() {
   local name=$1 want=$2 checks=$3 rc=0
   shift 3
   env -u GITHUB_STEP_SUMMARY CI_CHECKS="$tmp/checks.yaml" CHECKS="$checks" NEEDS="$(needs "$@")" \
-    IMAGES="${IMAGES-[]}" EVENT="${EVENT-pull_request}" bash "$script" >"$tmp/out" 2>&1 || rc=$?
+    IMAGES="${IMAGES-[]}" EVENT="${EVENT-pull_request}" DROPPED="${DROPPED-}" bash "$script" >"$tmp/out" 2>&1 || rc=$?
   if [ "$rc" = "$want" ]; then
     pass=$((pass + 1))
   else
@@ -86,16 +86,29 @@ verdict "a preview cancelled" 1 '["web"]' $ok game=skipped web=success preview=c
 EVENT=push verdict "main's promotion opened" 0 '[]' $ok game=success web=success promote=success
 EVENT=push verdict "nothing to promote" 0 '[]' $ok game=success web=success promote=skipped
 EVENT=push verdict "a promotion that failed" 1 '[]' $ok game=success web=success promote=failure
-# The report on main (ADRs 0103, 0120): skipped on pull requests and on a green main; on main it must succeed.
-# The checks it reports on (native, e2e-fake) run their macOS leg on main only, so a pull request's ci-ok
-# never waits for macOS: the matrix job's one result is its Linux and Windows legs.
-verdict "no report on a pull request" 0 '["web"]' $ok game=skipped web=success report-on-main=skipped
-EVENT=push verdict "a failure on main, reported" 1 '[]' $ok game=success web=failure report-on-main=success
-EVENT=push verdict "a report that failed" 1 '[]' $ok game=success web=success report-on-main=failure
-EVENT=push verdict "a report that was cancelled" 1 '[]' $ok game=success web=success report-on-main=cancelled
-EVENT=push verdict "a green main, no report" 0 '[]' $ok game=success web=success report-on-main=skipped
-# The job's old name is no report: a job ci-ok doesn't know as one must succeed, so a skipped one fails.
+# The report on main runs after ci-ok (ADR 0132), so ci-ok doesn't wait for it: a job of that name here is one
+# ci-ok doesn't know, and must succeed. The same for the job's older name.
+verdict "the report isn't a job ci-ok waits for" 1 '["web"]' $ok game=skipped web=success report-on-main=skipped
 verdict "the old report name isn't special" 1 '["web"]' $ok game=skipped web=success native-on-main=skipped
+
+# A macOS leg GitHub dropped (queued, then cancelled without a runner: ADRs 0103, 0132), on main or in a manual
+# run. GitHub gives the matrix job abandoned (seen on main) or cancelled, and ci/run-jobs.sh lists the check in
+# DROPPED when its dropped legs are the only ones that didn't pass. Such a check passes; anything else still fails.
+EVENT=push DROPPED='["game"]' verdict "main: a dropped macOS leg (abandoned)" 0 '[]' $ok game=abandoned web=success
+EVENT=push DROPPED='["game"]' verdict "main: a dropped macOS leg (cancelled)" 0 '[]' $ok game=cancelled web=success
+EVENT=workflow_dispatch DROPPED='["game","web"]' verdict "a manual run: two checks dropped" 0 '[]' $ok game=abandoned web=cancelled
+EVENT=push DROPPED='["game"]' verdict "main: dropped, but the check failed too" 1 '[]' $ok game=failure web=success
+EVENT=push DROPPED='["game"]' verdict "main: dropped, but the check was skipped" 1 '[]' $ok game=skipped web=success
+EVENT=push DROPPED='["game"]' verdict "main: another check abandoned, not dropped" 1 '[]' $ok game=success web=abandoned
+EVENT=push DROPPED='[]' verdict "main: abandoned, no drop listed" 1 '[]' $ok game=abandoned web=success
+EVENT=push verdict "main: abandoned, and no DROPPED at all" 1 '[]' $ok game=abandoned web=success
+EVENT=push DROPPED='["lint"]' verdict "main: a job every run needs is never a drop" 1 '[]' runners=success changes=success lint=cancelled game=success web=success
+IMAGES='["web"]' EVENT=push DROPPED='["images"]' verdict "main: an image build is never a drop" 1 '[]' $ok game=success web=success images=cancelled
+EVENT=push DROPPED='"game"' verdict "main: DROPPED that isn't a list" 1 '[]' $ok game=abandoned web=success
+EVENT=push DROPPED='["game web"]' verdict "main: DROPPED with a name that isn't a check's" 1 '[]' $ok game=abandoned web=abandoned
+DROPPED='["web"]' verdict "a pull request ignores DROPPED" 1 '["web"]' $ok game=skipped web=abandoned
+EVENT=merge_group DROPPED='["web"]' verdict "the merge queue ignores DROPPED" 1 '["web"]' $ok game=success web=cancelled
+EVENT=schedule DROPPED='["web"]' verdict "any other event ignores DROPPED" 1 '[]' $ok game=success web=abandoned
 
 # When the picked checks are unknown, every check must have passed.
 verdict "the changes job failed" 1 '' runners=success changes=failure lint=success game=skipped web=skipped

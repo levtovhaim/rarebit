@@ -15,6 +15,11 @@
 #              The images job may skip only when that list is empty; anything else means it had to succeed.
 #   EVENT      the run's event. On anything but pull_request (the merge queue, main, a manual run),
 #              every check counts as picked, whatever CHECKS says: those runs run every check.
+#   DROPPED    on main and in manual runs, the checks whose only jobs that didn't pass were macOS legs GitHub dropped
+#              (queued, then cancelled without a runner: ci/run-jobs.sh dropped-checks), as a JSON list. Such a check
+#              passes when its result is cancelled or abandoned, which is what GitHub makes of a matrix with a dropped
+#              leg: a capacity drop isn't a failure of the code (ADR 0132). Read on push and workflow_dispatch only, the
+#              events with a macOS leg; anything but a list of names counts as no drop.
 #   CI_CHECKS  the checks file (default: checks.yaml next to this script)
 #
 # Prints a table of each job's verdict on stdout (and in the job summary when GITHUB_STEP_SUMMARY is
@@ -46,8 +51,19 @@ else
   picked=("${checks[@]}")
 fi
 
+# The checks whose macOS leg GitHub dropped (ADR 0132): main and manual runs only, the runs with a macOS leg.
+dropped=()
+case "${EVENT:-}" in
+  push | workflow_dispatch)
+    if jq -e 'type == "array" and all(.[]; type == "string" and test("^[a-z0-9-]+$"))' <<<"${DROPPED:-}" >/dev/null 2>&1; then
+      mapfile -t dropped < <(jq -r '.[]' <<<"$DROPPED")
+    fi
+    ;;
+esac
+
 is_check() { [[ " ${checks[*]} " == *" $1 "* ]]; }
 is_picked() { [[ " ${picked[*]-} " == *" $1 "* ]]; }
+is_dropped() { [[ " ${dropped[*]-} " == *" $1 "* ]]; }
 
 rows=()
 fail=0
@@ -71,13 +87,6 @@ while IFS=$'\t' read -r job result; do
       success | skipped) ok=yes ;;
     esac
     why="delivery: runs when there's something to deliver"
-  elif [ "$job" = report-on-main ]; then
-    # A report, not a check (ADRs 0103, 0120): on main, when native or e2e-fake failed, it opens or updates an
-    # issue. Skipped on every other run; when it runs, it must succeed, or nobody hears about the failure.
-    case "$result" in
-      success | skipped) ok=yes ;;
-    esac
-    why="report: runs on main when native or e2e-fake failed"
   elif [ "$job" = images ]; then
     # The image builds (ADR 0061), one per service the changes job listed.
     if jq -e 'type == "array" and length == 0' <<<"${IMAGES:-}" >/dev/null 2>&1; then
@@ -89,6 +98,11 @@ while IFS=$'\t' read -r job result; do
       [ "$result" = success ] && ok=yes
       why="images to build: ${IMAGES:-unknown}"
     fi
+  elif is_check "$job" && is_dropped "$job" && { [ "$result" = cancelled ] || [ "$result" = abandoned ]; }; then
+    # Its only legs that didn't pass were macOS legs GitHub never gave a runner (ADRs 0103, 0132): the next push
+    # to main runs them again, and a real failure in any leg (macOS included) still fails.
+    ok=yes
+    why="GitHub dropped its macOS leg (no runner): not a failure"
   elif ! is_check "$job"; then
     [ "$result" = success ] && ok=yes
     why="every run needs it"

@@ -50,7 +50,7 @@
    - `the validator keeps failing: answers go to the vote without asking it`: this pod's circuit breaker opened (ADR 0128); `the validator answers again` when it closes.
    - `categories unavailable, using the cached list` or `... the list another pod shared`: the validator is down, and rounds still start from the last good list.
    - `unhandled rejection`: a bug; the pod keeps serving. Open an issue with the line.
-2. Rooms past their deadline. A room being advanced has its entry pushed 15 s ahead, so an entry more than 15 s overdue means nobody is sweeping it:
+2. Rooms past their deadline. A room being advanced has its entry pushed 15 s ahead, so an entry more than 15 s overdue means nobody is sweeping it. `max(game_rooms_overdue)` counts them (read from Redis at each scrape, the same on every pod), and `histogram_quantile(0.99, sum by (le) (rate(game_advance_lag_seconds_bucket[5m])))` shows how late rooms move on (0.25 s is on time: the sweeper's grace). To list them:
    ```bash
    redis-cli ZRANGEBYSCORE rb:deadlines -inf "$(( $(date +%s%3N) - 15000 ))" WITHSCORES
    redis-cli --scan --pattern 'rb:lease:*'        # who is advancing what (value = pod id)

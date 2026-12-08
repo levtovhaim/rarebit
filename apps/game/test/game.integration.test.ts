@@ -1,13 +1,13 @@
 // Game ↔ Redis, with several game servers as pods against one Redis (make game-integration starts
-// a throwaway Redis and sets TEST_REDIS_URL). Without it, these tests are skipped.
+// a throwaway Redis and sets TEST_REDIS_URL). Without it, a CI run fails and a local one skips (redisSuite).
 import { get as httpGet } from "node:http";
 import { createClient } from "redis";
 import { io as connect, type Socket } from "socket.io-client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { call, client, next, REDIS_URL, startPod, testConfig, type Pod } from "./helpers.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { call, client, next, REDIS_URL, redisSuite, startPod, testConfig, type Pod, type Reply } from "./helpers.js";
 
 // Tests in a file run one after another, which these need: they share one Redis.
-const run = REDIS_URL ? describe : describe.skip;
+const run = redisSuite();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 /** Waits for `check` to hold, for up to 3 s. */
@@ -343,15 +343,15 @@ run("the game against Redis", { timeout: 60_000 }, () => {
   });
 
   it("offers nothing in the round's last second", async () => {
-    const a = await pod("a");
-    const { host } = await privateRoom(a, a);
+    const a = await pod("a", testConfig({ ROUND_SECONDS: "60" }));
+    const { host, created } = await startedRoom(a);
     const hostOffers = offers(host);
-    const started = next(host, "round:start");
-    await call(host, "game:start");
-    const r1 = await started;
     // The answer still counts; the offer would come too late to act on.
-    await sleep(r1.deadline - r1.serverNow - 700);
-    await submit(host, "אוסטרליה");
+    expect(await answerNearDeadline(created.roomCode, host, "אוסטרליה")).toEqual({ ok: true, answer: "אוסטרליה" });
+    // The lookup ran and found the deadline too near: the pod counted it. One more round trip on the
+    // same connection then brings anything the pod sent before it.
+    await until(async () => (await lookupsDone(a)) === 1);
+    await call(host, "room:sync");
     expect(hostOffers).toEqual([]);
   });
 
@@ -443,6 +443,54 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     return { ...room, r1: await started };
   }
 
+  // Deadlines are on Redis's clock (ADR 0021), which this process's clock can differ from. The tests
+  // about them don't sleep until one: they move it, by Redis's clock, and hold the round open until
+  // they let it end (endRoundNow). Start such a round long (ROUND_SECONDS 60): the sweeper's entry for
+  // it stays at that first deadline, so nothing ends the round on its own while the test runs.
+
+  /** Redis's clock, in ms. */
+  async function redisNow(): Promise<number> {
+    const [seconds, micros] = (await redis.sendCommand(["TIME"])) as string[];
+    return Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+  }
+
+  /** Sets the running round's deadline in the room as stored, as the game would: only if the room didn't change meanwhile. */
+  async function moveDeadline(code: string, deadline: number): Promise<void> {
+    const key = `rb:room:${code}`;
+    await until(async () => {
+      const raw = await redis.get(key);
+      expect(raw).not.toBeNull();
+      const moved = await redis.eval("if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL') return 1", {
+        keys: [key],
+        arguments: [raw!, JSON.stringify({ ...JSON.parse(raw!), deadline })],
+      });
+      return moved === 1;
+    });
+  }
+
+  /**
+   * Sends an answer with half a second of the round left, by Redis's clock. A machine that stalls
+   * for longer than that gets too_late: then it tries again, with a new half second.
+   */
+  async function answerNearDeadline(code: string, s: Socket, answer: string): Promise<Reply> {
+    for (let tries = 1; ; tries++) {
+      await moveDeadline(code, (await redisNow()) + 500);
+      const reply = await call(s, "answer:submit", { round: 1, answer });
+      if (reply.error !== "too_late" || tries === 5) return reply;
+    }
+  }
+
+  /** Lets the sweeper end the round: its entry due now, by Redis's clock. */
+  async function endRoundNow(code: string): Promise<void> {
+    expect(await redis.sendCommand(["ZADD", "rb:deadlines", "XX", "CH", String((await redisNow()) - 1), code])).toBe(1);
+  }
+
+  /** "Did you mean …?" lookups the pod finished (each one counted when it ends, whatever it found). */
+  async function lookupsDone(p: Pod): Promise<number> {
+    const metrics = await (await fetch(`http://127.0.0.1:${p.port}/metrics`)).text();
+    return Number(metrics.match(/^game_answer_suggest_seconds_count(?:\{[^}]*\})? (\d+)$/m)?.[1] ?? 0);
+  }
+
   it("isn't stopped by leftover deadline entries, and removes them", async () => {
     // More than one sweep's batch (20) of entries whose rooms are gone, all due long ago.
     const orphans = Array.from({ length: 25 }, (_, i) => ({ score: 1000 + i, value: `GONE${String(i).padStart(2, "0")}` }));
@@ -493,18 +541,16 @@ run("the game against Redis", { timeout: 60_000 }, () => {
   });
 
   it("takes an answer until the deadline, by Redis's clock, and not after", async () => {
-    const a = await pod("a");
-    const { host, guest, created, r1 } = await startedRoom(a);
-    // Deadlines are on the server's clock (Redis's); this process's clock can differ.
-    const serverNow = (() => {
-      const offset = r1.serverNow - Date.now();
-      return () => Date.now() + offset;
-    })();
-    await sleep(r1.deadline - serverNow() - 300);
-    expect((await call(host, "answer:submit", { round: 1, answer: "אוסטריה" })).ok).toBe(true);
-    await sleep(r1.deadline - serverNow() + 60); // past the deadline, before the sweeper's grace ends
+    const a = await pod("a", testConfig({ ROUND_SECONDS: "60" }));
+    const { host, guest, created } = await startedRoom(a);
+    const code = created.roomCode;
+    expect(await answerNearDeadline(code, host, "אוסטריה")).toEqual({ ok: true, answer: "אוסטריה" });
+    // The deadline just passed, by Redis's clock; the round isn't over yet (the sweeper's grace).
+    await moveDeadline(code, (await redisNow()) - 1);
     expect((await call(guest, "answer:submit", { round: 1, answer: "ארגנטינה" })).error).toBe("too_late");
-    const results = await next(host, "round:results");
+    const ended = next(host, "round:results");
+    await endRoundNow(code);
+    const results = await ended;
     expect(results.answers.find((x: any) => x.playerId === created.playerId).points).toBe(10);
     expect(results.answers.find((x: any) => x.playerId !== created.playerId).verdict).toBe("empty");
   });
@@ -561,8 +607,8 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     await player(a);
     await expect(player(a)).rejects.toThrow("too_many_connections");
     first.disconnect();
-    await sleep(100);
-    expect((await player(a)).connected).toBe(true);
+    // The pod frees the address's slot once it sees the disconnect.
+    await until(async () => (await player(a).catch(() => null))?.connected === true);
   });
 
   /** game_address_limited_total by limit, from the pod's /metrics. */
@@ -756,6 +802,9 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     for (const line of [
       'game_filter_blocked_total{field="nickname"} 1',
       'game_rooms_active{type="private"} 1',
+      // Read from Redis at scrape time: a lobby has no deadline, so nothing is overdue.
+      "game_rooms_overdue 0",
+      "game_advance_lag_seconds_count 0",
       'game_rooms_created_total{type="private"} 1',
       // The throwaway Redis has no cap (0); its used memory is never 0.
       "game_redis_memory_max_bytes 0",

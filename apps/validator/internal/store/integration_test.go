@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -31,6 +32,29 @@ import (
 )
 
 var quiet = slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+// set reports whether an environment variable is set to something other than off.
+func set(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "", "0", "false", "no":
+		return false
+	}
+	return true
+}
+
+// TestMain fails a run that needs these tests and has no database: CI (GitHub Actions sets CI) or make
+// validator-integration (RAREBIT_REQUIRE_INTEGRATION=1). So a renamed variable or target can't pass with every test
+// skipped (ADR 0133). A local run without Docker skips them, and says so.
+func TestMain(m *testing.M) {
+	if os.Getenv("VALIDATOR_TEST_DATABASE_URL") == "" {
+		if set("CI") || set("RAREBIT_REQUIRE_INTEGRATION") {
+			fmt.Fprintln(os.Stderr, "VALIDATOR_TEST_DATABASE_URL isn't set, and this run needs the Postgres tests (CI or RAREBIT_REQUIRE_INTEGRATION): run make validator-integration")
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "\n*** SKIPPED: the validator's Postgres tests. VALIDATOR_TEST_DATABASE_URL isn't set; make validator-integration runs them (Docker). ***")
+	}
+	os.Exit(m.Run())
+}
 
 // freshDatabase creates an empty database and returns its URL.
 func freshDatabase(t *testing.T, ctx context.Context) string {
@@ -122,6 +146,7 @@ func TestMigrateLoadAndValidate(t *testing.T) {
 	if got := db.ContentNormalizer(); got == "" {
 		t.Error("ContentNormalizer() is empty after a successful Ready")
 	}
+	checkWordsLoaded(t, ctx, conn, db, set)
 	if err := newer.Ready(ctx); err == nil || !strings.Contains(err.Error(), "needs") {
 		t.Errorf("Ready() for a binary ahead of the schema: err = %v, want the schema version error", err)
 	}
@@ -212,6 +237,11 @@ func TestMigrateLoadAndValidate(t *testing.T) {
 	if listed, _ := db.Categories(ctx); slices.ContainsFunc(listed, func(c validate.Category) bool { return c.ID == gone }) {
 		t.Errorf("retired category %s is still in Categories()", gone)
 	}
+	// The next readiness check sees the new load and counts again: the retired category is gone.
+	if err := db.Ready(ctx); err != nil {
+		t.Fatalf("Ready() after the smaller load: %v", err)
+	}
+	checkWordsLoaded(t, ctx, conn, db, smaller)
 	var retired bool
 	var left int
 	if err := conn.QueryRow(ctx, `SELECT retired_at IS NOT NULL, (SELECT count(*) FROM words WHERE category_id = $1)
@@ -229,6 +259,29 @@ func TestMigrateLoadAndValidate(t *testing.T) {
 	}
 	if err := conn.QueryRow(ctx, "SELECT count(*) FROM words").Scan(&words); err != nil || words != set.Words {
 		t.Errorf("words after the restore = %d (%v), want %d", words, err, set.Words)
+	}
+	if err := db.Ready(ctx); err != nil {
+		t.Fatalf("Ready() after the restore: %v", err)
+	}
+	checkWordsLoaded(t, ctx, conn, db, set)
+}
+
+// checkWordsLoaded: WordsLoaded holds exactly the loaded set's categories (a retired one isn't
+// served), each with the entries the database holds for it.
+func checkWordsLoaded(t *testing.T, ctx context.Context, conn *pgx.Conn, db *store.Store, set content.Set) {
+	t.Helper()
+	got := db.WordsLoaded()
+	if len(got) != len(set.Categories) {
+		t.Errorf("WordsLoaded() has %d categories, want %d: %v", len(got), len(set.Categories), got)
+	}
+	for _, c := range set.Categories {
+		var want int
+		if err := conn.QueryRow(ctx, "SELECT count(*) FROM words WHERE category_id = $1", c.ID).Scan(&want); err != nil {
+			t.Fatal(err)
+		}
+		if n, ok := got[c.ID]; !ok || n != want || n == 0 {
+			t.Errorf("WordsLoaded()[%s] = %d (present %v), want %d", c.ID, n, ok, want)
+		}
 	}
 }
 

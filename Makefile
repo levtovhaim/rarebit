@@ -108,7 +108,7 @@ validator-integration: hebrew-lib ## Run the validator's Postgres tests against 
 	name="rarebit-validator-it-$$$$"; \
 	trap 'docker rm -fv "$$name" >/dev/null 2>&1' EXIT; \
 	pg_start "$$name" $(POSTGRES_IMAGE); \
-	cd apps/validator && VALIDATOR_TEST_DATABASE_URL="postgres://postgres:$$PG_PASSWORD@127.0.0.1:$$(pg_port "$$name")/postgres?sslmode=disable" \
+	cd apps/validator && RAREBIT_REQUIRE_INTEGRATION=1 VALIDATOR_TEST_DATABASE_URL="postgres://postgres:$$PG_PASSWORD@127.0.0.1:$$(pg_port "$$name")/postgres?sslmode=disable" \
 		$(CGO_ENV) go test -race -tags integration -count=1 ./...
 
 REDIS_IMAGE := redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
@@ -123,7 +123,7 @@ game-integration: ## Run the game's Redis tests (several servers as pods) agains
 	docker run -d --name "$$name" -p 127.0.0.1::6379 $(REDIS_IMAGE) >/dev/null; \
 	for _ in $$(seq 30); do docker exec "$$name" redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done; \
 	port="$$(docker port "$$name" 6379/tcp | head -n1 | sed 's/.*://')"; \
-	cd apps/game && TEST_REDIS_URL="redis://127.0.0.1:$$port" npm run test:integration
+	cd apps/game && RAREBIT_REQUIRE_INTEGRATION=1 TEST_REDIS_URL="redis://127.0.0.1:$$port" npm run test:integration
 
 web: ## Install the locked npm packages, type-check, unit-test (coverage floor) and build apps/web (static files in dist/)
 	cd apps/web && npm ci --no-fund && npm run typecheck && npm test && \
@@ -160,7 +160,7 @@ bots-integration: ## Run the bots against two real game servers, a throwaway Red
 	docker run -d --name "$$name" -p 127.0.0.1::6379 $(REDIS_IMAGE) >/dev/null; \
 	for _ in $$(seq 30); do docker exec "$$name" redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done; \
 	port="$$(docker port "$$name" 6379/tcp | head -n1 | sed 's/.*://')"; \
-	cd apps/bots && TEST_REDIS_URL="redis://127.0.0.1:$$port" npm run test:integration
+	cd apps/bots && RAREBIT_REQUIRE_INTEGRATION=1 TEST_REDIS_URL="redis://127.0.0.1:$$port" npm run test:integration
 
 BOTS_IMAGE ?= rarebit-bots:dev
 
