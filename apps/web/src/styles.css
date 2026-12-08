@@ -60,6 +60,12 @@ body::before {
   outline-offset: 3px;
 }
 
+/* A screen's heading takes focus when the screen changes (src/screen.ts), so a screen reader reads it.
+   It isn't a control and Tab skips it, so it gets no ring. */
+h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

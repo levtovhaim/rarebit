@@ -19,7 +19,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 
 | Area | Decisions | Tour |
 |---|---|---|
-| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
+| CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120, 0126 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
 | Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
 | Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118, 0125 | [04](../tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086, 0124 | [05](../tour/05-gitops-promotion-previews.md) |
@@ -140,3 +140,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0123](0123-a-new-game-with-the-same-players.md) | A new game with the same players, from the final ranking: the first to ask opens a private room and hosts it, the others join it, and the ended room records it by compare-and-set | accepted |
 | [0124](0124-argo-cd-keeps-the-certificate-a-chart-makes-at-render-time.md) | Argo CD keeps the certificate a chart makes at render time: an add-on lists those fields under `ignoreDifferences`, every add-on syncs with `RespectIgnoreDifferences`, and `make deploy` requires it for generated webhook CAs and TLS keys | accepted |
 | [0125](0125-the-game-on-its-own-domain-over-https.md) | The game on its own domain over HTTPS, from one value: a Route 53 zone and ACM certificate in _global, the domain on the cluster once its certificate is issued, the Ingresses on 443 with a redirect and HSTS, and env.sh pointing the record at each new ALB | accepted |
+| [0126](0126-axe-checks-every-screen-in-the-browser-tests.md) | axe-core checks every screen of a game in the browser tests, against WCAG 2 A and AA; any violation fails | accepted |

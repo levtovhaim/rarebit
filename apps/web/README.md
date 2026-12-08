@@ -1,6 +1,6 @@
 # web
 
-The game on a phone: Hebrew, right to left, one hand. React + Vite, built to static files. Each player's phone talks to the game server over Socket.IO, as a client of its protocol ([ADR 0020](../../docs/adr/0020-game-client-protocol.md)). Decisions: ADRs [0026](../../docs/adr/0026-web-ui-static-bundle-from-the-snapshot.md) (the build), [0027](../../docs/adr/0027-web-image-nginx-any-path.md) (the image), [0028](../../docs/adr/0028-web-caching.md) (caching) and [0029](../../docs/adr/0029-web-security-headers.md) (security headers). Operating it: [runbook](../../docs/runbooks/web.md).
+The game on a phone: Hebrew, right to left, one hand. React + Vite, built to static files. Each player's phone talks to the game server over Socket.IO, as a client of its protocol ([ADR 0020](../../docs/adr/0020-game-client-protocol.md)). Decisions: ADRs [0026](../../docs/adr/0026-web-ui-static-bundle-from-the-snapshot.md) (the build), [0027](../../docs/adr/0027-web-image-nginx-any-path.md) (the image), [0028](../../docs/adr/0028-web-caching.md) (caching), [0029](../../docs/adr/0029-web-security-headers.md) (security headers) and [0126](../../docs/adr/0126-axe-checks-every-screen-in-the-browser-tests.md) (the accessibility check). Operating it: [runbook](../../docs/runbooks/web.md).
 
 ## The screens
 
@@ -27,12 +27,20 @@ A squared school notebook, the paper the game is played on:
 - **Never by color alone:** verdicts carry a mark and a word (✓ correct, ✗ incorrect, accepted or rejected by vote, – no answer, ⊘ blocked); strikes are ✗ marks and the word.
 - **Phones:** designed at 360–414 px, tap targets of 44 px or more, the answer field and the buttons at the bottom within thumb reach (and above the keyboard: `interactive-widget=resizes-content`), safe-area insets, no horizontal scroll.
 
+## Accessibility
+
+- **A new screen takes focus to its heading** (`src/screen.ts`). The game changes screen by itself (a round ends on time, then the vote, the results, the final ranking), and the screen that unmounts takes the focused element with it; left alone, focus falls back to the page and a screen reader says nothing. So when the screen changes, focus moves to the new screen's `<h1>` (made focusable by script only, `tabindex="-1"`, so Tab skips it, and shown without a ring): a screen reader reads the heading, and reading goes on from the top of the new screen. The exception is a screen that put focus inside itself: a round's answer field (`autoFocus`), so the player can type at once; its label says the category and the letter. Nothing moves on the first screen of a page load.
+- **The results' heading carries the player's own line** as its description (`aria-describedby`): the answer, the verdict in words, the points or the strike, read with the heading, before everyone else's lines.
+- **Live regions,** for what changes inside a screen: the timer speaks once, at 5 seconds left (`aria-live`, not every second); errors are `role="alert"`; the connection state, the nickname rule, the answer taken, "did you mean …?", the link copied, the rematch hint and the reconnecting banner are polite live regions or `role="status"`.
+- **Names for what's drawn:** the room code's boxes and the round's letter are hidden from screen readers, and a heading says them instead (the code spaced out, to be read letter by letter); the QR code is an image with a label; strikes are `role="img"` with "N פסילה" as their name, not the ✗ marks.
+- **Checked on every pull request** that touches the UI: the browser tests run axe-core's WCAG 2 A and AA rules on every screen a game reaches, and check where focus goes on each screen change ([ADR 0126](../../docs/adr/0126-axe-checks-every-screen-in-the-browser-tests.md), [runbook](../../docs/runbooks/e2e.md#an-axe-failure)). axe finds only part of what a screen reader user meets; a pass with VoiceOver and TalkBack is still to do.
+
 ## How it connects
 
 - **To the game:** WebSocket only, at `<page path>socket.io`. Served at `/` that's `/socket.io`, at `/pr-12/` it's `/pr-12/socket.io`, so the game's `SOCKET_PATH` must match. The build uses relative asset URLs, so one build works at any path.
 - **Back into a room:** the seat (room code, player id, token) is kept in `localStorage`. After a reload, a dropped connection or `server:draining`, the app waits a random 0–2 s, reconnects and sends `room:resume`. Each resume rotates the token, and the app keeps the new one. A phone that wakes up reconnects at once.
 - **Lost pushes:** if a deadline passes by 1.5 s with no new state, the app asks with `room:sync`.
-- **Retries:** answers and votes are resent once after a reconnect (the server keeps the last one). Joins never are.
+- **Retries:** answers and votes are resent once (the server keeps the last one). When the connection drops before the reply, the send fails at once and goes again as soon as the next connection is back: socket.io-client may have held it back unsent (it does when it finds the connection dead at the moment of sending, after the clock jumped or the tab slept). On a live connection, after 6 s without a reply. Joins never are.
 - **Origins:** the game must list the page's origin in `ALLOWED_ORIGINS`.
 - **Sharing the link** (`src/share.ts`): the link is the page's own address with `?room=CODE`, so it keeps the page's path prefix. Browsers give the share sheet and the clipboard only to a secure context (HTTPS, or localhost). On a plain-HTTP address (the load balancer listens on HTTP only today; a phone reaching a laptop by its network address) neither exists: the button copies the link shown in the lobby with the browser's copy command, and where even that fails, selects it and tells the player to copy it.
 
@@ -102,8 +110,9 @@ The unit tests cover the logic the screens rely on:
 - where the app lives (base path, socket path, join links, room codes from links);
 - the server's clock and the timer's squares;
 - the state reducer (seating, a new phase, a new round forgetting the sent answer and votes, a late snapshot of another room, a resume with its rotated token, the seat back after a reload, a lost room);
+- the connection's resends: an answer whose connection drops before its reply goes again as soon as the next connection is back; on a live connection, after 6 s without a reply; an answer that got its reply, never;
 - the copy: a Hebrew message for every error code the game's README lists, and a mark and a word for every verdict.
 
 The build is about 93 KB of JavaScript and 4 KB of CSS, gzipped, plus the font files a phone needs (each one a file, never inlined: ADRs 0028 and 0029).
 
-In browsers, `tests/e2e` plays two players through a private room, a game and a reload in Chromium, Firefox and WebKit at phone size, against the whole stack (`make e2e`, [runbook](../../docs/runbooks/e2e.md), ADR 0119).
+In browsers, `tests/e2e` plays two players through a private room, a game, a reload and a clock that jumps forward as an answer goes, in Chromium, Firefox and WebKit at phone size, against the whole stack (`make e2e`, [runbook](../../docs/runbooks/e2e.md), ADR 0119).
