@@ -1,6 +1,6 @@
 # Postmortem: after an up, the game never reaches the ALB
 
-- **Date and duration:** 2026-12-08, from 10:39 UTC until the repair (see the timeline)
+- **Date and duration:** 2026-12-08, 10:39 to 11:02 UTC (23 minutes)
 - **Type:** incident
 - **Authors:** platform
 - **Status:** draft
@@ -31,7 +31,8 @@ After `plat env up`, the web page loaded through the ALB, but the game stayed on
 | 10:39:23 | The first refused update to the game's TargetGroupBinding: `failed calling webhook "mtargetgroupbinding.elbv2.k8s.aws": … x509: certificate signed by unknown authority`. It repeats on every retry. |
 | about 10:50 | Reported: prod is up and the game is stuck on "connecting". |
 | 10:55 | Diagnosis: the ALB answers `/socket.io` with 503, the game's target group has no targets, the controller's log shows the `x509` error, and the Secret's CA and the webhooks' `caBundle` have different fingerprints (CA 1 and CA 2). |
-| | Repair: the three objects deleted in one command, Argo CD recreates them from one render, the controller restarted (runbook `eks.md`, Roll back or escalate). |
+| 11:02:06 | Repair: the three objects deleted in one command; Argo CD recreates them from one render (the Secret at 11:02:06). |
+| 11:02:36 | The controller restarted on the new pair. Read back: the Secret's CA and both webhooks' `caBundle` have the same fingerprint, no `x509` error in the controller's log since, the game's target group has 2 healthy targets, and `/socket.io` answers the WebSocket handshake with 101. |
 
 ## Root cause and trigger
 
