@@ -41,6 +41,9 @@ type ReadyChecker interface {
 	// ContentNormalizer is the normalizer version that computed the loaded keys, as of the
 	// last successful Ready ("" before one).
 	ContentNormalizer() string
+	// WordsLoaded is the entries per live category, counted when Ready saw a new content load
+	// (nil before the first count).
+	WordsLoaded() map[string]int
 }
 
 // Version is what /version reports.
@@ -154,7 +157,10 @@ func New(opts Options) *Server {
 		Name: "validator_requests_shed_total",
 		Help: "API requests refused with 503 busy because VALIDATOR_MAX_IN_FLIGHT were already being served, by route.",
 	}, []string{"route"})
-	reg.MustRegister(requests, duration, s.answers, s.suggestions, s.truncated, draining, mismatch, inFlight, s.shed)
+	words := wordsLoaded{ready: opts.Ready, desc: prometheus.NewDesc("validator_words_loaded",
+		"Word-list entries served per live category, counted when the readiness check sees a new content load.",
+		[]string{"category"}, nil)}
+	reg.MustRegister(requests, duration, s.answers, s.suggestions, s.truncated, draining, mismatch, inFlight, s.shed, words)
 	opts.Validator.OnTruncated(s.fuzzyCandidatesTruncated)
 
 	mux := http.NewServeMux()
@@ -448,6 +454,21 @@ func (s *Server) normalizerMismatch() bool {
 
 func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.opts.Version)
+}
+
+// wordsLoaded reports validator_words_loaded at each scrape: one series per live category, from
+// the readiness check's latest count, and none before its first.
+type wordsLoaded struct {
+	desc  *prometheus.Desc
+	ready ReadyChecker
+}
+
+func (c wordsLoaded) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c wordsLoaded) Collect(ch chan<- prometheus.Metric) {
+	for category, n := range c.ready.WordsLoaded() {
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(n), category)
+	}
 }
 
 func boolGauge(b bool) float64 {

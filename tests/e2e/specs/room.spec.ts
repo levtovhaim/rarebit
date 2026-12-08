@@ -1,5 +1,5 @@
 // A private room: the host opens it, the code reads left to right, a second player joins by typing it.
-import { createRoom, expect, joinRoom, lineOf, test } from "../support/game";
+import { createRoom, expect, joinRoom, lineOf, openHome, test } from "../support/game";
 
 test("the host opens a room and a guest joins by its code", async ({ host, guest }) => {
   const code = await createRoom(host);
@@ -29,4 +29,18 @@ test("the host opens a room and a guest joins by its code", async ({ host, guest
   await expect(hostPage.getByRole("button", { name: "התחלת המשחק" })).toBeEnabled();
   await expect(guest.page.getByText("מחכים שמי שפתח את החדר יתחיל")).toBeVisible();
   await expect(guest.page.getByRole("button", { name: "התחלת המשחק" })).toHaveCount(0);
+});
+
+test("the tab's title leads with the room code while in the room", async ({ host }) => {
+  await openHome(host.page);
+  const title = await host.page.title();
+  expect(title).toContain("טיק טאק אות");
+
+  const code = await createRoom(host);
+  await expect(host.page).toHaveTitle(`${code} · ${title}`);
+
+  // Leaving the room puts the page's own title back.
+  await host.page.getByRole("button", { name: "יציאה מהחדר" }).click();
+  await expect(host.page.getByRole("button", { name: /^פתיחת חדר/ })).toBeVisible();
+  await expect(host.page).toHaveTitle(title);
 });

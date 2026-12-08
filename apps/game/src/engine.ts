@@ -533,6 +533,7 @@ export function createEngine(d: EngineDeps) {
     async advance(code: string): Promise<void> {
       const room = await d.store.getRoom(code);
       if (!room || room.deadline === null || room.deadline > now() - GRACE_MS) return;
+      d.metrics.advanceLagSeconds.observe((now() - room.deadline) / 1000);
       switch (room.phase) {
         case "countdown":
           return startRound(room);
