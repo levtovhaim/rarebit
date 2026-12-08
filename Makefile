@@ -92,8 +92,22 @@ hebrew-lib: ## Build the hebrew-normalize archive for cgo (Release, no tests) in
 	cmake --build native/build/hn-release
 	cmake --install native/build/hn-release --prefix "$(HN_PREFIX)"
 
-validator: hebrew-lib ## Vet, test (race detector) and build apps/validator into apps/validator/build/
-	cd apps/validator && $(CGO_ENV) go vet ./... && $(CGO_ENV) go test -race ./... && \
+# Each app target checks its unit tests' coverage against its floor in ci/coverage-floors.json (ADR 0138): line
+# coverage of src/ from vitest, statement coverage from go test. What's measured is set here, not in the app: the
+# unit tests run with these flags, from an empty coverage/ (a report left there is never read), and
+# ci/test-coverage-floor.sh refuses coverage settings in an app's vite or vitest config and coverage-ignore hints in
+# its src/. A missing report gives an empty value, which fails.
+VITEST_COVERAGE = rm -rf coverage && ./node_modules/.bin/vitest run --coverage.enabled --coverage.provider=v8 \
+	'--coverage.include=src/**' --coverage.reporter=text-summary --coverage.reporter=json-summary \
+	--coverage.reportsDirectory=coverage
+VITEST_LINES = node -e 'const r = JSON.parse(require("fs").readFileSync("coverage/coverage-summary.json", "utf8")); \
+	process.stdout.write(String(r.total.lines.pct))'
+GO_STATEMENTS = go tool cover -func=build/cover.out | awk '$$1 == "total:" { sub("%", "", $$3); print $$3 }'
+
+validator: hebrew-lib ## Vet, test (race detector, coverage floor) and build apps/validator into apps/validator/build/
+	cd apps/validator && mkdir -p build && $(CGO_ENV) go vet ./... && \
+		$(CGO_ENV) go test -race -coverprofile=build/cover.out ./... && \
+		bash ../../ci/coverage-floor.sh validator "$$($(GO_STATEMENTS))" && \
 		$(CGO_ENV) go build -o build/validator ./cmd/validator
 
 validator-integration: hebrew-lib ## Run the validator's Postgres tests against a throwaway container (Docker)
@@ -106,8 +120,9 @@ validator-integration: hebrew-lib ## Run the validator's Postgres tests against 
 
 REDIS_IMAGE := redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
 
-game: ## Install the locked npm packages, type-check, unit-test and build apps/game
-	cd apps/game && npm ci --no-fund && npm run typecheck && npm test && npm run build && test -f dist/main.js
+game: ## Install the locked npm packages, type-check, unit-test (coverage floor) and build apps/game
+	cd apps/game && npm ci --no-fund && npm run typecheck && $(VITEST_COVERAGE) '--exclude=**/*.integration.test.ts' && \
+		bash ../../ci/coverage-floor.sh game "$$($(VITEST_LINES))" && npm run build && test -f dist/main.js
 
 game-integration: ## Run the game's Redis tests (several servers as pods) against a throwaway Redis (Docker)
 	name="rarebit-game-it-$$$$"; \
@@ -117,8 +132,9 @@ game-integration: ## Run the game's Redis tests (several servers as pods) agains
 	port="$$(docker port "$$name" 6379/tcp | head -n1 | sed 's/.*://')"; \
 	cd apps/game && RAREBIT_REQUIRE_INTEGRATION=1 TEST_REDIS_URL="redis://127.0.0.1:$$port" npm run test:integration
 
-web: ## Install the locked npm packages, type-check, unit-test and build apps/web (static files in dist/)
-	cd apps/web && npm ci --no-fund && npm run typecheck && npm test && npm run build && test -f dist/index.html
+web: ## Install the locked npm packages, type-check, unit-test (coverage floor) and build apps/web (static files in dist/)
+	cd apps/web && npm ci --no-fund && npm run typecheck && $(VITEST_COVERAGE) && \
+		bash ../../ci/coverage-floor.sh web "$$($(VITEST_LINES))" && npm run build && test -f dist/index.html
 
 # Sets $sha for an image's GIT_SHA build arg: exactly 7 characters (`--short` grows when 7 are
 # ambiguous), the same as the <sha7> in image tags, plus -dirty when the tree has uncommitted
@@ -139,8 +155,9 @@ web-image: ## Build the web UI image (apps/web/Dockerfile; the context is the re
 web-image-smoke: web-image ## Run the web image non-root and read-only: the UI under any prefix, caching, the contract, the stop
 	bash apps/web/test/image-smoke.sh "$(WEB_IMAGE)"
 
-bots: ## Install the locked npm packages, type-check, unit-test and build apps/bots
-	cd apps/bots && npm ci --no-fund && npm run typecheck && npm test && npm run build && test -f dist/main.js
+bots: ## Install the locked npm packages, type-check, unit-test (coverage floor) and build apps/bots
+	cd apps/bots && npm ci --no-fund && npm run typecheck && $(VITEST_COVERAGE) '--exclude=**/*.integration.test.ts' && \
+		bash ../../ci/coverage-floor.sh bots "$$($(VITEST_LINES))" && npm run build && test -f dist/main.js
 
 bots-integration: ## Run the bots against two real game servers, a throwaway Redis and a fake validator (needs make game and make bots)
 	test -f apps/game/dist/main.js || { echo "apps/game isn't built: run make game first" >&2; exit 2; }; \
