@@ -8,12 +8,12 @@
 
 - **Nothing measured coverage.** `make game`, `make bots`, `make web` and `make validator` ran the unit tests and passed when they passed. A change that added untested code, or deleted tests, was as green as one with tests (#303).
 - **Many contributors, human and agent, change the apps in parallel.** A reviewer can't tell from a diff whether the code it adds is tested; a number per app can.
-- **Today's coverage, measured on 2026-12-09 on `main` at `a0a954e`** with the unit tests each `make` target runs (no Redis, Postgres or browser; the integration test files aren't loaded).
+- **Today's coverage, measured on 2026-12-09 on `main` at `8a331b7`** with the unit tests each `make` target runs (no Redis, Postgres or browser; the integration test files aren't loaded).
 
   | App | Measure | Measured | Floor |
   |---|---|---|---|
-  | game | vitest v8, lines of `src/**` | 63.38% | 62 |
-  | web | vitest v8, lines of `src/**` | 68.13% | 67 |
+  | game | vitest v8, lines of `src/**` | 63.39% | 62 |
+  | web | vitest v8, lines of `src/**` | 66.97% | 66 |
   | validator | `go test -cover`, statements | 61.6% | 61 |
   | bots | vitest v8, lines of `src/**` | 22.07% | 21 |
 - **The integration suites aren't counted.** They need a service (Redis, Postgres, Docker), run in their own `make *-integration` targets, and cover what the unit tests can't reach: most of `apps/bots`, the game's Redis code, the validator's store. Counting them would tie the number to Docker on the machine.
