@@ -123,6 +123,7 @@ func serve(ctx context.Context, stopSignals func(), cfg config.Config, log *slog
 		RequestTimeout:    requestTimeout,
 		ReadyTimeout:      readyTimeout,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		MaxInFlight:       cfg.MaxInFlight,
 	})
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {

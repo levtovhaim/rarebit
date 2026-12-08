@@ -22,6 +22,8 @@
 
 With no ready validator pod, the Service has no endpoints. The game treats every answer as `unknown` and sends it to the room vote: rounds still finish, but every answer needs a vote. New rounds start from the category list the game pods cached or shared; a game pod with neither can't start a round until a validator pod is ready ([game runbook](game.md)). In games with bots, the bots sit each round out while the validator is away, with no strike, and where no second person can vote, the answers it couldn't check are rejected with no strike either (ADR 0127): the game goes on, and nobody is eliminated by the outage. Nothing is lost, and validation works again as soon as one pod is ready.
 
+A ready pod that answers 503 `busy` with `Retry-After: 1` (and closes the connection, so the retry may reach another replica) on any `/v1/*` route is shedding load: it was already serving `VALIDATOR_MAX_IN_FLIGHT` requests (ADR 0128). `validator_requests_shed_total{route}` counts them and `validator_requests_in_flight` shows how full the pod is. The game tries a shed answer again after the `Retry-After` plus jitter, within its budget; what it can't check goes to the vote. Lasting shedding means more answers than the replicas serve: add replicas (`replicas` in `deploy/apps/validator/values.yaml`), and keep replicas × `DB_MAX_CONNS` well under Postgres's `max_connections`. Raising `VALIDATOR_MAX_IN_FLIGHT` only lengthens the line for a database connection.
+
 A ready pod whose `/v1/suggest` answers 503 `busy` or `timeout` (`validator_suggestions_total{outcome=~"busy|timeout"}`) is a different thing: it refuses "did you mean …?" lookups to keep validation fast (ADR 0050), and only the offers are missing. Lasting `timeout`s mean slow Postgres queries; check `validator_http_request_duration_seconds` for `/v1/validate` too.
 
 ## Diagnose (first 5 minutes)
@@ -59,7 +61,7 @@ No validator pod in the namespace has been ready for 5 minutes. Every answer goe
 
 ### ValidatorErrors
 
-More than 5% of `/v1/validate` requests have answered with a 5xx for 10 minutes. A 503 `unavailable` is Postgres not answering within its timeout; a 500 is a bug, with the request's log line. `sum by (code) (rate(validator_http_requests_total{route="/v1/validate"}[5m]))` splits them. Those answers count as unknown and go to the vote, so rounds go on.
+More than 5% of `/v1/validate` requests have answered with a 5xx for 10 minutes. A 503 `unavailable` is Postgres not answering within its timeout; a 503 `busy` is load shedding (`sum(rate(validator_requests_shed_total{route="/v1/validate"}[5m]))`: no log line, see What it means above); a 500 is a bug, with the request's log line. `sum by (code) (rate(validator_http_requests_total{route="/v1/validate"}[5m]))` splits the codes, and the shed counter tells the two 503s apart. Those answers count as unknown and go to the vote, so rounds go on.
 
 ### ValidatorMigrateFailed
 

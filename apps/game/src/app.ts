@@ -18,7 +18,7 @@ import { createStore, type Redis } from "./store.js";
 import { createValidatorClient, type ValidatorClient } from "./validator.js";
 
 const SWEEP_MS = 200;
-const LEASE_MS = 15_000; // longer than the slowest evaluation: 8 validator calls with a retry
+const LEASE_MS = 15_000; // longer than the slowest evaluation: VALIDATOR_BUDGET_MS, 10 s at most (config.ts)
 const PRUNE_MS = 60_000;
 const CLOCK_SYNC_MS = 30_000;
 const READY_TIMEOUT_MS = 1000;
@@ -134,7 +134,13 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
     },
   });
 
-  const validator = opts.validator ?? createValidatorClient(config.VALIDATOR_URL, log, metrics);
+  const validator =
+    opts.validator ??
+    createValidatorClient(config.VALIDATOR_URL, log, metrics, {
+      maxInFlight: config.VALIDATOR_MAX_IN_FLIGHT,
+      maxQueued: config.VALIDATOR_MAX_QUEUED,
+      budgetMs: config.VALIDATOR_BUDGET_MS,
+    });
   const engine = createEngine({
     store,
     validator,

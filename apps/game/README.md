@@ -23,7 +23,7 @@ Operating it: [runbook](../../docs/runbooks/game.md).
   - If no pod can get the categories (the validator down and nothing cached), the room waits and retries after 2, 4, 8, then every 10 seconds; its state shows `notice: "waiting_for_categories"`.
 - **Validation:** answers that are empty or blocked by the offensive-word filter are invalid; a blocked answer's text is never shown to the other players. The validator checks the others: `valid`, `invalid` or `unknown`.
   - Unknown answers go to a `VOTE_SECONDS` room vote; a majority of the votes cast accepts, and a tie or no votes rejects. The author doesn't vote on their own answer.
-  - When the validator can't give a verdict (no answer within 3.5 s, a connection error or a 503, each retried once; any other error), the answer counts as unknown too.
+  - When the validator can't give a verdict within `VALIDATOR_BUDGET_MS`, the answer counts as unknown too: no answer to an attempt within 3.5 s, connection errors and 502/503/504 after their retries, any other error, or a call this pod didn't send (its slots full, or the circuit breaker open). See [Calls to the validator](#calls-to-the-validator).
 - **Scoring:**
   - valid and unique in the room: 10; valid and shared (same comparison key): 5;
   - plus a rarity bonus of 0–5 (0 until the rarity table exists);
@@ -121,9 +121,15 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_rounds_total` | | rounds finished |
 | `game_answers_total` | `result` | players' answers (not bots'): `valid`, `invalid`, `empty`, `blocked`, `accepted`, `rejected` (unknown answers after the vote) |
 | `game_answer_ack_seconds` | | from receiving an answer to acknowledging it (the suggestion lookup comes after) |
-| `game_answer_suggestions_total` | `outcome` | "did you mean …?" lookups: `suggested`, `none`, `failed` (the validator or Redis didn't answer, or the validator has no `/v1/suggest`), `skipped` (16 already in flight on this pod) |
+| `game_answer_suggestions_total` | `outcome` | "did you mean …?" lookups: `suggested`, `none`, `failed` (the validator or Redis didn't answer, or the validator has no `/v1/suggest`), `skipped` (16 already in flight on this pod, no free slot for a validator call, or the circuit breaker open) |
 | `game_answer_suggest_seconds` | | each lookup: reading the room and asking the validator |
-| `game_validation_seconds` | | validator calls, retry included |
+| `game_validation_seconds` | | answer checks: the wait for a slot, every attempt and the pauses between them |
+| `game_validator_calls_in_flight` | | calls to the validator in flight from this pod (`VALIDATOR_MAX_IN_FLIGHT` at most) |
+| `game_validator_calls_queued` | | calls waiting for a free slot (`VALIDATOR_MAX_QUEUED` at most) |
+| `game_validator_calls_refused_total` | `reason` | answer checks, word and category lookups this pod didn't send: `queue_full`, `queue_timeout` (no slot within the call's budget), `circuit_open`. A suggestion not sent counts in `game_answer_suggestions_total{outcome="skipped"}` only |
+| `game_validator_retries_total` | `reason` | calls tried again: `connection` (an error before any answer), `status` (502, 503 or 504) |
+| `game_validator_circuit_open` | | 1 while the circuit breaker keeps this pod's calls from the validator (open, or half-open with one call trying it). It moves only when a call comes, so on a pod with no calls it stays 1 after the cool-down |
+| `game_validator_circuit_opened_total` | | times the breaker opened after failed calls in a row |
 | `game_rematches_total` | `outcome` | players moved to a new game with the same players (ADR 0123): `opened` (the first, who hosts it) or `joined` |
 | `game_bot_games_total` | | games started with bots in them (ADR 0127) |
 | `game_bot_answers_total` | `result` | bots' answers scored, with `game_answers_total`'s results; `game_answers_total` counts players' answers only |
@@ -143,6 +149,16 @@ They answer at these exact paths only, on the port players reach; any other path
 
 The Node.js defaults come too, event-loop lag (`nodejs_eventloop_lag_seconds`) included. Logs are JSON on stdout, with `room_id` and `round`, and never contain answers or tokens.
 
+## Calls to the validator
+
+One limit per pod covers every call to the validator (ADR 0128):
+- **Slots:** at most `VALIDATOR_MAX_IN_FLIGHT` calls in flight; the rest wait in line, first come first served, up to `VALIDATOR_MAX_QUEUED`, and each waits only within its own budget. Past either, the call isn't sent. Suggestions never wait: with no free slot, there's no lookup.
+- **Budgets:** an answer's check `VALIDATOR_BUDGET_MS` (4 s), the bots' words 1.5 s, the categories 4 s, a suggestion one attempt of 1 s. Each attempt gets 3.5 s at most.
+- **Retries:** only connection errors and 502, 503 and 504, up to 3 attempts for an answer and 2 for words and categories. The pause is the validator's `Retry-After` (it sheds load with `503 busy` and `Retry-After: 1`) plus jitter, a random time in [0, min(1 s, 100 ms × 2^(attempt−1))) or in [0, `Retry-After` / 2) when that's longer. A retry that wouldn't fit the budget isn't sent; a 5xx without `Retry-After` (the validator's database didn't answer) is repeated only with the validator's own 3 s still left; and an attempt that timed out is never repeated.
+- **Circuit breaker:** after 5 failed calls in a row (a connection error, a 5xx or an unreadable body, after the retries, or a timeout after a fair time to answer), calls fail at once for 5 s: answers go to the vote, bots sit the round out, categories come from the cache or the list another pod shared, and suggestions are skipped. Calls already waiting in line or between retries stop too. Then the next call tries the validator again; its success closes the breaker. A 4xx, a suggestion's outcome, a refusal by the slots and a timeout cut short by the wait for a slot never count.
+
+What a pod does with the validator shows in `game_validator_*` ([runbook](../../docs/runbooks/game.md#the-validator-is-slow-or-refusing)).
+
 ## Configuration
 
 Environment variables, checked at startup; the process exits listing every problem if one is wrong (never their values: URLs can hold passwords).
@@ -151,6 +167,9 @@ Environment variables, checked at startup; the process exits listing every probl
 |---|---|---|
 | `REDIS_URL` | required | `redis://` or `rediss://`; one Redis, not Redis Cluster (ADR 0019) |
 | `VALIDATOR_URL` | required | the validator's base URL, e.g. `http://validator:8080` |
+| `VALIDATOR_MAX_IN_FLIGHT` | `32` | 1–1000: calls to the validator in flight from this pod, and so its connections to it (ADR 0128) |
+| `VALIDATOR_MAX_QUEUED` | `256` | 0–10000: calls waiting for a slot; past it a call is refused at once and its answer goes to the vote |
+| `VALIDATOR_BUDGET_MS` | `4000` | 500–10000: one answer's check in all, the wait for a slot, its attempts and the pauses between them; at most 10 s, under the 15 s lease on a room being evaluated |
 | `ALLOWED_ORIGINS` | required | origins allowed to open a WebSocket, comma-separated, exactly as browsers send them (`https://rarebit.example`, no path or trailing slash); `*` allows any (local development only) |
 | `GAME_PORT` | `8080` | HTTP and WebSocket, 1–65535 |
 | `SOCKET_PATH` | `/socket.io` | change it for path-based previews |
@@ -209,7 +228,8 @@ The unit tests cover:
 - the rules (scoring, strikes, elimination, the end, winners, ties, the vote, picking rounds, nicknames);
 - the filter;
 - config (origins included);
-- the validator client against a fake HTTP server: retries, a 503, a validator that never answers, a body that isn't JSON; the categories cache, its fallback, an empty list, one request for many callers, no new request for 5 s after a failure.
+- the validator client against a fake HTTP server: retries, a 503, a validator that never answers, a body that isn't JSON; the categories cache, its fallback, an empty list, one request for many callers, no new request for 5 s after a failure;
+- the validator client's limits (`validator-load.test.ts`): the calls in flight capped, the queue refusing past its length and its budget, the slot back after a stalled body, a shed 503 retried after `Retry-After` plus jitter, retries spread by jitter with and without `Retry-After`, no retry that wouldn't fit the budget, after a timeout or after a slow 503 without `Retry-After`; the breaker opening, failing calls at once, stopping the calls in line, closing after one probe and handing the probe on, ignoring a 4xx and a timeout the queue caused; suggestions that never wait or move it; and a round whose validator never answers ending within the budget, then at once while the breaker is open.
 
 The Redis tests run game servers in one process as pods:
 - a whole game with the players on different pods;

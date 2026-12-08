@@ -26,6 +26,12 @@ const schema = z.object({
   GAME_PORT: int(8080, 1, 65535),
   REDIS_URL: z.url({ protocol: /^rediss?$/, error: "must be a redis:// or rediss:// URL" }),
   VALIDATOR_URL: z.url({ protocol: /^https?$/, error: "must be an http:// or https:// URL" }),
+  // The validator client's limits per pod (ADR 0128): calls in flight (and so connections), calls
+  // waiting for a slot, and one answer's whole check. The budget's ceiling stays under the 15 s lease
+  // a pod holds on a room while it evaluates it (app.ts), so no other pod takes the room over meanwhile.
+  VALIDATOR_MAX_IN_FLIGHT: int(32, 1, 1000),
+  VALIDATOR_MAX_QUEUED: int(256, 0, 10000),
+  VALIDATOR_BUDGET_MS: int(4000, 500, 10000),
   SOCKET_PATH: z.string().regex(/^\/[A-Za-z0-9/._-]*$/, "must be a path like /socket.io").default("/socket.io"),
   // Which web origins may open a WebSocket. Required, so an unset value can't open it to any site.
   ALLOWED_ORIGINS: origins,

@@ -15,7 +15,7 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Addr != ":8080" || c.MaxAnswerRunes != 64 || c.DrainDelay != 5*time.Second || c.LogLevel != slog.LevelInfo ||
-		c.MigrateDBWait != 10*time.Minute {
+		c.MigrateDBWait != 10*time.Minute || c.MaxInFlight != 32 || c.DBMaxConns != 10 {
 		t.Errorf("defaults wrong: %+v", c)
 	}
 }
@@ -34,6 +34,10 @@ func TestLoadRejects(t *testing.T) {
 		{"shutdown too short", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_SHUTDOWN_TIMEOUT": "10ms"}, "VALIDATOR_SHUTDOWN_TIMEOUT"},
 		{"bad log level", map[string]string{"DATABASE_URL": "postgres://x", "LOG_LEVEL": "loud"}, "LOG_LEVEL"},
 		{"migrate wait too long", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_MIGRATE_DB_WAIT": "31m"}, "VALIDATOR_MIGRATE_DB_WAIT"},
+		{"no requests at all", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_MAX_IN_FLIGHT": "0"}, "from 1 to 1000"},
+		{"in flight not a number", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_MAX_IN_FLIGHT": "many"}, "VALIDATOR_MAX_IN_FLIGHT"},
+		// Fewer requests than connections would shed load while connections sit idle.
+		{"in flight below the pool", map[string]string{"DATABASE_URL": "postgres://x", "DB_MAX_CONNS": "20", "VALIDATOR_MAX_IN_FLIGHT": "10"}, "below DB_MAX_CONNS 20"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
