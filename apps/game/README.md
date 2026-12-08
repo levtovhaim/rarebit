@@ -165,7 +165,7 @@ What a pod does with the validator shows in `game_validator_*` ([runbook](../../
 
 ## Configuration
 
-Environment variables, checked at startup; the process exits listing every problem if one is wrong (never their values: URLs can hold passwords).
+Environment variables, checked at startup; the process exits listing every problem if one is wrong (never their values: URLs can hold passwords). Once started, it logs one `"msg":"settings"` line with the timings and limits it runs with (`LOGGED_SETTINGS` in [`src/config.ts`](src/config.ts)): numbers only, so no URL or other setting that can carry a credential.
 
 | Variable | Default | Notes |
 |---|---|---|
