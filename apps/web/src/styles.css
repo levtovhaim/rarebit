@@ -131,8 +131,10 @@ h1[tabindex="-1"]:focus {
 }
 
 .wordmark {
-  /* The name stays on one line down to 320 px wide phones: 76 px from about 345 px wide up. */
-  font-size: min(76px, 22vw);
+  /* The name stays on one line down to 320 px wide phones. One line of it is about 3.7 times the font
+     size wide, so the size follows the sheet's column (the screen less its side padding), with some
+     room to spare: 76 px from about 357 px wide up, 66 px at 320. */
+  font-size: min(76px, calc((100vw - var(--margin) - 24px) / 3.85));
   color: var(--ink);
   letter-spacing: 0.01em;
 }
@@ -167,55 +169,24 @@ h2.lead {
   font-weight: 500;
 }
 
-/* A row of the paper game: the letter, and a category table with one answer each. */
-.example {
-  display: flex;
-  align-items: stretch;
-  gap: 12px;
-  margin: 0;
-}
-
-.example-letter {
-  display: grid;
-  place-items: center;
-  width: 56px;
-  flex: none;
-  font-family: var(--display);
-  font-weight: 700;
-  font-size: 64px;
-  line-height: 1;
-  color: var(--ink);
-  border: 2px solid var(--ink);
-  border-radius: 4px;
-  background: var(--paper);
-}
-
-.example dl {
-  flex: 1;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  margin: 0;
-  border: 1.5px solid var(--graphite);
-  border-radius: 4px;
-  background: var(--paper);
-}
-
-.example dl > div {
-  padding: 4px 6px;
-  border-inline-start: 1px solid var(--grid);
-  border-block-start: 1px solid var(--grid);
-}
-
-.example dt {
-  font-size: 12px;
+/* How a game goes: four short lines under the tagline, ink bullets on the notebook grid. Each fits on
+   one line down to 320 px wide phones, and the block is kept tight (its heading close to it, no gaps)
+   so the nickname field below stays clear of the thumb zone on short phones. */
+.howto-title {
+  margin-block: 0 -14px;
+  font-size: 15px;
+  font-weight: 600;
   color: var(--graphite-soft);
 }
 
-.example dd {
+.howto {
   margin: 0;
-  font-family: var(--display);
-  font-size: 24px;
-  line-height: 1.05;
+  padding-inline-start: 1em;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.howto li::marker {
   color: var(--ink);
 }
 

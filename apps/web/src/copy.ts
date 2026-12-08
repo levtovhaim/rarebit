@@ -32,8 +32,20 @@ export function errorText(code: string | undefined): string {
 }
 
 export const T = {
+  /** The game's name as players see it: the home screen, the tab, the share text. */
+  name: "טיק טאק אות",
   tagline: "ארץ עיר לטלפון. התשובה הנדירה מנצחת.",
-  exampleLabel: "דוגמה: האות ב׳, ותשובה לכל קטגוריה",
+  howToTitle: "איך משחקים",
+  /**
+   * How a game goes, in four short lines. The numbers are the game's defaults (apps/game/src/config.ts:
+   * MAX_ROUNDS 10, ROUND_SECONDS 20), which prod runs; the local compose stack plays shorter games.
+   */
+  howTo: [
+    "10 סיבובים של אות וקטגוריה.",
+    "יש 20 שניות לכתוב מילה מתאימה.",
+    "תשובה נכונה ונדירה שווה יותר.",
+    "מילה שלא במאגר? מצביעים עליה.",
+  ],
   nicknameLabel: "הכינוי שלכם",
   nicknamePlaceholder: "למשל: נועה…",
   createRoom: "פתיחת חדר",
