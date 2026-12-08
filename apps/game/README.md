@@ -65,8 +65,8 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `room:resume` | `{ roomCode, playerId, token }` | `token, state, myAnswer`: after a reconnect, on any pod. The token is new; the old one stops working. `myAnswer` is `{ round, answer }`, the answer this player locked in while the round runs, else `null` (ADR 0122) |
 | `game:start` | `{}` | host only, private rooms, 2+ players |
 | `answer:submit` | `{ round, answer }` | `answer`: the answer as stored (trimmed, spaces collapsed, at most 64 characters), what the player sees locked in (ADR 0122). Can be resent until the deadline; the last one counts. A "did you mean …?" offer may follow as `answer:suggest`, for the stored answer |
-| `vote:cast` | `{ round, playerId, accept }` | `playerId` is the answer's author |
-| `room:leave` | `{}` | before the game the player is gone; during it they're out, keeping their points |
+| `vote:cast` | `{ round, playerId, accept }` | `playerId` is the answer's author. `not_found` once that answer left the vote (its author left, ADR 0131) |
+| `room:leave` | `{}` | the seat is given up for good, its token dropped (ADR 0131). Before the game the player is gone; during it they're out (`left`), keeping their points but ranked last and out of the win, with no strikes and nothing waiting on them (their answer leaves a running vote); from the final ranking they stay in it as they finished, only disconnected, and the seat can't be resumed or move to a rematch. A leave that lands while a sweep scores the round counts as if it came first. When no person is left in the room (a game with bots), it ends at once. Asking again does nothing |
 | `room:sync` | `{}` | `state, myAnswer`, for a client that suspects it missed an event (`myAnswer` as in `room:resume`) |
 | `room:rematch` | `{}` | `roomCode, playerId, token, state`: from an ended room, a seat in a new private room with the same players (ADR 0123). The first to ask opens it and hosts it, the next ones join it; asking again gives the same seat with a new token |
 
@@ -75,9 +75,9 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `room:state` | the room snapshot, after every change: players (each with `bot`: true for a bot, ADR 0127), scores, phase, `deadline`, `serverNow`, `notice`, the last results; in an ended room, `rematch: { players }`, who moved to the new game (ADR 0123) |
 | `round:start` | `{ round, letter, category: { id, name }, deadline, serverNow }` |
 | `vote:start` | `{ round, items: [{ playerId, nickname, answer }], deadline, serverNow }` |
-| `round:results` | `{ round, letter, category, answers: [{ playerId, nickname, answer, verdict, final, points, strike }], standings, serverNow }` |
+| `round:results` | `{ round, letter, category, answers: [{ playerId, nickname, answer, verdict, final, points, strike }], standings, serverNow }`; each standing is `{ id, nickname, score, strikes, eliminated, left }`, those who left after everyone who stayed (ADR 0131) |
 | `answer:suggest` | `{ round, answer, suggestion }`, to the player who sent `answer` only: the list word closest to an answer that matched nothing ("did you mean …?", ADR 0050). At most one a round; a client shows it only while `answer` is still its latest answer in that round |
-| `game:end` | `{ winners: [playerId], standings }`, when the last round's results pause ends: the phase is then `ended` |
+| `game:end` | `{ winners: [playerId], standings }`, when the last round's results pause ends: the phase is then `ended`. A player who left during the game is never a winner (ADR 0131) |
 | `server:draining` | `{}`: reconnect (to another pod) and send `room:resume` |
 
 Deadlines are epoch milliseconds on the server's clock (Redis's). A client shows `deadline - serverNow` from the moment the event arrived, so a skewed phone clock doesn't matter.
@@ -121,6 +121,8 @@ They answer at these exact paths only, on the port players reach; any other path
 | Metric | Labels | Meaning |
 |---|---|---|
 | `game_rooms_active` | `type` | rooms with activity within the room TTL, read from Redis (the same on every pod) |
+| `game_rooms_overdue` | | rooms whose phase ended more than 15 s ago and that no pod has advanced, read from Redis (the same on every pod); above 0 for long, the sweepers are stuck or behind |
+| `game_advance_lag_seconds` | | how late a room moved to its next phase, from its deadline to the sweeper advancing it (0.25 s of grace included) |
 | `game_players_connected` | | sockets on this pod (sum across pods) |
 | `game_rounds_total` | | rounds finished |
 | `game_answers_total` | `result` | players' answers (not bots'): `valid`, `invalid`, `empty`, `blocked`, `accepted`, `rejected` (unknown answers after the vote) |
@@ -136,6 +138,7 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_validator_circuit_opened_total` | | times the breaker opened after failed calls in a row |
 | `game_rematches_total` | `outcome` | players moved to a new game with the same players (ADR 0123): `opened` (the first, who hosts it) or `joined` |
 | `game_bot_games_total` | | games started with bots in them (ADR 0127) |
+| `game_leaves_total` | `when` | seats given up with `room:leave` (ADR 0131): `lobby` (before round 1), `game` (during it) or `ended` (from the final ranking) |
 | `game_bot_answers_total` | `result` | bots' answers scored, with `game_answers_total`'s results; `game_answers_total` counts players' answers only |
 | `game_bot_word_lookups_total` | `outcome` | asking the validator for the bots' words at a round's start: `ok`, `failed` (that round the bots sit out, with no strike) |
 | `game_matchmaking_wait_seconds` | | quick play: from joining to the game starting (players only) |
@@ -165,7 +168,7 @@ What a pod does with the validator shows in `game_validator_*` ([runbook](../../
 
 ## Configuration
 
-Environment variables, checked at startup; the process exits listing every problem if one is wrong (never their values: URLs can hold passwords).
+Environment variables, checked at startup; the process exits listing every problem if one is wrong (never their values: URLs can hold passwords). Once started, it logs one `"msg":"settings"` line with the timings and limits it runs with (`LOGGED_SETTINGS` in [`src/config.ts`](src/config.ts)): numbers only, so no URL or other setting that can carry a credential.
 
 | Variable | Default | Notes |
 |---|---|---|

@@ -107,6 +107,8 @@ game ──> Redis Stream (answer events) ──> ingest ──> Postgres (answe
 
 Rarer valid answers score more. The rarity table comes from every game's answer history: players' answers only, since bots' answers never enter the stream (ADR 0127).
 
+Today only the first step runs: the game writes the stream (capped at about 100,000 entries, in a Redis that keeps nothing on disk), and nothing reads it yet. Players are told what is kept, and for how long, on the web UI's privacy page (`apps/web/src/legal.ts`, at `#privacy`): a change to what the game keeps changes that page in the same pull request.
+
 ## Every service
 
 The runtime contract is in [CLAUDE.md](../CLAUDE.md) → Rules, rule 7:

@@ -23,6 +23,11 @@ export interface Player {
   conn: string | null;
   /** A bot the server plays (ADR 0127): no connection, no token, never votes. Absent for players. */
   bot?: boolean;
+  /**
+   * The seat was given up from the final ranking (ADR 0131): it stays in the ranking as it finished, but
+   * can't be resumed or move to a rematch. Absent otherwise; never sent to clients.
+   */
+  gaveUp?: boolean;
 }
 
 /** What evaluation said about one player's answer. */
@@ -105,18 +110,30 @@ export function isGameOver(players: Player[], round: number, maxRounds: number):
   return players.some((p) => p.bot === true) && !active.some((p) => p.bot !== true);
 }
 
-/** The highest total wins, eliminated or not; then fewer strikes; still tied, they share the win. */
+/**
+ * The highest total wins, eliminated or not; then fewer strikes; still tied, they share the win. A player
+ * who left during the game keeps their points but can't win (ADR 0131): only those who stayed to the end
+ * can, while anyone did.
+ */
 export function winners(players: Player[]): string[] {
-  const ranked = [...players].sort((a, b) => b.score - a.score || a.strikes - b.strikes);
+  const stayed = players.filter((p) => !p.left);
+  const ranked = [...(stayed.length > 0 ? stayed : players)].sort((a, b) => b.score - a.score || a.strikes - b.strikes);
   const top = ranked[0];
   if (!top) return [];
   return ranked.filter((p) => p.score === top.score && p.strikes === top.strikes).map((p) => p.id);
 }
 
-/** Standings for display: score, then fewer strikes, then nickname. */
+/**
+ * Standings for display: score, then fewer strikes, then nickname. Players who left during the game come
+ * after everyone who stayed, in the same order among themselves (ADR 0131).
+ */
 export function standings(players: Player[]): Player[] {
   return [...players].sort(
-    (a, b) => b.score - a.score || a.strikes - b.strikes || a.nickname.localeCompare(b.nickname, "he"),
+    (a, b) =>
+      Number(a.left) - Number(b.left) ||
+      b.score - a.score ||
+      a.strikes - b.strikes ||
+      a.nickname.localeCompare(b.nickname, "he"),
   );
 }
 

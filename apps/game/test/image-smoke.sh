@@ -98,6 +98,11 @@ code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$api/readyz")"
 [ "$code" = 200 ] || fail "/readyz returned $code, never 200: $(logs)"
 [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$api/healthz")" = 200 ] || fail "/healthz isn't 200"
 pass "ready (a write to Redis succeeds) and live"
+settings="$(docker logs "${id}-serve" 2>&1 | grep -c '"msg":"settings"' || true)"
+[ "$settings" = 1 ] || fail "expected one settings line at startup, got $settings: $(logs)"
+docker logs "${id}-serve" 2>&1 | grep '"msg":"settings"' | grep -q '"ROUND_SECONDS":20,' ||
+  fail "the settings line lacks ROUND_SECONDS: $(logs)"
+pass "one settings line at startup"
 revision="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
 version="$(curl -s --max-time 2 "$api/version")"
 case "$version" in
@@ -125,4 +130,6 @@ docker logs "${id}-serve" 2>&1 | grep -q '"msg":"stopped"' || fail "no clean dra
 nonjson="$(docker logs "${id}-serve" 2>&1 | grep -vc '^{' || true)"
 [ "$nonjson" = 0 ] || fail "$nonjson log lines aren't JSON"
 pass "SIGTERM: drained and exited 0 in ${took} s; every log line is JSON"
+if docker logs "${id}-serve" 2>&1 | grep -qE 'redis://|http://127\.0\.0\.1:1'; then fail "a URL setting reached the log"; fi
+pass "no URL setting in the log"
 echo "image smoke test passed: $image"
