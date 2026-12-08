@@ -5,6 +5,7 @@ import { canAskForBots, isBot } from "./bots";
 import { remainingMs } from "./clock";
 import type { GameConnection } from "./connection";
 import { T, errorText, verdictText } from "./copy";
+import { LEGAL, LEGAL_HASH } from "./legal";
 import { basePath, joinLink, normalizeCode } from "./location";
 import { isFinalResults } from "./phase";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
@@ -81,7 +82,9 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
   return (
     <main className="sheet">
       <header className="sheet-head">
-        <span />
+        <a className="quiet-link" href={LEGAL_HASH}>
+          {LEGAL.link}
+        </a>
         <span aria-live="polite">{online ? "" : T.connecting}</span>
       </header>
       <div className="sheet-body">
@@ -593,6 +596,47 @@ export function End(props: ScreenProps) {
         ) : (
           <ErrorNote code={error} />
         )}
+      </div>
+    </main>
+  );
+}
+
+// ---- Privacy and terms ---------------------------------------------------------------------
+
+/** The privacy notice and the terms (src/legal.ts), at #privacy. The game's connection stays open meanwhile. */
+export function Legal() {
+  return (
+    <main className="sheet">
+      <header className="sheet-head">
+        <span>{LEGAL.updated}</span>
+      </header>
+      <div className="sheet-body legal">
+        <h1 className="display title">{LEGAL.title}</h1>
+        <p className="lead">{LEGAL.intro}</p>
+        {LEGAL.sections.map((section, i) => (
+          <section key={section.title} aria-labelledby={`legal-${i}`}>
+            <h2 id={`legal-${i}`}>{section.title}</h2>
+            <ul>
+              {section.items.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </section>
+        ))}
+        <section aria-labelledby="legal-questions">
+          <h2 id="legal-questions">{LEGAL.questionsTitle}</h2>
+          <p>
+            {LEGAL.questions}{" "}
+            <a href={LEGAL.repository} dir="ltr" rel="noreferrer">
+              {LEGAL.repository.replace("https://", "")}
+            </a>
+          </p>
+        </section>
+      </div>
+      <div className="thumb">
+        <a className="button button-paper" href="#">
+          {LEGAL.back}
+        </a>
       </div>
     </main>
   );

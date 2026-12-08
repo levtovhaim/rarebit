@@ -1,9 +1,10 @@
 // The app: one connection for the page's lifetime, one reducer, and the screen for the room's phase.
 import { useEffect, useReducer, useRef, useState } from "react";
 import { GameConnection } from "./connection";
+import { useLegalPage } from "./legal";
 import { basePath, roomFromSearch, socketPath } from "./location";
 import { screenKey, screenOf, useScreenFocus } from "./screen";
-import { End, Home, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
+import { End, Home, Legal, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
 import { loadSeat, saveSeat } from "./session";
 import { initialState, reducer } from "./store";
 
@@ -12,8 +13,10 @@ export function App() {
   const conn = useRef<GameConnection | null>(null);
   // A join link (?room=CODE) fills in the code once; then the address is cleaned.
   const [prefillCode] = useState(() => roomFromSearch(location.search));
+  // The privacy and terms page (#privacy) shows over whatever screen the game is on; the game goes on.
+  const legal = useLegalPage();
   // A new screen takes focus to its heading, so a screen reader says which screen it is (src/screen.ts).
-  useScreenFocus(screenKey(state));
+  useScreenFocus(legal ? "legal" : screenKey(state));
 
   useEffect(() => {
     if (prefillCode) history.replaceState(null, "", location.pathname);
@@ -28,7 +31,10 @@ export function App() {
   const props = { state, conn: c };
 
   let screen;
-  switch (screenOf(state)) {
+  switch (legal ? "legal" : screenOf(state)) {
+    case "legal":
+      screen = <Legal />;
+      break;
     case "lost":
       screen = <Lost {...props} />;
       break;

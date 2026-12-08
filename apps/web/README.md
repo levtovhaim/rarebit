@@ -15,8 +15,11 @@ The game on a phone: Hebrew, right to left, one hand. React + Vite, built to sta
 | End | `ended` | the winners (a tie shows them all), the standings; a new game with the same players, with who is already waiting there and "במשחק החוזר" beside them in the standings (ADR 0123); a new game from home |
 | Reconnecting | the connection dropped, or the server drains | a banner over the screen; the game goes on underneath once the player is back |
 | Lost | the room can't be rejoined | what happened, and the way home |
+| Privacy and terms | the address ends in `#privacy` (the home screen's header links to it) | what the game keeps and for how long, what stays on the phone, what isn't done, and the terms of use (`src/legal.ts`); a link back. It shows over any screen while the connection stays up, and needs no server route: the fragment never reaches nginx, so it works under any path prefix |
 
 **Bots** (ADR 0127): the snapshot marks a bot (`bot: true`; a game from before bots sends nothing, read as a person). Wherever a screen names a player, a bot has a בוט tag beside its name, like the host and "you" tags: the lobby, a round's results and standings, an answer being voted on, the final ranking and its winners. Results lines and vote items carry only a player id, so the tag is looked up in the room's players (`src/bots.ts`).
+
+**The privacy notice states only what the code does.** `src/legal.ts` lists the files it reads from (the game's Redis keys and TTLs, its logs, nginx's access log, what the browser keeps, Redis without disk, the load balancer's stickiness cookie); a change to any of them changes the page in the same pull request, with its date.
 
 Every screen renders from the room snapshot the server pushes. The app adds only what the server doesn't keep for this player: the connection, the answer sent and any suggestion for it (an `answer:suggest` for an older answer or round is dropped), the votes cast.
 
