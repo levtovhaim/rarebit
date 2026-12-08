@@ -21,8 +21,9 @@ app=$1
 measured=$2
 command -v jq >/dev/null || die "needs jq"
 [[ "$app" =~ ^[a-z0-9-]+$ ]] || die "not an app name: $(printf '%q' "$app")"
-[[ "$measured" =~ ^[0-9]{1,3}(\.[0-9]+)?$ ]] && awk -v m="$measured" 'BEGIN { exit !(m <= 100) }' ||
+if ! [[ "$measured" =~ ^[0-9]{1,3}(\.[0-9]+)?$ ]] || ! awk -v m="$measured" 'BEGIN { exit !(m <= 100) }'; then
   die "$app: the measured coverage isn't a percent: $(printf '%q' "$measured")"
+fi
 [ -r "$floors" ] || die "can't read $floors"
 floor="$(jq -er --arg a "$app" \
   'if type == "object" then .[$a] else error("not an object") end | select(type == "number" and . >= 0 and . <= 100)' \

@@ -86,7 +86,7 @@ for flag in "./node_modules/.bin/vitest run --coverage.enabled --coverage.provid
   if grep -qF -- "$flag" <<<"$vitest_coverage"; then ok; else bad "VITEST_COVERAGE in the Makefile has $flag"; fi
 done
 for app in game bots web; do
-  if grep -qF '$(VITEST_COVERAGE)' <<<"$(recipe "$app")"; then ok; else bad "make $app runs its unit tests with \$(VITEST_COVERAGE)"; fi
+  if grep -qF "\$(VITEST_COVERAGE)" <<<"$(recipe "$app")"; then ok; else bad "make $app runs its unit tests with \$(VITEST_COVERAGE)"; fi
   for config in "$root/apps/$app"/vite*.config.* "$root/apps/$app"/vitest*.config.* "$root/apps/$app"/vitest.workspace.*; do
     [ -e "$config" ] || continue
     if grep -q coverage "$config"; then bad "apps/$app/${config##*/} sets coverage: the Makefile does"; else ok; fi
