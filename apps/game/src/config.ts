@@ -92,3 +92,41 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const allowedOrigins = raw === "*" ? null : raw.split(",").map((o) => o.trim());
   return { ...d, allowedOrigins };
 }
+
+/** Settings whose value is a number: timings, limits and counts. URLs and other strings aren't. */
+type NumericSetting = { [K in keyof Config]: Config[K] extends number ? K : never }[keyof Config];
+
+/**
+ * The settings the server logs once at startup (msg "settings"), so a log shows what a pod runs with.
+ * Only numbers, by the type: a URL can hold a password, so REDIS_URL, VALIDATOR_URL and every other
+ * string setting stay out. Add a setting here to log it.
+ */
+export const LOGGED_SETTINGS = [
+  "ROUND_SECONDS",
+  "VOTE_SECONDS",
+  "RESULTS_SECONDS",
+  "MAX_ROUNDS",
+  "MAX_STRIKES",
+  "QUICKPLAY_MIN_PLAYERS",
+  "QUICKPLAY_COUNTDOWN_SECONDS",
+  "ROOM_TTL_SECONDS",
+  "LOBBY_TTL_SECONDS",
+  "MAX_CONNECTIONS_PER_IP",
+  "TRUSTED_PROXY_HOPS",
+  "RATE_LIMIT_WINDOW_SECONDS",
+  "RATE_LIMIT_CONNECTIONS",
+  "RATE_LIMIT_JOINS",
+  "RATE_LIMIT_ROOMS",
+  "VALIDATOR_MAX_IN_FLIGHT",
+  "VALIDATOR_MAX_QUEUED",
+  "VALIDATOR_BUDGET_MS",
+  "DRAIN_DELAY_SECONDS",
+  "SHUTDOWN_TIMEOUT_SECONDS",
+] as const satisfies readonly NumericSetting[];
+
+export type LoggedSettings = Record<(typeof LOGGED_SETTINGS)[number], number>;
+
+/** The fields of the startup "settings" log line. */
+export function loggedSettings(config: Config): LoggedSettings {
+  return Object.fromEntries(LOGGED_SETTINGS.map((k) => [k, config[k]])) as LoggedSettings;
+}
