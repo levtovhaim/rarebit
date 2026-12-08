@@ -50,6 +50,10 @@ test("isGameOver, winners and standings", () => {
   assert.deepEqual(winners([player("a", { score: 20, strikes: 1 }), player("b", { score: 20 }), player("c", { score: 5 })]), ["b"]);
   assert.deepEqual(winners([player("a", { score: 20 }), player("b", { score: 20 })]).sort(), ["a", "b"]);
   assert.deepEqual(standings([player("ב", { score: 5 }), player("א", { score: 5 }), player("ג", { score: 9 })]).map((p) => p.id), ["ג", "א", "ב"]);
+  // A player who left keeps their points, ranks after everyone who stayed and can't win (ADR 0131).
+  assert.deepEqual(winners([player("a", { score: 40, left: true }), player("b", { score: 20 })]), ["b"]);
+  assert.deepEqual(winners([player("a", { score: 40, left: true }), player("b", { score: 20, left: true })]), ["a"]);
+  assert.deepEqual(standings([player("a", { score: 40, left: true }), player("b", { score: 5 }), player("c", { score: 9 })]).map((p) => p.id), ["c", "b", "a"]);
 });
 
 test("voteAccepted: a majority of the votes cast; a tie or no votes rejects", () => {

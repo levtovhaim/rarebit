@@ -275,9 +275,12 @@ export function attachSockets(
     on("room:leave", async () => {
       const { code, playerId } = bound();
       await engine.leave(code, playerId);
-      await socket.leave(code);
+      // A slow store can let a new seat be taken on this socket while the leave was on its way: that one
+      // stays bound (ADR 0131).
+      if (data.roomCode !== code || data.playerId !== playerId) return;
       delete data.roomCode;
       delete data.playerId;
+      await socket.leave(code);
     });
 
     // A new game with the same players, from the ended room this socket is in (ADR 0123). The reply is a
