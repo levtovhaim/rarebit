@@ -24,6 +24,10 @@ export const ERRORS: Record<string, string> = {
   busy: "עומס רגעי. נסו שוב.",
   unavailable: "יש תקלה בשרת. נסו שוב בעוד רגע.",
   too_many_connections: "יותר מדי חיבורים מהרשת הזאת. סגרו לשוניות אחרות של המשחק.",
+  // The per-address limits every game server shares (ADR 0130): by default a minute's window.
+  too_many_attempts: "יותר מדי ניסיונות חיבור מהרשת הזאת. ננסה שוב בעוד רגע…",
+  too_many_joins: "יותר מדי כניסות לחדרים מהרשת הזאת. נסו שוב בעוד דקה.",
+  too_many_rooms: "נפתחו יותר מדי חדרים מהרשת הזאת. נסו שוב בעוד דקה.",
   connect_failed: "אין חיבור לשרת. בדקו את האינטרנט ונסו שוב.",
 };
 

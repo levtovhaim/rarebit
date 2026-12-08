@@ -124,6 +124,8 @@ amtool --alertmanager.url=http://127.0.0.1:9093 alert add DeliveryTest severity=
 | `GameNotReady` | Pause Redis's writes for 3 minutes: `redis-cli CLIENT PAUSE 180000 WRITE` in the Redis pod. Every game pod's `/readyz` write times out. |
 | `GameConnectionsRefused` | A `bots load` run with more connections than `MAX_CONNECTIONS_PER_IP` allows, against a game pod through `kubectl port-forward` (one address), for 15 minutes. |
 | `GameRedisErrors` | `redis-cli CLIENT KILL TYPE normal` in a loop, every 20 s for 7 minutes, during a `bots load` run. |
+| `GameAddressLimited` | A test branch whose `deploy/envs/kind/game/values.yaml` sets `RATE_LIMIT_ROOMS: "1"`, on a kind cluster pointed at it, and a `bots load` run of more rooms than that through `kubectl port-forward` (one address), for 15 minutes. |
+| `GameRedisMemoryHigh` | In the Redis pod, read `used_memory` (`redis-cli INFO memory`), then `redis-cli CONFIG SET maxmemory <used_memory / 0.8>` for 7 minutes, and back to `160mb` (a Redis restart resets it too). Not below `used_memory`: Redis then refuses writes, and `GameNotReady` follows. |
 | `GameAnswerAckSlow`, `GameAnswerAckBudgetBurn` | `redis-cli CLIENT PAUSE 400 WRITE` every half second for 15 minutes during a `bots load` run: every answer's write waits. (`DEBUG SLEEP` would do it too, but Redis turns the `DEBUG` command off by default.) |
 | `ValidatorNotReady`, `ValidatorErrors` | Hibernate Postgres: annotate its Cluster `cnpg.io/hibernation=on` for 12 minutes with a `bots load` run, then remove the annotation. |
 | `ValidatorMigrateFailed` | A test branch whose migrate Job gets a wrong `DATABASE_URL`, on a kind cluster pointed at it. |
