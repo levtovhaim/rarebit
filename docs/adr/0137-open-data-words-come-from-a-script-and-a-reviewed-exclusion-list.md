@@ -41,10 +41,11 @@ The word lists were written by hand (2,908 words in 16 categories), and the game
   - a PR's diff is additions only, so review reads only the new words;
   - a refresh is one command, and the exclusions keep a review's decisions.
 - **Bad / risks:**
-  - review is manual: about 2,000 city candidates were read for this first list, and a wrong place name can slip through (a word in the list that isn't a place is a valid answer that shouldn't be);
+  - review is manual: about 2,000 city candidates were read for the first city list, and a wrong place name can slip through (a word in the list that isn't a place is a valid answer that shouldn't be);
   - a Wikidata label can be a rare spelling that isn't how players write the name; the hand lists still hold the common spellings;
   - the game's word filter must block no list word; a blocked one goes into the exclusion file.
 - **Follow-ups:**
+  - the first city list: its queries and exclusions are reviewed, but on 2026-12-08 the service answered every try with 429 (one request a minute during an outage), so the script stopped without writing it;
   - animals and plants (queries that don't walk the taxon tree, or a dump);
   - occupations, after a narrower query: their labels are full of fields, groups and titles;
   - the creative categories (names, people, titles), with their own review.
