@@ -54,8 +54,8 @@ type fakeReady struct {
 	words      map[string]int
 }
 
-func (f fakeReady) Ready(context.Context) error   { return f.err }
-func (f fakeReady) ContentNormalizer() string     { return f.normalizer }
+func (f fakeReady) Ready(context.Context) error { return f.err }
+func (f fakeReady) ContentNormalizer() string   { return f.normalizer }
 func (f fakeReady) WordsLoaded() map[string]int { return f.words }
 
 func newServer(v Validator, ready ReadyChecker) *Server {
