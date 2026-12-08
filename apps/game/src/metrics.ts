@@ -9,7 +9,12 @@ export interface Gauges {
   draining: () => boolean;
   /** Redis's used_memory and maxmemory (0: no cap), or null when Redis can't be asked. */
   redisMemory?: () => Promise<{ used: number; max: number } | null>;
+  /** Rooms whose phase ended more than ROOM_OVERDUE_SECONDS ago and that no pod has advanced. */
+  roomsOverdue?: () => Promise<number>;
 }
+
+/** How late a room must be to count in game_rooms_overdue. The sweeper looks every 200 ms, so a room this late has been missed, not just not reached yet. */
+export const ROOM_OVERDUE_SECONDS = 15;
 
 export function createMetrics(gauges: Gauges) {
   const registry = new client.Registry();
@@ -93,6 +98,11 @@ export function createMetrics(gauges: Gauges) {
     validationSeconds: histogram("game_validation_seconds", "Answer checks, including the wait for a slot and the retries.", [
       0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
     ]),
+    advanceLagSeconds: histogram(
+      "game_advance_lag_seconds",
+      "How late a room moved to its next phase: from its deadline to the sweeper advancing it (250 ms of grace included).",
+      [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60],
+    ),
     matchmakingWaitSeconds: histogram("game_matchmaking_wait_seconds", "Quick play: from joining to the game starting.", [
       1, 2.5, 5, 10, 15, 30, 60, 120, 300,
     ]),
@@ -110,6 +120,14 @@ export function createMetrics(gauges: Gauges) {
       const counts = await gauges.roomsActive();
       this.set({ type: "private" }, counts.private);
       this.set({ type: "public" }, counts.public);
+    },
+  });
+  new client.Gauge({
+    name: "game_rooms_overdue",
+    help: `Rooms whose phase ended more than ${ROOM_OVERDUE_SECONDS} s ago and that no pod has advanced, across all pods.`,
+    registers: [registry],
+    async collect() {
+      this.set(gauges.roomsOverdue ? await gauges.roomsOverdue() : 0);
     },
   });
   new client.Gauge({

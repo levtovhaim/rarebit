@@ -756,6 +756,9 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     for (const line of [
       'game_filter_blocked_total{field="nickname"} 1',
       'game_rooms_active{type="private"} 1',
+      // Read from Redis at scrape time: a lobby has no deadline, so nothing is overdue.
+      "game_rooms_overdue 0",
+      "game_advance_lag_seconds_count 0",
       'game_rooms_created_total{type="private"} 1',
       // The throwaway Redis has no cap (0); its used memory is never 0.
       "game_redis_memory_max_bytes 0",
