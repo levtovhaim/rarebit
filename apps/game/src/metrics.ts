@@ -98,6 +98,9 @@ export function createMetrics(gauges: Gauges) {
     ]),
   };
 
+  // Both types from the start, so a rate over the counter has a series before the first room opens.
+  for (const type of ["private", "public"]) m.roomsCreatedTotal.inc({ type }, 0);
+
   new client.Gauge({
     name: "game_rooms_active",
     help: "Rooms with activity within the room TTL, across all pods.",
