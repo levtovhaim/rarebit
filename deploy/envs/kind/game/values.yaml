@@ -9,6 +9,13 @@ extraEnv:
   # source), so the per-address cap would count all players as one; it's for the real internet.
   - name: MAX_CONNECTIONS_PER_IP
     value: "1000"
+  # The same for the per-address limits every pod shares (ADR 0130): raised, still counted.
+  - name: RATE_LIMIT_CONNECTIONS
+    value: "10000"
+  - name: RATE_LIMIT_JOINS
+    value: "10000"
+  - name: RATE_LIMIT_ROOMS
+    value: "10000"
 
 # Prometheus scrapes /metrics here (kube-prometheus-stack on kind, ADR 0053).
 serviceMonitor:

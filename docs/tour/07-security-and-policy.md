@@ -10,6 +10,7 @@ Who can change what, and what stops them.
 - **No secrets in git:** the cluster's passwords and URLs are in SSM Parameter Store, and External Secrets copies them into the cluster.
 - **Supply chain:** actions are pinned by commit, images by digest, and tools by version. Dependency updates wait 7 days, except security fixes. Images are scanned before they're pushed ([ADR 0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md)).
 - **In the cluster:** services run non-root with a read-only root filesystem. [Five Kyverno policies](../../platform/policies/) report what breaks the golden path. Two native admission policies refuse writes: one fences previews, one KEDA's operator.
+- **The game in public:** each client address has a limit on connection attempts, seats and rooms, counted in Redis so every game pod shares it. Redis refuses writes when full rather than drop a game ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)). The Ingress sends the game only its Socket.IO path, so its `/metrics` and probes stay private.
 - **People and agents:** a command that changes infrastructure needs a person's decision ([ADR 0007](../adr/0007-infra-changes-by-human-approval.md)); the nightly teardown is the one that runs unattended. Agents run by `plat agents run` get no GitHub credential.
 
 ## Why
@@ -25,6 +26,7 @@ Who can change what, and what stops them.
 | Native admission fences | a hard boundary, with no webhook to fail open | [0086](../adr/0086-a-native-admission-fence-for-previews.md), [0105](../adr/0105-keda-operator-fenced-by-a-native-admission-policy.md) |
 | NetworkPolicies enforced in prod | what kind enforces, prod enforces too | [0108](../adr/0108-prod-enforces-networkpolicies-with-the-vpc-cni.md) |
 | A scoped teardown role | an unattended job can't remove the account's other roles or an untagged VPC | [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
+| Per-address limits in Redis, fixed windows | one script can't fill Redis with rooms, whichever pod it reaches, and an address costs one small key per limit | [0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md) |
 | Agents without a credential, sandboxed | an agent's work reaches GitHub only through checks | [0090](../adr/0090-agents-hold-no-github-credential.md), [0091](../adr/0091-agents-run-under-an-allowlist-and-an-os-sandbox.md), [0115](../adr/0115-the-agents-sandbox-reopens-only-the-pinned-tools.md) |
 
 ## How it fails
@@ -36,6 +38,8 @@ Who can change what, and what stops them.
 | A preview's chart writes outside its preview | the sync is refused | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
 | KEDA's operator writes what it shouldn't | the write is refused | [autoscaling: fix](../runbooks/autoscaling.md#fix) |
 | The teardown is denied a call | prod stays partly up | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
+| One address opens rooms or takes seats past its limit | it's refused, and a warning fires after 10 minutes | [game: GameAddressLimited](../runbooks/game.md#gameaddresslimited) |
+| Redis fills up | it refuses writes: no room starts or moves on until keys expire, and a warning fires at 70 % | [game: GameRedisMemoryHigh](../runbooks/game.md#gameredismemoryhigh) |
 | A webhook URL or the agents' key leaks | replace it, or suspend the App | [alerts: fix](../runbooks/alerts.md#fix), [agents: fix](../runbooks/agents.md#fix) |
 
 ## Limits
@@ -45,6 +49,7 @@ Who can change what, and what stops them.
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).
 - The teardown role can still remove some untagged resources in its region, such as security groups ([ADR 0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md)).
 - Players reach the load balancer over plain HTTP until there's a domain and TLS (#45, [eks](../runbooks/eks.md#verify)).
+- The game's limits are per address: many addresses at once (a botnet) meet only Redis's cap; there's no WAF ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)).
 - Some of the agents' sandbox controls haven't been tried in a live session ([agents runbook](../runbooks/agents.md)).
 
 ## Proof
@@ -53,4 +58,5 @@ Who can change what, and what stops them.
 - **What the plan role can't read:** IAM's policy simulator showed it refused contact, payment and invoice data, among others ([CI and AWS](../runbooks/github-oidc.md)).
 - **Teardown role:** the calls of a real teardown, replayed in the simulator, were allowed; the same calls on another environment's or an untagged resource were denied ([ADR 0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md)).
 - **NetworkPolicy on kind:** Alertmanager's refused a game pod and admitted Grafana ([alerts runbook](../runbooks/alerts.md)). In prod, the runbook checks it after each `up` ([eks: verify](../runbooks/eks.md#verify)).
+- **Per-address limits:** the integration tests, on two game pods sharing one Redis, refuse an address past each limit on both pods and admit it again after the window ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)).
 - **Agents, live on 2026-12-02:** the off switch stopped a running session in 17 seconds. Fetching a page, reading the machine's cloud config, `curl` and `git push` were denied. A commit to protected paths wasn't published ([agents runbook](../runbooks/agents.md)).
