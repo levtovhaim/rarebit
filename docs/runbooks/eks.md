@@ -205,7 +205,7 @@ Prod starts its own teardown at 21:17 UTC (ADR 0118): the CronJob `teardown-trig
 Players open `https://<domain>` once prod has one (ADR 0125); without one, the ALB's own address over plain HTTP. It's one value, `domain` in `infra/live/_global/shared.hcl`, and everything follows from it: the hosted zone and the certificate (`_global/dns`), the cluster's `rarebit/domain` (`prod/gitops`, only once the certificate is issued), the Ingresses' host with HTTPS, the redirect and HSTS (the shared chart), and the record and the game's origin (`env.sh up`). Set it up once, by a person (rule 2):
 
 1. **The domain,** from any registrar that lets you set its name servers. It costs the registrar's yearly price; the hosted zone is $0.50 a month, and the certificate is free (`docs/cost.md`).
-2. **Set it in a pull request, and apply the zone from that pull request's branch, before it merges.** Until the domain's certificate is issued, the pull request's plan of `prod/gitops` fails, and `ci-ok` with it. That's on purpose: main never names a domain without an issued certificate, so no `up`, and no teardown, ever looks for one that isn't there. In WSL, from the repo root of a checkout of the branch (a fresh clone has no `.mise.local.toml`: `export RAREBIT_AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"` first):
+2. **Set it in a pull request, and apply the zone from that pull request's branch, before it merges.** Once main names the domain, every `up` looks for its issued certificate (`prod/gitops`) and stops without it. Nothing in CI checks this: `prod/gitops` keeps private state, so pull requests don't plan it (ADR 0042). So the certificate is issued first, and the merge comes after. In WSL, from the repo root of a checkout of the branch (a fresh clone has no `.mise.local.toml`: `export RAREBIT_AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"` first):
 
    ```bash
    cd infra/live/_global/dns
@@ -222,7 +222,7 @@ Players open `https://<domain>` once prod has one (ADR 0125); without one, the A
    aws acm list-certificates --certificate-statuses ISSUED --query "CertificateSummaryList[].DomainName"   # the domain
    ```
 
-5. **Merge the pull request,** once its checks pass again (re-run its plan: `prod/gitops` now finds the certificate).
+5. **Merge the pull request,** once the certificate is `ISSUED` (step 4).
 6. **The next `up`** names the domain on the cluster, the controller adds the HTTPS listener with the certificate it finds by the host, and `env.sh` points the domain at the ALB and checks it. Prod already up: run `env.sh up` again (it applies `gitops` and continues from there).
 
 **Between a `down` and the next `up`,** the domain's record points at the ALB that was deleted: the domain answers nothing, and players get "can't reach this site". No one else can get that name (AWS's, with a random part), and `up` points it at the new ALB.
