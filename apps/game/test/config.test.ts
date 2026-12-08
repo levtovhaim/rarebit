@@ -15,6 +15,12 @@ describe("loadConfig", () => {
     expect(c).toMatchObject({ QUICKPLAY_MIN_PLAYERS: 3, QUICKPLAY_COUNTDOWN_SECONDS: 15, ROOM_TTL_SECONDS: 7200, LOBBY_TTL_SECONDS: 600 });
     expect(c).toMatchObject({ MAX_CONNECTIONS_PER_IP: 20, TRUSTED_PROXY_HOPS: 1, DRAIN_DELAY_SECONDS: 15, SHUTDOWN_TIMEOUT_SECONDS: 10 });
     expect(c.allowedOrigins).toEqual(["https://rarebit.example"]);
+    expect(c).toMatchObject({ RATE_LIMIT_WINDOW_SECONDS: 60, RATE_LIMIT_CONNECTIONS: 120, RATE_LIMIT_JOINS: 30, RATE_LIMIT_ROOMS: 10 });
+  });
+
+  it("takes the per-address limits, a room limit up to the seat limit", () => {
+    const c = loadConfig({ ...base, RATE_LIMIT_WINDOW_SECONDS: "10", RATE_LIMIT_CONNECTIONS: "5", RATE_LIMIT_JOINS: "4", RATE_LIMIT_ROOMS: "4" });
+    expect(c).toMatchObject({ RATE_LIMIT_WINDOW_SECONDS: 10, RATE_LIMIT_CONNECTIONS: 5, RATE_LIMIT_JOINS: 4, RATE_LIMIT_ROOMS: 4 });
   });
 
   // The default isn't checked by the schema, so set it explicitly too.
@@ -48,6 +54,10 @@ describe("loadConfig", () => {
     // No default: behind a load balancer, a wrong one counts every player as the load balancer.
     { name: "no proxy hops", env: { ...base, TRUSTED_PROXY_HOPS: undefined }, mentions: "TRUSTED_PROXY_HOPS: required" },
     { name: "proxy hops that aren't a number", env: { ...base, TRUSTED_PROXY_HOPS: "alb" }, mentions: "TRUSTED_PROXY_HOPS" },
+    { name: "a rate-limit window of 0", env: { ...base, RATE_LIMIT_WINDOW_SECONDS: "0" }, mentions: "RATE_LIMIT_WINDOW_SECONDS" },
+    { name: "a connection limit of 0", env: { ...base, RATE_LIMIT_CONNECTIONS: "0" }, mentions: "RATE_LIMIT_CONNECTIONS" },
+    { name: "a seat limit that isn't a number", env: { ...base, RATE_LIMIT_JOINS: "many" }, mentions: "RATE_LIMIT_JOINS" },
+    { name: "a room limit above the seat limit", env: { ...base, RATE_LIMIT_JOINS: "5", RATE_LIMIT_ROOMS: "6" }, mentions: "RATE_LIMIT_ROOMS" },
   ])("rejects $name", ({ env, mentions }) => {
     expect(() => loadConfig(env)).toThrow(ConfigError);
     expect(() => loadConfig(env)).toThrow(mentions);

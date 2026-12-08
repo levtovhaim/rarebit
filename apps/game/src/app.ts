@@ -10,6 +10,7 @@ import { createClient } from "redis";
 import { Server, type Socket } from "socket.io";
 import type { Config } from "./config.js";
 import { createEngine, GRACE_MS } from "./engine.js";
+import { clientAddress, createLimits } from "./limits.js";
 import type { Logger } from "./log.js";
 import { createMetrics } from "./metrics.js";
 import { attachSockets } from "./socket.js";
@@ -99,6 +100,14 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
     },
     playersConnected: () => io.engine.clientsCount,
     draining: () => draining,
+    redisMemory: async () => {
+      if (!redisUp()) return null;
+      const info = await redis.info("memory");
+      const field = (name: string) => Number(new RegExp(`^${name}:(\\d+)\\r?$`, "m").exec(info)?.[1] ?? NaN);
+      const used = field("used_memory");
+      const max = field("maxmemory");
+      return Number.isFinite(used) && Number.isFinite(max) ? { used, max } : null;
+    },
   });
   for (const client of clients) {
     client.on("error", (err: unknown) => {
@@ -137,35 +146,68 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
     rng: opts.rng,
   });
 
-  // At most MAX_CONNECTIONS_PER_IP sockets per client address on this pod.
+  // The per-address limits every pod shares (ADR 0130), counted in Redis.
+  const limits = createLimits(redis, {
+    windowSeconds: config.RATE_LIMIT_WINDOW_SECONDS,
+    limits: { connections: config.RATE_LIMIT_CONNECTIONS, joins: config.RATE_LIMIT_JOINS, rooms: config.RATE_LIMIT_ROOMS },
+    onError: (err) => {
+      metrics.redisErrorsTotal.inc();
+      log.warn({ err: String(err) }, "couldn't check a rate limit; let the try through");
+    },
+  });
+
+  // Each handshake: at most MAX_CONNECTIONS_PER_IP sockets per client address on this pod at once, and at
+  // most RATE_LIMIT_CONNECTIONS new ones per address per window across the pods. The refusal's message is
+  // the code the client shows (connect_error).
+  //
+  // One handshake per WebSocket. Our clients open a new one for every try, so a second handshake on the same
+  // connection is a client replaying it to skip the cost of a new connection (and, past a refusal, to call
+  // Redis for free). A refused handshake closes its connection too, once the refusal has gone out: engine.io
+  // flushes what it has buffered before it closes, and setImmediate runs after Socket.IO queues the refusal.
   const perIp = new Map<string, number>();
-  function clientIp(socket: Socket): string {
-    const hops = config.TRUSTED_PROXY_HOPS;
-    const forwarded = socket.handshake.headers["x-forwarded-for"];
-    if (hops > 0 && typeof forwarded === "string") {
-      // Each trusted proxy appends the address it saw; the client's is `hops` entries from the end.
-      const chain = forwarded.split(",").map((s) => s.trim()).filter(Boolean);
-      const ip = chain[chain.length - hops];
-      if (ip) return ip;
+  const handshaken = new WeakSet<object>();
+  const refuse = (socket: Socket, next: (err?: Error) => void, code: string) => {
+    next(new Error(code));
+    setImmediate(() => socket.conn.close());
+  };
+  io.use((socket: Socket, next) => {
+    if (handshaken.has(socket.conn)) {
+      metrics.connectionsRefusedTotal.inc({ reason: "rate_limited" });
+      return refuse(socket, next, "too_many_attempts");
     }
-    return socket.handshake.address;
-  }
-  io.use((socket, next) => {
-    const ip = clientIp(socket);
-    const count = perIp.get(ip) ?? 0;
+    handshaken.add(socket.conn);
+    const address = clientAddress(socket.handshake.address, socket.handshake.headers["x-forwarded-for"], config.TRUSTED_PROXY_HOPS);
+    (socket.data as { address?: string }).address = address;
+    const count = perIp.get(address) ?? 0;
     if (count >= config.MAX_CONNECTIONS_PER_IP) {
       metrics.connectionsRefusedTotal.inc({ reason: "per_ip" });
-      return next(new Error("too_many_connections"));
+      return refuse(socket, next, "too_many_connections");
     }
-    perIp.set(ip, count + 1);
-    socket.once("disconnect", () => {
-      const left = (perIp.get(ip) ?? 1) - 1;
-      if (left <= 0) perIp.delete(ip);
-      else perIp.set(ip, left);
+    // Held before the Redis check, so handshakes from one address that arrive together can't all pass the
+    // cap. Given back once, whichever comes first: a refusal, the socket's disconnect, or its connection
+    // closing (a client that leaves while the check runs never gets a socket, so never a disconnect).
+    perIp.set(address, count + 1);
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      socket.off("disconnect", release);
+      socket.conn.off("close", release); // the connection outlives a refused socket: don't let it hold this one
+      const left = (perIp.get(address) ?? 1) - 1;
+      if (left <= 0) perIp.delete(address);
+      else perIp.set(address, left);
+    };
+    socket.once("disconnect", release);
+    socket.conn.once("close", release);
+    void limits.take(address, ["connections"]).then((refused) => {
+      if (!refused) return next();
+      release();
+      metrics.connectionsRefusedTotal.inc({ reason: "rate_limited" });
+      metrics.addressLimitedTotal.inc({ limit: "connections" });
+      refuse(socket, next, "too_many_attempts");
     });
-    next();
   });
-  attachSockets(io, engine, { metrics, log, draining: () => draining, now });
+  attachSockets(io, engine, { metrics, log, limits, draining: () => draining, now });
 
   async function ready(): Promise<boolean> {
     if (draining || !redisUp()) return false;

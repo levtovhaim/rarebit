@@ -39,6 +39,14 @@ const schema = z.object({
   ROOM_TTL_SECONDS: int(7200, 300, 86400),
   LOBBY_TTL_SECONDS: int(600, 60, 86400),
   MAX_CONNECTIONS_PER_IP: int(20, 1, 10000),
+  // Per client address, across every pod, per window (ADR 0130): WebSockets opened, seats taken
+  // (room:create, room:join, quickplay:join, room:rematch) and rooms opened (room:create). Sized for a
+  // few dozen players behind one shared address (a school, a mobile carrier's NAT); an environment whose
+  // test players all come from one address raises them.
+  RATE_LIMIT_WINDOW_SECONDS: int(60, 1, 3600),
+  RATE_LIMIT_CONNECTIONS: int(120, 1, 100000),
+  RATE_LIMIT_JOINS: int(30, 1, 100000),
+  RATE_LIMIT_ROOMS: int(10, 1, 100000),
   // How many proxies in front of the pod append to X-Forwarded-For (the ALB: 1). 0 = use the peer
   // address. Required: a wrong default behind a load balancer would count every player as the
   // load balancer's address, and the per-address cap would refuse them all past a few dozen.
@@ -69,7 +77,12 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     const problems = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
     throw new ConfigError(problems.join("; "));
   }
-  const raw = parsed.data.ALLOWED_ORIGINS.trim();
+  const d = parsed.data;
+  // A seat limit below the room limit would make the room limit unreachable: a room:create takes a seat too.
+  if (d.RATE_LIMIT_ROOMS > d.RATE_LIMIT_JOINS) {
+    throw new ConfigError("RATE_LIMIT_ROOMS: must not be more than RATE_LIMIT_JOINS (every room opened is a seat taken)");
+  }
+  const raw = d.ALLOWED_ORIGINS.trim();
   const allowedOrigins = raw === "*" ? null : raw.split(",").map((o) => o.trim());
-  return { ...parsed.data, allowedOrigins };
+  return { ...d, allowedOrigins };
 }

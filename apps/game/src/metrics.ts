@@ -7,6 +7,8 @@ export interface Gauges {
   queueLength: () => Promise<number>;
   playersConnected: () => number;
   draining: () => boolean;
+  /** Redis's used_memory and maxmemory (0: no cap), or null when Redis can't be asked. */
+  redisMemory?: () => Promise<{ used: number; max: number } | null>;
 }
 
 export function createMetrics(gauges: Gauges) {
@@ -28,9 +30,15 @@ export function createMetrics(gauges: Gauges) {
     rateLimitedTotal: counter("game_rate_limited_total", "Client events refused by the per-socket rate limit."),
     connectionsRefusedTotal: counter(
       "game_connections_refused_total",
-      "WebSocket connections refused, by reason: not_ready, origin, per_ip.",
+      "WebSocket connections refused, by reason: not_ready, origin, per_ip, rate_limited (the address's connection limit).",
       ["reason"],
     ),
+    addressLimitedTotal: counter(
+      "game_address_limited_total",
+      "Tries refused by the per-address limits every pod shares (ADR 0130), by limit: connections, joins, rooms.",
+      ["limit"],
+    ),
+    roomsCreatedTotal: counter("game_rooms_created_total", "Rooms opened, by type: private (room:create, a rematch), public (quick play).", ["type"]),
     suggestionsTotal: counter(
       "game_answer_suggestions_total",
       "\"Did you mean …?\" lookups after an answer, by outcome: suggested, none, failed, skipped (the pod's cap).",
@@ -91,6 +99,33 @@ export function createMetrics(gauges: Gauges) {
     registers: [registry],
     collect() {
       this.set(gauges.playersConnected());
+    },
+  });
+  // Redis's memory against its cap, which refuses writes once reached (noeviction, ADR 0130). Every pod
+  // reports the same Redis. One INFO per scrape for both gauges; 0 while Redis can't be asked, rather than
+  // failing the scrape (a cap of 0 is "no cap", which the alert leaves out).
+  let memoryRead: { at: number; value: Promise<{ used: number; max: number } | null> } | null = null;
+  const redisMemory = () => {
+    const t = Date.now();
+    if (!memoryRead || t - memoryRead.at > 1000) {
+      memoryRead = { at: t, value: gauges.redisMemory ? gauges.redisMemory().catch(() => null) : Promise.resolve(null) };
+    }
+    return memoryRead.value;
+  };
+  new client.Gauge({
+    name: "game_redis_memory_used_bytes",
+    help: "Redis's used_memory, as INFO memory reports it.",
+    registers: [registry],
+    async collect() {
+      this.set((await redisMemory())?.used ?? 0);
+    },
+  });
+  new client.Gauge({
+    name: "game_redis_memory_max_bytes",
+    help: "Redis's maxmemory: writes are refused past it (0: no cap).",
+    registers: [registry],
+    async collect() {
+      this.set((await redisMemory())?.max ?? 0);
     },
   });
   new client.Gauge({

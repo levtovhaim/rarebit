@@ -1,10 +1,12 @@
 // Client events (ADR 0020). Every event carries an acknowledgement callback and gets
-// { ok: true, ... } or { ok: false, error: "<code>" } back. Payloads are checked with zod, and
-// each socket has a token-bucket rate limit.
+// { ok: true, ... } or { ok: false, error: "<code>" } back. Payloads are checked with zod, each
+// socket has a token-bucket rate limit, and the events that take a seat or open a room count against
+// the client address's limits, which every pod shares (ADR 0130).
 import type { Server, Socket } from "socket.io";
 import { z } from "zod";
 import { suggestible, type Engine, type Joined } from "./engine.js";
 import { ROOM_CODE } from "./ids.js";
+import type { LimitName, Limits } from "./limits.js";
 import type { Logger } from "./log.js";
 import type { Metrics } from "./metrics.js";
 import { snapshot } from "./room.js";
@@ -36,7 +38,30 @@ const schemas = {
 type EventName = keyof typeof schemas;
 type Ack = (reply: Record<string, unknown>) => void;
 
+/**
+ * The per-address limits each event counts against (ADR 0130): a seat taken (joins), and a room opened
+ * (rooms). quickplay:bots counts as a room: it takes its room out of matchmaking and starts a game there,
+ * so the next quickplay:join opens a new one. A rematch opens a room for one of the players at most, after
+ * a whole game: a seat only.
+ */
+const COUNTED: Partial<Record<EventName, LimitName[]>> = {
+  "room:create": ["joins", "rooms"],
+  "room:join": ["joins"],
+  "quickplay:join": ["joins"],
+  "room:rematch": ["joins"],
+  "quickplay:bots": ["rooms"],
+};
+
+/** The error code a refused event gets back, by the limit it went over; the web UI shows each in Hebrew. */
+const REFUSED: Record<LimitName, string> = {
+  connections: "too_many_attempts",
+  joins: "too_many_joins",
+  rooms: "too_many_rooms",
+};
+
 interface SocketData {
+  /** The client's address, as the limits count it (set at the handshake, app.ts). */
+  address?: string;
   roomCode?: string;
   playerId?: string;
   /** "Did you mean …?" in one room's round ("code:round"): lookups made, one in flight, one shown (ADR 0050). */
@@ -73,7 +98,7 @@ function bucket(capacity = 10, perSecond = 5) {
 export function attachSockets(
   io: Server,
   engine: Engine,
-  deps: { metrics: Metrics; log: Logger; draining: () => boolean; now?: () => number },
+  deps: { metrics: Metrics; log: Logger; limits: Limits; draining: () => boolean; now?: () => number },
 ): void {
   const now = deps.now ?? Date.now;
   let suggestionsInFlight = 0;
@@ -140,6 +165,14 @@ export function attachSockets(
         }
         const parsed = schemas[event].safeParse(payload ?? {});
         if (!parsed.success) return reply({ ok: false, error: "bad_request" });
+        const counted = COUNTED[event];
+        if (counted && data.address) {
+          const refused = await deps.limits.take(data.address, counted);
+          if (refused) {
+            deps.metrics.addressLimitedTotal.inc({ limit: refused.limit });
+            return reply({ ok: false, error: REFUSED[refused.limit], retryAfterSeconds: Math.ceil(refused.retryAfterMs / 1000) });
+          }
+        }
         try {
           reply({ ok: true, ...((await handler(parsed.data as z.output<(typeof schemas)[E]>)) ?? {}) });
         } catch (err) {
