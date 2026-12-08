@@ -1,8 +1,8 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #347 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: 22114e79d1616703a48c20c16875908befc6b361
+  sha: 808dd0c7e16ba5f8c082b4e60bdfdde35ec8067c
   images:
-    game: pr-347-22114e7@sha256:1104910a350ced73cd69b3102df4de626d600146609db583951f59a64e31b2aa
-    validator: pr-347-22114e7@sha256:328c9ff3c19fae3cd5ae98544cab0881727040236a091e9c961019849601b732
-    web: pr-347-22114e7@sha256:4b4deb51524c34d292f6716c6760d59822af084694bc6a5dec7ada28c9dddf60
+    game: pr-347-808dd0c@sha256:af1978e98832482827274d4a7ae7f551e05846b0fba94ec8ba0f6b3fc7d6c7b8
+    validator: pr-347-808dd0c@sha256:b8c20f1255f2e070606bc8ab3e587477c78545541e1ccf74ddc0504c9de988b4
+    web: pr-347-808dd0c@sha256:fcf1af62d3f9cd0807058b34511b8eec0d313b71fde2bec4e87ab6ee1aa0a896
