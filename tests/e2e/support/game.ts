@@ -114,7 +114,7 @@ const FIRST_RESPONSE_MS = 10_000;
  * output and its report, so it is counted, not hidden. Other browsers have never shown this: there a load
  * with no answer stays a failure of the test.
  */
-async function loadPage(page: Page, path: string): Promise<void> {
+export async function loadPage(page: Page, path: string): Promise<void> {
   if (page.context().browser()?.browserType().name() !== "webkit") {
     await page.goto(path);
     return;
