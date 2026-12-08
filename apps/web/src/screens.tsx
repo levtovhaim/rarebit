@@ -817,8 +817,9 @@ function PlayerActions(props: { state: State; conn: GameConnection; playerId: st
     <dialog
       ref={dialog}
       className="dialog"
-      aria-labelledby="player-title"
-      aria-describedby="player-body"
+      // Only while open: closed, the dialog is empty and these ids name nothing.
+      aria-labelledby={player ? "player-title" : undefined}
+      aria-describedby={player ? "player-body" : undefined}
       onCancel={(e) => {
         e.preventDefault(); // Escape: closed through onClose, like the button
         onClose();

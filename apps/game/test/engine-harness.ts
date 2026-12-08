@@ -114,8 +114,7 @@ export async function privateRoom(h: ReturnType<typeof engineHarness>) {
 function collect(into: Record<string, unknown>[]): Writable {
   return new Writable({
     write(chunk, _enc, done) {
-      for (const line of String(chunk).split("
-").filter(Boolean)) into.push(JSON.parse(line) as Record<string, unknown>);
+      for (const line of String(chunk).split("\n").filter(Boolean)) into.push(JSON.parse(line) as Record<string, unknown>);
       done();
     },
   });
