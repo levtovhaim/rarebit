@@ -223,7 +223,9 @@ Players open `https://<domain>` once prod has one (ADR 0125); without one, the A
    ```
 
 5. **Merge the pull request,** once the certificate is `ISSUED` (step 4).
-6. **The next `up`** names the domain on the cluster, the controller adds the HTTPS listener with the certificate it finds by the host, and `env.sh` points the domain at the ALB and checks it. Prod already up: run `env.sh up` again (it applies `gitops` and continues from there).
+6. **The next `up`** names the domain on the cluster, the controller adds the HTTPS listener with the certificate it finds by the host, and `env.sh` points the domain at the ALB and checks it. Prod already up: run `env.sh up` again (it applies `gitops` and continues from there). The web Ingress takes the domain only once Argo CD has synced it, a few seconds after `gitops` returns, so `env.sh` waits for that ("waiting for Argo CD to give the web Ingress its host") before it points the domain. After 10 min it stops and says what the Ingress names instead: look at the `web` Application in Argo CD.
+
+**Right after the move,** some resolvers still answer the registrar's old (parking) address until its TTL runs out, minutes to hours. Because `.app` and HSTS force HTTPS, the browser doesn't show the parking page; it fails at TLS instead: Firefox shows `SSL_ERROR_UNRECOGNIZED_NAME_ALERT`, Chrome a certificate error. Compare `nslookup <domain> 1.1.1.1` and `nslookup <domain> 8.8.8.8` with the ALB's addresses. Cloudflare (Firefox's default DNS over HTTPS) and Google let anyone drop their copy: https://one.one.one.one/purge-cache/ and https://dns.google/cache (record type A). Then clear the browser's own DNS cache: `about:networking#dns` in Firefox, `chrome://net-internals/#dns` in Chrome or Edge.
 
 **Between a `down` and the next `up`,** the domain's record points at the ALB that was deleted: the domain answers nothing, and players get "can't reach this site". No one else can get that name (AWS's, with a random part), and `up` points it at the new ALB.
 

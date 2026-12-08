@@ -8,8 +8,8 @@ Components and data flow. The **Status** column says what exists today; everythi
 | Component | Technology | Role | Status |
 |---|---|---|---|
 | `native/hebrew-normalize` | C++20 static library, C API | Normalizes answers and matches them against word-list entries ([README](../native/hebrew-normalize/README.md), ADRs 0008–0011) | built |
-| `apps/validator` | Go, cgo | Checks an answer against the word lists in Postgres, using `hebrew-normalize`: `POST /v1/validate`, `POST /v1/suggest` ("did you mean …?", ADR 0050), and `GET /v1/categories` for the letters each category can play, HTTP/JSON ([README](../apps/validator/README.md), ADR 0013). The same binary runs the `migrate` job (schema migrations and the word-list load, ADRs 0014 and 0016) and later the `rarity` job. Image: distroless, built and smoke-tested locally (ADR 0017). | built (image not in a registry yet) |
-| `apps/game` | Node.js, TypeScript, Socket.IO | Server-authoritative rounds. All room, timer and matchmaking state is in Redis, so any pod can serve any room and finish a round another pod started ([README](../apps/game/README.md), ADRs 0019–0021). Image: distroless Node.js, built and smoke-tested locally (ADR 0022). | built (image not in a registry yet) |
+| `apps/validator` | Go, cgo | Checks an answer against the word lists in Postgres, using `hebrew-normalize`: `POST /v1/validate`, `POST /v1/suggest` ("did you mean …?", ADR 0050), `POST /v1/words` (a few random list words for the bots, ADR 0127), and `GET /v1/categories` for the letters each category can play, HTTP/JSON ([README](../apps/validator/README.md), ADR 0013). The same binary runs the `migrate` job (schema migrations and the word-list load, ADRs 0014 and 0016) and later the `rarity` job. Image: distroless, built and smoke-tested locally (ADR 0017). | built (image not in a registry yet) |
+| `apps/game` | Node.js, TypeScript, Socket.IO | Server-authoritative rounds. All room, timer and matchmaking state is in Redis, so any pod can serve any room and finish a round another pod started ([README](../apps/game/README.md), ADRs 0019–0021). Quick play can fill a waiting room with scripted bots, whose answers are decided at each round's start and stored with the round (ADR 0127). Image: distroless Node.js, built and smoke-tested locally (ADR 0022). | built (image not in a registry yet) |
 | `apps/web` | React, Vite | Hebrew (RTL) UI for phones, built to static files that work under any path prefix (relative asset URLs, the prefix read from the page's own URL; no `BASE_PATH` setting); every screen renders from the room snapshot the game pushes, and the player resumes after a reload or a drain ([README](../apps/web/README.md), ADR 0026). Image: nginx-unprivileged serving the build under any prefix on 8080, `/metrics` on 9113, the rest of the runtime contract in nginx (ADR 0027); hashed assets cached for a year, the page revalidated (ADR 0028); a strict CSP (ADR 0029); built and smoke-tested locally. | built (image not in a registry yet) |
 | `apps/bots` | TypeScript, `socket.io-client` | Simulated players that are full protocol clients: the synthetic game (exit 0 or 1), load tests and the chaos observer, judged by failed games; a strategy hook for the test arena's personas ([README](../apps/bots/README.md), ADR 0023). Image: distroless Node.js, built and smoke-tested locally (ADR 0025). Later the bot swarm. | built (image not in a registry yet) |
 | `apps/content-agents` | scheduled agents | The answer curator and the category creator: they propose content changes as PRs to `data/` and never write to the database | planned |
@@ -33,7 +33,7 @@ phone ──WebSocket──> game ──> validator ──> Postgres (word lists
 ```
 
 - **Game ↔ phones:** Socket.IO uses the WebSocket transport only. Since every pod reads room state from Redis, no sticky sessions are needed. Every pod sweeps the rooms' deadlines in Redis and advances the ones it gets a lease for, so rounds go on when a pod dies; players resume on another pod with their token (ADRs 0019–0021).
-- **Game → validator:** at the end of a round, one call per answer, and the playable categories (`GET /v1/categories`, cached for a minute and shared between game pods through Redis) before each round.
+- **Game → validator:** at the end of a round, one call per answer, and the playable categories (`GET /v1/categories`, cached for a minute and shared between game pods through Redis) before each round. In a game with bots, one more call at each round's start for the bots' words (`POST /v1/words`, 1.5 s, one try; without it the bots answer nothing that round, ADR 0127).
 - **Validator:** one HTTP call per answer. It normalizes the answer once, looks for an exact key match first, then a spelling variant or a one-edit typo among a few candidates ([hebrew-normalize](../native/hebrew-normalize/README.md)), with up to four indexed Postgres queries (ADR 0015). If it can't answer (503, or no ready pod), the game sends the answer to the room vote, as it does for `unknown` answers.
 
 ## Local stack
@@ -103,7 +103,7 @@ game ──> Redis Stream (answer events) ──> ingest ──> Postgres (answe
                                                        └─> rarity job ──> rarity table ──> game (cached)
 ```
 
-Rarer valid answers score more. The rarity table comes from every game's answer history.
+Rarer valid answers score more. The rarity table comes from every game's answer history: players' answers only, since bots' answers never enter the stream (ADR 0127).
 
 ## Every service
 

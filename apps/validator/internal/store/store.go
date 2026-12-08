@@ -239,6 +239,20 @@ func (s *Store) FuzzyCandidates(ctx context.Context, category, firstLetter strin
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[validate.Candidate])
 }
 
+// RandomWords returns up to limit entries of a live category whose keys start with firstLetter,
+// in a new random order on each call. Entries are unique per category (the primary key), and a
+// (category, first letter) group is small (data/tools/check_data.py keeps it within the typo
+// search's limit), so sorting the whole group by random() costs one short index scan.
+func (s *Store) RandomWords(ctx context.Context, category, firstLetter string, limit int) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT w.word FROM words w JOIN categories c ON c.id = w.category_id
+		WHERE w.category_id = $1 AND w.first_letter = $2 AND c.retired_at IS NULL
+		ORDER BY random() LIMIT $3`, category, firstLetter, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func (s *Store) one(ctx context.Context, sql string, args ...any) (string, bool, error) {
 	var word string
 	err := s.pool.QueryRow(ctx, sql, args...).Scan(&word)

@@ -5,7 +5,8 @@ The game server: rooms, rounds, validation, the vote and scoring, over Socket.IO
 Decisions:
 - [ADR 0019](../../docs/adr/0019-game-state-in-redis.md): room state and matchmaking in Redis;
 - [ADR 0020](../../docs/adr/0020-game-client-protocol.md): the client protocol;
-- [ADR 0021](../../docs/adr/0021-game-timers-swept-with-leases.md): the timers, swept by every pod under leases.
+- [ADR 0021](../../docs/adr/0021-game-timers-swept-with-leases.md): the timers, swept by every pod under leases;
+- [ADR 0127](../../docs/adr/0127-quick-play-against-bots.md): quick play against bots.
 
 Operating it: [runbook](../../docs/runbooks/game.md).
 
@@ -13,6 +14,11 @@ Operating it: [runbook](../../docs/runbooks/game.md).
 
 - **Private rooms:** 2–8 players, a 6-character code (no 0/O/1/I/L), and a host who starts the game.
 - **Quick play:** players join the open public room. It starts after a `QUICKPLAY_COUNTDOWN_SECONDS` countdown once `QUICKPLAY_MIN_PLAYERS` are connected, or at once when 8 have joined. The countdown stops if too few stay connected. The same nickname twice in one public room becomes "דני 2".
+- **Quick play against bots** ([ADR 0127](../../docs/adr/0127-quick-play-against-bots.md)): a waiting player can send `quickplay:bots`. Bots fill the room up to 4 players (a solo player gets 3, at least one bot, never more than the free seats), and the game starts at once; the room leaves matchmaking.
+  - Bots are players with `bot: true`, playful names (`src/bots.ts`), no connection and no resume token, so no client can take or resume a bot seat.
+  - A bot's answer for a round is decided when the round starts: a different random list word from the validator's `POST /v1/words` for each bot, or nothing 15 % of the time (a strike). It's written into the room (`botAnswers`, with its round) in the compare-and-set that starts the round, so whichever pod evaluates the round scores it, after any pod restart. A bot left without a word (the validator gave none in 1.5 s, one try, or fewer than there are bots) sits the round out with no strike, as does every bot while no person in the room is connected (no lookup then).
+  - Inside a round bots count like anyone: validated, shared answers 5, in the results and the standings. Their answers never reach the answers stream.
+  - Nothing waits on a bot: bots never vote, and with no human but the author able to vote on any unknown answer there's no vote phase (those answers are rejected; one the validator couldn't check costs no strike); the game also ends once no human is still in it; when the last human leaves, the room is deleted; a rematch (ADR 0123) gets the same bots, so its host can start at once.
 - **Rounds:** each round picks a category, then a letter with at least 3 entries in that category (from the validator's `GET /v1/categories`), not repeating a pair within a game. Players have `ROUND_SECONDS` to answer.
   - If no pod can get the categories (the validator down and nothing cached), the room waits and retries after 2, 4, 8, then every 10 seconds; its state shows `notice: "waiting_for_categories"`.
 - **Validation:** answers that are empty or blocked by the offensive-word filter are invalid; a blocked answer's text is never shown to the other players. The validator checks the others: `valid`, `invalid` or `unknown`.
@@ -22,7 +28,7 @@ Operating it: [runbook](../../docs/runbooks/game.md).
   - valid and unique in the room: 10; valid and shared (same comparison key): 5;
   - plus a rarity bonus of 0–5 (0 until the rarity table exists);
   - anything not valid is a strike, and `MAX_STRIKES` eliminates a player, who keeps their points.
-- **End:** after `MAX_ROUNDS`, or when one player is left in the game. The last round's results show for `RESULTS_SECONDS` like every round's, and the game ends when that pause does ([ADR 0121](../../docs/adr/0121-the-last-rounds-results-get-their-pause-before-the-end.md)); a game whose players leave during a pause, leaving one, ends there. The highest total wins, eliminated or not. Ties go to fewer strikes, then it's a shared win.
+- **End:** after `MAX_ROUNDS`, or when one player is left in the game (in a game with bots, also when no human is left in it, ADR 0127). The last round's results show for `RESULTS_SECONDS` like every round's, and the game ends when that pause does ([ADR 0121](../../docs/adr/0121-the-last-rounds-results-get-their-pause-before-the-end.md)); a game whose players leave during a pause, leaving one, ends there. The highest total wins, eliminated or not. Ties go to fewer strikes, then it's a shared win.
 
 ## How scoring works
 
@@ -51,6 +57,7 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `room:create` | `{ nickname }` | `roomCode, playerId, token, state` |
 | `room:join` | `{ roomCode, nickname }` | the same |
 | `quickplay:join` | `{ nickname }` | the same |
+| `quickplay:bots` | `{}` | from a public room before round 1: bots fill its empty seats and the game starts now (ADR 0127). Asking again once the bots are in does nothing |
 | `room:resume` | `{ roomCode, playerId, token }` | `token, state, myAnswer`: after a reconnect, on any pod. The token is new; the old one stops working. `myAnswer` is `{ round, answer }`, the answer this player locked in while the round runs, else `null` (ADR 0122) |
 | `game:start` | `{}` | host only, private rooms, 2+ players |
 | `answer:submit` | `{ round, answer }` | `answer`: the answer as stored (trimmed, spaces collapsed, at most 64 characters), what the player sees locked in (ADR 0122). Can be resent until the deadline; the last one counts. A "did you mean …?" offer may follow as `answer:suggest`, for the stored answer |
@@ -61,7 +68,7 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 
 | Server → client | Payload |
 |---|---|
-| `room:state` | the room snapshot, after every change: players, scores, phase, `deadline`, `serverNow`, `notice`, the last results; in an ended room, `rematch: { players }`, who moved to the new game (ADR 0123) |
+| `room:state` | the room snapshot, after every change: players (each with `bot`: true for a bot, ADR 0127), scores, phase, `deadline`, `serverNow`, `notice`, the last results; in an ended room, `rematch: { players }`, who moved to the new game (ADR 0123) |
 | `round:start` | `{ round, letter, category: { id, name }, deadline, serverNow }` |
 | `vote:start` | `{ round, items: [{ playerId, nickname, answer }], deadline, serverNow }` |
 | `round:results` | `{ round, letter, category, answers: [{ playerId, nickname, answer, verdict, final, points, strike }], standings, serverNow }` |
@@ -104,13 +111,16 @@ Error codes:
 | `game_rooms_active` | `type` | rooms with activity within the room TTL, read from Redis (the same on every pod) |
 | `game_players_connected` | | sockets on this pod (sum across pods) |
 | `game_rounds_total` | | rounds finished |
-| `game_answers_total` | `result` | `valid`, `invalid`, `empty`, `blocked`, `accepted`, `rejected` (unknown answers after the vote) |
+| `game_answers_total` | `result` | players' answers (not bots'): `valid`, `invalid`, `empty`, `blocked`, `accepted`, `rejected` (unknown answers after the vote) |
 | `game_answer_ack_seconds` | | from receiving an answer to acknowledging it (the suggestion lookup comes after) |
 | `game_answer_suggestions_total` | `outcome` | "did you mean …?" lookups: `suggested`, `none`, `failed` (the validator or Redis didn't answer, or the validator has no `/v1/suggest`), `skipped` (16 already in flight on this pod) |
 | `game_answer_suggest_seconds` | | each lookup: reading the room and asking the validator |
 | `game_validation_seconds` | | validator calls, retry included |
 | `game_rematches_total` | `outcome` | players moved to a new game with the same players (ADR 0123): `opened` (the first, who hosts it) or `joined` |
-| `game_matchmaking_wait_seconds` | | quick play: from joining to the game starting |
+| `game_bot_games_total` | | games started with bots in them (ADR 0127) |
+| `game_bot_answers_total` | `result` | bots' answers scored, with `game_answers_total`'s results; `game_answers_total` counts players' answers only |
+| `game_bot_word_lookups_total` | `outcome` | asking the validator for the bots' words at a round's start: `ok`, `failed` (that round the bots sit out, with no strike) |
+| `game_matchmaking_wait_seconds` | | quick play: from joining to the game starting (players only) |
 | `game_matchmaking_queue_length` | | players in the open quick-play room |
 | `game_filter_blocked_total` | `field` | `nickname` or `answer` |
 | `game_ws_disconnects_total` | `reason` | Socket.IO's disconnect reasons |

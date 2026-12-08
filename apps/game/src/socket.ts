@@ -23,6 +23,7 @@ const schemas = {
   "room:create": z.object({ nickname }),
   "room:join": z.object({ roomCode, nickname }),
   "quickplay:join": z.object({ nickname }),
+  "quickplay:bots": z.object({}),
   "room:resume": z.object({ roomCode, playerId: id, token: z.string().min(16).max(64) }),
   "game:start": z.object({}),
   "answer:submit": z.object({ round, answer: z.string().max(256) }),
@@ -163,6 +164,13 @@ export function attachSockets(
     on("quickplay:join", async ({ nickname: nick }) => {
       notDraining();
       return seat(await engine.joinQuickplay(nick, socket.id));
+    });
+
+    // Quick play against bots (ADR 0127): bots fill the waiting room's empty seats and the game starts now.
+    on("quickplay:bots", async () => {
+      notDraining();
+      const { code, playerId } = bound();
+      await engine.addBots(code, playerId);
     });
 
     on("room:resume", async ({ roomCode: code, playerId, token }) => {

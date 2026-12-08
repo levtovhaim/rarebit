@@ -55,9 +55,14 @@ export function applyScores(players, scored, maxStrikes) {
   });
 }
 
-/** The game ends after the last round, or when at most one player is still in it. */
+/**
+ * The game ends after the last round, or when at most one player is still in it. In a game with bots
+ * (ADR 0127) it also ends once no person is still in it.
+ */
 export function isGameOver(players, round, maxRounds) {
-  return round >= maxRounds || players.filter(isActive).length <= 1;
+  const active = players.filter(isActive);
+  if (round >= maxRounds || active.length <= 1) return true;
+  return players.some((p) => p.bot === true) && !active.some((p) => p.bot !== true);
 }
 
 /** The highest total wins, eliminated or not; then fewer strikes; still tied, they share the win. */

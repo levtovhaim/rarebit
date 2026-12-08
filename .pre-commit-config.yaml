@@ -121,6 +121,12 @@ repos:
         language: system
         files: ^(ci/|\.github/)
         pass_filenames: false
+      - id: env-tests
+        name: platform/env.sh tests (point_domain, ADR 0125)
+        entry: bash platform/test-env.sh
+        language: system
+        files: ^platform/(env|test-env)\.sh$
+        pass_filenames: false
       - id: word-lists
         name: word lists (data/categories)
         entry: python data/tools/check_data.py

@@ -232,6 +232,101 @@ func TestMigrateLoadAndValidate(t *testing.T) {
 	}
 }
 
+// The bots' answers (/v1/words): only the letter's entries of a live category, at most the
+// limit, each once, in an order that changes between calls, and each one a valid exact answer.
+func TestRandomWords(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dbURL := freshDatabase(t, ctx)
+	conn, err := store.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	alef := []string{"אגס", "אֲנָנָס", "אפרסק", "אבטיח", "אשכולית", "אוכמנית"} // one with niqqud: its key decides
+	category := func(id, name string, words ...string) content.Category {
+		return content.Category{ID: id, Name: name, Kind: "regular",
+			Lists: []content.List{{Source: "test", License: "MIT", Words: words}}}
+	}
+	fruit := category("fruit", "פרי", append([]string{"בננה", "ענבים"}, alef...)...)
+	vegetable := category("vegetable", "ירק", "אפונה", "ארטישוק")
+	set := content.Set{Categories: []content.Category{fruit, vegetable}, Words: 10, SHA256: "random-words"}
+	migrateAndLoad(t, ctx, conn, set)
+	db, err := store.Open(ctx, dbURL, 2, schemaVersion(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	pick := func(category, letter string, limit int) []string {
+		t.Helper()
+		got, err := db.RandomWords(ctx, category, letter, limit)
+		if err != nil {
+			t.Fatalf("RandomWords(%s, %s, %d): %v", category, letter, limit, err)
+		}
+		return got
+	}
+	sorted := func(words []string) []string { return slices.Sorted(slices.Values(words)) }
+
+	if got := pick("fruit", "א", 8); !slices.Equal(sorted(got), sorted(alef)) {
+		t.Errorf("fruit, א, limit 8 = %q, want all of %q once each", got, alef)
+	}
+	if got := pick("fruit", "ב", 8); !slices.Equal(got, []string{"בננה"}) {
+		t.Errorf("fruit, ב = %q, want [בננה]", got)
+	}
+	if got := pick("fruit", "ג", 8); len(got) != 0 {
+		t.Errorf("fruit, ג = %q, want none", got)
+	}
+	if got := pick("vegetable", "א", 8); !slices.Equal(sorted(got), sorted([]string{"אפונה", "ארטישוק"})) {
+		t.Errorf("vegetable, א = %q, want only its own two", got)
+	}
+	if got := pick("planet", "א", 8); len(got) != 0 {
+		t.Errorf("planet (not loaded), א = %q, want none", got)
+	}
+
+	// The limit holds, the words are distinct, and over many calls the picks vary: with 6 entries
+	// and 3 per call, 40 calls all giving the same three would mean the order isn't random.
+	seen, firsts := map[string]bool{}, map[string]bool{}
+	for range 40 {
+		got := pick("fruit", "א", 3)
+		if len(got) != 3 || len(slices.Compact(sorted(got))) != 3 {
+			t.Fatalf("fruit, א, limit 3 = %q, want 3 distinct words", got)
+		}
+		for _, w := range got {
+			if !slices.Contains(alef, w) {
+				t.Fatalf("fruit, א returned %q, which isn't one of the letter's entries", w)
+			}
+			seen[w] = true
+		}
+		firsts[got[0]] = true
+	}
+	if len(seen) < 5 || len(firsts) < 3 {
+		t.Errorf("40 picks of 3 saw %d of the 6 entries and %d different first words: the order doesn't look random", len(seen), len(firsts))
+	}
+
+	// Through the validator: each pick is a valid exact answer for its letter.
+	v := validate.New(db, 64, 500)
+	words, err := v.Words(ctx, "fruit", "א", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range words {
+		if out, err := v.Validate(ctx, "fruit", "א", w); err != nil || out.Result != validate.Valid || out.Match != "exact" || out.Entry != w {
+			t.Errorf("Validate(%q) = %+v, %v; want valid, exact, entry %q", w, out, err, w)
+		}
+	}
+
+	// A retired category has no words.
+	smaller := content.Set{Categories: []content.Category{fruit}, Words: 8, SHA256: "random-words-smaller"}
+	migrateAndLoad(t, ctx, conn, smaller)
+	if got := pick("vegetable", "א", 8); len(got) != 0 {
+		t.Errorf("retired vegetable, א = %q, want none", got)
+	}
+	if _, err := v.Words(ctx, "vegetable", "א", 8); !errors.Is(err, validate.ErrUnknownCategory) {
+		t.Errorf("Words(retired category) error = %v, want ErrUnknownCategory", err)
+	}
+}
+
 func schemaVersion(t *testing.T) int {
 	t.Helper()
 	ms, err := migrate.Embedded()

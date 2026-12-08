@@ -90,6 +90,12 @@ export class GameConnection {
     if (!reply.ok) this.o.dispatch({ type: "error", code: String(reply.error) });
   }
 
+  /** Quick play now (ADR 0127): bots take the room's free seats and round 1 starts; the room:state that follows shows them. */
+  async playBots(): Promise<void> {
+    const reply = await this.call("quickplay:bots", {}, false);
+    if (!reply.ok) this.o.dispatch({ type: "error", code: String(reply.error) });
+  }
+
   async answer(round: number, text: string): Promise<boolean> {
     const reply = await this.call("answer:submit", { round, answer: text }, true);
     // The game replies with the answer as it stored it (trimmed, cut to length): that's what's shown

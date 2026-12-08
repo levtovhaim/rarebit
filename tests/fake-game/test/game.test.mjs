@@ -46,7 +46,8 @@ test("a room: create, join, the snapshot's shape", () => {
   assert.deepEqual(Object.keys(s).sort(), [
     "category", "code", "deadline", "hostId", "lastResults", "letter", "maxRounds", "notice", "phase", "players", "rematch", "round", "serverNow", "type", "voting", "winners",
   ]);
-  assert.deepEqual(Object.keys(s.players[0]).sort(), ["connected", "eliminated", "id", "left", "nickname", "score", "strikes"]);
+  assert.deepEqual(Object.keys(s.players[0]).sort(), ["bot", "connected", "eliminated", "id", "left", "nickname", "score", "strikes"]);
+  assert.equal(s.players[0].bot, false);
   assert.equal(s.phase, "lobby");
   assert.equal(s.hostId, host.player.id);
   assert.deepEqual(s.players.map((p) => p.nickname), ["דנה", "אבי"]);

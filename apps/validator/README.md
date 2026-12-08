@@ -55,6 +55,20 @@ On a 503, or when no validator answers at all, the game retries once (the call i
 
 Its errors are the same as `/v1/validate`'s, plus two 503s that keep it from crowding out validation: `busy` when four lookups are already running on this replica, and `timeout` when one takes over 800 ms. The game shows nothing for either and doesn't retry.
 
+`POST /v1/words` picks answers for the game's bots (ADR 0127). The game asks once at the start of each round in a game with bots:
+
+```json
+{"category": "country", "letter": "א", "count": 3}
+```
+
+It answers with up to `count` distinct entries of the category whose key starts with the letter (the first-letter rule `/v1/validate` applies, so each one validates as an `exact` match), picked at random on each call:
+
+```json
+{"words": ["אוסטריה", "ארגנטינה", "אירלנד"]}
+```
+
+Fewer when the letter has fewer entries, and `{"words": []}` when it has none. One indexed query after the category check: a (category, letter) group is small (`VALIDATOR_FUZZY_CANDIDATES` at most), so ordering it by `random()` is cheap. No rarity in the reply yet. Its errors are `/v1/validate`'s: `bad_request` also when `count` is missing or outside 1–8 (or not a whole number), `unknown_category` for a retired category too, `bad_letter`, `too_large`, and `unavailable` when Postgres failed or didn't answer within 3 s. The game gives its bots no words on any error and doesn't retry.
+
 `GET /v1/categories` lists what a round can use: every live category, with the round letters that have at least `min_letter_words` (3) entries in it, in alphabet order. A letter with fewer entries isn't listed, so the game never picks it for that category. Retired categories, and categories with no such letter, don't appear.
 
 ```json
@@ -101,7 +115,7 @@ Environment variables, all checked at startup; the process exits with every prob
 | `VALIDATOR_SHUTDOWN_TIMEOUT` | `20s` | how long in-flight requests get after that |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 
-Fixed timeouts (ADR 0015): 3 s per API request (`/v1/validate`, `/v1/categories`; 800 ms for `/v1/suggest`), 1 s per readiness check, 2 s per new connection or dial. In Postgres: `statement_timeout` 2.5 s and `lock_timeout` 1 s on the request pool.
+Fixed timeouts (ADR 0015): 3 s per API request (`/v1/validate`, `/v1/words`, `/v1/categories`; 800 ms for `/v1/suggest`), 1 s per readiness check, 2 s per new connection or dial. In Postgres: `statement_timeout` 2.5 s and `lock_timeout` 1 s on the request pool.
 
 On SIGTERM the process:
 1. fails `/readyz` and turns keep-alives off, so every response closes its connection and clients reconnect to other pods;
@@ -149,6 +163,7 @@ The Postgres tests cover:
 - the migrate run, its lock and its checksums;
 - every kind of lookup;
 - the category list: each letter it lists has at least 3 words, the thinner ones are left out, and retired categories drop out;
+- the bots' words: only the letter's entries of a live category, at most the limit, each once, in an order that varies between calls, and each a valid exact answer;
 - retiring and restoring a category;
 - recovery after a database stall: a proxy that accepts connections and never answers, then forwards again.
 

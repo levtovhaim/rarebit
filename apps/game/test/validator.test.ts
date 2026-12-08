@@ -96,6 +96,44 @@ describe("validator client", () => {
     });
   });
 
+  describe("words for the bots (ADR 0127)", () => {
+    it.each([
+      { name: "a few words", replies: [{ status: 200, body: { words: ["נורווגיה", "ניגריה"] } }], want: ["נורווגיה", "ניגריה"] },
+      { name: "no more than asked for", replies: [{ status: 200, body: { words: ["א", "ב", "ג", "ד"] } }], want: ["א", "ב", "ג"] },
+      { name: "none in the list", replies: [{ status: 200, body: { words: [] } }], want: [] },
+      { name: "junk entries dropped", replies: [{ status: 200, body: { words: ["נפאל", "", 7, null] } }], want: ["נפאל"] },
+      { name: "not a list", replies: [{ status: 200, body: { words: "נפאל" } }], want: [] },
+      { name: "a validator without the endpoint (404)", replies: [{ status: 404 }], want: [] },
+      { name: "a 503 is not retried", replies: [{ status: 503 }, { status: 200, body: { words: ["x"] } }], want: [] },
+      { name: "a body that isn't JSON", replies: [{ status: 200, raw: "<html>bad gateway" }], want: [] },
+    ])("$name", async ({ replies, want }: { replies: Reply[]; want: string[] }) => {
+      const v = await fake(replies);
+      const client = createValidatorClient(v.url, log, metrics);
+      expect(await client.words("country", "נ", 3)).toEqual(want);
+      expect(v.calls()).toBe(1);
+    });
+
+    it("gives up within 1.5 s, so a round's start isn't held", { timeout: 5_000 }, async () => {
+      const v = await fake(["hang"]);
+      const started = Date.now();
+      expect(await createValidatorClient(v.url, log, metrics).words("country", "נ", 3)).toEqual([]);
+      expect(Date.now() - started).toBeLessThan(2500);
+    });
+
+    it("counts the outcomes", async () => {
+      const count = async (outcome: string) =>
+        (await metrics.botWordLookupsTotal.get()).values.find((x) => x.labels.outcome === outcome)?.value ?? 0;
+      const [ok, failed] = [await count("ok"), await count("failed")];
+      const good = await fake([{ status: 200, body: { words: ["נפאל"] } }]);
+      await createValidatorClient(good.url, log, metrics).words("country", "נ", 3);
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = null;
+      const bad = await fake([{ status: 500 }]);
+      await createValidatorClient(bad.url, log, metrics).words("country", "נ", 3);
+      expect([(await count("ok")) - ok, (await count("failed")) - failed]).toEqual([1, 1]);
+    });
+  });
+
   describe("categories", () => {
     const list = [{ id: "country", name: "ארץ", kind: "regular", letters: ["א"] }];
     const want = [{ id: "country", name: "ארץ", letters: ["א"] }];

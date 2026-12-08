@@ -36,7 +36,7 @@ export interface GameServer {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-export function createGameServer(config: Config, log: Logger, opts: { validator?: ValidatorClient; podId?: string } = {}): GameServer {
+export function createGameServer(config: Config, log: Logger, opts: { validator?: ValidatorClient; podId?: string; rng?: () => number } = {}): GameServer {
   const podId = opts.podId ?? `${hostname()}-${randomBytes(3).toString("hex")}`;
   let draining = false;
   let started = false;
@@ -134,6 +134,7 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
     metrics,
     log,
     now,
+    rng: opts.rng,
   });
 
   // At most MAX_CONNECTIONS_PER_IP sockets per client address on this pod.
