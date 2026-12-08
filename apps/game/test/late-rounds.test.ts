@@ -30,9 +30,12 @@ describe("game_advance_lag_seconds", () => {
     seen = await lag(h);
     expect(seen.count).toBe(2);
     expect(seen.sum).toBeCloseTo(GRACE_MS / 1000 + 10, 3);
-    const buckets = (await h.metrics.advanceLagSeconds.get()).values.filter((v) => v.metricName === "game_advance_lag_seconds_bucket");
-    expect(buckets.find((b) => b.labels.le === 5)?.value).toBe(1);
-    expect(buckets.find((b) => b.labels.le === 10)?.value).toBe(2);
+    const bucket = async (le: number) =>
+      (await h.metrics.advanceLagSeconds.get()).values.find(
+        (v) => v.metricName === "game_advance_lag_seconds_bucket" && (v.labels as { le?: number }).le === le,
+      )?.value;
+    expect(await bucket(5)).toBe(1);
+    expect(await bucket(10)).toBe(2);
   });
 
   it("records nothing for a room that isn't due", async () => {
