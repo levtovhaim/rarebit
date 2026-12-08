@@ -97,3 +97,56 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  # The environment's domain (ADR 0125)
+  - it: serves only HTTP, on the load balancer's own address, without a domain
+    asserts:
+      - notExists:
+          path: spec.tls
+      - notExists:
+          path: spec.rules[0].host
+      - notExists:
+          path: metadata.annotations["alb.ingress.kubernetes.io/ssl-redirect"]
+
+  - it: serves the domain over HTTPS, redirects HTTP there, and sends HSTS
+    set:
+      global.domain: example.com
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: example.com
+      - equal:
+          path: spec.tls
+          value:
+            - hosts:
+                - example.com
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/listen-ports"]
+          value: '[{"HTTP": 80}, {"HTTPS": 443}]'
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/ssl-redirect"]
+          value: "443"
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/ssl-policy"]
+          value: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/listener-attributes.HTTPS-443"]
+          value: routing.http.response.strict_transport_security.header_value=max-age=86400
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.name
+          value: example
+
+  - it: names no certificate, so the controller finds the domain's own by its host
+    set:
+      global.domain: example.com
+    asserts:
+      - notExists:
+          path: metadata.annotations["alb.ingress.kubernetes.io/certificate-arn"]
+      - notExists:
+          path: spec.tls[0].secretName
+
+  - it: refuses a domain that isn't a plain name
+    set:
+      global.domain: https://example.com
+    asserts:
+      - failedTemplate: {}

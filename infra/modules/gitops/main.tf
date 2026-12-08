@@ -2,8 +2,8 @@
 # what this cluster is (its cluster Secret), applies the root Application, and stops. Everything else in
 # the cluster, Argo CD's own projects and ApplicationSets included, comes from git through the root
 # (deploy/argocd, ADR 0051). Only what git can't hold is written here: the registry's host (it holds the
-# account ID, ADR 0035), the branch to deploy, Postgres's backup generation (ADR 0073), and the
-# passwords External Secrets hands to the cluster (ADR 0071).
+# account ID, ADR 0035), the branch to deploy, Postgres's backup generation (ADR 0073), the passwords
+# External Secrets hands to the cluster (ADR 0071), and the domain, once its certificate is issued (ADR 0125).
 
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
@@ -15,6 +15,18 @@ data "aws_eks_cluster" "this" {
 # A token for the cluster's API, valid 15 minutes: enough for the two releases, which wait at most 10.
 data "aws_eks_cluster_auth" "this" {
   name = var.cluster_name
+}
+
+# The domain's certificate (ADR 0125) must be issued before an Ingress names the domain as its host: without
+# one, the load balancer controller can't make the HTTPS listener and stops reconciling the whole group, the
+# game and the page with it. None issued: this plan fails here, before anything in the cluster changes
+# (docs/runbooks/eks.md → The domain).
+data "aws_acm_certificate" "domain" {
+  count = var.domain == "" ? 0 : 1
+
+  domain      = var.domain
+  statuses    = ["ISSUED"]
+  most_recent = true
 }
 
 provider "helm" {
@@ -77,11 +89,14 @@ locals {
         "argocd.argoproj.io/secret-type" = "cluster"
         "rarebit/env"                    = var.env
       }
-      annotations = {
+      # rarebit/domain only with a domain: the services' Ingresses take it as their host, with HTTPS.
+      annotations = merge({
         "rarebit/revision"        = var.revision
         "rarebit/registry"        = local.registry
         "rarebit/values-postgres" = jsonencode(local.postgres_values)
-      }
+        }, {
+        for c in data.aws_acm_certificate.domain : "rarebit/domain" => c.domain
+      })
     }
     type = "Opaque"
     stringData = {

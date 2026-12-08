@@ -54,4 +54,7 @@ inputs = {
   # Read by deploy/platform/external-secrets-config (ADR 0071)
   parameter_path    = "/rarebit/prod"
   generated_secrets = ["redis-password", "grafana-admin-password"]
+
+  # The domain players open (ADR 0125): on the cluster for the Ingresses, once its certificate is issued.
+  domain = read_terragrunt_config(find_in_parent_folders("_global/shared.hcl")).locals.domain
 }

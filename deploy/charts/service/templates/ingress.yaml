@@ -1,5 +1,6 @@
 {{- if and (eq .Values.mode "deployment") .Values.ingress.enabled }}
 {{- $name := include "service.name" . }}
+{{- $domain := .Values.global.domain }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -11,7 +12,17 @@ metadata:
     # group's settings, the same on every Ingress in it, so they're the chart's, not a service's.
     alb.ingress.kubernetes.io/group.name: rarebit
     alb.ingress.kubernetes.io/scheme: internet-facing
+    {{- if $domain }}
+    # The environment's domain (ADR 0125): HTTPS on 443 with the domain's ACM certificate, which the
+    # controller finds by the host below; HTTP on 80 only redirects there. TLS 1.2 and 1.3 only (AWS's
+    # recommended policy). HSTS starts at one day while the domain settles (#45); raise it once it has.
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+    alb.ingress.kubernetes.io/listener-attributes.HTTPS-443: routing.http.response.strict_transport_security.header_value=max-age=86400
+    {{- else }}
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+    {{- end }}
     alb.ingress.kubernetes.io/load-balancer-attributes: routing.http.drop_invalid_header_fields.enabled=true
     # Pods as targets, checked on /readyz every 5 s; two passes make a new pod healthy. AWS refuses a
     # target group whose timeout isn't below its interval, and its default timeout is 5 s, so it's set.
@@ -25,9 +36,19 @@ metadata:
     {{- end }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
+  {{- if $domain }}
+  tls:
+    - hosts:
+        - {{ $domain | quote }}
+  rules:
+    - host: {{ $domain | quote }}
+      http:
+        paths:
+  {{- else }}
   rules:
     - http:
         paths:
+  {{- end }}
           {{- range .Values.ingress.paths }}
           - path: {{ .path }}
             pathType: {{ .pathType }}

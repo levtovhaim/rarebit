@@ -11,6 +11,9 @@ infra/
 │   ├── state-bootstrap/     the S3 bucket for Terraform state
 │   │   ├── examples/basic/  the module with plain terraform (plan only)
 │   │   └── tests/           terraform test, AWS mocked
+│   ├── dns/                 the domain players open: its hosted zone and certificate (ADR 0125)
+│   │   ├── examples/basic/  the module with plain terraform (plan only)
+│   │   └── tests/           terraform test, AWS mocked
 │   ├── ecr-repositories/    the private image registries (main and PR repositories per service)
 │   │   ├── examples/basic/  the module with plain terraform (plan only)
 │   │   └── tests/           terraform test, AWS mocked
@@ -24,6 +27,7 @@ infra/
         ├── shared.hcl       names more than one unit needs: repositories, CI roles, private state units (ADR 0039)
         ├── bootstrap/       unit: the state bucket
         ├── cost-alerts/     unit: the budgets and the anomaly monitor, planned locally only ([runbook](../docs/runbooks/cost-alerts.md))
+        ├── dns/             unit: the domain's zone and certificate, empty until a domain is set ([runbook](../docs/runbooks/eks.md#the-domain))
         ├── ecr/             unit: the image registries ([runbook](../docs/runbooks/ecr.md))
         └── github-oidc/     unit: the CI roles ([runbook](../docs/runbooks/github-oidc.md))
 ```

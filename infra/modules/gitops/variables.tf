@@ -107,3 +107,17 @@ variable "generated_secrets" {
     error_message = "Each name is lowercase letters, digits and dashes."
   }
 }
+
+variable "domain" {
+  description = "The domain players open the game at (ADR 0125), from infra/live/_global/shared.hcl. Written on the cluster Secret as rarebit/domain, which the services' Ingresses take as their host, once its certificate (the _global/dns unit's) is issued. Empty: no domain, and the game is on the load balancer's own address over HTTP."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = var.domain == "" || (
+      length(var.domain) <= 253 &&
+      can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", var.domain))
+    )
+    error_message = "domain is a lowercase name like example.com, with no scheme, trailing dot or wildcard, or empty."
+  }
+}
