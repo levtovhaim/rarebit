@@ -1,6 +1,6 @@
 // Two players, each in its own browser context (its own storage, its own WebSocket), and the steps of a
 // game as a player takes them: through the page's labels and roles, in Hebrew, as on a phone.
-import { test as base, expect, type Browser, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { test as base, errors, expect, type Browser, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 export interface Player {
   context: BrowserContext;
@@ -56,7 +56,8 @@ export const test = base.extend<{ host: Player; guest: Player }, { networkProces
    * and sockets), and a test whose context came up in that moment got no response and no error to its first
    * page load, so page.goto waited out the test (#275). One idle context in each worker's WebKit, open from
    * the worker's first test to its last, keeps one network process for all of them, as a phone's browser
-   * keeps it between pages.
+   * keeps it between pages. The same stall still comes with this process alive and serving other pages, on
+   * a new context's first load: openHome bounds that load and starts it again (loadPage).
    */
   networkProcessKeeper: [
     async ({ browser, browserName }, use) => {
@@ -96,9 +97,43 @@ export const test = base.extend<{ host: Player; guest: Player }, { networkProces
 });
 export { expect };
 
+/**
+ * How long WebKit's page load may wait for the server's first response. The fake and the stack answer in
+ * milliseconds, and the page's first bytes reach WebKit within about 15 ms on a Windows CI runner. A load
+ * with nothing back after this long is stuck: the same patience as any expectation of the suite.
+ */
+const FIRST_RESPONSE_MS = 10_000;
+
+/**
+ * Loads a page, as page.goto does: until its load event. In WebKit, a load with no response from the server
+ * within FIRST_RESPONSE_MS is started once more, on the same page, which keeps what the test set up on it
+ * (init scripts, the clock, listeners); the new load cancels the stuck request. On Windows, WebKit sends a
+ * new context's first request now and then and never gets an answer or an error: page.goto then waited
+ * out the test (#275, and twice on 2026-12-08 with the keeper's network process alive). A second load with
+ * no response fails the test after its own FIRST_RESPONSE_MS. Each new start is written to the test's
+ * output and its report, so it is counted, not hidden. Other browsers have never shown this: there a load
+ * with no answer stays a failure of the test.
+ */
+async function loadPage(page: Page, path: string): Promise<void> {
+  if (page.context().browser()?.browserType().name() !== "webkit") {
+    await page.goto(path);
+    return;
+  }
+  try {
+    await page.goto(path, { waitUntil: "commit", timeout: FIRST_RESPONSE_MS });
+  } catch (err) {
+    if (!(err instanceof errors.TimeoutError)) throw err;
+    const what = `no response to ${path} in ${FIRST_RESPONSE_MS / 1000} s, so it was loaded again on the same page`;
+    test.info().annotations.push({ type: "webkit: a page load started again", description: what });
+    console.warn(`webkit: a page load started again: ${what} (runbook docs/runbooks/e2e.md)`);
+    await page.goto(path, { waitUntil: "commit", timeout: FIRST_RESPONSE_MS });
+  }
+  await page.waitForLoadState("load");
+}
+
 /** The home page, connected: its buttons stay disabled until the WebSocket is up. */
 export async function openHome(page: Page, path = "/"): Promise<void> {
-  await page.goto(path);
+  await loadPage(page, path);
   await expect(page.getByRole("button", { name: /^פתיחת חדר/ })).toBeEnabled();
 }
 
