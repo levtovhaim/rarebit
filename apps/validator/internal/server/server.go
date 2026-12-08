@@ -62,6 +62,9 @@ type Options struct {
 	RequestTimeout    time.Duration // per validation, database included
 	ReadyTimeout      time.Duration // per readiness check
 	ReadHeaderTimeout time.Duration
+	// MaxInFlight is how many API requests (/v1/*) are served at once, at least 1; past it a request
+	// is shed at once with 503 busy and Retry-After (ADR 0128). The runtime endpoints are never shed.
+	MaxInFlight int
 }
 
 // Drain is the shutdown sequence Run follows once its context ends.
@@ -84,6 +87,10 @@ const suggestTimeout = 800 * time.Millisecond
 // for a few answers for its bots (ADR 0127).
 const maxWords = 8
 
+// retryAfterSeconds is the Retry-After a shed request gets: by then the requests in flight, each a few
+// milliseconds of database work or 3 s at the most, have made room. The game adds jitter to it.
+const retryAfterSeconds = "1"
+
 // Server serves the API. Create it with New.
 type Server struct {
 	opts         Options
@@ -92,12 +99,21 @@ type Server struct {
 	suggestions  *prometheus.CounterVec
 	truncated    *prometheus.CounterVec
 	suggestSlots chan struct{}
+	slots        chan struct{} // one per API request being served (MaxInFlight)
+	shed         *prometheus.CounterVec
 	handler      http.Handler
 }
 
 // New builds the handler and registers the metrics on a registry of its own.
 func New(opts Options) *Server {
-	s := &Server{opts: opts, suggestSlots: make(chan struct{}, maxConcurrentSuggestions)}
+	if opts.MaxInFlight < 1 {
+		panic("server: MaxInFlight must be at least 1")
+	}
+	s := &Server{
+		opts:         opts,
+		suggestSlots: make(chan struct{}, maxConcurrentSuggestions),
+		slots:        make(chan struct{}, opts.MaxInFlight),
+	}
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
@@ -130,7 +146,15 @@ func New(opts Options) *Server {
 		Name: "validator_content_normalizer_mismatch",
 		Help: "1 when the loaded word-list keys came from another normalizer version than this binary's.",
 	}, func() float64 { return boolGauge(s.normalizerMismatch()) })
-	reg.MustRegister(requests, duration, s.answers, s.suggestions, s.truncated, draining, mismatch)
+	inFlight := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "validator_requests_in_flight",
+		Help: "API requests being served (VALIDATOR_MAX_IN_FLIGHT at most).",
+	}, func() float64 { return float64(len(s.slots)) })
+	s.shed = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "validator_requests_shed_total",
+		Help: "API requests refused with 503 busy because VALIDATOR_MAX_IN_FLIGHT were already being served, by route.",
+	}, []string{"route"})
+	reg.MustRegister(requests, duration, s.answers, s.suggestions, s.truncated, draining, mismatch, inFlight, s.shed)
 	opts.Validator.OnTruncated(s.fuzzyCandidatesTruncated)
 
 	mux := http.NewServeMux()
@@ -139,10 +163,15 @@ func New(opts Options) *Server {
 		mux.Handle(pattern, promhttp.InstrumentHandlerDuration(duration.MustCurryWith(labels),
 			promhttp.InstrumentHandlerCounter(requests.MustCurryWith(labels), h)))
 	}
-	route("POST /v1/validate", "/v1/validate", s.validate)
-	route("POST /v1/suggest", "/v1/suggest", s.suggest)
-	route("POST /v1/words", "/v1/words", s.words)
-	route("GET /v1/categories", "/v1/categories", s.categories)
+	// The API shares the in-flight limit; the runtime endpoints below never wait on it or get shed.
+	api := func(pattern, name string, h http.HandlerFunc) {
+		s.shed.WithLabelValues(name) // every series from the start, at 0, so increase() sees the first one
+		route(pattern, name, s.limit(name, h))
+	}
+	api("POST /v1/validate", "/v1/validate", s.validate)
+	api("POST /v1/suggest", "/v1/suggest", s.suggest)
+	api("POST /v1/words", "/v1/words", s.words)
+	api("GET /v1/categories", "/v1/categories", s.categories)
 	route("GET /healthz", "/healthz", s.healthz)
 	route("GET /readyz", "/readyz", s.readyz)
 	route("GET /version", "/version", s.version)
@@ -198,6 +227,29 @@ func (s *Server) Run(ctx context.Context, ln net.Listener, d Drain) error {
 	}
 	s.opts.Log.Info("stopped")
 	return nil
+}
+
+// limit serves h while a slot is free, and sheds the request otherwise: 503 busy with Retry-After, at
+// once, before the body is read. Queueing past the limit would only hold the game's call until its
+// own timeout while the database pool works through the line; a fast 503 lets it retry with jitter,
+// or send the answer to the vote, while the requests already in flight finish (ADR 0128). The shed
+// response closes its connection: the Service balances connections, not requests, so the retry opens
+// a new one and may reach a replica with a free slot instead of this full one.
+func (s *Server) limit(route string, h http.HandlerFunc) http.HandlerFunc {
+	shed := s.shed.WithLabelValues(route)
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case s.slots <- struct{}{}:
+			defer func() { <-s.slots }()
+		default:
+			shed.Inc()
+			w.Header().Set("Retry-After", retryAfterSeconds)
+			w.Header().Set("Connection", "close")
+			writeJSON(w, http.StatusServiceUnavailable, apiError{"busy", "too many requests at once: try again shortly"})
+			return
+		}
+		h(w, r)
+	}
 }
 
 type request struct {
@@ -289,6 +341,7 @@ func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.suggestSlots }()
 	default:
 		s.suggestions.WithLabelValues("busy").Inc()
+		w.Header().Set("Retry-After", retryAfterSeconds)
 		writeJSON(w, http.StatusServiceUnavailable, apiError{"busy", "too many suggestions at once"})
 		return
 	}

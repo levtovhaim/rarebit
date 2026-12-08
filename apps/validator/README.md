@@ -44,8 +44,9 @@ Errors from `/v1/validate` are JSON, `{"error": "<code>", "message": "..."}`:
 | 400 | `bad_letter` | the letter isn't one of the 22 round letters (final forms never start a word) |
 | 413 | `too_large` | the body is over 4 KiB |
 | 503 | `unavailable` | Postgres failed or didn't answer within 3 s |
+| 503 | `busy` | the replica was already serving `VALIDATOR_MAX_IN_FLIGHT` API requests; answered at once, before the body is read, with `Retry-After: 1` and `Connection: close`, so the retry opens a new connection and may reach another replica (ADR 0128). Every `/v1/*` route sheds this way; the runtime endpoints never do |
 
-On a 503, or when no validator answers at all, the game retries once (the call is read-only), then treats the answer as `unknown` (apps/game/README.md → The game). Other paths and methods (a `GET` on `/v1/validate`, say) get Go's plain-text 404 or 405.
+On a 502, 503 or 504, or a connection error, the game tries again within its budget, after the `Retry-After` (when there is one) plus a random pause; then, or after any other error, it treats the answer as `unknown` (apps/game/README.md → Calls to the validator). Other paths and methods (a `GET` on `/v1/validate`, say) get Go's plain-text 404 or 405.
 
 `POST /v1/suggest`, with the same body, finds the entry closest to an answer that matched nothing, for the game's "did you mean …?" (ADR 0050). It answers `{"suggestion": "<entry>"}` or `{"suggestion": null}`:
 - only for an `unknown` answer: valid and invalid ones get `null`;
@@ -53,7 +54,7 @@ On a 503, or when no validator answers at all, the game retries once (the call i
 - at most two edits from five letters on, one for four letters, none below;
 - ties go to the entry first in alphabetical order.
 
-Its errors are the same as `/v1/validate`'s, plus two 503s that keep it from crowding out validation: `busy` when four lookups are already running on this replica, and `timeout` when one takes over 800 ms. The game shows nothing for either and doesn't retry.
+Its errors are the same as `/v1/validate`'s, plus two 503s that keep it from crowding out validation: `busy` (with `Retry-After: 1`) when four lookups are already running on this replica, and `timeout` when one takes over 800 ms. The game shows nothing for either and doesn't retry.
 
 `POST /v1/words` picks answers for the game's bots (ADR 0127). The game asks once at the start of each round in a game with bots:
 
@@ -88,7 +89,9 @@ The game caches it; it changes only with a content load. A 503 means Postgres fa
 
 | Metric | Labels | Use |
 |---|---|---|
-| `validator_http_requests_total` | `route`, `method`, `code` | error rate per route (a 503 on `/v1/validate` means Postgres) |
+| `validator_http_requests_total` | `route`, `method`, `code` | error rate per route (a 503 on `/v1/validate` means Postgres, or load shed: `validator_requests_shed_total` tells them apart) |
+| `validator_requests_in_flight` | | API requests being served (`VALIDATOR_MAX_IN_FLIGHT` at most) |
+| `validator_requests_shed_total` | `route` | API requests refused with 503 `busy` because the replica was full (ADR 0128) |
 | `validator_http_request_duration_seconds` | `route`, `code` | latency |
 | `validator_answers_total` | `result`, `detail` (the match or the reason) | the share of `unknown` answers shows thin word lists |
 | `validator_suggestions_total` | `outcome`: `suggested`, `none`, `busy`, `timeout` | how often a "did you mean …?" finds a word; `busy` and `timeout` are lookups refused to protect validation |
@@ -111,6 +114,7 @@ Environment variables, all checked at startup; the process exits with every prob
 | `VALIDATOR_MAX_ANSWER_RUNES` | `64` | longer answers are `invalid`/`too_long` (1–256) |
 | `VALIDATOR_FUZZY_CANDIDATES` | `500` | the most entries compared for a typo or a suggestion (1–5000): those of the category and the answer's first letter within its length band, the first ones alphabetically. The word-list check (`data/tools/check_data.py`) reads this default and refuses a category with more words than it under one letter, so with the default nothing is ever cut; a lower value can cut, and `validator_fuzzy_candidates_truncated_total` counts it. rarebit-cli mirrors the default (`kFuzzyCandidates`). |
 | `DB_MAX_CONNS` | `10` | request pool size per pod (1–100); the readiness check uses one connection more |
+| `VALIDATOR_MAX_IN_FLIGHT` | `32` | API requests served at once per pod (1–1000, and at least `DB_MAX_CONNS`): up to `DB_MAX_CONNS` of them on a connection, the rest waiting for one; the next one is shed at once with 503 `busy` and `Retry-After: 1` (ADR 0128) |
 | `VALIDATOR_DRAIN_DELAY` | `5s` | how long `/readyz` fails, with keep-alives off, before the server stops accepting connections |
 | `VALIDATOR_SHUTDOWN_TIMEOUT` | `20s` | how long in-flight requests get after that |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
@@ -137,6 +141,7 @@ A second SIGTERM ends the process at once.
 - **TLS to CloudNativePG:** `sslmode=verify-full` needs the cluster's own CA, which isn't in the image's system bundle. Mount the cluster's CA Secret read-only and add `sslrootcert=/path/to/ca.crt` to `DATABASE_URL`, or every connection fails with an x509 error.
 - **Each environment its own database:** two image versions against one database (previews sharing a dev database, say) overwrite each other's word lists on every migrate run.
 - **Connection budget:** (the most pods at once, HPA maximum + `maxSurge`) × (`DB_MAX_CONNS` + 1) + the migrate Job + every other client must stay under Postgres `max_connections` (CloudNativePG default: 100).
+- **Request budget:** replicas × `VALIDATOR_MAX_IN_FLIGHT` is what the validator serves at once; the game pods ask for up to their count × their own `VALIDATOR_MAX_IN_FLIGHT`. When the validator sheds for long, add replicas rather than raise its limit: a higher limit only lengthens the line for a database connection (ADR 0128 → How the limits relate).
 - **Migrate connects directly to the primary** (CloudNativePG's `-rw` Service), not through a transaction-mode pooler such as PgBouncer: its advisory lock belongs to the session.
 
 ## `validator migrate`
@@ -166,6 +171,8 @@ The Postgres tests cover:
 - the bots' words: only the letter's entries of a live category, at most the limit, each once, in an order that varies between calls, and each a valid exact answer;
 - retiring and restoring a category;
 - recovery after a database stall: a proxy that accepts connections and never answers, then forwards again.
+
+The server's unit tests include load shedding: with every slot taken, each API route answers 503 `busy` with `Retry-After: 1` and `Connection: close` while the runtime endpoints still answer, and with real requests held in the database, the next one is shed at once and the slots serve again once they finish.
 
 The binary is `apps/validator/build/validator`. It links the C++ library statically and, on Linux, the C++ runtime (`libstdc++`) dynamically. Set the version at build time with `-ldflags "-X main.version=<sha7>"`; without it, the binary reports the SHA the Go toolchain recorded, or `unknown`.
 
