@@ -239,9 +239,23 @@ applications() {
 # With a domain (ADR 0125), the Ingresses name it as their host, and players open https://<domain>. Each up
 # makes a new load balancer, so the domain's alias record is pointed at this one; down leaves it pointing at
 # a load balancer that's gone (its name is AWS's, with a random part no one else can take).
+# The domain this up deploys is the one gitops has just written on Argo CD's cluster Secret. The web Ingress
+# names it only once Argo CD has synced, and on a cluster that was already up, that comes after gitops
+# returns: the first up after a domain was set read the old Ingress 2 s too early and pointed nothing
+# (prod, 2026-12-08). So this waits until the Ingress names the Secret's domain, or none when it has none.
+domain_wait=600 # seconds
 point_domain() { # point_domain <the ALB's address>: sets the caller's host and origin
-  local alb="$1" zone lb_zone change
-  host="$(kc -n "$ns" get ingress web -o jsonpath='{.spec.rules[0].host}')"
+  local alb="$1" want zone lb_zone change end=$((SECONDS + domain_wait))
+  want="$(kc -n argocd get secret in-cluster -o jsonpath='{.metadata.annotations.rarebit/domain}')" ||
+    die "can't read Argo CD's cluster Secret (argocd/in-cluster)"
+  while :; do
+    host="$(kc -n "$ns" get ingress web -o jsonpath='{.spec.rules[0].host}')"
+    [ "$host" != "$want" ] || break
+    [ "$SECONDS" -lt "$end" ] ||
+      die "the web Ingress names '${host:-no host}', not '${want:-no host}', after $((domain_wait / 60)) min: is Argo CD syncing web? (runbook eks.md: The domain)"
+    printf '  waiting for Argo CD to give the web Ingress its host: %s (now %s)\n' "${want:-none}" "${host:-none}"
+    sleep 10
+  done
   origin="http://$alb"
   [ -n "$host" ] || return 0
   step "The domain: $host to the ALB"
