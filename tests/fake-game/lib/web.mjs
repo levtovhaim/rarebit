@@ -1,6 +1,7 @@
 // The built web UI (apps/web/dist), served the way apps/web/nginx.conf serves it: the page at any
-// path that ends in "/", the hashed assets under any prefix, a prefix without its slash redirected
-// to it, and 404 for anything else. The same security headers, so a page that breaks the
+// path that ends in "/", the hashed assets under any prefix (a missing one's 404 never stored), the
+// page's recover.js under any prefix (ADR 0147), a prefix without its slash redirected to it, and 404
+// for anything else. The same security headers, so a page that breaks the
 // Content-Security-Policy breaks here too (test/web.test.mjs compares them with nginx.conf).
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
@@ -32,8 +33,9 @@ const TYPES = {
   ".gz": "application/gzip",
 };
 
-// The same three path shapes as nginx.conf's locations.
+// The same path shapes as nginx.conf's locations.
 const ASSET = /^(?:\/[A-Za-z0-9_.~-]+)*\/assets\/([A-Za-z0-9_.-]+)$/;
+const RECOVER = /^(?:\/[A-Za-z0-9_.~-]+)*\/recover\.js$/;
 const PAGE = /^(?:\/[A-Za-z0-9_.~-]+)*\/$/;
 const NO_SLASH = /^(?:\/[A-Za-z0-9_.~-]+)*\/[A-Za-z0-9_~-]+$/;
 // nginx resolves "." and ".." before matching; here such a path is simply refused.
@@ -66,12 +68,18 @@ export function webHandler(dir) {
       const path = join(assets, asset[1]);
       if (!path.startsWith(assets + sep)) return notFound();
       const body = await file(path);
-      if (!body) return notFound();
+      // nginx.conf's @missing_asset: never stored, so a reload asks again (ADR 0147).
+      if (!body) return send(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }, "not found\n");
       return send(
         200,
         { "Content-Type": TYPES[extname(path)] ?? "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable" },
         body,
       );
+    }
+    if (RECOVER.test(pathname)) {
+      const body = await file(join(root, "recover.js"));
+      if (!body) return notFound();
+      return send(200, { "Content-Type": TYPES[".js"], "Cache-Control": "no-cache" }, body);
     }
     if (PAGE.test(pathname)) {
       const body = await file(join(root, "index.html"));

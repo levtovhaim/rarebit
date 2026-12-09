@@ -460,6 +460,13 @@ h2.lead {
   box-shadow: 0 2px 0 var(--graphite);
 }
 
+/* public/recover.js's notice (index.html, ADR 0147): a banner like the one above, its parts shown one
+   at a time. The class rules would show a part the script hid. */
+.recover[hidden],
+.recover [hidden] {
+  display: none;
+}
+
 /* ---- The room code: one notebook square per character, read aloud easily ---------------- */
 
 .code {

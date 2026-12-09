@@ -26,6 +26,16 @@ export const he = {
     title: `${name} · ארץ עיר`,
     description: "ארץ עיר לטלפון: אות, קטגוריה, 20 שניות. התשובה הנדירה מנצחת.",
     noscript: "כדי לשחק צריך JavaScript.",
+    /**
+     * The notice public/recover.js shows when the page's files come from two versions during a rollout
+     * (ADR 0147): while it reloads the page by itself, when it gives up, and when the page is already in use.
+     */
+    recover: {
+      wait: "המשחק מתעדכן לגרסה חדשה. הדף ייטען מחדש בעוד רגע.",
+      failed: "הדף לא נטען כמו שצריך. נסו לטעון אותו מחדש בעוד רגע.",
+      stale: "יש גרסה חדשה של המשחק. אפשר לטעון מחדש כשנוח, ותחזרו לאותו מקום במשחק.",
+      reload: "טעינה מחדש",
+    },
   },
   /** What each error code the game sends means to a player, and what to do about it. */
   errors: {
@@ -237,6 +247,7 @@ export const he = {
    *   deploy/platform/loki         how long the collected logs are kept: retention_period (24h)
    *   platform/env.sh              down deletes the logs' volume with the cluster (ADR 0139)
    *   apps/web/src/session.ts      what the browser keeps (the seat, the nickname, whom it muted or reported, the keyboard chosen)
+   *   apps/web/public/recover.js   what the browser keeps while the page reloads itself in a rollout (ADR 0147)
    *   deploy/apps/redis            Redis keeps nothing on disk
    *   deploy/apps/web              the load balancer's stickiness cookie
    * Postgres holds the word lists only: answers aren't written there today.
@@ -245,7 +256,7 @@ export const he = {
     /** The home screen's link. */
     link: "פרטיות ותנאי שימוש",
     title: "פרטיות ותנאי שימוש",
-    updated: "עדכון אחרון: 9 בדצמבר 2026",
+    updated: "עדכון אחרון: 10 בדצמבר 2026",
     intro: "טיק טאק אות הוא משחק מילים חינמי, בלי הרשמה ובלי חשבונות. כאן כתוב מה נשמר כשמשחקים, לכמה זמן, ומה הכללים.",
     sections: [
       {
@@ -280,6 +291,7 @@ export const he = {
         title: "מה נשמר בטלפון שלכם",
         items: [
           "הדפדפן שומר את הכינוי האחרון, את קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון, את מי השתקתם ועל מי דיווחתם בחדר הזה, ואם בחרתם להקליד תשובות במקלדת של הטלפון. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
+          "אם קובצי הדף מגיעים משתי גרסאות בזמן עדכון, הדף נטען מחדש מעצמו, והדפדפן סופר בלשונית הזו כמה פעמים, עד שהדף נטען.",
           "שרת הכניסה (load balancer) שם עוגייה טכנית אחת (AWSALB) לשעה, כדי שכל קובצי הדף יגיעו מאותו שרת בזמן עדכון גרסה. אין בה מידע עליכם.",
         ],
       },
