@@ -571,14 +571,14 @@ for out in "$tmp"/addon_*_alloy.yaml; do
   assert "$env/alloy: it sends to Loki in the cluster and nowhere else (${urls:-none})" \
     test "$urls" = 'url = "http://loki.logging.svc.cluster.local:3100/loki/api/v1/push"'
   assert "$env/alloy: one replica, no hostPath, no usage report" yq e -e 'select(.kind == "Deployment" and .metadata.name == "alloy") |
-    (.spec.replicas == 1) and ([.spec.template.spec.volumes[] | select(has("hostPath"))] | length == 0) and
-    (.spec.template.spec.containers[] | select(.name == "alloy") | .args | contains(["--disable-reporting"]))' "$out"
+    ((.spec.replicas == 1) and ([.spec.template.spec.volumes[] | select(has("hostPath"))] | length == 0) and
+    (.spec.template.spec.containers[] | select(.name == "alloy") | .args | contains(["--disable-reporting"])))' "$out"
   # Who reaches Loki: Alloy (writes), Grafana (reads), Prometheus (its metrics, same port) and Loki itself (its
   # components call each other). Ingress only, like the cluster's other policies (ADR 0108).
   np='.kind == "NetworkPolicy" and .metadata.name == "loki"'
   loki_pods="$(pod_labels '.kind == "StatefulSet" and .metadata.name == "loki"' "$loki")"
   alloy_pods="$(pod_labels '.kind == "Deployment" and .metadata.name == "alloy"' "$out")"
-  assert "$env/loki: its NetworkPolicy covers ingress" yq e -e "select($np) | (.spec.policyTypes | length == 1) and (.spec.policyTypes[0] == \"Ingress\")" "$loki"
+  assert "$env/loki: its NetworkPolicy covers ingress" yq e -e "select($np) | ((.spec.policyTypes | length == 1) and (.spec.policyTypes[0] == \"Ingress\"))" "$loki"
   assert "$env/loki: its NetworkPolicy selects the Loki pod" matches "$(selector "$np" "$loki")" "$loki_pods"
   who="$(peers "$np" "$loki")"
   assert "$env/loki: only Alloy, Grafana, Prometheus and Loki itself reach it (${who:-none})" \
@@ -588,7 +588,7 @@ for out in "$tmp"/addon_*_alloy.yaml; do
     "$alloy_pods"
   # Alloy's HTTP port serves its metrics and its UI (its config, each component's state) with no authentication
   np_alloy='.kind == "NetworkPolicy" and .metadata.name == "alloy"'
-  assert "$env/alloy: its NetworkPolicy covers ingress" yq e -e "select($np_alloy) | (.spec.policyTypes | length == 1) and (.spec.policyTypes[0] == \"Ingress\")" "$out"
+  assert "$env/alloy: its NetworkPolicy covers ingress" yq e -e "select($np_alloy) | ((.spec.policyTypes | length == 1) and (.spec.policyTypes[0] == \"Ingress\"))" "$out"
   assert "$env/alloy: its NetworkPolicy selects the Alloy pod" matches "$(selector "$np_alloy" "$out")" "$alloy_pods"
   who="$(peers "$np_alloy" "$out")"
   assert "$env/alloy: only Prometheus reaches it (${who:-none})" test "$who" = monitoring/prometheus
@@ -598,7 +598,7 @@ for out in "$tmp"/addon_*_alloy.yaml; do
   assert "$env/loki: retention 24 h, enforced by its compactor; no usage report" yq -e '(.limits_config.retention_period == "24h") and
     (.compactor.retention_enabled == true) and (.analytics.reporting_enabled == false)' <<<"$lcfg"
   assert "$env/loki: one replica, and its volume is deleted with its StatefulSet" yq e -e 'select(.kind == "StatefulSet" and .metadata.name == "loki") |
-    (.spec.replicas == 1) and (.spec.persistentVolumeClaimRetentionPolicy.whenDeleted == "Delete")' "$loki"
+    ((.spec.replicas == 1) and (.spec.persistentVolumeClaimRetentionPolicy.whenDeleted == "Delete"))' "$loki"
   project_lists_kinds "$env/logging" logging "$out" "$loki"
 done
 for env in "${environments[@]}"; do
@@ -607,7 +607,7 @@ for env in "${environments[@]}"; do
   fi
 done
 assert "Grafana has Loki in the logging namespace as a data source" yq -e '[.grafana.additionalDataSources[] | select(.type == "loki") |
-  .url] | (length == 1) and (.[0] == "http://loki.logging.svc.cluster.local:3100")' "$root/deploy/platform/kube-prometheus-stack/values.yaml"
+  .url] | ((length == 1) and (.[0] == "http://loki.logging.svc.cluster.local:3100"))' "$root/deploy/platform/kube-prometheus-stack/values.yaml"
 # The alerts (ADR 0100): an environment with Prometheus has the rules too, and Alertmanager's config, the rules
 # and their unit tests pass deploy/test/alerts.sh against that environment's render of kube-prometheus-stack.
 for env in "${environments[@]}"; do
