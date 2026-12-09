@@ -479,16 +479,47 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(late.roomCode).not.toBe(codes[0]);
   });
 
-  it("drains: readiness fails, then connected players are told to reconnect", async () => {
-    const a = await pod("a");
-    const s = await player(a);
-    await call(s, "room:create", { nickname: "דני" });
-    const told = next(s, "server:draining", () => true, 10_000);
+  // ADR 0149: a connection with no seat is told to move as the drain starts; every connection still here is
+  // served meanwhile (a seat taken during the drain is in Redis like any other); seated players move at the end.
+  it("drains: readiness fails, connections without a seat move at once, the rest are served until they move", async () => {
+    const a = await pod("a", testConfig({ DRAIN_DELAY_SECONDS: "2" }));
+    const host = await player(a);
+    const created = await call(host, "room:create", { nickname: "דני" });
+    const leaver = await player(a);
+    expect((await call(leaver, "room:join", { roomCode: created.roomCode, nickname: "משה" })).ok).toBe(true);
+    const guest = await player(a); // in the lobby screen, about to join
+    const idle = await player(a); // on the home screen
+    const heard = new Map<Socket, number>();
+    for (const s of [host, leaver, guest, idle]) s.on("server:draining", () => heard.set(s, Date.now()));
+
+    const started = Date.now();
     const draining = a.server.drain();
-    const ready = await fetch(`http://127.0.0.1:${a.port}/readyz`);
-    expect(ready.status).toBe(503);
-    expect((await call(s, "room:create", { nickname: "רותי" })).error).toBe("draining");
-    await told;
+    expect((await fetch(`http://127.0.0.1:${a.port}/readyz`)).status).toBe(503);
+    await until(async () => heard.has(guest) && heard.has(idle));
+    expect(heard.get(idle)! - started).toBeLessThan(1000);
+    expect(heard.has(host) || heard.has(leaver)).toBe(false);
+
+    // A join that reaches this pod now is served, not refused with `draining`: the seat is in Redis.
+    expect(await call(guest, "room:join", { roomCode: created.roomCode, nickname: "רותי" })).toMatchObject({ ok: true });
+    // One who gives up their seat holds none any more: told to move too, after the reply to the leave.
+    // Both frames can arrive in one read and be handled in one tick, so the order is taken in the callbacks
+    // themselves (an `await` on the reply would run after the event's listener).
+    const order: string[] = [];
+    leaver.once("server:draining", () => order.push("draining"));
+    const left = await new Promise<{ ok?: boolean }>((resolve) =>
+      leaver.emit("room:leave", {}, (reply: { ok?: boolean }) => {
+        order.push("reply");
+        resolve(reply);
+      }),
+    );
+    expect(left.ok).toBe(true);
+    await until(async () => order.length === 2);
+    expect(order).toEqual(["reply", "draining"]);
+
+    // Players holding a seat hear it at the end of the drain delay, and resume on another pod.
+    expect(heard.has(host)).toBe(false);
+    await until(async () => heard.has(host));
+    expect(heard.get(host)! - started).toBeGreaterThanOrEqual(1900);
     await draining;
     pods = [];
   });

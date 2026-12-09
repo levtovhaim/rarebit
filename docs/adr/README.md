@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0149 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -52,7 +52,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0017](0017-validator-image-distroless-cc.md) | Build the validator image in two stages and link glibc and libstdc++ dynamically, on distroless cc | accepted |
 | [0018](0018-word-lists-in-the-validator-image.md) | Ship the word lists in the validator image | accepted |
 | [0019](0019-game-state-in-redis.md) | Keep game state and matchmaking in Redis, changed only by compare-and-set | accepted |
-| [0020](0020-game-client-protocol.md) | Speak to game clients in Socket.IO events with acknowledgements, resume tokens and server deadlines | accepted; `game:end` comes after the last round's results pause since 0121; the answer acknowledgement, `room:resume` and `room:sync` carry the answer locked in since 0122; `room:rematch` and the snapshot's `rematch` added by 0123; `quickplay:bots` and the players' `bot` flag added by 0127 |
+| [0020](0020-game-client-protocol.md) | Speak to game clients in Socket.IO events with acknowledgements, resume tokens and server deadlines | accepted; `game:end` comes after the last round's results pause since 0121; the answer acknowledgement, `room:resume` and `room:sync` carry the answer locked in since 0122; `room:rematch` and the snapshot's `rematch` added by 0123; `quickplay:bots` and the players' `bot` flag added by 0127; when a draining pod sends `server:draining`, and the `draining` error, superseded by 0149 |
 | [0021](0021-game-timers-swept-with-leases.md) | Run game timers from a deadline set that every pod sweeps, under per-room leases | accepted |
 | [0022](0022-game-image-distroless-nodejs.md) | Run the game image on distroless Node.js, with Node itself as PID 1 | accepted |
 | [0023](0023-bots-protocol-clients-judged-by-failed-games.md) | Build the bots as real protocol clients with a strategy hook, and judge runs by failed games | accepted |
@@ -161,3 +161,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0144](0144-quick-play-votes-count-once-per-address.md) | Quick-play votes count once per address: in a public room the `VOTE` script counts the last vote from each client address and none from the address of the answer's author, using a hash of each seat's address salted per room (never the address), kept with the room; private rooms count every vote | accepted |
 | [0145](0145-the-game-s-own-hebrew-keys-for-answers-on-a-touchscreen.md) | The game's own Hebrew keys for answers on a touchscreen: during a round on `(pointer: coarse)`, the Israeli layout at the bottom of the screen and `inputmode="none"` on the real answer field, the round's sheet fixed to the visual viewport above them; a switch to the phone's own keyboard, remembered in `localStorage`; the field asks any phone keyboard for Hebrew, no corrections and a send key | accepted |
 | [0146](0146-a-scan-exception-is-one-cve-with-an-expiry.md) | A scan exception is one CVE with an expiry: a line in `.trivyignore` (owned by the platform owner) with an `exp:` date at most two weeks out, its reason (why no pinnable base has the fix, why it isn't reachable in the images) and a tracking issue, only when no base we can pin has the fix; the first is CVE-2026-136270 in glibc, until 2026-12-23 (#384) | accepted |
+| [0149](0149-a-draining-game-pod-moves-connections-without-a-seat-at-once.md) | A draining game pod sends `server:draining` at once to the connections that hold no seat (after any reply in flight) and serves every request until each connection goes; seated players still move when the drain delay ends | accepted |
