@@ -159,14 +159,15 @@ func TestMigrateLoadAndValidate(t *testing.T) {
 	cases := []struct {
 		name, category, letter, answer string
 		result                         validate.Result
-		match, entry                   string
+		match, entry, key              string
 	}{
-		{"exact", "country", "י", "ישראל", validate.Valid, "exact", "ישראל"},
-		{"exact with niqqud", "country", "י", "יִשְׂרָאֵל", validate.Valid, "exact", "ישראל"},
-		{"variant", "country", "א", "אסטריה", validate.Valid, "variant", "אוסטריה"},
-		{"typo", "country", "א", "ארגנתינה", validate.Valid, "fuzzy", "ארגנטינה"},
-		{"not listed", "country", "א", "אטלנטיס", validate.Unknown, "", ""},
-		{"wrong letter", "country", "ב", "ישראל", validate.Invalid, "", ""},
+		// A match's key is the stored key of the entry it matched; any other answer keeps its own.
+		{"exact", "country", "י", "ישראל", validate.Valid, "exact", "ישראל", "ישראל"},
+		{"exact with niqqud", "country", "י", "יִשְׂרָאֵל", validate.Valid, "exact", "ישראל", "ישראל"},
+		{"variant", "country", "א", "אסטריה", validate.Valid, "variant", "אוסטריה", "אוסטריה"},
+		{"typo", "country", "א", "ארגנתינה", validate.Valid, "fuzzy", "ארגנטינה", "ארגנטינה"},
+		{"not listed", "country", "א", "אטלנטיס", validate.Unknown, "", "", "אטלנטיס"},
+		{"wrong letter", "country", "ב", "ישראל", validate.Invalid, "", "", "ישראל"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -174,8 +175,8 @@ func TestMigrateLoadAndValidate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Result != c.result || got.Match != c.match || got.Entry != c.entry {
-				t.Errorf("Validate(%q) = %+v, want %s %s %s", c.answer, got, c.result, c.match, c.entry)
+			if got.Result != c.result || got.Match != c.match || got.Entry != c.entry || got.Key != c.key {
+				t.Errorf("Validate(%q) = %+v, want %s %s %s key %s", c.answer, got, c.result, c.match, c.entry, c.key)
 			}
 		})
 	}

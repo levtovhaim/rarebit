@@ -90,8 +90,8 @@ func TestValidate(t *testing.T) {
 		want                           Outcome
 	}{
 		{"exact with niqqud", "country", "י", "יִשְׂרָאֵל", Outcome{Result: Valid, Match: "exact", Entry: "ישראל", Key: "ישראל"}},
-		{"variant spelling", "plant", "ש", "שלחן", Outcome{Result: Valid, Match: "variant", Entry: "שולחן", Key: "שלחנ"}},
-		{"one-letter typo", "country", "פ", "פאריז", Outcome{Result: Valid, Match: "fuzzy", Entry: "פריז", Key: "פאריז"}},
+		{"variant spelling", "plant", "ש", "שלחן", Outcome{Result: Valid, Match: "variant", Entry: "שולחן", Key: "שולחנ"}},
+		{"one-letter typo", "country", "פ", "פאריז", Outcome{Result: Valid, Match: "fuzzy", Entry: "פריז", Key: "פריז"}},
 		{"not in the list", "country", "צ", "צ'ילה", Outcome{Result: Unknown, Key: "צילה"}},
 		{"wrong letter", "country", "א", "ישראל", Outcome{Result: Invalid, Reason: "wrong_letter", Key: "ישראל"}},
 		{"empty after normalizing", "country", "א", "?!", Outcome{Result: Invalid, Reason: "empty"}},
@@ -105,6 +105,35 @@ func TestValidate(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("Validate() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A misspelled answer that matches an entry gets the entry's key, the one its correct spelling
+// gets: the game counts answers with the same key as the same answer, so a typo of a common
+// answer shares its points instead of scoring as unique. An unknown answer keeps its own key.
+func TestValidateMatchesShareTheEntryKey(t *testing.T) {
+	v := New(&fakeStore{words: map[string][]string{
+		"country": {"פריז"},
+		"plant":   {"שולחן"},
+	}}, 64, 500)
+	for _, tt := range []struct{ category, letter, entry, misspelled, match string }{
+		{"country", "פ", "פריז", "פאריז", "fuzzy"},
+		{"plant", "ש", "שולחן", "שלחן", "variant"},
+	} {
+		t.Run(tt.match, func(t *testing.T) {
+			want, _ := hebrew.Normalize(tt.entry)
+			exact, err := v.Validate(context.Background(), tt.category, tt.letter, tt.entry)
+			if err != nil || exact.Match != "exact" || exact.Key != want {
+				t.Fatalf("Validate(%q) = %+v, %v; want an exact match with key %q", tt.entry, exact, err, want)
+			}
+			got, err := v.Validate(context.Background(), tt.category, tt.letter, tt.misspelled)
+			if err != nil || got.Match != tt.match || got.Entry != tt.entry {
+				t.Fatalf("Validate(%q) = %+v, %v; want a %s match on %q", tt.misspelled, got, err, tt.match, tt.entry)
+			}
+			if got.Key != exact.Key {
+				t.Errorf("Validate(%q).Key = %q, want the entry's key %q, as its correct spelling gets", tt.misspelled, got.Key, exact.Key)
 			}
 		})
 	}
