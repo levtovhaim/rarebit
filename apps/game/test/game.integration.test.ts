@@ -4,6 +4,7 @@ import { get as httpGet } from "node:http";
 import { createClient } from "redis";
 import { io as connect, type Socket } from "socket.io-client";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { createStore, type Redis } from "../src/store.js";
 import { call, client, next, REDIS_URL, redisSuite, startPod, testConfig, type Pod, type Reply } from "./helpers.js";
 
 // Tests in a file run one after another, which these need: they share one Redis.
@@ -97,10 +98,43 @@ run("the game against Redis", { timeout: 60_000 }, () => {
       [5, 1],
     ]);
 
-    // Every scored answer went to the stream for the data pipeline.
-    expect(await redis.xLen("rb:answers")).toBe(4);
-    const first = (await redis.xRange("rb:answers", "-", "+", { COUNT: 1 }))?.[0];
-    expect(first?.message).toMatchObject({ room: created.roomCode, round: "1", category: "country", letter: "א" });
+    // Every scored answer went to the stream for the data pipeline, with its id, its fields in order (ADR 0148).
+    const entries = (await redis.xRange("rb:answers", "-", "+")) ?? [];
+    expect(entries).toHaveLength(4);
+    expect(entries[0]?.message).toMatchObject({ room: created.roomCode, round: "1", category: "country", letter: "א" });
+    expect(Object.keys(entries[0]!.message)).toEqual(["answer_id", "room", "room_type", "round", "category", "letter", "player", "answer", "verdict", "points", "at"]);
+    expect(entries.map((e) => e.message.answer_id).sort()).toEqual(
+      [1, 2].flatMap((round) => [created.playerId, joined.playerId].map((id) => `${created.roomCode}:${round}:${id}`)).sort(),
+    );
+  });
+
+  // ADR 0148: a round's answer events are written by the script that writes its result, so with a write that
+  // lands and with no other; a stream that refuses them doesn't hold the round up.
+  it("writes answer events only with a room write that lands, and writes the room when the stream refuses them", async () => {
+    const a = await pod("a");
+    const { created } = await privateRoom(a, a);
+    const code = created.roomCode;
+    const errors: string[] = [];
+    const store = createStore(redis as unknown as Redis, { roomTtlSeconds: 60, lobbyTtlSeconds: 60, onError: (err) => errors.push(String(err)) });
+    const entry = (tag: string) => ({ answer_id: `${code}:9:${tag}`, room: code, answer: "אוסטריה" });
+
+    // Two writers change the same room at once, each with its entry: one write lands, and only its entry is there.
+    const writes = await Promise.all(
+      ["one", "two"].map((tag, i) => store.updateRoom(code, (r) => (r.startRetries === 0 ? { ...r, startRetries: i + 1 } : null), () => [entry(tag)])),
+    );
+    const landed = writes.findIndex((w) => w !== null);
+    expect(writes.filter((w) => w !== null)).toHaveLength(1);
+    expect(JSON.parse((await redis.get(`rb:room:${code}`))!).startRetries).toBe(landed + 1);
+    expect(((await redis.xRange("rb:answers", "-", "+")) ?? []).map((e) => e.message)).toEqual([entry(["one", "two"][landed]!)]);
+    expect(errors).toEqual([]);
+
+    // A stream key that isn't a stream: the room is written all the same, and the refusal is reported.
+    await redis.set("rb:answers", "not a stream");
+    const written = await store.updateRoom(code, (r) => ({ ...r, startRetries: 7 }), () => [entry("three")]);
+    expect(written?.startRetries).toBe(7);
+    expect(JSON.parse((await redis.get(`rb:room:${code}`))!).startRetries).toBe(7);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("WRONGTYPE");
   });
 
   // ADR 0140: the canary's connections say { synthetic: true } in the handshake. Their game is played like any other,

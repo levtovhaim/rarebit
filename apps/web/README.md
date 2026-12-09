@@ -1,6 +1,6 @@
 # web
 
-The game on a phone: Hebrew, right to left, one hand. React + Vite, built to static files. Each player's phone talks to the game server over Socket.IO, as a client of its protocol ([ADR 0020](../../docs/adr/0020-game-client-protocol.md)). Decisions: ADRs [0026](../../docs/adr/0026-web-ui-static-bundle-from-the-snapshot.md) (the build), [0027](../../docs/adr/0027-web-image-nginx-any-path.md) (the image), [0028](../../docs/adr/0028-web-caching.md) (caching), [0029](../../docs/adr/0029-web-security-headers.md) (security headers) and [0126](../../docs/adr/0126-axe-checks-every-screen-in-the-browser-tests.md) (the accessibility check). Operating it: [runbook](../../docs/runbooks/web.md).
+The game on a phone: Hebrew, right to left, one hand. React + Vite, built to static files. Each player's phone talks to the game server over Socket.IO, as a client of its protocol ([ADR 0020](../../docs/adr/0020-game-client-protocol.md)). Decisions: ADRs [0026](../../docs/adr/0026-web-ui-static-bundle-from-the-snapshot.md) (the build), [0027](../../docs/adr/0027-web-image-nginx-any-path.md) (the image), [0028](../../docs/adr/0028-web-caching.md) (caching), [0029](../../docs/adr/0029-web-security-headers.md) (security headers), [0126](../../docs/adr/0126-axe-checks-every-screen-in-the-browser-tests.md) (the accessibility check) and [0147](../../docs/adr/0147-a-page-that-meets-a-version-mix-reloads-itself.md) (a version mix during a rollout). Operating it: [runbook](../../docs/runbooks/web.md).
 
 ## The screens
 
@@ -53,6 +53,7 @@ A squared school notebook, the paper the game is played on:
 
 - **To the game:** WebSocket only, at `<page path>socket.io`. Served at `/` that's `/socket.io`, at `/pr-12/` it's `/pr-12/socket.io`, so the game's `SOCKET_PATH` must match. The build uses relative asset URLs, so one build works at any path.
 - **Back into a room:** the seat (room code, player id, token) is kept in `localStorage`. After a reload, a dropped connection or `server:draining`, the app waits a random 0–2 s, reconnects and sends `room:resume`. Each resume rotates the token, and the app keeps the new one. A phone that wakes up reconnects at once.
+- **A version mix during a rollout** ([ADR 0147](../../docs/adr/0147-a-page-that-meets-a-version-mix-reloads-itself.md)): while old and new pods serve side by side, a page from one can ask the other for a file it doesn't have and get a 404. The load balancer's stickiness keeps most players on one pod; `public/recover.js` handles the rest. It is a plain script, the first thing in the page's head, outside the bundle, so it runs even when the bundle doesn't arrive. When a script or stylesheet under `assets/` fails to load before the page has loaded, it shows a notice ("המשחק מתעדכן לגרסה חדשה…") and reloads the page after 1 s, then after 2, 4 and 8 s, then every 15 s; after 3 minutes of failed loads it stops and shows a reload button instead. Once the page is running, a failed file (a lazy chunk, say) never reloads by itself: it shows a notice with the button, since the player may be in a round. A reload keeps the seat: it resumes by token (above). The count of tries is kept in `sessionStorage` for the tab and cleared on a page that loads. The notice is in `index.html` (`#recover`), filled from the locale like the rest of the page shell.
 - **Lost pushes:** if a deadline passes by 1.5 s with no new state, the app asks with `room:sync`.
 - **Retries:** answers and votes are resent once (the server keeps the last one). When the connection drops before the reply, the send fails at once and goes again as soon as the next connection is back: socket.io-client may have held it back unsent (it does when it finds the connection dead at the moment of sending, after the clock jumped or the tab slept). On a live connection, after 6 s without a reply. Joins never are.
 - **Origins:** the game must list the page's origin in `ALLOWED_ORIGINS`.
@@ -82,7 +83,8 @@ The stack's game accepts `http://localhost:5173`. The dev server sends none of t
 - **Any path prefix:** `/` and `/pr-12/` serve the same page, and `/pr-12/assets/<file>` the same files. `/pr-12` redirects to `/pr-12/`. Anything else is 404.
 - **Caching** ([ADR 0028](../../docs/adr/0028-web-caching.md)):
   - hashed assets are cached for a year (`immutable`);
-  - `index.html` is revalidated on every load (`no-cache`, then a 304 when unchanged);
+  - `index.html` is revalidated on every load (`no-cache`, then a 304 when unchanged), and so is `recover.js`, which has no hash in its name;
+  - a missing file under `assets/` is a 404 with `no-store`, so no browser or cache keeps the miss a rollout can cause (ADR 0147);
   - text files are precompressed, and nginx sends the `.gz` copy to clients that accept gzip.
 - **Security headers** ([ADR 0029](../../docs/adr/0029-web-security-headers.md)): every response on 8080, errors and redirects included, carries a strict Content-Security-Policy (same origin only), `nosniff` and `no-referrer`.
 - **The contract:**
@@ -112,7 +114,7 @@ The image can't do these alone; the chart sets them (ADRs 0027 and 0028).
 | `/tmp` | an `emptyDir` | The root filesystem is read-only. |
 | Probes | liveness `/healthz`, readiness `/readyz`, port 8080 | No dependencies: the files are in the image. |
 | Metrics | the Service's metrics port 9113, never in the Ingress | `/metrics` isn't for the public. |
-| Rollouts | stickiness on the web target group, or the previous release's assets kept in the image | Old and new pods side by side: a new page asking an old pod for its assets gets 404s and a blank page (ADR 0028). Decided in the chart PR. |
+| Rollouts | stickiness on the web target group (`lb_cookie`, 1 h) | Old and new pods side by side: a page from one asking the other for its assets gets a 404. Stickiness keeps most players on one pod; the page reloads itself for the rest (ADR 0147). |
 
 ## Build and test
 
@@ -127,8 +129,9 @@ The unit tests cover the logic the screens rely on:
 - the connection's resends: an answer whose connection drops before its reply goes again as soon as the next connection is back; on a live connection, after 6 s without a reply; an answer that got its reply, never;
 - the copy: a Hebrew message for every error code the game's README lists (a code that isn't one of the locale's own keys, such as `constructor`, gets the generic message), and a mark and a word for every verdict;
 - the locale: no Hebrew letter in a source file outside `src/locales/` or in `index.html`; the page shell filled from it with its `lang` and `dir`, escaped for HTML; a placeholder it has no value for fails;
-- bots: the lobby's button (only in quick play before the game, with no bot yet and a seat free) sends `quickplay:bots` and shows a refusal; the בוט tag is beside every bot, and beside no person, in each list that names players.
+- bots: the lobby's button (only in quick play before the game, with no bot yet and a seat free) sends `quickplay:bots` and shows a refusal; the בוט tag is beside every bot, and beside no person, in each list that names players;
+- the rollout guard (`public/recover.js`, run in a sandbox with a fake window, storage and clock): which failed files count, the waits between reloads and when it gives up, one reload per page load, the count cleared by a page that loads, a stored count that is stale, from the future or not a count, no `sessionStorage`, a failure after the page loaded (a notice and the button, no reload); and that it is the first script in `index.html`'s head, with each of its notice's texts filled from the locale.
 
-The build is about 93 KB of JavaScript and 4 KB of CSS, gzipped, plus the font files a phone needs (each one a file, never inlined: ADRs 0028 and 0029).
+The build is about 93 KB of JavaScript and 4 KB of CSS, gzipped, plus `recover.js` (about 2.5 KB) and the font files a phone needs (each one a file, never inlined: ADRs 0028 and 0029).
 
-In browsers, `tests/e2e` plays two players through a private room, a game, a reload and a clock that jumps forward as an answer goes, the game's keys and the switch to the phone's keyboard (`keyboard.spec.ts`), and one player against bots in quick play, in Chromium, Firefox and WebKit at phone size, against the whole stack (`make e2e`, [runbook](../../docs/runbooks/e2e.md), ADR 0119).
+In browsers, `tests/e2e` plays two players through a private room, a game, a reload and a clock that jumps forward as an answer goes, the game's keys and the switch to the phone's keyboard (`keyboard.spec.ts`), a rollout's missing files (`rollout.spec.ts`: the page's script a 404 on the home screen and on a reload mid-game, then a missing stylesheet once the page runs), and one player against bots in quick play, in Chromium, Firefox and WebKit at phone size, against the whole stack (`make e2e`, [runbook](../../docs/runbooks/e2e.md), ADR 0119).

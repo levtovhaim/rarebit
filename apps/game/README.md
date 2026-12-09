@@ -222,7 +222,23 @@ All keys start with `rb:`, with no per-environment prefix (environments get a Re
 - **Answers, votes and resume-token hashes:** small hashes beside it. Answers and votes are checked and written in one script, against Redis's clock.
 - **Quick play's address hashes** (ADR 0144): `rb:room:<code>:ip`, a hash of each seat's address salted per room, never the address, for the vote's one-vote-per-address rule. Written on `quickplay:join` and `room:resume`, kept alive by the room's compare-and-set, and deleted with the room. Private rooms have none.
 - **Timers:** every pod sweeps `rb:deadlines` every 200 ms. It takes a 15 s lease on a due room, advances it only if the room is still in the state it read, then puts the room's entry back at its real deadline or removes it. A transition happens once even when two pods race, and an entry for a room that's gone is removed by the first sweep that reaches it. The sweep needs only the command connection: with pub/sub down, a pod still advances rooms (its own players get the events; the others catch up with `room:sync`).
-- **Answer events:** every scored answer goes to the stream `rb:answers` (trimmed near 100,000 entries) for the data pipeline.
+- **Answer events** (ADR 0148): every scored answer goes to the stream `rb:answers` (trimmed near 100,000 entries) for the data pipeline, written by the same script as its round's result: with the result or not at all, even if the pod dies or Redis's connection drops. One entry per answer of a person, never a bot's (ADR 0127) or the canary's (ADR 0140), its fields in this order:
+
+  | Field | Value |
+  |---|---|
+  | `answer_id` | `<room>:<round>:<player>`: unique per answer (a player id is new for every seat). Ingest keeps one row per id, so an entry read twice is stored once. |
+  | `room` | the room's code |
+  | `room_type` | `private` or `public` |
+  | `round` | the round's number, from 1 |
+  | `category` | the category's id |
+  | `letter` | the round's letter |
+  | `player` | the seat's player id |
+  | `answer` | as stored (trimmed, spaces collapsed); empty for a blocked answer |
+  | `verdict` | `valid`, `invalid`, `empty` or `blocked`; for an answer the room voted on, `accepted` or `rejected` |
+  | `points` | the points it scored |
+  | `at` | when the round's result was written, ISO 8601 |
+
+  The stream's own entry ids are Redis's (time-based); `answer_id` is the one to deduplicate on. A stream key that refuses an entry (a key of another type) doesn't hold the round up: the result is written and `game_redis_errors_total` counts the refusal.
 - **Rate limits:** one counter per limit and client address, `rb:limit:<limit>:<address>` (`src/limits.ts`), which expires with its window.
 - **Memory:** a room's keys expire `LOBBY_TTL_SECONDS` after its last change before the game starts and after it ends, `ROOM_TTL_SECONDS` during it; plus the stream and the rate-limit counters.
 
