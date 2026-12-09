@@ -43,7 +43,7 @@ Lines older than 24 hours are refused at query time (`max_query_lookback`), and 
 | The volume full (`no space left on device` in Loki's log) | More than 2 GiB within the retention, which the rate limit should prevent | Raise `singleBinary.persistence.size` by pull request (the claim resizes if its class allows it), or lower the rate limit |
 | Each line twice | Alloy restarted and sent recent lines again (its positions are on an emptyDir); Loki drops exact repeats only | Harmless; the query's `count_over_time` overcounts for those minutes |
 | Grafana: "Data source connected, but no labels found" | Nothing sent yet: a fresh cluster, or Alloy down | Diagnose steps 2 and 3 |
-| `env.sh down` stops at "the logs' volume" | The EBS volume wasn't deleted within 10 minutes: the CSI driver is down, or the volume is stuck attaching | `kubectl get pv`, then the EBS CSI controller's log (`kubectl -n kube-system logs deploy/ebs-csi-controller -c csi-provisioner`). Run `down` again once it's gone. A volume left after the cluster is a leak: delete it by hand (state-changing, rule 2: a human runs `aws ec2 delete-volume --volume-id <id>` after checking its tags) |
+| `env.sh down` stops at "the logs' volume" | The EBS volume wasn't deleted within 10 minutes: the CSI driver is down, or the volume is stuck attaching | `kubectl get pv`, then the EBS CSI controller's log (`kubectl -n kube-system logs deploy/ebs-csi-controller -c csi-provisioner`). Run `down` again once it's gone. A volume left after the cluster is a leak, and it holds player nicknames and reported answers: delete it first (state-changing, rule 2: a human runs `aws ec2 delete-volume --volume-id <id>` after checking its tags; its claim was in namespace `logging`) |
 
 ## Verify
 

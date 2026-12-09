@@ -41,6 +41,8 @@ loki:
     # A runaway log loop is cut at the door, not by a full volume: 1 MB/s, bursts of 4 MB
     ingestion_rate_mb: 1
     ingestion_burst_size_mb: 4
+    # Only retention deletes: no delete API on Loki's port, which Alloy, Grafana and Prometheus reach
+    deletion_mode: disabled
   compactor:
     retention_enabled: true
     delete_request_store: filesystem

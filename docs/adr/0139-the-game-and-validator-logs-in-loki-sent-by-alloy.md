@@ -52,11 +52,18 @@
   - The rights are small and checked in every pull request: one Role in `rarebit`, a NetworkPolicy on each pod.
 - **Bad / risks:**
   - **Loki is a single pod:** while it restarts, Grafana shows no logs, and Alloy retries each batch it can't send with a backoff, then drops it.
-  - **Anything that reaches Loki's port can read every line, or write and delete lines.** The NetworkPolicy is the only guard, and Prometheus is let in (same port as the metrics). In prod the VPC CNI enforces it (ADR 0108), and kind enforces it too.
+  - **Anything that reaches Loki's port can read every line, or write lines.** The NetworkPolicy is the only guard, and `make deploy` checks its peers and ports. Loki's delete API is off (`deletion_mode: disabled`): only retention deletes. In prod the VPC CNI enforces the policy (ADR 0108), and kind enforces it too.
+  - **Prometheus is let in on the same port**, for Loki's metrics. Any ServiceMonitor or PodMonitor in the cluster can point a scrape (a GET) at any of Loki's paths; that takes a pull request under `deploy/`, which code owners review.
+  - **Egress is open** for both pods, like the cluster's other policies, which are ingress only (ADR 0108). What keeps the logs in the cluster is Alloy's config, which `make deploy` checks: its components, its one URL.
+  - **The project `logging` may write into `rarebit`** (Alloy's Role is there), and Argo CD applies a project's kinds to every destination it allows. `make deploy` checks that Loki and Alloy are the project's only add-ons and that only Alloy's Role and RoleBinding land in `rarebit`; nothing at runtime enforces it.
   - **Nicknames and a reported answer now leave the pod.** They are kept in the cluster for up to two days and read by whoever can open Grafana. The notice says so.
   - **Alloy's positions are on an emptyDir:** after Alloy restarts, it may send a pod's recent lines again. Loki drops a line identical to one it holds (same stream, time and text); not verified live.
   - **Its requests** (75m CPU, 304 Mi in all) should fit the nodes' headroom. If they don't, Karpenter adds a node while prod is up (docs/cost.md).
-- **Follow-ups:** an alert when Alloy stops sending or Loki refuses lines (`loki_discarded_samples_total`, Alloy's `loki_write_dropped_entries_total`), once a live run shows their normal values. A log panel on the game's dashboard.
+- **Follow-ups:**
+  - An alert when Alloy stops sending or Loki refuses lines (`loki_discarded_samples_total`, Alloy's `loki_write_dropped_entries_total`), and one when the compactor hasn't applied retention for hours (`loki_compactor_apply_retention_last_successful_run_timestamp_seconds`), once a live run shows their normal values.
+  - Egress policies for both pods (Alloy: DNS, Loki, the API server; Loki: DNS).
+  - A runtime fence on what the project `logging` may write into `rarebit` (sync impersonation, or an admission policy like ADR 0105); the same for `keda`, whose checks are by file name too.
+  - A log panel on the game's dashboard.
 
 ## How we'll know it was right
 
