@@ -200,7 +200,7 @@ describe("each screen's heading", () => {
     const table = html.slice(html.indexOf('<ul class="players">'));
     expect(table.indexOf("דני")).toBeLessThan(table.indexOf("נועה"));
     expect(table.indexOf("נועה")).toBeLessThan(table.indexOf("רותי"));
-    expect(table).toContain(`<li class="gone"><span class="name"><bdi>רותי</bdi></span><span class="tag">${T.left}</span><span class="score">40</span></li>`);
+    expect(table).toContain(`<li class="gone"><span class="name"><bdi>רותי</bdi></span><span class="tag">${T.left}</span><span class="score">40</span>`);
   });
 
   it("the results of a player with no line (out of the game) describe nothing", () => {

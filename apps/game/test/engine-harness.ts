@@ -1,6 +1,7 @@
 // The engine with its store in memory, a fixed validator, a clock the test moves, and every event it
 // emits recorded: for unit tests of the game's flow without Redis or sockets (the Redis tests in
 // game.integration.test.ts cover the same flows across pods).
+import { Writable } from "node:stream";
 import { createEngine, GRACE_MS } from "../src/engine.js";
 import { loadConfig } from "../src/config.js";
 import { createLogger } from "../src/log.js";
@@ -33,7 +34,15 @@ export interface Emitted {
   payload: any;
 }
 
-export function engineHarness(env: Record<string, string> = {}, over: Partial<ValidatorClient> = {}) {
+/**
+ * `opts.logs`: info lines the engine logs, parsed, are pushed there (by default only errors are logged,
+ * to stdout).
+ */
+export function engineHarness(
+  env: Record<string, string> = {},
+  over: Partial<ValidatorClient> = {},
+  opts: { logs?: Record<string, unknown>[] } = {},
+) {
   let t = 1_700_000_000_000;
   const now = () => t;
   const store = memoryStore(now);
@@ -62,7 +71,7 @@ export function engineHarness(env: Record<string, string> = {}, over: Partial<Va
     emit: (room, event, payload) => events.push({ room, event, payload }),
     config,
     metrics,
-    log: createLogger("error", "test"),
+    log: opts.logs ? createLogger("info", "test", collect(opts.logs)) : createLogger("error", "test"),
     now,
     rng: () => 0,
   });
@@ -99,4 +108,14 @@ export async function privateRoom(h: ReturnType<typeof engineHarness>) {
   const host = await h.engine.createPrivate("דני", "conn-host");
   const guest = await h.engine.joinPrivate(host.room.code, "רותי", "conn-guest");
   return { code: host.room.code, host, guest };
+}
+
+/** A log destination that parses each JSON line into `into`. */
+function collect(into: Record<string, unknown>[]): Writable {
+  return new Writable({
+    write(chunk, _enc, done) {
+      for (const line of String(chunk).split("\n").filter(Boolean)) into.push(JSON.parse(line) as Record<string, unknown>);
+      done();
+    },
+  });
 }
