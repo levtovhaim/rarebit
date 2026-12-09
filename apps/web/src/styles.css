@@ -791,6 +791,272 @@ h2.lead {
   color: var(--graphite-soft);
 }
 
+/* ---- A round fits the screen above the keyboard (ADR 0144) -------------------------------- */
+
+/* The sheet is the visible part of the screen: its height and top follow the visual viewport (src/viewport.ts),
+   so the phone's own keyboard, when it's up, sits below the sheet instead of over it. The top line, the
+   letter, the category and the clock never move; the answer part takes the rest and, on a screen too small
+   for all of it, scrolls inside itself. Without the variables (no VisualViewport API, a pinch zoom), the
+   page's own height. */
+.sheet-round {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-start: var(--vv-top, 0px);
+  height: var(--vvh, 100dvh);
+  min-height: 0;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  padding-block-end: max(12px, env(safe-area-inset-bottom, 0px));
+  /* Its parts size to the height it has (the container queries below). */
+  container: round / size;
+}
+
+/* On the game's keyboard, the sheet ends where the keys begin. */
+.sheet-keys {
+  --key-h: 50px;
+  --keys-h: calc(4 * var(--key-h) + 12px + env(safe-area-inset-bottom, 0px));
+  height: calc(var(--vvh, 100dvh) - var(--keys-h));
+  padding-block-end: 8px;
+}
+
+/* It scrolls, so it clips what's drawn past its padding: the padding holds the field's focus ring (3px out,
+   3px off) and the switch's wider tap area, and the negative margin keeps the field where it was. */
+.sheet-round .thumb {
+  position: static;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-inline: -10px;
+  padding-block: 8px;
+  padding-inline: 10px;
+  background: none;
+}
+
+/* At the bottom of its space while there's room: an auto margin, unlike end alignment, leaves the part's
+   top reachable by scrolling when it doesn't fit. */
+.sheet-round .thumb > :first-child {
+  margin-block-start: auto;
+}
+
+/* Less room, a smaller letter and category: the clock keeps its size. */
+@container round (max-height: 640px) {
+  .sheet-body {
+    gap: 12px;
+  }
+
+  .letter {
+    width: 100px;
+    height: 100px;
+    font-size: 106px;
+  }
+
+  .category strong {
+    font-size: 44px;
+  }
+}
+
+@container round (max-height: 500px) {
+  .letter {
+    width: 80px;
+    height: 80px;
+    font-size: 85px;
+  }
+
+  .category strong {
+    font-size: 36px;
+  }
+
+  .sheet-head {
+    font-size: 14px;
+  }
+}
+
+/* The answer's label, and at its end the switch between the game's keyboard and the phone's: a quiet
+   link-like button, 44 px tall, its margin pulling it back into the line. */
+.answer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 12px;
+}
+
+.keyboard-switch {
+  margin-block: -12px;
+  margin-inline-end: -10px;
+  padding-inline: 10px;
+  font-size: 15px;
+}
+
+/* ---- The game's keyboard (ADR 0144) -------------------------------------------------------- */
+
+/* A strip of the notebook at the bottom of the screen, ruled off from the sheet above. Its keys are paper
+   caps edged in graphite; a key's whole cell takes a tap, the gaps between caps included. */
+.keys {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 5;
+  height: var(--keys-h);
+  padding-block: 6px calc(6px + env(safe-area-inset-bottom, 0px));
+  padding-inline-start: max(4px, env(safe-area-inset-right, 0px));
+  padding-inline-end: max(4px, env(safe-area-inset-left, 0px));
+  background: var(--paper);
+  border-block-start: 2px solid var(--graphite);
+}
+
+.keys-grid {
+  max-width: 34rem;
+  margin-inline: auto;
+}
+
+.keys-row {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  height: var(--key-h);
+}
+
+.key {
+  position: relative;
+  grid-column: span 2;
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 2.5px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--graphite);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.key .cap {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  border: 1.5px solid var(--graphite);
+  border-radius: 6px;
+  background: var(--paper);
+  box-shadow: 0 2px 0 var(--graphite);
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+/* A tablet with a mouse: the key under the pointer, as a button's hover. The send key darkens instead. */
+@media (hover: hover) {
+  .key:not(.key-send):not([disabled]):hover .cap {
+    background: var(--ink-wash);
+  }
+
+  .key-send:not([disabled]):hover .cap {
+    background: var(--ink-deep);
+  }
+}
+
+.key.is-down .cap {
+  background: var(--ink-wash);
+  color: var(--ink);
+  box-shadow: 0 0 0 var(--graphite);
+  transform: translateY(2px);
+}
+
+/* The finger covers the key: the letter it pressed shows above it, in the round's letter face. */
+.key[data-char].is-down::after {
+  content: attr(data-char);
+  position: absolute;
+  inset-inline: -4px;
+  inset-block-end: calc(100% - 4px);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  height: 58px;
+  font-family: var(--display);
+  font-size: 50px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 var(--ink-deep);
+  pointer-events: none;
+}
+
+.key:focus-visible {
+  outline: none;
+}
+
+.key:focus-visible .cap {
+  outline: 3px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.key[disabled] {
+  cursor: not-allowed;
+}
+
+.key[disabled] .cap {
+  opacity: 0.55;
+}
+
+/* The round's letter: every answer starts with it, so its key is drawn in ink, like the letter's box. */
+.key-lead .cap {
+  border: 2.5px solid var(--ink);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.key-back {
+  grid-column: span 4;
+}
+
+.key-back svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.key-mark .cap {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.key-space {
+  grid-column: span 10;
+}
+
+.key-space .cap {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--graphite-soft);
+}
+
+.key-send {
+  grid-column: span 6;
+}
+
+.key-send .cap {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+  box-shadow: 0 2px 0 var(--ink-deep);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.key-send.is-down .cap {
+  background: var(--ink-deep);
+  color: var(--paper);
+}
+
 /* ---- Results ------------------------------------------------------------------------------ */
 
 .results {
@@ -912,7 +1178,8 @@ h2.lead {
     scroll-behavior: auto !important;
   }
 
-  .button-ink:active {
+  .button-ink:active,
+  .key.is-down .cap {
     transform: none;
   }
 }

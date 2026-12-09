@@ -199,6 +199,28 @@ export const he = {
     eliminatedTag: "נפסל/ה",
   },
   /**
+   * The game's own keyboard for a round's answer on a touchscreen (src/Keyboard.tsx, ADR 0144). The letter
+   * rows are a Hebrew phone keyboard's, left to right as the keys sit (the Israeli standard layout, SI 1452,
+   * final forms where it puts them), so fingers find them where they always are.
+   */
+  keyboard: {
+    rows: ["קראטוןםפ", "שדגכעיחלךף", "זסבהנמצתץ"],
+    /** The marks answers use besides letters and spaces (ג'ירפה, ראש-העין), with the name a screen reader says. */
+    marks: [
+      { char: "'", name: "גרש" },
+      { char: "-", name: "מקף" },
+    ],
+    /** The keys' group, as a screen reader names it. */
+    label: "מקלדת עברית",
+    space: "רווח",
+    backspace: "מחיקה",
+    /** Read with the answer field, after its label: where the keys are, and the way to the phone's own. */
+    hint: "מקלידים במקשים שבתחתית המסך, או עוברים למקלדת של הטלפון בכפתור שמעל השדה.",
+    /** The switch above the answer field, on a touchscreen: what a tap on it does. */
+    usePhone: "למקלדת הטלפון",
+    useGame: "למקלדת המשחק",
+  },
+  /**
    * The privacy notice and the terms of use (src/legal.ts, at #privacy). The notice says only what the code
    * does. Change it in the same pull request as anything that changes what is kept or for how long:
    *   apps/game/src/store.ts       the room keys and their TTLs (the reported pairs too), the rb:answers stream and its cap
@@ -213,7 +235,7 @@ export const he = {
    *   deploy/platform/alloy        whose logs are collected: the game's and the validator's, not the web server's
    *   deploy/platform/loki         how long the collected logs are kept: retention_period (24h)
    *   platform/env.sh              down deletes the logs' volume with the cluster (ADR 0139)
-   *   apps/web/src/session.ts      what the browser keeps (the seat, the nickname, whom it muted or reported)
+   *   apps/web/src/session.ts      what the browser keeps (the seat, the nickname, whom it muted or reported, the keyboard chosen)
    *   deploy/apps/redis            Redis keeps nothing on disk
    *   deploy/apps/web              the load balancer's stickiness cookie
    * Postgres holds the word lists only: answers aren't written there today.
@@ -255,7 +277,7 @@ export const he = {
       {
         title: "מה נשמר בטלפון שלכם",
         items: [
-          "הדפדפן שומר את הכינוי האחרון, את קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון, ואת מי השתקתם ועל מי דיווחתם בחדר הזה. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
+          "הדפדפן שומר את הכינוי האחרון, את קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון, את מי השתקתם ועל מי דיווחתם בחדר הזה, ואם בחרתם להקליד תשובות במקלדת של הטלפון. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
           "שרת הכניסה (load balancer) שם עוגייה טכנית אחת (AWSALB) לשעה, כדי שכל קובצי הדף יגיעו מאותו שרת בזמן עדכון גרסה. אין בה מידע עליכם.",
         ],
       },

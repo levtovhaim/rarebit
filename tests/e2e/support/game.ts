@@ -200,14 +200,29 @@ export async function secondsLeft(page: Page): Promise<number> {
   return Number(m[1]);
 }
 
+/** The round's answer field, by its label ("… ב־א׳"). */
+export function answerField(page: Page): Locator {
+  return page.getByRole("textbox", { name: /ב־.׳$/ });
+}
+
+/** The game's own Hebrew keys, shown on a touchscreen during a round (ADR 0144). */
+export function gameKeys(page: Page): Locator {
+  return page.getByRole("group", { name: "מקלדת עברית" });
+}
+
 /**
  * Types an answer and sends it; resolves when the page shows it locked in (ADR 0122): the exact text,
- * ticked in words, and the field empty for a new one.
+ * ticked in words, and the field empty for a new one. The word goes into the field in one step, as from a
+ * hardware keyboard: a round lasts 5 seconds here, too short for a tap a letter in a slow browser
+ * (keyboard.spec.ts taps the keys). It's sent with a tap on a touchscreen, where "שליחה" is the game's send
+ * key, and with a click elsewhere, where it's the field's send button.
  */
 export async function answer(page: Page, word: string): Promise<void> {
-  const field = page.getByRole("textbox", { name: /ב־.׳$/ });
+  const field = answerField(page);
   await field.fill(word);
-  await page.getByRole("button", { name: "שליחה" }).click();
+  const send = page.getByRole("button", { name: "שליחה" });
+  if (test.info().project.use.hasTouch) await send.tap();
+  else await send.click();
   const locked = page.getByRole("group", { name: "התשובה שלכם" });
   await expect(locked.locator(".locked-answer")).toHaveText(word);
   await expect(locked.getByText("✓ נקלטה")).toBeVisible();
