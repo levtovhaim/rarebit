@@ -8,7 +8,7 @@
 
 - **Prod exists only while it's used.** A person brings it up with `plat env up` (about 25 minutes) and takes it down with `plat env down` (about 20). If nobody does, the nightly teardown takes it down at 21:17 UTC, started by a CronJob in prod itself, unless the repository variable `KEEP_ALIVE_UNTIL` is later (ADRs 0049, 0075, 0118). While up it costs about $0.37 an hour, $0.56 when the account gets no spot nodes (`docs/cost.md`).
 - **The game has an address people can share:** `https://<domain>` (ADR 0125). `down` leaves the domain's record pointing at a deleted load balancer, so between sessions the address answers nothing.
-- **Nothing in play survives a teardown or a Redis restart:** Redis keeps the rooms in memory only (one replica, no snapshots, no append-only file; ADR 0019, #30). Postgres is restored from its S3 backup on every `up` (ADR 0073), so the word lists and the answers already recorded do survive.
+- **Nothing in play survives a teardown or a Redis restart:** Redis keeps the rooms in memory only (one replica, no snapshots, no append-only file; ADR 0019, #30). Postgres holds only the word lists, restored from its S3 backup on every `up` (ADR 0073): they're all that survives. Answers go only to the answers stream in Redis and end with it (#296 is about storing them).
 - Issue #301 asked for the choice to be written down: a demo, with the README saying so, or a product, with an environment that stays up.
 
 ## Decision
@@ -34,7 +34,7 @@
   - nothing new to build: the nightly teardown, `KEEP_ALIVE_UNTIL` and the budgets already are the whole availability model.
 - **Bad / risks:**
   - **A shared link fails without a word** outside a session: the browser shows a connection error, not an explanation. The README is the only place that says why.
-  - **The product counters (ADR 0141) and the rarity figures** count only the games played during sessions and demos; they say how the game is played in a demo, not by players.
+  - **No figures build up across sessions:** the product counters (ADR 0141) live in prod's Prometheus, 24 hours in a pod's emptyDir, and the answers in Redis's stream, so both end with each teardown. They describe a session or a demo, not players over time, and rarity has nothing to learn from until answers are stored (#296).
   - **A demo needs about 25 minutes' notice,** the time `plat env up` takes.
 - **Revisit** if the game is to have players of its own: the "product" row above is where that work starts.
 
