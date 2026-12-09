@@ -36,6 +36,7 @@ The AWS account runs on limited credits. Prod exists only while someone works on
 | Plans and cost estimates on pull requests | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md) |
 | Karpenter nodes, spot first | [0072](../adr/0072-karpenter-nodes-spot-first.md) |
 | A nightly teardown from CI | [0075](../adr/0075-nightly-teardown-from-ci.md) |
+| A demo, not an always-on product: prod is up only while it's used | [0143](../adr/0143-rarebit-is-a-demo.md) |
 | The teardown role limited to prod's resources | [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
 | A monthly cap and a live off switch for agents | [0114](../adr/0114-agent-spend-capped-at-10-dollars-with-a-live-off-switch.md) |
 
