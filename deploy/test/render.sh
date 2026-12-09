@@ -443,8 +443,9 @@ done
 project_lists_kinds() {
   local id=$1 project=$2 allowed kinds unlisted
   shift 2
-  allowed="$(yq "select(.metadata.name == \"$project\") | (.spec.namespaceResourceWhitelist[] | \"namespaced \" + .group + \"/\" + .kind),
-    (.spec.clusterResourceWhitelist[] | \"cluster \" + .group + \"/\" + .kind)" "$projects")"
+  # Both lists inside the select: "," binds looser than "|", so a bare second list would be every project's
+  allowed="$(yq "select(.metadata.name == \"$project\") | ((.spec.namespaceResourceWhitelist[] | \"namespaced \" + .group + \"/\" + .kind),
+    (.spec.clusterResourceWhitelist[] | \"cluster \" + .group + \"/\" + .kind))" "$projects")"
   # "<scope> <group>/<kind>" for each kind it renders. A chart may leave a namespaced object's namespace out (Argo CD
   # puts it in the Application's), so the scope comes from Kubernetes' cluster-scoped kinds, not from the object.
   # Read on its own first: an empty list would pass as "nothing unlisted". (yq, not yq ea: with every document at
