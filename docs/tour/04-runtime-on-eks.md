@@ -29,6 +29,7 @@ Prod is an EKS 1.37 cluster in eu-central-1 (Frankfurt). It exists only while it
 | One domain value, HTTPS on the ALB | a link that stays the same every day, TLS where it ends, and one value to set; the zone and certificate outlive prod, and `env.sh up` points the record at each new ALB | [0125](../adr/0125-the-game-on-its-own-domain-over-https.md) |
 | Prod starts that teardown itself | GitHub's schedule created 3 of about 49 scheduled runs; a CronJob in the cluster runs while prod is up | [0118](../adr/0118-prod-starts-its-own-nightly-teardown.md) |
 | An alert if prod is still up in the morning | a teardown that never started says nothing; prod's own Prometheus can tell, at no cost, exactly while it exists | [0135](../adr/0135-an-alert-when-prod-is-still-up-in-the-morning.md) |
+| A demo, not an always-on product | prod costs only the hours someone uses it; between sessions the game's address answers nothing, and the README says so | [0143](../adr/0143-rarebit-is-a-demo.md) |
 
 ## Teardown
 
