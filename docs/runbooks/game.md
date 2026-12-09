@@ -116,6 +116,8 @@ More than 3 connections a minute refused for 10 minutes, labeled with the `reaso
 
 `game_redis_errors_total` has risen for 5 minutes while the pods stay ready: Redis answers some commands and fails others, or one connection flaps. Diagnose steps 1 and 3 (the log lines `redis error`, `sweep failed`, `couldn't publish to other pods`; which pod holds which connection), then Fix by cause. A Redis that's down makes the pods unready instead, and `GameNotReady` fires.
 
+One cause that isn't a flapping Redis: `couldn't append answers to the stream` with `WRONGTYPE` on every round means `rb:answers` is a key of another type (written by hand, or by another tool on the same database). Rounds go on, and their answer events are lost (ADR 0148). Check with `redis-cli TYPE rb:answers` (expect `stream`); a key of another type holds nothing the pipeline needs, so delete it, and the next round's result creates the stream again.
+
 ### GameAddressLimited
 
 Tries refused by a per-address limit (`limit`: `joins`, `rooms` or `reports`) at more than 3 a minute for 10 minutes (ADR 0130). The limits count in Redis, per client address (an IPv6 address by its /64) and window, across every pod. Tell a script from a crowd:

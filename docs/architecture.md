@@ -109,7 +109,7 @@ game ──> Redis Stream (answer events) ──> ingest ──> Postgres (answe
 
 Rarer valid answers score more. The rarity table comes from every game's answer history: players' answers only, since neither bots' answers (ADR 0127) nor the canary's games (ADR 0140) enter the stream.
 
-Today only the first step runs: the game writes the stream (capped at about 100,000 entries, in a Redis that keeps nothing on disk), and nothing reads it yet. Players are told what is kept, and for how long, on the web UI's privacy page (at `#privacy`, its text in `apps/web/src/locales/he.ts`): a change to what the game keeps changes that page in the same pull request.
+Today only the first step runs: the game writes the stream (capped at about 100,000 entries, in a Redis that keeps nothing on disk), and nothing reads it yet. Each round's entries are written by the script that writes its result, and each carries an `answer_id` (room, round, player) for ingest to keep one row per answer (ADR 0148; the format is in the [game's README](../apps/game/README.md) → State in Redis). Players are told what is kept, and for how long, on the web UI's privacy page (at `#privacy`, its text in `apps/web/src/locales/he.ts`): a change to what the game keeps changes that page in the same pull request.
 
 ## Every service
 
