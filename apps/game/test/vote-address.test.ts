@@ -17,7 +17,7 @@ const W = "2001:db8:1:2::/64";
  */
 async function atTheVote(addresses: string[]) {
   const h = engineHarness({ QUICKPLAY_MIN_PLAYERS: "3" });
-  const seats = [];
+  const seats: Awaited<ReturnType<typeof h.engine.joinQuickplay>>[] = [];
   for (const [i, address] of addresses.entries()) seats.push(await h.engine.joinQuickplay(`שחקן ${i + 1}`, `conn-${i}`, address));
   const code = seats[0]!.room.code;
   expect(new Set(seats.map((s) => s.room.code))).toEqual(new Set([code]));
