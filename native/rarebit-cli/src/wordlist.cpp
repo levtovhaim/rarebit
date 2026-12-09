@@ -136,7 +136,14 @@ Category load(const std::filesystem::path& dir, std::string_view id) {
     if (l == nullptr) {
       throw DataError(at + ": must be an object");
     }
-    only_members(*l, {"source", "license", "words"}, at);
+    // data/README.md: every list has a source, a license and words; a list from open data adds
+    // url, query and retrieved, all strings (the content load's List struct).
+    only_members(*l, {"source", "license", "url", "query", "retrieved", "words"}, at);
+    for (std::string_view optional : {"url", "query", "retrieved"}) {
+      if (json::find(*l, optional) != nullptr) {
+        (void)string_member(*l, optional, at);
+      }
+    }
     const json::Value* words = json::find(*l, "words");
     if (string_member(*l, "source", at).empty() || string_member(*l, "license", at).empty() ||
         words == nullptr || words->array() == nullptr || words->array()->empty()) {
