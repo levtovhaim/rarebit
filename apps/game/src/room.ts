@@ -79,6 +79,12 @@ export interface Room {
    * round, would leave an older round's here. Never in a snapshot. Absent in rooms without bots.
    */
   botAnswers?: { round: number; answers: Record<string, string> } | null;
+  /**
+   * A game the synthetic canary plays: the product metrics count it under canary="true", so dashboards
+   * can leave it out (ADR 0141). Nothing sets it yet; the canary will, when it opens its room. Never in a
+   * snapshot. Absent in every other room.
+   */
+  canary?: boolean;
 }
 
 export interface PublicPlayer {
