@@ -15,7 +15,7 @@ The game on a phone: Hebrew, right to left, one hand. React + Vite, built to sta
 | End | `ended` | the winners (a tie shows them all), the standings; a new game with the same players, with who is already waiting there and "במשחק החוזר" beside them in the standings (ADR 0123); a new game from home |
 | Reconnecting | the connection dropped, or the server drains | a banner over the screen; the game goes on underneath once the player is back. Its way home asks first during a game, as יציאה does (below) |
 | Lost | the room can't be rejoined | what happened, and the way home |
-| Privacy and terms | the address ends in `#privacy` (the home screen's header links to it) | what the game keeps and for how long, what stays on the phone, what isn't done, and the terms of use (`src/legal.ts`); a link back. It shows over any screen while the connection stays up, and needs no server route: the fragment never reaches nginx, so it works under any path prefix |
+| Privacy and terms | the address ends in `#privacy` (the home screen's header links to it) | what the game keeps and for how long, what stays on the phone, what isn't done, and the terms of use (`src/legal.ts`, its text in the locale); a link back. It shows over any screen while the connection stays up, and needs no server route: the fragment never reaches nginx, so it works under any path prefix |
 
 **Bots** (ADR 0127): the snapshot marks a bot (`bot: true`; a game from before bots sends nothing, read as a person). Wherever a screen names a player, a bot has a בוט tag beside its name, like the host and "you" tags: the lobby, a round's results and standings, an answer being voted on, the final ranking and its winners. Results lines and vote items carry only a player id, so the tag is looked up in the room's players (`src/bots.ts`).
 
@@ -23,7 +23,9 @@ The game on a phone: Hebrew, right to left, one hand. React + Vite, built to sta
 
 **Mute and report** (ADR 0134, `src/moderation.ts`): a ⋯ at the end of each other person's line in the lobby and the standings (none on bots or on your own line) opens a dialog at the bottom of the screen with השתקה (mute) first and focused, דיווח (report) as a separate tap, and סגירה (close). Mute is this browser's only: the game isn't told. Every screen then shows שחקן/ית מושתק/ת instead of that player's nickname and מוסתר instead of a written answer, in the lists, the vote, the results, the winners and the rematch line, until the room ends; the same button unmutes. Report sends `player:report` (again if its reply is lost; the game acknowledges a repeat without a second report) and the button then reads דיווחתם (reported). Both lists are kept for the room in `localStorage`, next to the seat, so a reload keeps them; a new room or leaving clears them (`src/session.ts`). A refused report shows the game's error in the dialog; `too_many_reports` has its own text.
 
-**The privacy notice states only what the code does.** `src/legal.ts` lists the files it reads from (the game's Redis keys and TTLs, its logs, nginx's access log, what the browser keeps, Redis without disk, the load balancer's stickiness cookie); a change to any of them changes the page in the same pull request, with its date.
+**The privacy notice states only what the code does.** Its text, in the locale's `legal` section (`src/locales/he.ts`), lists the files it reads from (the game's Redis keys and TTLs, its logs, nginx's access log, what the browser keeps, Redis without disk, the load balancer's stickiness cookie); a change to any of them changes the page in the same pull request, with its date.
+
+**Every player-facing string is in one locale** (ADR [0136](../../docs/adr/0136-the-web-ui-strings-in-one-locale-map.md)): `src/locales/he.ts`, keyed by id, with its `lang` and `dir`. The screens read it through `src/copy.ts` (`T`, `errorText`, `verdictText`). `index.html` holds `%LOCALE_*%` placeholders for its language, direction, title, description and `<noscript>` text, which the build fills from the locale (`vite.config.ts`). A Hebrew letter in any other file under `src/`, or in `index.html`, fails a unit test.
 
 Every screen renders from the room snapshot the server pushes. The app adds only what the server doesn't keep for this player: the connection, the answer sent and any suggestion for it (an `answer:suggest` for an older answer or round is dropped), the votes cast.
 
@@ -122,7 +124,8 @@ The unit tests cover the logic the screens rely on:
 - the server's clock and the timer's squares;
 - the state reducer (seating, a new phase, a new round forgetting the sent answer and votes, a late snapshot of another room, a resume with its rotated token, the seat back after a reload, a lost room);
 - the connection's resends: an answer whose connection drops before its reply goes again as soon as the next connection is back; on a live connection, after 6 s without a reply; an answer that got its reply, never;
-- the copy: a Hebrew message for every error code the game's README lists, and a mark and a word for every verdict;
+- the copy: a Hebrew message for every error code the game's README lists (a code that isn't one of the locale's own keys, such as `constructor`, gets the generic message), and a mark and a word for every verdict;
+- the locale: no Hebrew letter in a source file outside `src/locales/` or in `index.html`; the page shell filled from it with its `lang` and `dir`, escaped for HTML; a placeholder it has no value for fails;
 - bots: the lobby's button (only in quick play before the game, with no bot yet and a seat free) sends `quickplay:bots` and shows a refusal; the בוט tag is beside every bot, and beside no person, in each list that names players.
 
 The build is about 93 KB of JavaScript and 4 KB of CSS, gzipped, plus the font files a phone needs (each one a file, never inlined: ADRs 0028 and 0029).

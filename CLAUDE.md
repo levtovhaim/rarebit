@@ -99,7 +99,7 @@
 10. **When unsure, stop and ask** in the issue or PR instead of guessing.
 
 ## Conventions
-- Code, comments, commits and docs are in English. Player-facing UI strings are in Hebrew (RTL).
+- Code, comments, commits and docs are in English. Player-facing UI strings are in Hebrew (RTL), all in one locale file, `apps/web/src/locales/he.ts` (ADR 0136).
 - Image tags: `pr-<number>-<sha7>` for PRs, pushed to `rarebit/pr/<service>`; `main-<sha7>` for main, pushed to `rarebit/<service>`. Tags are immutable in ECR. PR images expire 7 days after the push; each main repository keeps the newest 50 `main-` images (ADR 0036).
 - Promotion: after each main build that pushed images, CI opens a promotion PR as the promoter GitHub App (branch `promote/main-<sha7>`, ADR 0084) with auto-merge on. It changes only `image-tags.yaml` files under `deploy/envs/` (`ci/promotion-guard.sh` fails ci-ok otherwise). They are the one path under `deploy/` without a code owner (`.github/CODEOWNERS`), so promotions merge without a human; anything else in `deploy/` requests review. A promotion pins only `main-` images from the main repositories, by digest (`main-<sha7>@sha256:...`), and no environment may fall more than 50 `main` builds behind, or its image expires (ADR 0036).
 - Kubernetes labels: `app.kubernetes.io/name`, `app.kubernetes.io/part-of=rarebit`, `owner`, `tier`. The values of `owner` and `tier` come from the service's `catalog/<service>.yaml` (`catalog/README.md` defines the tiers).

@@ -67,4 +67,4 @@ The brief is set by the game. Rarebit is an Eretz Ir (ארץ עיר)-style word 
 - **Contrast.** The timer, the score and answer results (valid, invalid, unknown → vote) meet WCAG AA: 4.5:1 for text, 3:1 for large text and UI shapes. Never show a result by color alone; add an icon or a word.
 - **Joining.** The room code is large, monospaced, LTR and easy to read aloud. The QR join code is big enough to scan from across a table.
 - **States players will hit.** Waiting for quick-play players (with the countdown), reconnecting after a server drain, a blocked nickname or answer, a strike, elimination (you keep your points and can still win, so show your standing), a room vote and the final ranking each get a designed state. Never a blank screen.
-- Player-facing copy is Hebrew; code and comments are English.
+- Player-facing copy is Hebrew; code and comments are English. Every string goes in the locale (`apps/web/src/locales/he.ts`, read through `src/copy.ts`), never inline in a component: a unit test fails on a Hebrew letter anywhere else in `src/`.
