@@ -22,6 +22,10 @@ env:
     value: "60"
   - name: BOTS_PLAYERS
     value: "3"
+  # A game, from connecting to the last bot seeing the end, fails after 8 minutes: a 5-minute game, and room for a
+  # pod lost under it. Two games that hang then page within about 18 minutes (GameCanaryFailing).
+  - name: BOTS_TIMEOUT
+    value: "480"
   # Node's heap below the container's 128Mi limit, so it collects garbage before the kernel kills it
   - name: NODE_OPTIONS
     value: --max-old-space-size=96
@@ -46,4 +50,4 @@ probes:
     failureThreshold: 3
 lifecycle:
   preStopSleepSeconds: 0 # no traffic to drain: SIGTERM cuts the game in progress short (not counted) and it exits
-terminationGracePeriodSeconds: 30 # > the 20 s a stop can take: a bot's call waits out its 5 s timeout, then exit
+terminationGracePeriodSeconds: 30 # a stop closes the bots at once, connecting or playing (within 250 ms), then exits

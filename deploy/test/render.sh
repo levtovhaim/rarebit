@@ -1054,8 +1054,8 @@ else
 fi
 
 # The canary (ADR 0140): the bots image, long-running. Nothing routes to it (Prometheus scrapes it), so no pause
-# before SIGTERM; the stop cuts its game short and waits out the bots' calls in flight (5 s acknowledgement timeout
-# each, BOTS_ACK_TIMEOUT), a few in a row at most. It plays against the game's own Service, never the ALB (the
+# before SIGTERM; the stop closes its bots at once, whether they're connecting or playing, and it exits within a
+# second: the grace period is a wide margin. It plays against the game's own Service, never the ALB (the
 # per-address limits), and serves /metrics on the port the chart exposes.
 if has canary; then
   grace="$(timing canary '.terminationGracePeriodSeconds')"
@@ -1064,7 +1064,7 @@ if has canary; then
   assert "canary: readiness on /readyz, liveness on /healthz" \
     test "$(timing canary '.containers[0] | .readinessProbe.httpGet.path + " " + .livenessProbe.httpGet.path')" = "/readyz /healthz"
   assert "canary: no preStop pause (nothing routes to it)" test "$pre" -eq 0
-  assert "canary: the grace period ($grace s) outlasts a stop: 4 calls of 5 s in a row" test "$grace" -ge 20
+  assert "canary: the grace period ($grace s) leaves a wide margin over a stop (under a second)" test "$grace" -ge 10
   assert "canary: runs the bots image's canary mode" \
     test "$(timing canary '.containers[0].args | join(" ")') $(yq '.image.repository' "$apps/canary/values.yaml")" = "canary rarebit/bots"
   assert "canary: plays against the game's Service (BOTS_URL $(canary_env BOTS_URL))" test "$(canary_env BOTS_URL)" = http://game:8080

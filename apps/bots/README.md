@@ -81,6 +81,7 @@ The run ends with a `summary` line: games, `ok`, `failed`, `aborted`, `passed`, 
 
 - **Its games are marked.** Its bots send `{ synthetic: true }` in the Socket.IO handshake, and the game keeps their rooms out of the players' figures and the answers stream ([game README](../game/README.md) → Protocol). The other modes don't mark theirs: their games are meant to load the real path.
 - **One game at a time**, each with its own `Stats`, so a canary that runs for days holds one game's samples at most. A game that throws counts as failed: a canary that stopped counting would look healthy.
+- **Every game ends.** The whole game, connecting and seating included, fails after `--timeout` (`BOTS_TIMEOUT`, 480 s for the canary), and SIGTERM ends it at once. A connection the server opens but never lets in fails after 10 s, one it closes first fails at once, and an event a bot can't take fails its game, never the process. These hold in every mode.
 - **Its endpoints:** `/healthz` (200 while the process serves), `/readyz` (503 once it's stopping), `/version` (`GIT_SHA`) and `/metrics`:
 
 | Metric | Type | |

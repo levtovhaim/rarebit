@@ -24,13 +24,15 @@ spec:
         # Two canary games in a row failed, in a canary that had finished one: what a player in a game would have
         # just met (a round that stalls, scores that don't add up, a pod that lost them). Games last about
         # 5 minutes with a minute between them, and a stalled round fails its game 30 s past its deadline, so
-        # this fires within about two games of the break. Only once a game has passed since the canary started:
-        # while a new environment comes up its games fail until the game can play, and a canary that never
-        # finishes one is GameCanaryNoSuccess's.
+        # this fires within about two games of the break. Only once a canary has passed a game in the last 3 hours:
+        # while a new environment comes up its games fail until the game can play (its Prometheus is new too, so
+        # it has no older pod's games), and a canary that never finishes one is GameCanaryNoSuccess's. Over 3 hours,
+        # not the pod's own count: a deploy that changes the game and the bots restarts the canary with the game it
+        # must judge, and the new pod's count starts at 0.
         - alert: GameCanaryFailing
           expr: |
             max by (namespace) (canary_consecutive_failures) >= 2
-              and on (namespace) max by (namespace) (canary_games_total{result="ok"}) > 0
+              and on (namespace) max by (namespace) (max_over_time(canary_games_total{result="ok"}[3h])) > 0
               unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
           for: 1m
           labels:
@@ -69,3 +71,17 @@ spec:
             summary: "Prometheus hasn't scraped the canary for 30 minutes: the game's canary alerts can't fire."
             description: "No successful scrape of the canary in namespace rarebit: its pod isn't running, its /metrics doesn't answer, or its ServiceMonitor is gone. Until it's back, a broken game is found by players."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanarydown
+        # The canary's container restarted twice in 30 minutes: out of memory, or a crash. Each restart resets its
+        # counts, so a canary that keeps restarting keeps the two alerts above from firing. A ticket: one restart
+        # (a node replaced) is normal, and the game itself may be fine.
+        - alert: GameCanaryRestarting
+          expr: |
+            sum by (namespace) (increase(kube_pod_container_status_restarts_total{namespace="rarebit", container="canary"}[30m])) >= 2
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The canary in {{ $labels.namespace }} restarted {{ printf "%.0f" $value }} times in 30 minutes: its alerts are blind to a broken game meanwhile.'
+            description: "The synthetic canary's container keeps restarting (out of memory, or a crash). Each restart resets the counts GameCanaryFailing and GameCanaryNoSuccess read."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanaryrestarting

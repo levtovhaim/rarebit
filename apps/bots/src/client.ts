@@ -32,9 +32,17 @@ export interface ClientOptions {
    * the players' figures and of rarity. The other modes leave it out: their games are meant to load the real path.
    */
   synthetic?: boolean;
+  /** How long one connection may take to be accepted (OPEN_TIMEOUT_MS when left out). */
+  openTimeoutMs?: number;
 }
 
 const SERVER_EVENTS = ["round:start", "vote:start", "round:results", "game:end"] as const;
+/**
+ * How long one connection may take to be accepted. socket.io-client's own `timeout` covers the transport only: a
+ * server that opens it but never answers the Socket.IO connect (its handshake middleware stuck on Redis) would hold
+ * the bot forever, or close it with just "disconnect".
+ */
+const OPEN_TIMEOUT_MS = 10_000;
 const WATCHDOG_MS = 500;
 const WATCHDOG_LATE_MS = 1500;
 const WATCHDOG_REPEAT_MS = 3000;
@@ -65,6 +73,7 @@ export class BotClient extends EventEmitter {
   private clockOffset = 0; // server clock minus ours
   private lastSyncAt = 0;
   private watchdog: NodeJS.Timeout | null = null;
+  private opening: ((err: Error) => void) | null = null; // fails the connection being opened
 
   constructor(private readonly o: ClientOptions) {
     super();
@@ -81,7 +90,9 @@ export class BotClient extends EventEmitter {
   }
 
   async connect(): Promise<void> {
-    this.socket = await this.open(this.url);
+    const socket = await this.open(this.url);
+    if (this.closed) return drop(socket); // closed while it connected
+    this.socket = socket;
     this.watchdog = setInterval(() => void this.checkWatchdog(), WATCHDOG_MS);
   }
 
@@ -115,6 +126,7 @@ export class BotClient extends EventEmitter {
 
   close(): void {
     this.closed = true;
+    this.opening?.(new Error("closed"));
     if (this.watchdog) clearInterval(this.watchdog);
     const s = this.socket;
     this.socket = null;
@@ -125,6 +137,7 @@ export class BotClient extends EventEmitter {
   }
 
   private open(url: string): Promise<Socket> {
+    if (this.closed) return Promise.reject(new Error("closed"));
     return new Promise((resolve, reject) => {
       const socket = io(url, {
         path: this.o.socketPath,
@@ -135,26 +148,52 @@ export class BotClient extends EventEmitter {
         ...(this.o.origin ? { extraHeaders: { origin: this.o.origin } } : {}),
         ...(this.o.synthetic ? { auth: { synthetic: true } } : {}),
       });
-      socket.once("connect_error", (err) => {
+      let settled = false;
+      const settle = (err: Error | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.opening === fail) this.opening = null;
+        if (err) {
+          drop(socket);
+          reject(err);
+          return;
+        }
         socket.removeAllListeners();
-        socket.disconnect();
-        reject(err);
-      });
-      socket.once("connect", () => {
-        socket.removeAllListeners("connect_error");
         this.attach(socket);
         resolve(socket);
-      });
+      };
+      const fail = (err: Error) => settle(err);
+      const timeoutMs = this.o.openTimeoutMs ?? OPEN_TIMEOUT_MS;
+      const timer = setTimeout(() => fail(new Error(`not connected within ${timeoutMs} ms`)), timeoutMs);
+      this.opening = fail;
+      socket.once("connect_error", fail);
+      socket.once("disconnect", (reason: string) => fail(new Error(`closed before connecting: ${reason}`)));
+      socket.once("connect", () => settle(null));
     });
   }
 
   private attach(socket: Socket): void {
-    socket.on("room:state", (s: RoomSnapshot) => this.setState(s));
+    // An event the bot can't take (a malformed one from the game) fails the bot, and so its game: thrown out of
+    // the socket's handler, it would end the process.
+    const safe =
+      <A extends unknown[]>(event: string, fn: (...a: A) => void) =>
+      (...a: A) => {
+        try {
+          fn(...a);
+        } catch (err) {
+          this.fail(`${event}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
+    socket.on("room:state", safe("room:state", (s: RoomSnapshot) => this.setState(s)));
     for (const event of SERVER_EVENTS) {
-      socket.on(event, (payload: { serverNow?: number }) => {
-        if (typeof payload?.serverNow === "number") this.clockOffset = payload.serverNow - Date.now();
-        this.emit(event, payload);
-      });
+      socket.on(
+        event,
+        safe(event, (payload: { serverNow?: number }) => {
+          if (typeof payload?.serverNow === "number") this.clockOffset = payload.serverNow - Date.now();
+          this.emit(event, payload);
+        }),
+      );
     }
     socket.on("server:draining", () => {
       this.o.stats.count("draining_notices");
@@ -223,7 +262,9 @@ export class BotClient extends EventEmitter {
       this.urlIndex = (this.urlIndex + 1) % this.o.urls.length;
       let error: string;
       try {
-        this.socket = await this.open(this.url);
+        const socket = await this.open(this.url);
+        if (this.closed) return drop(socket); // closed while it connected
+        this.socket = socket;
         if (!this.seat) break;
         const reply = await this.send("room:resume", { roomCode: this.seat.roomCode, playerId: this.seat.playerId, token: this.seat.token });
         if (reply.ok) {
@@ -278,4 +319,10 @@ export class BotClient extends EventEmitter {
       // the disconnect handler deals with a dead connection
     }
   }
+}
+
+/** A socket no one will use: closed, with none of its events. */
+function drop(socket: Socket): void {
+  socket.removeAllListeners();
+  socket.disconnect();
 }
