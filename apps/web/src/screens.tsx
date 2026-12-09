@@ -1,22 +1,27 @@
 // The screens. Each renders from the room snapshot (and the few things the reducer adds); none
 // keeps game state of its own beyond what's being typed.
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { canAskForBots, isBot } from "./bots";
 import { remainingMs } from "./clock";
 import type { GameConnection } from "./connection";
 import { T, errorText, verdictText } from "./copy";
+import { Keyboard } from "./Keyboard";
+import { deleteBack, typeAt, useTouchScreen, usesGameKeyboard, type Edit, type KeyboardChoice } from "./keys";
 import { lastPerson, ranking } from "./leave";
 import { LEGAL, LEGAL_HASH } from "./legal";
+import { locale } from "./locale";
 import { basePath, joinLink, normalizeCode } from "./location";
 import { canModerate, isMuted, isReported, shownAnswer, shownName } from "./moderation";
 import { isFinalResults } from "./phase";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
 import { Qr } from "./Qr";
 import { inRematch, waitingForRematch } from "./rematch";
-import { loadNickname, saveNickname } from "./session";
+import { loadKeyboardChoice, loadNickname, saveKeyboardChoice, saveNickname } from "./session";
 import { browserWays, copyFromInput, shareLink, type Shared } from "./share";
 import { me, type State } from "./store";
 import { Timer, useNow } from "./Timer";
+import { useViewportVars } from "./viewport";
 
 interface ScreenProps {
   state: State;
@@ -28,6 +33,11 @@ interface ScreenProps {
 /** The nickname rule the game applies: 2–16 Hebrew (U+05D0–U+05EA) or Latin letters, digits, spaces, - _ '. */
 const NICKNAME = /^[A-Za-z0-9\u05D0-\u05EA _'-]{2,16}$/;
 const cleanNickname = (s: string) => s.trim().replace(/\s+/g, " ");
+
+/** The longest answer the field takes: the game's MAX_ANSWER_CHARS (apps/game/src/rules.ts). */
+const MAX_ANSWER = 64;
+/** The game's keyboard's strings (src/locales/he.ts). */
+const K = locale.keyboard;
 
 function ErrorNote(props: { code: string | null }) {
   return props.code ? (
@@ -301,43 +311,30 @@ export function Lobby(props: ScreenProps) {
 
 // ---- A round ------------------------------------------------------------------------------
 
+/**
+ * A round. The sheet fits the visible part of the screen (src/viewport.ts): the top line, the letter, the
+ * category and the clock stay in view the whole round, above whichever keyboard is up; the answer part below
+ * them scrolls inside itself if a small screen can't hold all of it. On a touchscreen the answer is typed on
+ * the game's own keys (ADR 0145), unless the player chose the phone's keyboard.
+ */
 export function Round(props: ScreenProps) {
   const room = props.state.room!;
   const mine = me(props.state);
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
   const now = useNow(500);
   const timeUp = room.deadline !== null && remainingMs(room.deadline, props.state.offset, now) === 0;
-  const out = mine?.eliminated || mine?.left;
-  const sent = props.state.sent?.round === room.round ? props.state.sent.text : null;
-  // "Did you mean …?" for the answer just sent (ADR 0050), until a new answer replaces it.
-  const offer = props.state.suggestion;
-  const suggestion = offer && offer.round === room.round && offer.answer === sent && !timeUp ? offer.word : null;
+  const out = Boolean(mine?.eliminated || mine?.left);
+  const touch = useTouchScreen();
+  const [choice, setChoice] = useState(loadKeyboardChoice);
+  const keys = usesGameKeyboard(touch, choice) && !out;
+  useViewportVars();
 
-  async function send(answer: string) {
-    setSending(true);
-    try {
-      // Taken: the answer shows as locked in above the field, and the field empties for a new one
-      // (unless more was typed while it was on its way).
-      if (await props.conn.answer(room.round, answer)) setText((current) => (current.trim() === answer ? "" : current));
-    } finally {
-      setSending(false);
-    }
-  }
-
-  function onSend(e: FormEvent) {
-    e.preventDefault();
-    const answer = text.trim();
-    if (answer && !timeUp && !sending) void send(answer);
-  }
-
-  function onUseSuggestion() {
-    if (!suggestion || timeUp || sending) return;
-    void send(suggestion);
+  function choose(next: KeyboardChoice) {
+    saveKeyboardChoice(next);
+    setChoice(next);
   }
 
   return (
-    <main className="sheet">
+    <main className={keys ? "sheet sheet-round sheet-keys" : "sheet sheet-round"}>
       <Head room={room} state={props.state} onLeave={props.askLeave} />
       <div className="sheet-body">
         <h1 className="sr-only">{T.answerLabel(room.category?.name ?? "", room.letter ?? "")}</h1>
@@ -353,78 +350,209 @@ export function Round(props: ScreenProps) {
         {room.deadline !== null && props.state.phase ? <Timer deadline={room.deadline} phaseMs={props.state.phase.ms} offset={props.state.offset} /> : null}
         {room.notice === "waiting_for_categories" ? <p className="note note-wait">{T.waitingForCategories}</p> : null}
       </div>
-      <div className="thumb">
-        {out ? (
+      {out ? (
+        <div className="thumb">
           <p className="note">{T.eliminated}</p>
-        ) : (
-          <>
-            {/* The answer locked in, exactly as the game stored it, until the round ends (ADR 0122). */}
-            {sent ? (
-              <div className="locked" role="group" aria-label={T.yourAnswer}>
-                <span className="locked-label">{T.yourAnswer}</span>
-                <span className="locked-stamp">
-                  <span aria-hidden="true">✓</span> {T.locked}
-                </span>
-                <p className="locked-answer">
-                  <bdi>{sent}</bdi>
-                </p>
-                <p className="locked-hint">{timeUp ? T.lockedFinal : T.canChange}</p>
-              </div>
+          <ErrorNote code={props.state.error} />
+        </div>
+      ) : (
+        <Answer state={props.state} conn={props.conn} timeUp={timeUp} touch={touch} keys={keys} onChoose={choose} />
+      )}
+    </main>
+  );
+}
+
+/**
+ * The answer part of a round: the answer locked in, the field, "did you mean …?", and on the game's keyboard
+ * its keys. `keys`: the game's keyboard is up (the field opens no keyboard of the phone's: inputmode none).
+ * `touch`: a touchscreen, where the player can switch between the two keyboards.
+ */
+export function Answer(props: {
+  state: State;
+  conn: GameConnection;
+  timeUp: boolean;
+  touch: boolean;
+  keys: boolean;
+  onChoose: (choice: KeyboardChoice) => void;
+}) {
+  const room = props.state.room!;
+  const { timeUp, keys } = props;
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  const area = useRef<HTMLDivElement>(null);
+  // Where the caret goes after a key typed, once React has put the new text in the field.
+  const caret = useRef<number | null>(null);
+  const sent = props.state.sent?.round === room.round ? props.state.sent.text : null;
+  // "Did you mean …?" for the answer just sent (ADR 0050), until a new answer replaces it.
+  const offer = props.state.suggestion;
+  const suggestion = offer && offer.round === room.round && offer.answer === sent && !timeUp ? offer.word : null;
+
+  useLayoutEffect(() => {
+    const el = field.current;
+    const at = caret.current;
+    caret.current = null;
+    // Only in a focused field: elsewhere, setting a selection can take the focus (a screen reader's is on a key).
+    if (el && at !== null && document.activeElement === el) el.setSelectionRange(at, at);
+  }, [text]);
+
+  // On a screen too small for the whole answer part, what just changed shows: the field and what's under it
+  // (the answer taken, "did you mean …?"), at the bottom of the part, nearest the keys.
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (el && el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
+  }, [sent, suggestion, timeUp]);
+
+  /** A key: what it does to the field's text, at the field's caret or over its selection. */
+  function edit(change: (text: string, start: number, end: number) => Edit) {
+    const el = field.current;
+    if (!el || el.disabled) return;
+    const end = el.value.length;
+    const next = change(el.value, el.selectionStart ?? end, el.selectionEnd ?? end);
+    caret.current = next.caret;
+    setText(next.text);
+  }
+
+  async function send(answer: string) {
+    setSending(true);
+    try {
+      // Taken: the answer shows as locked in above the field, and the field empties for a new one
+      // (unless more was typed while it was on its way).
+      if (await props.conn.answer(room.round, answer)) setText((current) => (current.trim() === answer ? "" : current));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  /** Sends what's typed (Enter, the send button, the send key). */
+  function sendTyped() {
+    const answer = text.trim();
+    if (answer && !timeUp && !sending) void send(answer);
+  }
+
+  function onSend(e: FormEvent) {
+    e.preventDefault();
+    sendTyped();
+  }
+
+  function onUseSuggestion() {
+    if (!suggestion || timeUp || sending) return;
+    void send(suggestion);
+  }
+
+  function switchKeyboard() {
+    // At once, so the field has its new inputmode when it takes the focus again, inside this tap: a phone
+    // opens its own keyboard only for a focus a tap gave (iOS), and applies a new inputmode on a new focus.
+    flushSync(() => props.onChoose(keys ? "phone" : "game"));
+    const el = field.current;
+    if (el && !el.disabled) {
+      el.blur();
+      el.focus({ preventScroll: true });
+    }
+  }
+
+  return (
+    <>
+      <div className="thumb" ref={area}>
+        {/* The answer locked in, exactly as the game stored it, until the round ends (ADR 0122). */}
+        {sent ? (
+          <div className="locked" role="group" aria-label={T.yourAnswer}>
+            <span className="locked-label">{T.yourAnswer}</span>
+            <span className="locked-stamp">
+              <span aria-hidden="true">✓</span> {T.locked}
+            </span>
+            <p className="locked-answer">
+              <bdi>{sent}</bdi>
+            </p>
+            <p className="locked-hint">{timeUp ? T.lockedFinal : T.canChange}</p>
+          </div>
+        ) : null}
+        <form className="field" onSubmit={onSend}>
+          <div className="answer-head">
+            <label htmlFor="answer">{T.answerLabel(room.category?.name ?? "", room.letter ?? "")}</label>
+            {/* Before the field, so a screen reader meets it right before the field, too. */}
+            {props.touch ? (
+              <button type="button" className="button button-quiet keyboard-switch" onClick={switchKeyboard}>
+                {keys ? K.usePhone : K.useGame}
+              </button>
             ) : null}
-            <form className="field" onSubmit={onSend}>
-              <label htmlFor="answer">{T.answerLabel(room.category?.name ?? "", room.letter ?? "")}</label>
-              <div className="row">
-                {/* autoFocus on purpose: the round is a race and this is its only input. Phones
-                    that need a tap to open the keyboard still get the field ready. Autocorrect
-                    off: it would rewrite a Hebrew answer into another word. */}
-                <input
-                  id="answer"
-                  name="answer"
-                  className="input grow"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder={T.answerPlaceholder}
-                  maxLength={64}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  autoFocus
-                  enterKeyHint="send"
-                  disabled={timeUp}
-                />
-                <button className="button button-ink" type="submit" disabled={timeUp || sending || text.trim() === ""}>
-                  {sending ? T.sending : T.send}
-                </button>
-              </div>
-              {/* Announces the answer taken (the card above shows it), or that time ran out without one. */}
-              <p className={sent ? "sr-only" : "lead"} aria-live="polite">
-                {sent ? (timeUp ? T.lockedFinal : T.lockedAria(sent)) : timeUp ? T.timeUp : ""}
-              </p>
-              {/* Announced when it appears; buttons, not a submit, so Enter still sends the field. */}
-              <div className="suggest" aria-live="polite">
-                {suggestion ? (
-                  <>
-                    <p className="suggest-question">
-                      {T.didYouMeanLead}
-                      <bdi className="suggest-word">{suggestion}</bdi>?
-                    </p>
-                    <div className="row">
-                      <button type="button" className="button button-ink" onClick={onUseSuggestion} aria-label={`${T.useSuggestion}: ${suggestion}`}>
-                        {T.useSuggestion}
-                      </button>
-                      <button type="button" className="button button-quiet" onClick={() => props.conn.dismissSuggestion()}>
-                        {T.keepMine}
-                      </button>
-                    </div>
-                  </>
-                ) : null}
-              </div>
-            </form>
-          </>
-        )}
+          </div>
+          <div className="row">
+            {/* autoFocus on purpose: the round is a race and this is its only input. On the game's keyboard the
+                caret is there at once; phones that need a tap to open their own still get the field ready.
+                The phone's keyboard told what the answer is: Hebrew, right to left, sent with Enter, and not
+                corrected, completed or capitalized (a correction rewrites a Hebrew answer into another word). */}
+            <input
+              id="answer"
+              ref={field}
+              name="answer"
+              className="input grow"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={T.answerPlaceholder}
+              maxLength={MAX_ANSWER}
+              lang={locale.lang}
+              dir={locale.dir}
+              inputMode={keys ? "none" : "text"}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              autoFocus
+              enterKeyHint="send"
+              aria-describedby={keys ? "answer-keys" : undefined}
+              disabled={timeUp}
+            />
+            {/* On the game's keyboard, its send key sends instead. */}
+            {keys ? null : (
+              <button className="button button-ink" type="submit" disabled={timeUp || sending || text.trim() === ""}>
+                {sending ? T.sending : T.send}
+              </button>
+            )}
+          </div>
+          {keys ? (
+            <p id="answer-keys" className="sr-only">
+              {K.hint}
+            </p>
+          ) : null}
+          {/* Announces the answer taken (the card above shows it), or that time ran out without one. */}
+          <p className={sent ? "sr-only" : "lead"} aria-live="polite">
+            {sent ? (timeUp ? T.lockedFinal : T.lockedAria(sent)) : timeUp ? T.timeUp : ""}
+          </p>
+          {/* Announced when it appears; buttons, not a submit, so Enter still sends the field. */}
+          <div className="suggest" aria-live="polite">
+            {suggestion ? (
+              <>
+                <p className="suggest-question">
+                  {T.didYouMeanLead}
+                  <bdi className="suggest-word">{suggestion}</bdi>?
+                </p>
+                <div className="row">
+                  <button type="button" className="button button-ink" onClick={onUseSuggestion} aria-label={`${T.useSuggestion}: ${suggestion}`}>
+                    {T.useSuggestion}
+                  </button>
+                  <button type="button" className="button button-quiet" onClick={() => props.conn.dismissSuggestion()}>
+                    {T.keepMine}
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </form>
         <ErrorNote code={props.state.error} />
       </div>
-    </main>
+      {keys ? (
+        <Keyboard
+          letter={room.letter}
+          disabled={timeUp}
+          sendDisabled={sending || text.trim() === ""}
+          sending={sending}
+          onType={(s) => edit((t, start, end) => typeAt(t, start, end, s, MAX_ANSWER))}
+          onDelete={() => edit(deleteBack)}
+          onSend={sendTyped}
+        />
+      ) : null}
+    </>
   );
 }
 
