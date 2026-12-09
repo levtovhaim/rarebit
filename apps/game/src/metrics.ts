@@ -129,6 +129,11 @@ export function createMetrics(gauges: Gauges) {
       ["mode", "canary", "round"],
     ),
     playerReportsTotal: counter("game_player_reports_total", "Reports of a player that passed the checks and were written to the log (ADR 0134)."),
+    votesDiscountedTotal: counter(
+      "game_votes_discounted_total",
+      "Quick-play votes left out of the count (ADR 0144), by reason: author_address, cast from the address of the answer's author; shared_address, replaced by a later vote from the same address.",
+      ["reason"],
+    ),
     botAnswersTotal: counter(
       "game_bot_answers_total",
       "Bots' answers scored, by result (game_answers_total counts players' answers only).",

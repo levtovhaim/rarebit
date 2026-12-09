@@ -293,9 +293,11 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const started = next(me, "round:start");
     expect(await call(me, "quickplay:bots")).toEqual({ ok: true });
     await started;
+    expect(await redis.exists(`rb:room:${joined.roomCode}:ip`)).toBe(1);
     expect(await call(me, "room:leave")).toEqual({ ok: true });
     expect(await redis.exists(`rb:room:${joined.roomCode}`)).toBe(0);
     expect(await redis.exists(`rb:room:${joined.roomCode}:t`)).toBe(0);
+    expect(await redis.exists(`rb:room:${joined.roomCode}:ip`)).toBe(0);
     expect(await redis.zScore("rb:deadlines", joined.roomCode)).toBeNull();
     // A new player isn't matched into it.
     const other = await player(a);
@@ -321,6 +323,76 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const line = (id: string) => results.answers.find((x: any) => x.playerId === id);
     expect(line(created.playerId)).toMatchObject({ verdict: "unknown", final: "valid", points: 10 });
     expect(line(joined.playerId)).toMatchObject({ verdict: "valid", points: 10 });
+    // A private room counts every vote and keeps no addresses (ADR 0144).
+    expect(await redis.exists(`rb:room:${created.roomCode}:ip`)).toBe(0);
+  });
+
+  /** A socket on `p` whose address, behind one trusted proxy, is `address`. */
+  async function behindProxy(p: Pod, address: string) {
+    const s = connect(`http://127.0.0.1:${p.port}`, { transports: ["websocket"], reconnection: false, forceNew: true, extraHeaders: { "x-forwarded-for": address } });
+    sockets.push(s);
+    await new Promise<void>((resolve, reject) => {
+      s.once("connect", () => resolve());
+      s.once("connect_error", reject);
+    });
+    return s;
+  }
+
+  it("counts a quick-play vote once per address, and none from the address of the answer's author (ADR 0144)", async () => {
+    const config = testConfig({ TRUSTED_PROXY_HOPS: "1", QUICKPLAY_MIN_PLAYERS: "5" });
+    const [a, b] = [await pod("a", config), await pod("b", config)];
+    const seats = [
+      await behindProxy(a, "203.0.113.1"), // the author
+      await behindProxy(b, "203.0.113.1"), // another connection from the author's address
+      await behindProxy(a, "203.0.113.2"),
+      await behindProxy(b, "203.0.113.2"), // two connections from one other address
+      await behindProxy(a, "198.51.100.7"),
+    ];
+    const started = Promise.all(seats.map((s) => next(s, "round:start")));
+    const joined: Reply[] = [];
+    for (const [i, s] of seats.entries()) joined.push(await call(s, "quickplay:join", { nickname: ["דני", "רותי", "נועה", "גיל", "טל"][i]! }));
+    const code = joined[0]!.roomCode;
+    expect(joined.every((j) => j.ok && j.roomCode === code), JSON.stringify(joined)).toBe(true);
+    await started;
+
+    const author = joined[0]!.playerId;
+    const voting = next(seats[1]!, "vote:start");
+    expect((await call(seats[0]!, "answer:submit", { round: 1, answer: "אטלנטיס" })).ok).toBe(true);
+    for (const s of seats.slice(1)) expect((await call(s, "answer:submit", { round: 1, answer: "אוסטריה" })).ok).toBe(true);
+    expect((await voting).items).toEqual([expect.objectContaining({ playerId: author })]);
+    const results = next(seats[0]!, "round:results");
+    const vote = (i: number, accept: boolean) => call(seats[i]!, "vote:cast", { round: 1, playerId: author, accept });
+    expect(await vote(1, true)).toEqual({ ok: true }); // the author's address: acknowledged, not counted
+    expect(await vote(2, true)).toEqual({ ok: true });
+    expect(await vote(3, false)).toEqual({ ok: true }); // the same address as the vote before, on another pod: it replaces it
+    expect(await vote(4, true)).toEqual({ ok: true });
+    expect(Object.values(await redis.hGetAll(`rb:room:${code}:v:1`)).sort()).toEqual(["0", "1"]);
+
+    // Counted: one no and one yes, a tie, so rejected. Every vote counted would accept it, 3 to 1.
+    const line = (await results).answers.find((x: any) => x.playerId === author);
+    expect(line).toMatchObject({ verdict: "unknown", final: "invalid", points: 0 });
+
+    // The room keeps a salted hash per seat, never an address, and it expires with the room.
+    const room = `rb:room:${code}`;
+    const ip = await redis.hGetAll(`${room}:ip`);
+    expect(Object.keys(ip).sort()).toEqual([...joined.map((j) => j.playerId), "salt"].sort());
+    const hashes = joined.map((j) => ip[j.playerId]);
+    expect(hashes[0]).toBe(hashes[1]);
+    expect(hashes[2]).toBe(hashes[3]);
+    expect(new Set(hashes).size).toBe(3);
+    for (const key of await redis.keys(`${room}*`)) {
+      const type = await redis.type(key);
+      const value = type === "hash" ? JSON.stringify(await redis.hGetAll(key)) : type === "string" ? await redis.get(key) : "";
+      expect(`${key} ${value}`).not.toMatch(/203\.0\.113|198\.51\.100/);
+    }
+    const [roomTtl, ipTtl] = [await redis.pTTL(room), await redis.pTTL(`${room}:ip`)];
+    expect(ipTtl).toBeGreaterThan(0);
+    expect(Math.abs(roomTtl - ipTtl)).toBeLessThan(5_000);
+
+    const metrics = (await Promise.all([a, b].map(async (p) => (await fetch(`http://127.0.0.1:${p.port}/metrics`)).text()))).join("\n");
+    const total = (series: string) => metrics.split("\n").filter((l) => l.startsWith(series + " ")).reduce((n, l) => n + Number(l.split(" ").at(-1)), 0);
+    expect(total('game_votes_discounted_total{reason="author_address"}')).toBe(1);
+    expect(total('game_votes_discounted_total{reason="shared_address"}')).toBe(1);
   });
 
   /** Collects a player's "did you mean" offers. */

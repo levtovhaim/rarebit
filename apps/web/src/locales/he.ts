@@ -199,12 +199,35 @@ export const he = {
     eliminatedTag: "נפסל/ה",
   },
   /**
+   * The game's own keyboard for a round's answer on a touchscreen (src/Keyboard.tsx, ADR 0145). The letter
+   * rows are a Hebrew phone keyboard's, left to right as the keys sit (the Israeli standard layout, SI 1452,
+   * final forms where it puts them), so fingers find them where they always are.
+   */
+  keyboard: {
+    rows: ["קראטוןםפ", "שדגכעיחלךף", "זסבהנמצתץ"],
+    /** The marks answers use besides letters and spaces (ג'ירפה, ראש-העין), with the name a screen reader says. */
+    marks: [
+      { char: "'", name: "גרש" },
+      { char: "-", name: "מקף" },
+    ],
+    /** The keys' group, as a screen reader names it. */
+    label: "מקלדת עברית",
+    space: "רווח",
+    backspace: "מחיקה",
+    /** Read with the answer field, after its label: where the keys are, and the way to the phone's own. */
+    hint: "מקלידים במקשים שבתחתית המסך, או עוברים למקלדת של הטלפון בכפתור שמעל השדה.",
+    /** The switch above the answer field, on a touchscreen: what a tap on it does. */
+    usePhone: "למקלדת הטלפון",
+    useGame: "למקלדת המשחק",
+  },
+  /**
    * The privacy notice and the terms of use (src/legal.ts, at #privacy). The notice says only what the code
    * does. Change it in the same pull request as anything that changes what is kept or for how long:
    *   apps/game/src/store.ts       the room keys and their TTLs (the reported pairs too), the rb:answers stream and its cap
    *   apps/game/src/config.ts      LOBBY_TTL_SECONDS (600) and ROOM_TTL_SECONDS (7200)
    *   apps/game/src/app.ts         what the client address is used for: the per-pod connection cap
    *   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
+   *   apps/game/src/ids.ts         addressHash(): what a quick-play room keeps of a seat's address, for the vote (ADR 0144)
    *   apps/game/src/log.ts         the game's logs (no address; nicknames and an answer only in a report)
    *   apps/game/src/engine.ts      report(): the fields of a player report's log line (ADR 0134)
    *   apps/game/src/metrics.ts     the metrics: counts only, no label with a room, player, nickname, answer or address
@@ -213,7 +236,7 @@ export const he = {
    *   deploy/platform/alloy        whose logs are collected: the game's and the validator's, not the web server's
    *   deploy/platform/loki         how long the collected logs are kept: retention_period (24h)
    *   platform/env.sh              down deletes the logs' volume with the cluster (ADR 0139)
-   *   apps/web/src/session.ts      what the browser keeps (the seat, the nickname, whom it muted or reported)
+   *   apps/web/src/session.ts      what the browser keeps (the seat, the nickname, whom it muted or reported, the keyboard chosen)
    *   deploy/apps/redis            Redis keeps nothing on disk
    *   deploy/apps/web              the load balancer's stickiness cookie
    * Postgres holds the word lists only: answers aren't written there today.
@@ -239,6 +262,7 @@ export const he = {
         title: "כתובת IP ויומנים",
         items: [
           "כתובת ה־IP משמשת להגבלת מספר החיבורים, החדרים, הכניסות לחדרים והדיווחים מאותה רשת, נגד הצפה. שרת המשחק מחזיק אותה בזיכרון כל עוד החיבור פתוח, וסופר את הניסיונות ממנה בזיכרון השרתים עד דקה.",
+          "במשחק מהיר, החדר שומר לכל שחקן תמצית (hash) של כתובת ה־IP שלו, שמחושבת עם ערך אקראי שונה לכל חדר, ולא את הכתובת עצמה: כך כמה חיבורים מאותה רשת נספרים בהצבעה כקול אחד, והצבעה מהרשת של מי שכתב את התשובה לא נספרת. התמצית נמחקת עם החדר. בחדר פרטי היא לא נשמרת.",
           "שרת האתר רושם ביומן כל בקשה: השעה, כתובת ה־IP, סוג הדפדפן והכתובת שנפתחה, בלי קוד החדר. יומני שרת המשחק לא כוללים כתובות IP. כינויים ותשובות נכנסים אליהם רק בדיווח על שחקן (למטה). יומני השרת שבודק את התשובות כוללים רק את הקטגוריה והאות, בלי התשובה עצמה.",
           "היומנים של שרת המשחק ושל השרת שבודק את התשובות נאספים למאגר יומנים אחד בתוך המערכת שלנו, כדי לאתר תקלות. כל שורה נשמרת שם יום אחד ונמחקת לכל המאוחר אחרי יומיים, וכשהשרתים מכובים, בדרך כלל בכל לילה, המאגר נמחק כולו. יומן שרת האתר לא נאסף: הוא נשאר על השרת שכתב אותו ונמחק כשהשרת מוחלף או מכובה.",
           "מדדי התפעול (כמה משחקים, כמה תשובות, כמה דיווחים, זמני תגובה) הם מספרים בלבד, בלי כינויים, תשובות או כתובות.",
@@ -255,7 +279,7 @@ export const he = {
       {
         title: "מה נשמר בטלפון שלכם",
         items: [
-          "הדפדפן שומר את הכינוי האחרון, את קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון, ואת מי השתקתם ועל מי דיווחתם בחדר הזה. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
+          "הדפדפן שומר את הכינוי האחרון, את קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון, את מי השתקתם ועל מי דיווחתם בחדר הזה, ואם בחרתם להקליד תשובות במקלדת של הטלפון. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
           "שרת הכניסה (load balancer) שם עוגייה טכנית אחת (AWSALB) לשעה, כדי שכל קובצי הדף יגיעו מאותו שרת בזמן עדכון גרסה. אין בה מידע עליכם.",
         ],
       },
