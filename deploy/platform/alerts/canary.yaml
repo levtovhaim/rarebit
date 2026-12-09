@@ -55,7 +55,8 @@ spec:
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanarynosuccess
         # Prometheus can't scrape the canary: without it, the two alerts above can't fire. 30 minutes: a new
         # environment's canary starts after Prometheus, and a node replaced under it is back in a minute or two.
-        # A ticket, not a page: the game itself may be fine.
+        # A ticket, not a page: the game itself may be fine. absent() of a comparison keeps no labels, so the
+        # namespace is the rule's own (Alertmanager routes by it).
         - alert: GameCanaryDown
           expr: |
             absent(up{job="canary", namespace="rarebit"} == 1)
@@ -63,6 +64,7 @@ spec:
           for: 30m
           labels:
             severity: warning
+            namespace: rarebit
           annotations:
             summary: "Prometheus hasn't scraped the canary for 30 minutes: the game's canary alerts can't fire."
             description: "No successful scrape of the canary in namespace rarebit: its pod isn't running, its /metrics doesn't answer, or its ServiceMonitor is gone. Until it's back, a broken game is found by players."

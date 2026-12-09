@@ -56,6 +56,9 @@ fake_pr_tag="pr-1-0000000@sha256:$zeros"
 path_rewrites='^alb[.]ingress[.]kubernetes[.]io/(actions|conditions|transforms)[.]|^traefik[.]ingress[.]kubernetes[.]io/router[.]middlewares$'
 
 ours() { [ -z "$(yq '.image.registry // ""' "$apps/$1/values.yaml")" ]; }
+# image_of <service>: which of our images it runs, from its image.repository (rarebit/<image>), as ci/services.sh
+# reads it: validator-migrate runs the validator's, the canary the bots' (ADR 0140)
+image_of() { local repo; repo="$(yq '.image.repository' "$apps/$1/values.yaml")"; printf '%s' "${repo#rarebit/}"; }
 # has_prometheus <env>: the environment runs kube-prometheus-stack (an add-on file of that chart)
 has_prometheus() { grep -lqx 'addon: kube-prometheus-stack' "$envs/$1"/platform/*.yaml 2>/dev/null; }
 # has_keda <env>: the environment runs KEDA (an add-on file of that chart)
@@ -75,7 +78,7 @@ render() {
     # A preview runs its pull request's own images, from the PR repositories, as the previews ApplicationSet
     # passes them (deploy/argocd/apps/previews.yaml, ADR 0082).
     if [ "$env" = preview ] && ours "$svc"; then
-      sets+=(--set "image.repository=rarebit/pr/${svc%-migrate}" --set-string "image.tag=$fake_pr_tag")
+      sets+=(--set "image.repository=rarebit/pr/$(image_of "$svc")" --set-string "image.tag=$fake_pr_tag")
     # Not pushed yet (deploy/push-images.sh writes it): render with the placeholder. A real install
     # without it fails the schema, since image.tag is required.
     elif ours "$svc" && [ ! -f "$envs/$env/$svc/image-tags.yaml" ]; then
@@ -916,8 +919,10 @@ for id in "${renders[@]}"; do
   # One sync wave per service (ADR 0059): a later wave makes every sync wait for the earlier one's health.
   assert "$id: no sync waves" test "$(q '[.metadata.annotations["argocd.argoproj.io/sync-wave"] | select(. != null)] | length' | sort -u | tr -d '\n')" = 0
   if ours "$svc"; then
-    repo="rarebit/${svc%-migrate}"
-    [ "$env" = preview ] && repo="rarebit/pr/${svc%-migrate}"
+    img="$(image_of "$svc")"
+    assert "$id: runs an image CI builds (apps/$img/Dockerfile)" test -f "$root/apps/$img/Dockerfile"
+    repo="rarebit/$img"
+    [ "$env" = preview ] && repo="rarebit/pr/$img"
     assert "$id: image $repo from the install-time registry" \
       bash -c "[[ \"\$(yq ea '$pod | .containers[0].image' '$f')\" == '$fake_registry/$repo:'* ]]"
   fi

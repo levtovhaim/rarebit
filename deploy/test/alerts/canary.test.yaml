@@ -142,7 +142,6 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              job: canary
               namespace: rarebit
             exp_annotations:
               summary: "Prometheus hasn't scraped the canary for 30 minutes: the game's canary alerts can't fire."
