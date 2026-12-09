@@ -91,10 +91,17 @@ TEST(WordlistLoad, UnknownCategoriesAreRequestErrors) {
 TEST(WordlistLoad, RejectsWhatTheContentLoadRejects) {
   const std::string ok_list = R"([{"source":"s","license":"MIT","words":["כלב"]}])";
   EXPECT_NO_THROW((void)w::load(TempCategory(category_json(ok_list)).dir(), "animal"));
+  // A list from open data names where and when it came from (data/README.md).
+  const std::string open_data = R"([{"source":"s","license":"CC0-1.0","url":"https://example.org/sparql",)"
+                                R"("query":"a script","retrieved":"2026-12-09","words":["כלב"]}])";
+  EXPECT_NO_THROW((void)w::load(TempCategory(category_json(open_data)).dir(), "animal"));
   for (const std::string& bad : {
            std::string("not json"),
            std::string("[]"),
            category_json(R"([{"source":"s","license":"MIT","words":["כלב"],"extra":1}])"),
+           category_json(R"([{"source":"s","license":"MIT","url":1,"words":["כלב"]}])"),
+           category_json(R"([{"source":"s","license":"MIT","retrieved":null,"words":["כלב"]}])"),
+           category_json(R"([{"source":"s","license":"MIT","link":"x","words":["כלב"]}])"),
            category_json(R"([{"source":"","license":"MIT","words":["כלב"]}])"),
            category_json(R"([{"source":"s","license":"MIT","words":[]}])"),
            category_json(R"([{"source":"s","license":"MIT","words":["כלב","כלב"]}])"),
