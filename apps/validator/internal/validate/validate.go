@@ -29,7 +29,7 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"` // for invalid: empty, too_long, wrong_letter
 	Match  string `json:"match,omitempty"`  // for valid: exact, variant, fuzzy
 	Entry  string `json:"entry,omitempty"`  // for valid: the word-list entry that matched
-	Key    string `json:"key"`              // the answer's comparison key
+	Key    string `json:"key"`              // the comparison key: for valid, the matched entry's; otherwise the answer's own
 }
 
 // Category is one the game can play: a live category and the round letters that have enough
@@ -45,7 +45,8 @@ type Category struct {
 // same threshold as THIN in data/tools/check_data.py.
 const MinLetterWords = 3
 
-// Candidate is a word-list entry considered for a typo match.
+// Candidate is a word-list entry with its stored key: one matched by spelling, or considered for
+// a typo match.
 type Candidate struct {
 	Word string
 	Key  string
@@ -55,7 +56,7 @@ type Candidate struct {
 type Store interface {
 	CategoryExists(ctx context.Context, category string) (bool, error)
 	FindByKey(ctx context.Context, category, key string) (word string, found bool, err error)
-	FindBySpellingKey(ctx context.Context, category, spellingKey string) (word string, found bool, err error)
+	FindBySpellingKey(ctx context.Context, category, spellingKey string) (entry Candidate, found bool, err error)
 	// FuzzyCandidates returns up to limit entries that start with firstLetter and whose keys have
 	// minLen to maxLen letters, in alphabetical order.
 	FuzzyCandidates(ctx context.Context, category, firstLetter string, minLen, maxLen, limit int) ([]Candidate, error)
@@ -170,6 +171,9 @@ func (v *Validator) Validate(ctx context.Context, category, letter, answer strin
 		return Outcome{Result: Invalid, Reason: "wrong_letter", Key: key}, nil
 	}
 
+	// A match answers with the key of the entry it matched, whatever the spelling: the game counts
+	// answers with the same key as the same answer, so a misspelling of an entry shares its points.
+	// An exact match's key is the entry's already.
 	if word, found, err := v.store.FindByKey(ctx, category, key); err != nil || found {
 		return valid(word, "exact", key), err
 	}
@@ -179,8 +183,8 @@ func (v *Validator) Validate(ctx context.Context, category, letter, answer strin
 		if err != nil {
 			return Outcome{}, err
 		}
-		if word, found, err := v.store.FindBySpellingKey(ctx, category, spelling); err != nil || found {
-			return valid(word, "variant", key), err
+		if entry, found, err := v.store.FindBySpellingKey(ctx, category, spelling); err != nil || found {
+			return valid(entry.Word, "variant", entry.Key), err
 		}
 	}
 	if letters >= minFuzzyLetters {
@@ -194,15 +198,16 @@ func (v *Validator) Validate(ctx context.Context, category, letter, answer strin
 				return Outcome{}, err
 			}
 			if kind == hebrew.Fuzzy {
-				return valid(c.Word, "fuzzy", key), nil
+				return valid(c.Word, "fuzzy", c.Key), nil
 			}
 		}
 	}
 	return Outcome{Result: Unknown, Key: key}, nil
 }
 
-func valid(word, match, key string) Outcome {
-	return Outcome{Result: Valid, Match: match, Entry: word, Key: key}
+// valid is a match on the entry word, whose stored key is entryKey.
+func valid(word, match, entryKey string) Outcome {
+	return Outcome{Result: Valid, Match: match, Entry: word, Key: entryKey}
 }
 
 // Words returns up to count distinct entries of a live category whose keys start with letter

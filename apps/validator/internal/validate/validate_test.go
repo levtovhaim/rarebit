@@ -39,13 +39,15 @@ func (f *fakeStore) FindByKey(_ context.Context, c, key string) (string, bool, e
 	return f.find(c, hebrew.Normalize, key)
 }
 
-func (f *fakeStore) FindBySpellingKey(_ context.Context, c, sk string) (string, bool, error) {
-	return f.find(c, func(w string) (string, error) {
+func (f *fakeStore) FindBySpellingKey(_ context.Context, c, sk string) (Candidate, bool, error) {
+	w, found, err := f.find(c, func(w string) (string, error) {
 		if k, _ := hebrew.Normalize(w); len([]rune(k)) < 3 {
 			return "", nil
 		}
 		return hebrew.SpellingKey(w)
 	}, sk)
+	k, _ := hebrew.Normalize(w)
+	return Candidate{Word: w, Key: k}, found, err
 }
 
 func (f *fakeStore) FuzzyCandidates(_ context.Context, c, first string, minLen, maxLen, limit int) ([]Candidate, error) {

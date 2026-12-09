@@ -34,6 +34,8 @@ The same steps and thresholds as `apps/validator/internal/validate`:
 4. **Typo** (keys of 4+ letters): one edit away from an entry with the same first letter and a key one letter shorter to one longer, among the first 500 such entries.
 5. **Otherwise unknown:** in a game, the room votes.
 
+The key it prints is the one the game compares answers by. For a valid answer, it's the key of the entry that matched, so a variant or a typo of an entry gets that entry's key. For any other answer, it's the answer's own key.
+
 Each entry's keys are computed the way the validator's content load computes them. The word-list files are read with the content load's rules too: unknown fields, duplicate words, an id that doesn't match the file name, or a key that doesn't start with a round letter are all errors.
 
 **Parity test:** answers generated from every word (as listed, with niqqud, without a vav or yod, with an extra vav, with the last letter replaced or dropped, with a letter inserted, against the wrong letter), plus edge cases, sent to both the running validator and the CLI:

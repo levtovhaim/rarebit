@@ -267,9 +267,15 @@ func (s *Store) FindByKey(ctx context.Context, category, key string) (string, bo
 	return s.one(ctx, "SELECT word FROM words WHERE category_id = $1 AND norm_key = $2 ORDER BY word LIMIT 1", category, key)
 }
 
-// FindBySpellingKey returns an entry whose spelling key equals spellingKey.
-func (s *Store) FindBySpellingKey(ctx context.Context, category, spellingKey string) (string, bool, error) {
-	return s.one(ctx, "SELECT word FROM words WHERE category_id = $1 AND spelling_key = $2 ORDER BY word LIMIT 1", category, spellingKey)
+// FindBySpellingKey returns an entry whose spelling key equals spellingKey, with its stored key.
+func (s *Store) FindBySpellingKey(ctx context.Context, category, spellingKey string) (validate.Candidate, bool, error) {
+	var c validate.Candidate
+	err := s.pool.QueryRow(ctx, "SELECT word, norm_key FROM words WHERE category_id = $1 AND spelling_key = $2 ORDER BY word LIMIT 1",
+		category, spellingKey).Scan(&c.Word, &c.Key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return validate.Candidate{}, false, nil
+	}
+	return c, err == nil, err
 }
 
 // FuzzyCandidates returns up to limit entries that start with firstLetter and whose keys have
