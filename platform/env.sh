@@ -338,6 +338,8 @@ up() {
   elif [ "$(kc -n "$ns" get configmap game-origin -o jsonpath='{.data.origins}')" != "$origin" ]; then
     kc -n "$ns" patch configmap game-origin --type merge -p "{\"data\":{\"origins\":\"$origin\"}}"
     kc -n "$ns" rollout restart deploy/game
+    # The canary sends that origin (ADR 0140): left on the old one, the game would refuse every game it plays.
+    if kc -n "$ns" get deploy canary >/dev/null 2>&1; then kc -n "$ns" rollout restart deploy/canary; fi
   fi
 
   step "Argo CD syncs everything from git"

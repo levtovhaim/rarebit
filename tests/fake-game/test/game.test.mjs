@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { GRACE_MS, createEngine } from "../lib/game.mjs";
+import { GRACE_MS, createEngine, steadyNow } from "../lib/game.mjs";
 import { loadCategories } from "../lib/words.mjs";
 import { manualClock, recorder, wordsDir } from "./helpers.mjs";
 
@@ -401,4 +401,30 @@ test("a rematch: a player who moved, then left the new room's lobby, gets a new 
   assert.notEqual(again.player.id, moved.player.id);
   assert.deepEqual(engine.room(first.room.code).players.map((p) => p.id), [first.player.id, again.player.id]);
   assert.deepEqual(engine.room(code).rematch.moved, { [players[0]]: first.player.id, [players[1]]: again.player.id });
+});
+
+// The fake's default clock (steadyNow): a step of the machine's clock mid-round, like the one an
+// Incredibuild Windows machine makes in a job's first minute, doesn't end the round early (#360).
+test("the default clock: a step of the machine's clock mid-round doesn't make an answer late", async (t) => {
+  const play = (clock) => {
+    const engine = createEngine({ categories, config: { ...config, roundSeconds: 5 }, emit: recorder().emit, ...clock });
+    t.after(() => engine.close());
+    const host = engine.createPrivate("דנה", "c0");
+    const guest = engine.joinPrivate(host.room.code, "אבי", "c1");
+    engine.start(host.room.code, host.player.id);
+    return { engine, code: host.room.code, guest: guest.player.id };
+  };
+  const steady = play({}); // the server's default
+  const wall = play({ now: () => Date.now() }); // the clock it had before, as a control
+  // Round 1 starts GRACE_MS after the start, on the real timers.
+  await new Promise((resolve) => setTimeout(resolve, GRACE_MS + 200));
+  for (const g of [steady, wall]) assert.equal(g.engine.room(g.code).phase, "round");
+  // The machine's clock steps 14.6 s forward, as in run 48237566951, with the 5-second round under way.
+  const real = Date.now;
+  t.mock.method(Date, "now", () => real() + 14_600);
+  assert.equal(steady.engine.answer(steady.code, steady.guest, 1, "אבי"), "אבי");
+  // The page's offset comes from serverNow: the same steady clock as the deadline, not the stepped one.
+  const { serverNow } = steady.engine.snapshot(steady.engine.room(steady.code));
+  assert.ok(Math.abs(serverNow - steadyNow()) < 1000 && Date.now() - serverNow > 10_000, `serverNow ${serverNow}`);
+  expectError(() => wall.engine.answer(wall.code, wall.guest, 1, "אבי"), "too_late");
 });

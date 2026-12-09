@@ -81,6 +81,8 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `game:end` | `{ winners: [playerId], standings }`, when the last round's results pause ends: the phase is then `ended`. A player who left during the game is never a winner (ADR 0131) |
 | `server:draining` | `{}`: reconnect (to another pod) and send `room:resume` |
 
+**The synthetic canary's connections** (ADR 0140) say so in the handshake: `io(url, { auth: { synthetic: true } })`. A room such a connection creates is marked synthetic, and so is its rematch. Its rounds count only in `game_synthetic_rounds_total` and its rooms in `game_synthetic_rooms_total`: its answers stay out of the answers stream (and so out of rarity), out of `game_answers_total`, `game_rounds_total` and `game_rooms_created_total`, and out of the active-rooms gauge. Such a connection's answers stay out of `game_answer_ack_seconds` (the players' SLO) and get no "did you mean …?", and its `quickplay:join` is refused with `not_allowed`, so it never sits in a player's game. Everything else is the same: the limits, the filter, the rules. Any client may send the mark; it only takes its own games out of the figures.
+
 Deadlines are epoch milliseconds on the server's clock (Redis's). A client shows `deadline - serverNow` from the moment the event arrived, so a skewed phone clock doesn't matter.
 
 What a client must do:
@@ -126,9 +128,9 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_rooms_overdue` | | rooms whose phase ended more than 15 s ago and that no pod has advanced, read from Redis (the same on every pod); above 0 for long, the sweepers are stuck or behind |
 | `game_advance_lag_seconds` | | how late a room moved to its next phase, from its deadline to the sweeper advancing it (0.25 s of grace included) |
 | `game_players_connected` | | sockets on this pod (sum across pods) |
-| `game_rounds_total` | | rounds finished |
-| `game_answers_total` | `result` | players' answers (not bots'): `valid`, `invalid`, `empty`, `blocked`, `accepted`, `rejected` (unknown answers after the vote) |
-| `game_answer_ack_seconds` | | from receiving an answer to acknowledging it (the suggestion lookup comes after) |
+| `game_rounds_total` | | rounds finished (not the canary's) |
+| `game_answers_total` | `result` | players' answers (not bots', not the canary's): `valid`, `invalid`, `empty`, `blocked`, `accepted`, `rejected` (unknown answers after the vote) |
+| `game_answer_ack_seconds` | | from receiving an answer to acknowledging it (the suggestion lookup comes after); not the canary's answers |
 | `game_answer_suggestions_total` | `outcome` | "did you mean …?" lookups: `suggested`, `none`, `failed` (the validator or Redis didn't answer, or the validator has no `/v1/suggest`), `skipped` (16 already in flight on this pod, no free slot for a validator call, or the circuit breaker open) |
 | `game_answer_suggest_seconds` | | each lookup: reading the room and asking the validator |
 | `game_validation_seconds` | | answer checks: the wait for a slot, every attempt and the pauses between them |
@@ -147,6 +149,8 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_rounds_finished_total` | `mode`, `canary`, `round` | the rounds `game_rounds_total` counts, by round number: `"01"` to `"10"`, then `"11+"` |
 | `game_leaves_in_round_total` | `mode`, `canary`, `round` | the leaves `game_leaves_total{when="game"}` counts, by the round the game was in |
 | `game_bot_answers_total` | `result` | bots' answers scored, with `game_answers_total`'s results; `game_answers_total` counts players' answers only |
+| `game_synthetic_rooms_total` | | rooms the synthetic canary opened (ADR 0140); `game_rooms_created_total` counts the players' |
+| `game_synthetic_rounds_total` | | rounds finished in the canary's rooms; their answers are in no counter and not in the answers stream |
 | `game_bot_word_lookups_total` | `outcome` | asking the validator for the bots' words at a round's start: `ok`, `failed` (that round the bots sit out, with no strike) |
 | `game_matchmaking_wait_seconds` | | quick play: from joining to the game starting (players only) |
 | `game_matchmaking_queue_length` | | players in the open quick-play room |

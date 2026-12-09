@@ -1,6 +1,6 @@
 # Runbook: the synthetic game failed, or a bots run reports failed games
 
-- **Alert(s):** none yet; with the monitoring stack, a failed synthetic Job (the game, seen from outside) pages through the game's alerts.
+- **Alert(s):** none of a bots run's own. In the cluster, the canary plays the synthetic game every few minutes and pages on failed games: [canary.md](canary.md) (ADR 0140). Its `failure` texts are the ones in the table below.
 - **Service:** [`catalog/bots.yaml`](../../catalog/bots.yaml); what it tests is [`catalog/game.yaml`](../../catalog/game.yaml).
 - **Severity:** what it found decides: a synthetic game that fails twice in a row is the game failing for players.
 - **Last fired on purpose:** 2026-11-25, in the integration tests: both game servers killed mid-game → the game failed with `couldn't reconnect`, in under 30 s.

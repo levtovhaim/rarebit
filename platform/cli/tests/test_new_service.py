@@ -311,6 +311,6 @@ def test_the_repositorys_checks_pass_after_each_step(repo):
     checks()
     images = subprocess.run(["bash", "ci/services.sh", "preview-images"], cwd=repo, check=True, capture_output=True,
                             text=True).stdout.split()
-    assert images == ["game", "hello", "validator", "web"]
+    assert images == ["bots", "game", "hello", "validator", "web"]  # bots: the canary runs it (ADR 0140)
     make = subprocess.run(["make", "-n", "hello-image-smoke"], cwd=repo, capture_output=True, text=True)
     assert make.returncode == 0 and "docker build -f apps/hello/Dockerfile" in make.stdout, make.stdout + make.stderr

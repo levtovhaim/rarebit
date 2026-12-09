@@ -47,12 +47,12 @@ const schemas = {
   "player:report": (p) => (typeof p.playerId === "string" && UUID.test(p.playerId) ? { playerId: p.playerId } : null),
 };
 
-/** 10 events in a burst, then 5 a second, per connection. */
+/** 10 events in a burst, then 5 a second, per connection; timed on a monotonic clock, which a step of the machine's clock can't move. */
 function bucket(capacity = 10, perSecond = 5) {
   let tokens = capacity;
-  let at = Date.now();
+  let at = performance.now();
   return () => {
-    const t = Date.now();
+    const t = performance.now();
     tokens = Math.min(capacity, tokens + ((t - at) / 1000) * perSecond);
     at = t;
     if (tokens < 1) return false;

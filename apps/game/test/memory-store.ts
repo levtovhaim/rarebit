@@ -139,7 +139,9 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
       if (open === code) open = null;
     },
     async activeRooms() {
-      const count = (type: RoomType) => [...rooms.values()].filter((raw) => (JSON.parse(raw) as Room).type === type).length;
+      // As the store's gauge: the players' rooms, never the synthetic canary's (ADR 0140).
+      const count = (type: RoomType) =>
+        [...rooms.values()].map((raw) => JSON.parse(raw) as Room).filter((r) => r.type === type && !r.synthetic).length;
       return { private: count("private"), public: count("public") };
     },
     async prune() {},
