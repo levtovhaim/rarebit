@@ -2,6 +2,7 @@
 // src/store.ts, without Redis. Rooms are kept as JSON, as in Redis, so a change the engine makes to an
 // object it read never reaches the stored room unless it's written back. The checks the Lua scripts
 // make (answers, votes) are made here against `now()`.
+import { addressHash, addressSalt } from "../src/ids.js";
 import type { Room, RoomType } from "../src/room.js";
 import type { Store } from "../src/store.js";
 import type { CategoryInfo } from "../src/rules.js";
@@ -15,6 +16,7 @@ export interface MemoryStore extends Store {
 export function memoryStore(now: () => number = Date.now): MemoryStore {
   const rooms = new Map<string, string>();
   const tokens = new Map<string, Map<string, string>>();
+  const addresses = new Map<string, Map<string, string>>();
   const answers = new Map<string, Map<string, string>>();
   const votes = new Map<string, Map<string, string>>();
   const reports = new Map<string, Map<string, string>>();
@@ -50,6 +52,7 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
     async deleteRoom(code: string) {
       rooms.delete(code);
       tokens.delete(code);
+      addresses.delete(code);
     },
     async updateRoom(code: string, change: (room: Room) => Room | null) {
       const cur = read(code);
@@ -66,6 +69,12 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
     },
     async tokenHash(code: string, playerId: string) {
       return tokens.get(code)?.get(playerId) ?? null;
+    },
+    async seatAddress(code: string, playerId: string, address: string) {
+      if (!rooms.has(code)) return;
+      const kept = hash(addresses, code);
+      if (!kept.has("salt")) kept.set("salt", addressSalt());
+      kept.set(playerId, addressHash(kept.get("salt")!, address));
     },
     async deleteToken(code: string, playerId: string) {
       tokens.get(code)?.delete(playerId);
@@ -98,8 +107,24 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
       if (voterId === ownerId) return "not_allowed";
       if (!r.players.some((p) => p.id === voterId && !p.left)) return "not_allowed";
       if (!r.pending?.some((a) => a.playerId === ownerId && a.verdict === "unknown")) return "not_found";
-      hash(votes, `${code}:${round}`).set(`${ownerId}:${voterId}`, accept ? "1" : "0");
-      return "ok";
+      // As the Lua script: in quick play, one vote per address, none from the author's (ADR 0144).
+      const kept = addresses.get(code);
+      const mine = r.type === "public" ? kept?.get(voterId) : undefined;
+      const theirs = mine ? kept?.get(ownerId) : undefined;
+      const cast = hash(votes, `${code}:${round}`);
+      let shared = false;
+      for (const field of [...cast.keys()]) {
+        const [owner, voter, at] = field.split(":");
+        if (owner !== ownerId) continue;
+        if (voter === voterId) cast.delete(field);
+        else if (mine && mine !== theirs && at === mine) {
+          cast.delete(field);
+          shared = true;
+        }
+      }
+      if (mine && mine === theirs) return "author_address";
+      cast.set(mine ? `${ownerId}:${voterId}:${mine}` : `${ownerId}:${voterId}`, accept ? "1" : "0");
+      return shared ? "shared_address" : "ok";
     },
     async votes(code: string, round: number) {
       const out = new Map<string, boolean[]>();
