@@ -38,9 +38,10 @@ type Catalog interface {
 // ReadyChecker reports whether the dependencies can serve requests (store.Store in production).
 type ReadyChecker interface {
 	Ready(ctx context.Context) error
-	// ContentNormalizer is the normalizer version that computed the loaded keys, as of the
-	// last successful Ready ("" before one).
-	ContentNormalizer() string
+	// KeysBehind reports whether the latest content load wrote another normalizer build's key
+	// set, so this process serves its own build's set from an earlier load (ADR 0152), and names
+	// the latest load's build; as of the last successful Ready (false and "" before one).
+	KeysBehind() (behind bool, latest string)
 	// WordsLoaded is the entries per live category, counted when Ready saw a new content load
 	// (nil before the first count).
 	WordsLoaded() map[string]int
@@ -147,7 +148,7 @@ func New(opts Options) *Server {
 	}, func() float64 { return boolGauge(s.draining.Load()) })
 	mismatch := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "validator_content_normalizer_mismatch",
-		Help: "1 when the loaded word-list keys came from another normalizer version than this binary's.",
+		Help: "1 when the latest word-list load came from another normalizer build than this binary's: it serves its own build's keys, from an earlier load.",
 	}, func() float64 { return boolGauge(s.normalizerMismatch()) })
 	inFlight := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "validator_requests_in_flight",
@@ -439,17 +440,18 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 		return
 	}
-	if s.normalizerMismatch() {
-		// Not a readiness failure: during a rollout the old pods would all drop out at once.
-		s.opts.Log.Warn("the word lists were keyed by another normalizer version",
-			"loaded", s.opts.Ready.ContentNormalizer(), "running", s.opts.Version.Normalizer)
+	if behind, latest := s.opts.Ready.KeysBehind(); behind {
+		// Not a readiness failure: during a rollout the old pods would all drop out at once, and their
+		// own build's keys still match their answers (ADR 0152).
+		s.opts.Log.Warn("serving this build's word-list keys from an earlier load: the latest load came from another normalizer build",
+			"latest", latest, "running", s.opts.Version.Normalizer+"+unicode-"+s.opts.Version.Unicode)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
 func (s *Server) normalizerMismatch() bool {
-	loaded := s.opts.Ready.ContentNormalizer()
-	return loaded != "" && loaded != s.opts.Version.Normalizer
+	behind, _ := s.opts.Ready.KeysBehind()
+	return behind
 }
 
 func (s *Server) version(w http.ResponseWriter, _ *http.Request) {

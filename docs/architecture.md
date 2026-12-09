@@ -98,7 +98,7 @@ PR closed or unlabeled ──> both Applications go, and the namespace with ever
 content agents / contributors ──PR──> data/ ──> data CI ──> preview ──> review ──> merge ──> validator image build ──> validator migrate Job ──> Postgres
 ```
 
-Word lists and categories change only by pull request; the `validator migrate` Job is the only writer of content into the database. It computes each entry's keys with the same library `serve` uses on answers, and replaces the lists in one transaction (ADR 0014). The lists ship inside the validator image, so a content change is a new image, rolled out like a code change (ADR 0018).
+Word lists and categories change only by pull request; the `validator migrate` Job is the only writer of content into the database. It computes each entry's keys with the same library `serve` uses on answers, and replaces the lists in one transaction (ADR 0014). Keys are stored per build of that library: a migrate writes its own build's key set and keeps the newest three, and each `serve` reads only its own build's set, so old and new pods answer correctly side by side during a rollout that changes the library (ADR 0152). The lists ship inside the validator image, so a content change is a new image, rolled out like a code change (ADR 0018).
 
 ## Data pipeline
 

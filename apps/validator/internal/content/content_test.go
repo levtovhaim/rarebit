@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/levtovhaim/rarebit/apps/validator/internal/hebrew"
 )
 
 func writeCategory(t *testing.T, dir, name, body string) {
@@ -114,5 +116,16 @@ func TestKeys(t *testing.T) {
 				t.Errorf("Keys(%q) = %+v, want %+v", tt.word, got, tt.want)
 			}
 		})
+	}
+}
+
+// The key a build's set is stored under; migration 0002 builds the same string in SQL.
+func TestBuildKey(t *testing.T) {
+	if got := (Build{Normalizer: "0.1.0", Unicode: "16.0.0"}).Key(); got != "0.1.0+unicode-16.0.0" {
+		t.Errorf("Key() = %q, want 0.1.0+unicode-16.0.0", got)
+	}
+	this := ThisBuild()
+	if this.Normalizer == "" || this.Normalizer != hebrew.Version() || this.Unicode != hebrew.UnicodeVersion() {
+		t.Errorf("ThisBuild() = %+v, want the linked library's versions", this)
 	}
 }

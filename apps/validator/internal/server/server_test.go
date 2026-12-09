@@ -49,19 +49,20 @@ type truncatingValidator struct {
 func (v *truncatingValidator) OnTruncated(f func(validate.Truncation)) { v.report = f }
 
 type fakeReady struct {
-	err        error
-	normalizer string
-	words      map[string]int
+	err    error
+	behind bool
+	latest string
+	words  map[string]int
 }
 
-func (f fakeReady) Ready(context.Context) error { return f.err }
-func (f fakeReady) ContentNormalizer() string   { return f.normalizer }
-func (f fakeReady) WordsLoaded() map[string]int { return f.words }
+func (f fakeReady) Ready(context.Context) error              { return f.err }
+func (f fakeReady) KeysBehind() (behind bool, latest string) { return f.behind, f.latest }
+func (f fakeReady) WordsLoaded() map[string]int              { return f.words }
 
 func newServer(v Validator, ready ReadyChecker) *Server {
 	return New(Options{
 		Validator: v, Catalog: fakeCatalog{}, Ready: ready, Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		Version: Version{Version: "abc1234", Normalizer: "0.1.0"}, BodyLimit: 256,
+		Version: Version{Version: "abc1234", Normalizer: "0.1.0", Unicode: "16.0.0"}, BodyLimit: 256,
 		RequestTimeout: time.Second, ReadyTimeout: time.Second, ReadHeaderTimeout: time.Second, MaxInFlight: 32,
 	})
 }
@@ -305,22 +306,40 @@ func TestFuzzyCandidatesTruncated(t *testing.T) {
 	}
 }
 
+// The latest load wrote another build's key set: the pod serves its own build's set from an earlier load.
+// That is a metric and a warning, never a readiness failure (ADR 0152).
 func TestNormalizerMismatchMetric(t *testing.T) {
 	tests := []struct {
-		name, loaded, want string
+		name    string
+		ready   fakeReady
+		want    string
+		warning bool
 	}{
-		{"same version", "0.1.0", "validator_content_normalizer_mismatch 0"},
-		{"other version", "0.0.9", "validator_content_normalizer_mismatch 1"},
-		{"nothing loaded yet", "", "validator_content_normalizer_mismatch 0"},
+		{"this build wrote the latest load", fakeReady{latest: "0.1.0+unicode-16.0.0"}, "validator_content_normalizer_mismatch 0", false},
+		{"another build wrote the latest load", fakeReady{behind: true, latest: "0.2.0+unicode-16.0.0"}, "validator_content_normalizer_mismatch 1", true},
+		{"nothing loaded yet", fakeReady{}, "validator_content_normalizer_mismatch 0", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newServer(fakeValidator{}, fakeReady{normalizer: tt.loaded})
+			var logs bytes.Buffer
+			s := newServer(fakeValidator{}, tt.ready)
+			s.opts.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 			if code, _ := do(t, s, "GET", "/readyz", ""); code != 200 {
-				t.Errorf("/readyz = %d, want 200: a mismatch must not fail readiness", code)
+				t.Errorf("/readyz = %d, want 200: serving keys from an earlier load must not fail readiness", code)
 			}
 			if _, body := do(t, s, "GET", "/metrics", ""); !strings.Contains(body, tt.want) {
 				t.Errorf("/metrics is missing %q", tt.want)
+			}
+			warned := strings.Contains(logs.String(), "from an earlier load")
+			if warned != tt.warning {
+				t.Errorf("warning logged = %v, want %v: %s", warned, tt.warning, logs.String())
+			}
+			if tt.warning {
+				for _, want := range []string{`"latest":"0.2.0+unicode-16.0.0"`, `"running":"0.1.0+unicode-16.0.0"`} {
+					if !strings.Contains(logs.String(), want) {
+						t.Errorf("the warning is missing %s: %s", want, logs.String())
+					}
+				}
 			}
 		})
 	}
