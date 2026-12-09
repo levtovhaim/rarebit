@@ -1,3 +1,3 @@
-# Promoted by CI (ci/promote.sh, ADR 0084): canary, built from 385252a169539649bdba80b308d7fc859c9e2452.
+# Promoted by CI (ci/promote.sh, ADR 0084): canary, built from 504b5ebf7778169666adc2c0992ebd6c0617c3ce.
 image:
-  tag: main-385252a@sha256:bab2e4f3d15cd96ddd137116c52a53a678534ed2dc3131e57015a35b212bb26e
+  tag: main-504b5eb@sha256:817d6cf300d948410d96a4f41ea19ceef807abed6288d524eaf99c68006d9dab
