@@ -139,6 +139,10 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_rematches_total` | `outcome` | players moved to a new game with the same players (ADR 0123): `opened` (the first, who hosts it) or `joined` |
 | `game_bot_games_total` | | games started with bots in them (ADR 0127) |
 | `game_leaves_total` | `when` | seats given up with `room:leave` (ADR 0131): `lobby` (before round 1), `game` (during it) or `ended` (from the final ranking) |
+| `game_games_started_total` | `mode`, `canary` | games whose first round began (ADR 0141). `mode`: `private`, `public` (quick play with people) or `bots` (any game with bots); `canary`: `"true"` for the synthetic canary's games |
+| `game_games_ended_total` | `mode`, `canary`, `outcome` | games that ended: `completed` (every round played), `ended_early` (the final ranking sooner: at most one player still in, or no person in a game with bots) or `abandoned` (the last person left during the game) |
+| `game_rounds_finished_total` | `mode`, `canary`, `round` | the rounds `game_rounds_total` counts, by round number: `"01"` to `"10"`, then `"11+"` |
+| `game_leaves_in_round_total` | `mode`, `canary`, `round` | the leaves `game_leaves_total{when="game"}` counts, by the round the game was in |
 | `game_bot_answers_total` | `result` | bots' answers scored, with `game_answers_total`'s results; `game_answers_total` counts players' answers only |
 | `game_bot_word_lookups_total` | `outcome` | asking the validator for the bots' words at a round's start: `ok`, `failed` (that round the bots sit out, with no strike) |
 | `game_matchmaking_wait_seconds` | | quick play: from joining to the game starting (players only) |
@@ -153,6 +157,8 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_address_limited_total` | `limit` | tries refused by a per-address limit (ADR 0130): `connections`, `joins` or `rooms` |
 | `game_connections_refused_total` | `reason` | WebSocket connections refused: `not_ready` (starting, draining or without Redis), `origin` (not in `ALLOWED_ORIGINS`), `per_ip` (over `MAX_CONNECTIONS_PER_IP`), `rate_limited` (over `RATE_LIMIT_CONNECTIONS`, or a second handshake on one WebSocket) |
 | `game_draining` | | 1 during shutdown |
+
+No metric has a label that names a room, a player, a nickname, an answer or an address: the game's counts say how games go, never who played them (ADR 0141, checked by `test/product-metrics.test.ts`). Grafana's "Product" dashboard reads the four game counters above, leaving out the canary's games.
 
 The Node.js defaults come too, event-loop lag (`nodejs_eventloop_lag_seconds`) included. Logs are JSON on stdout, with `room_id` and `round`, and never contain answers or tokens.
 

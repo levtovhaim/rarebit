@@ -16,6 +16,28 @@ export interface Gauges {
 /** How late a room must be to count in game_rooms_overdue. The sweeper looks every 200 ms, so a room this late has been missed, not just not reached yet. */
 export const ROOM_OVERDUE_SECONDS = 15;
 
+/**
+ * The product analytics' labels (ADR 0141): how a game was played, never who played it. Every value comes
+ * from a short fixed list, so each counter has a few dozen series at most:
+ *   mode    private (by room code), public (quick play with people), bots (any game with bots in it)
+ *   canary  "true" for a game the synthetic canary played, so a dashboard can leave it out; "false" otherwise
+ *   round   the round number in two digits, "01" to "10", then "11+" for every later round: as text they sort
+ *           in round order, which Grafana and Prometheus go by
+ *   outcome how a game ended (GAME_OUTCOMES)
+ * No label names a room, a player, a nickname, an answer or an address (test/product-metrics.test.ts).
+ */
+export const GAME_MODES = ["private", "public", "bots"] as const;
+export type GameMode = (typeof GAME_MODES)[number];
+export const GAME_OUTCOMES = ["completed", "ended_early", "abandoned"] as const;
+export type GameOutcome = (typeof GAME_OUTCOMES)[number];
+/** Rounds past this one share a label: MAX_ROUNDS goes up to 30, the default game is 10. */
+export const ROUND_LABELS = 10;
+
+/** A round number as the `round` label: "01" … "10", then "11+". */
+export function roundLabel(round: number): string {
+  return round <= ROUND_LABELS ? String(round).padStart(2, "0") : `${ROUND_LABELS + 1}+`;
+}
+
 export function createMetrics(gauges: Gauges) {
   const registry = new client.Registry();
   client.collectDefaultMetrics({ register: registry });
@@ -79,6 +101,27 @@ export function createMetrics(gauges: Gauges) {
       ["when"],
     ),
     botGamesTotal: counter("game_bot_games_total", "Games started with bots in them (ADR 0127)."),
+    // The product analytics (ADR 0141): counts of games, never of a person.
+    gamesStartedTotal: counter(
+      "game_games_started_total",
+      "Games whose first round began, by mode: private, public (quick play with people), bots; and canary (\"true\" for the synthetic canary's games).",
+      ["mode", "canary"],
+    ),
+    gamesEndedTotal: counter(
+      "game_games_ended_total",
+      "Games that ended, by mode, canary and outcome: completed (every round played), ended_early (the final ranking came sooner: at most one player still in, or no person in a game with bots), abandoned (the last person left during the game: no ranking).",
+      ["mode", "canary", "outcome"],
+    ),
+    roundsFinishedTotal: counter(
+      "game_rounds_finished_total",
+      "Rounds finished (the same rounds as game_rounds_total), by mode, canary and round number (01 to 10, then 11+): how far games get.",
+      ["mode", "canary", "round"],
+    ),
+    leavesInRoundTotal: counter(
+      "game_leaves_in_round_total",
+      "Seats given up during a game (game_leaves_total{when=\"game\"}), by mode, canary and the round the game was in (01 to 10, then 11+).",
+      ["mode", "canary", "round"],
+    ),
     botAnswersTotal: counter(
       "game_bot_answers_total",
       "Bots' answers scored, by result (game_answers_total counts players' answers only).",
@@ -110,6 +153,11 @@ export function createMetrics(gauges: Gauges) {
 
   // Both types from the start, so a rate over the counter has a series before the first room opens.
   for (const type of ["private", "public"]) m.roomsCreatedTotal.inc({ type }, 0);
+  // The players' games from the start, for the same reason; a canary's appear with its first game.
+  for (const mode of GAME_MODES) {
+    m.gamesStartedTotal.inc({ mode, canary: "false" }, 0);
+    for (const outcome of GAME_OUTCOMES) m.gamesEndedTotal.inc({ mode, canary: "false", outcome }, 0);
+  }
 
   new client.Gauge({
     name: "game_rooms_active",

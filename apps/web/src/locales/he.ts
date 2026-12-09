@@ -191,6 +191,7 @@ export const he = {
    *   apps/game/src/app.ts         what the client address is used for: the per-pod connection cap
    *   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
    *   apps/game/src/log.ts         the game's logs (no address, nickname or answer in them)
+   *   apps/game/src/metrics.ts     the metrics: counts only, no label with a room, player, nickname, answer or address
    *   apps/web/nginx.conf          the web server's access log
    *   apps/web/src/session.ts      what the browser keeps
    *   deploy/apps/redis            Redis keeps nothing on disk

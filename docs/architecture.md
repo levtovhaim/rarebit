@@ -51,7 +51,7 @@ your checkout ──make──> images ──push──> local registry (localho
 GitHub (your branch) <──pull── Argo CD ──> Traefik, CloudNativePG, Postgres, Redis, migrate, validator, game, web,
                                            kube-prometheus-stack, dashboards, alerts, Kyverno, policies, KEDA
 phone or bots ──> 127.0.0.1:8090 ──> Traefik ──> web (/) and game (/socket.io)
-Prometheus ──scrape /metrics (ServiceMonitors)──> game, validator, web, Kyverno, KEDA ──> Grafana ("Game overview")
+Prometheus ──scrape /metrics (ServiceMonitors)──> game, validator, web, Kyverno, KEDA ──> Grafana ("Game overview", "Product")
 Prometheus ──rules (deploy/platform/alerts)──> Alertmanager ──> Slack (incoming webhook, a Secret)
                                                     └──Watchdog, every 1-2 min──> heartbeat check (a Secret) ──email when it stops
 SSM /rarebit/global/alerting/* ──External Secrets (prod only)──> the two Secrets in monitoring

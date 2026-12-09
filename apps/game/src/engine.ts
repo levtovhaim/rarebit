@@ -8,7 +8,7 @@ import { isBlocked } from "./filter/filter.js";
 import { filterCompact } from "./filter/normalize.js";
 import { playerId, roomCode, token, tokenHash } from "./ids.js";
 import type { Logger } from "./log.js";
-import type { Metrics } from "./metrics.js";
+import { roundLabel, type GameMode, type Metrics } from "./metrics.js";
 import { snapshot, type PendingAnswer, type Room, type RoomType, type RoundResult } from "./room.js";
 import {
   MAX_PLAYERS,
@@ -101,6 +101,11 @@ export function createEngine(d: EngineDeps) {
   const canVote = (r: Room, author: string) => r.players.some((p) => !isBot(p) && !p.left && p.id !== author);
   /** Whether this player left the game (ADR 0131): their answer is out of the round. */
   const hasLeft = (r: Room, id: string) => r.players.some((p) => p.id === id && p.left);
+  /** The product metrics' labels for a game (ADR 0141): how it's played, never who plays it. */
+  const gameLabels = (r: Room): { mode: GameMode; canary: string } => ({
+    mode: hasBots(r) ? "bots" : r.type,
+    canary: r.canary === true ? "true" : "false",
+  });
   /** When a seat was given up, for game_leaves_total (ADR 0131). */
   const leftWhen = (r: Room) => (r.round === 0 ? "lobby" : r.phase === "ended" ? "ended" : "game");
 
@@ -599,6 +604,9 @@ export function createEngine(d: EngineDeps) {
     if (!room) return;
     const when = leftWhen(room);
     if (counted) d.metrics.leavesTotal.inc({ when });
+    if (counted && when === "game") d.metrics.leavesInRoundTotal.inc({ ...gameLabels(room), round: roundLabel(room.round) });
+    // The last person out of a game in progress: it ends with no ranking (ADR 0141).
+    if (empty && when === "game") d.metrics.gamesEndedTotal.inc({ ...gameLabels(room), outcome: "abandoned" });
     if (when === "game") roomLog(room).info({ empty }, "a player left the game");
     if (empty) {
       await bestEffort("delete an empty room", code, d.store.deleteRoom(code));
@@ -665,6 +673,7 @@ export function createEngine(d: EngineDeps) {
     );
     if (!room) return;
     if (room.round === 1 && hasBots(room)) d.metrics.botGamesTotal.inc();
+    if (room.round === 1) d.metrics.gamesStartedTotal.inc(gameLabels(room));
     if (room.round === 1 && room.type === "public") {
       await bestEffort("close quick play", room.code, d.store.closeQuickplay(room.code));
       for (const p of room.players) if (!isBot(p)) d.metrics.matchmakingWaitSeconds.observe((now() - p.joinedAt) / 1000);
@@ -782,6 +791,7 @@ export function createEngine(d: EngineDeps) {
     // (ADR 0127), so the players' figures and dashboards aren't skewed by them.
     const bots = new Set(room.players.filter(isBot).map((p) => p.id));
     d.metrics.roundsTotal.inc();
+    d.metrics.roundsFinishedTotal.inc({ ...gameLabels(room), round: roundLabel(room.round) });
     for (const s of scored) {
       const label = s.verdict === "unknown" ? (s.accepted ? "accepted" : "rejected") : s.verdict;
       if (bots.has(s.playerId)) {
@@ -821,6 +831,10 @@ export function createEngine(d: EngineDeps) {
       same(r, seen) ? { ...r, phase: "ended", deadline: null, winners: winners(r.players) } : null,
     );
     if (!room) return;
+    // A game that never began (a room of bots alone before round 1) isn't one that ended.
+    if (room.round > 0) {
+      d.metrics.gamesEndedTotal.inc({ ...gameLabels(room), outcome: room.round >= room.maxRounds ? "completed" : "ended_early" });
+    }
     d.emit(room.code, "game:end", { winners: room.winners, standings: table(room) });
     roomLog(room).info({ winners: room.winners }, "game ended");
     broadcast(room);
