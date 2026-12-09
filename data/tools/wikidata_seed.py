@@ -97,6 +97,21 @@ SELECT DISTINCT ?label ?links WHERE {{
 }}"""
 
 
+def labeled(*kinds: str) -> str:
+    """Items of these kinds with a Hebrew label: given names and family names, which seldom have a
+    Hebrew article of their own."""
+    values = " ".join(f"wd:{k}" for k in kinds)
+    return f"""
+SELECT DISTINCT ?label ?links WHERE {{
+  ?item wdt:P31 ?kind . VALUES ?kind {{ {values} }}
+  {HE_LABEL} {LINKS}
+}}"""
+
+
+# Wikidata's classes of given names: male, female and unisex.
+MALE, FEMALE, UNISEX = "Q12308941", "Q11879590", "Q3409032"
+FAMILY_NAME = "Q101352"
+
 # Only categories whose output has been reviewed are here: a new one comes with its first reviewed
 # list and its exclusions.
 CATEGORIES_SPEC: dict[str, Category] = {
@@ -129,6 +144,11 @@ SELECT DISTINCT ?label ?links WHERE {{
     ), endpoint="qlever"),
     "animal": Category((taxa("Q729"),), endpoint="qlever"),
     "plant": Category((taxa("Q756"),), endpoint="qlever"),
+    # Names: a unisex name is a boy's and a girl's name; two words at most (ז'אן-פול, בן ציון).
+    "boy-name": Category((labeled(MALE, UNISEX),), endpoint="qlever", max_words=2),
+    "girl-name": Category((labeled(FEMALE, UNISEX),), endpoint="qlever", max_words=2),
+    "name": Category((labeled(MALE, FEMALE, UNISEX),), endpoint="qlever", max_words=2),
+    "surname": Category((labeled(FAMILY_NAME),), endpoint="qlever", max_words=2),
     # People with a Hebrew article: living ones are famous, the dead are historical figures.
     "famous": Category((
         f"""
