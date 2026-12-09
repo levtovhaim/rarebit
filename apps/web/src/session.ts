@@ -71,7 +71,7 @@ export function loadModeration(): Moderation {
 }
 
 /**
- * The keyboard the player chose for a round's answer on a touchscreen (ADR 0144): null until they choose,
+ * The keyboard the player chose for a round's answer on a touchscreen (ADR 0145): null until they choose,
  * which means the game's own. Kept across rooms and reloads; anything else stored there reads as no choice.
  */
 export function loadKeyboardChoice(): KeyboardChoice | null {

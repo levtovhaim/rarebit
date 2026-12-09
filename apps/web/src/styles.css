@@ -791,7 +791,7 @@ h2.lead {
   color: var(--graphite-soft);
 }
 
-/* ---- A round fits the screen above the keyboard (ADR 0144) -------------------------------- */
+/* ---- A round fits the screen above the keyboard (ADR 0145) -------------------------------- */
 
 /* The sheet is the visible part of the screen: its height and top follow the visual viewport (src/viewport.ts),
    so the phone's own keyboard, when it's up, sits below the sheet instead of over it. The top line, the
@@ -888,7 +888,7 @@ h2.lead {
   font-size: 15px;
 }
 
-/* ---- The game's keyboard (ADR 0144) -------------------------------------------------------- */
+/* ---- The game's keyboard (ADR 0145) -------------------------------------------------------- */
 
 /* A strip of the notebook at the bottom of the screen, ruled off from the sheet above. Its keys are paper
    caps edged in graphite; a key's whole cell takes a tap, the gaps between caps included. */

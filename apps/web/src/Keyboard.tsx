@@ -1,4 +1,4 @@
-// The game's Hebrew keys for a round's answer on a touchscreen (ADR 0144; what they type and when they show:
+// The game's Hebrew keys for a round's answer on a touchscreen (ADR 0145; what they type and when they show:
 // src/keys.ts). Fixed to the bottom of the screen like a phone's keyboard, the round's sheet above it.
 // The keys are buttons that never take the focus from the answer field (mousedown does nothing), so its
 // caret stays where the player put it; a screen reader's tap on a key types the same way.

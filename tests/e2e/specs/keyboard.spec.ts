@@ -1,4 +1,4 @@
-// Typing the answer on a phone (ADR 0144). On a touchscreen a round shows the game's own Hebrew keys at the
+// Typing the answer on a phone (ADR 0145). On a touchscreen a round shows the game's own Hebrew keys at the
 // bottom of the screen, and the round's header, letter, category, timer and answer field stay in view above
 // them, without moving as the player types. The keys type into the real field without taking its focus,
 // backspace deletes, held it keeps deleting. A player can switch to the phone's own keyboard, set up for a

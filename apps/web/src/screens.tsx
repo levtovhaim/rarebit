@@ -315,7 +315,7 @@ export function Lobby(props: ScreenProps) {
  * A round. The sheet fits the visible part of the screen (src/viewport.ts): the top line, the letter, the
  * category and the clock stay in view the whole round, above whichever keyboard is up; the answer part below
  * them scrolls inside itself if a small screen can't hold all of it. On a touchscreen the answer is typed on
- * the game's own keys (ADR 0144), unless the player chose the phone's keyboard.
+ * the game's own keys (ADR 0145), unless the player chose the phone's keyboard.
  */
 export function Round(props: ScreenProps) {
   const room = props.state.room!;

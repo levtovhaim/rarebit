@@ -199,7 +199,7 @@ export const he = {
     eliminatedTag: "נפסל/ה",
   },
   /**
-   * The game's own keyboard for a round's answer on a touchscreen (src/Keyboard.tsx, ADR 0144). The letter
+   * The game's own keyboard for a round's answer on a touchscreen (src/Keyboard.tsx, ADR 0145). The letter
    * rows are a Hebrew phone keyboard's, left to right as the keys sit (the Israeli standard layout, SI 1452,
    * final forms where it puts them), so fingers find them where they always are.
    */

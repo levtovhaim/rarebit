@@ -205,7 +205,7 @@ export function answerField(page: Page): Locator {
   return page.getByRole("textbox", { name: /ב־.׳$/ });
 }
 
-/** The game's own Hebrew keys, shown on a touchscreen during a round (ADR 0144). */
+/** The game's own Hebrew keys, shown on a touchscreen during a round (ADR 0145). */
 export function gameKeys(page: Page): Locator {
   return page.getByRole("group", { name: "מקלדת עברית" });
 }
