@@ -2,7 +2,8 @@
 //   rb:room:<code>            the room, as JSON, changed only by compare-and-set
 //   rb:room:<code>:t          playerId -> sha256 of the player's resume token
 //   rb:room:<code>:a:<round>  playerId -> answer
-//   rb:room:<code>:v:<round>  "<answer owner>:<voter>" -> 1 or 0
+//   rb:room:<code>:v:<round>  "<answer owner>:<voter>" -> 1 or 0; in quick play "<owner>:<voter>:<voter's address hash>"
+//   rb:room:<code>:ip         quick play only: playerId -> a hash of the seat's address, and "salt" -> the room's salt (ADR 0144)
 //   rb:room:<code>:r          "<reporter>:<reported player>" -> 1: the reports made in the room (ADR 0134)
 //   rb:deadlines              sorted set: room code by the epoch ms its phase ends
 //   rb:lease:<code>           which pod is advancing the room right now
@@ -17,6 +18,7 @@
 //
 // The keys aren't hash-tagged: this is written for one Redis, not Redis Cluster.
 import type { RedisClientType } from "redis";
+import { addressHash, addressSalt } from "./ids.js";
 import type { Room } from "./room.js";
 import type { CategoryInfo } from "./rules.js";
 
@@ -32,6 +34,7 @@ const CATEGORIES_TTL_MS = 3_600_000;
 
 const roomKey = (code: string) => `rb:room:${code}`;
 const tokensKey = (code: string) => `${roomKey(code)}:t`;
+const addressesKey = (code: string) => `${roomKey(code)}:ip`;
 
 // Creates the room and its first player's token together, so no player exists without one.
 const CREATE = `
@@ -42,16 +45,18 @@ return 1`;
 
 // Writes the room only if nobody changed it since it was read, moves its deadline in the same
 // step (so a pod that dies between the two can't leave a room without a timer), and keeps the
-// token hash alive as long as the room.
+// token hashes and quick play's address hashes alive as long as the room.
 const CAS = `
 local cur = redis.call('GET', KEYS[1])
 if cur ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 redis.call('PEXPIRE', KEYS[3], ARGV[3])
+redis.call('PEXPIRE', KEYS[4], ARGV[3])
 if ARGV[5] == '' then redis.call('ZREM', KEYS[2], ARGV[4]) else redis.call('ZADD', KEYS[2], ARGV[5], ARGV[4]) end
 return 1`;
 
-// A token for a room that exists, expiring with it: a guessed room code leaves nothing behind.
+// A token for a room that exists, expiring with it: a guessed room code leaves nothing behind. A seat's
+// address hash is written the same way.
 const SET_TOKEN = `
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl <= 0 then return 0 end
@@ -59,8 +64,17 @@ redis.call('HSET', KEYS[2], ARGV[1], ARGV[2])
 redis.call('PEXPIRE', KEYS[2], ttl)
 return 1`;
 
+// The room's salt for its address hashes (ADR 0144): the one given, unless the room has one already.
+// Nothing, once the room is gone.
+const ROOM_SALT = `
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl <= 0 then return false end
+redis.call('HSETNX', KEYS[2], 'salt', ARGV[1])
+redis.call('PEXPIRE', KEYS[2], ttl)
+return redis.call('HGET', KEYS[2], 'salt')`;
+
 const DELETE = `
-redis.call('DEL', KEYS[1], KEYS[2])
+redis.call('DEL', KEYS[1], KEYS[2], KEYS[4])
 redis.call('ZREM', KEYS[3], ARGV[1])
 return 1`;
 
@@ -87,7 +101,10 @@ redis.call('PEXPIRE', KEYS[2], ARGV[4])
 return 'ok'`;
 
 // The same for a vote: the voting phase, by Redis's clock; a voter still in the room, not the
-// answer's author; an unknown answer to vote on.
+// answer's author; an unknown answer to vote on. A voter's vote replaces their earlier one. In quick play
+// (ADR 0144), a vote from the address of the answer's author isn't counted ('author_address'), and one
+// from an address that already voted on the answer replaces that vote ('shared_address'): one vote per
+// address, the last. Each vote keeps the voter's address hash in its field, as it was when cast.
 const VOTE = `
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 'not_found' end
@@ -108,8 +125,28 @@ if r.pending ~= cjson.null then
   end
 end
 if not open then return 'not_found' end
-redis.call('HSET', KEYS[2], ARGV[3] .. ':' .. ARGV[1], ARGV[4])
+local mine = false
+if r.type == 'public' then mine = redis.call('HGET', KEYS[3], ARGV[1]) end
+local theirs = mine and redis.call('HGET', KEYS[3], ARGV[3])
+local prefix = ARGV[3] .. ':'
+local shared = false
+for _, f in ipairs(redis.call('HKEYS', KEYS[2])) do
+  if string.sub(f, 1, #prefix) == prefix then
+    local voter, at = string.match(string.sub(f, #prefix + 1), '^([^:]*):?(.*)$')
+    if voter == ARGV[1] then
+      redis.call('HDEL', KEYS[2], f)
+    elseif mine and mine ~= theirs and at == mine then
+      redis.call('HDEL', KEYS[2], f)
+      shared = true
+    end
+  end
+end
+if mine and mine == theirs then return 'author_address' end
+local field = prefix .. ARGV[1]
+if mine then field = field .. ':' .. mine end
+redis.call('HSET', KEYS[2], field, ARGV[4])
 redis.call('PEXPIRE', KEYS[2], ARGV[5])
+if shared then return 'shared_address' end
 return 'ok'`;
 
 // A lease: only one pod advances a room at a time. The claim also pushes the room's deadline
@@ -203,7 +240,7 @@ export function createStore(redis: Redis, opts: StoreOptions) {
     },
 
     async deleteRoom(code: string): Promise<void> {
-      await redis.eval(DELETE, { keys: [roomKey(code), tokensKey(code), DEADLINES], arguments: [code] });
+      await redis.eval(DELETE, { keys: [roomKey(code), tokensKey(code), DEADLINES, addressesKey(code)], arguments: [code] });
     },
 
     /**
@@ -218,7 +255,7 @@ export function createStore(redis: Redis, opts: StoreOptions) {
         const next = change(JSON.parse(raw) as Room);
         if (!next) return null;
         const written = await redis.eval(CAS, {
-          keys: [roomKey(code), DEADLINES, tokensKey(code)],
+          keys: [roomKey(code), DEADLINES, tokensKey(code), addressesKey(code)],
           arguments: [raw, JSON.stringify(next), String(ttlFor(next)), code, next.deadline === null ? "" : String(next.deadline)],
         });
         if (written === 1) {
@@ -240,6 +277,17 @@ export function createStore(redis: Redis, opts: StoreOptions) {
 
     async tokenHash(code: string, playerId: string): Promise<string | null> {
       return (await redis.hGet(tokensKey(code), playerId)) ?? null;
+    },
+
+    /**
+     * Keeps a quick-play seat's address for the vote (ADR 0144), as a hash salted per room, never the address.
+     * Expires with the room; does nothing once the room is gone.
+     */
+    async seatAddress(code: string, playerId: string, address: string): Promise<void> {
+      const keys = [roomKey(code), addressesKey(code)];
+      const salt = await redis.eval(ROOM_SALT, { keys, arguments: [addressSalt()] });
+      if (typeof salt !== "string") return;
+      await redis.eval(SET_TOKEN, { keys, arguments: [playerId, addressHash(salt, address)] });
     },
 
     /** Drops a player's token: a seat given up can't be resumed with it (ADR 0131). */
@@ -269,11 +317,14 @@ export function createStore(redis: Redis, opts: StoreOptions) {
       return new Map(Object.entries(await redis.hGetAll(`${roomKey(code)}:a:${round}`)));
     },
 
-    /** "ok", or the GameError code the vote is refused with. */
+    /**
+     * "ok"; "author_address" or "shared_address" for a quick-play vote taken but not counted, or counted in
+     * place of an earlier one from its address (ADR 0144); or the GameError code the vote is refused with.
+     */
     async acceptVote(code: string, round: number, voterId: string, ownerId: string, accept: boolean): Promise<string> {
       return String(
         await redis.eval(VOTE, {
-          keys: [roomKey(code), `${roomKey(code)}:v:${round}`],
+          keys: [roomKey(code), `${roomKey(code)}:v:${round}`, addressesKey(code)],
           arguments: [voterId, String(round), ownerId, accept ? "1" : "0", String(roomMs)],
         }),
       );
