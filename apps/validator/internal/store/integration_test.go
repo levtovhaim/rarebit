@@ -59,6 +59,13 @@ func TestMain(m *testing.M) {
 // freshDatabase creates an empty database and returns its URL.
 func freshDatabase(t *testing.T, ctx context.Context) string {
 	t.Helper()
+	return freshDatabaseWith(t, ctx, "")
+}
+
+// freshDatabaseWith creates an empty database with CREATE DATABASE's options (a collation, say) and
+// returns its URL.
+func freshDatabaseWith(t *testing.T, ctx context.Context, options string) string {
+	t.Helper()
 	base := os.Getenv("VALIDATOR_TEST_DATABASE_URL")
 	if base == "" {
 		t.Skip("VALIDATOR_TEST_DATABASE_URL isn't set (run make validator-integration)")
@@ -70,7 +77,7 @@ func freshDatabase(t *testing.T, ctx context.Context) string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
 	name := "validator_it_" + hex.EncodeToString(b)
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+options); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -288,6 +295,59 @@ func checkWordsLoaded(t *testing.T, ctx context.Context, conn *pgx.Conn, db *sto
 
 // The bots' answers (/v1/words): only the letter's entries of a live category, at most the
 // limit, each once, in an order that changes between calls, and each one a valid exact answer.
+// TestTiesGoByByteOrder: an answer as close to two entries gets the one first in byte order, as in
+// rarebit-cli, even in a database whose collation sorts them the other way. glibc's en_US.utf8 (the
+// local stack's Postgres) skips spaces and the geresh, so it puts בנימין before בן עמי and גאורג before
+// ג'אפר; CloudNativePG's databases use the C locale, which doesn't.
+func TestTiesGoByByteOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dbURL := freshDatabaseWith(t, ctx, " TEMPLATE template0 LOCALE_PROVIDER libc LOCALE 'en_US.utf8'")
+	conn, err := store.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	category := func(id string, words ...string) content.Category {
+		return content.Category{ID: id, Name: id, Kind: "regular",
+			Lists: []content.List{{Source: "test", License: "MIT", Words: words}}}
+	}
+	set := content.Set{Categories: []content.Category{
+		category("names", "בנימין", "בן עמי"),
+		category("people", "גאורג", "ג'אפר"),
+	}, Words: 4, SHA256: "ties"}
+	migrateAndLoad(t, ctx, conn, set)
+
+	// The database's own order is the other one, or this test couldn't tell the two apart.
+	var first string
+	if err := conn.QueryRow(ctx, "SELECT word FROM words WHERE category_id = 'names' ORDER BY word LIMIT 1").Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if first != "בנימין" {
+		t.Fatalf("this database's collation puts %q first; the test needs one that puts בנימין first", first)
+	}
+
+	db, err := store.Open(ctx, dbURL, 2, schemaVersion(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	v := validate.New(db, 64, 500)
+	for _, c := range []struct{ category, letter, answer, entry string }{
+		{"names", "ב", "בנימי", "בן עמי"}, // one edit from each entry
+		{"people", "ג", "גאור", "ג'אפר"},  // one edit from each entry
+	} {
+		out, err := v.Validate(ctx, c.category, c.letter, c.answer)
+		if err != nil || out.Result != validate.Valid || out.Match != "fuzzy" || out.Entry != c.entry {
+			t.Errorf("Validate(%s, %s, %s) = %+v, %v; want a fuzzy match on %s", c.category, c.letter, c.answer, out, err, c.entry)
+		}
+	}
+	// Two edits from each entry: unknown, and the suggestion is the one first in byte order.
+	if got, err := v.Suggest(ctx, "names", "ב", "בגימי"); err != nil || got != "בן עמי" {
+		t.Errorf("Suggest(names, ב, בגימי) = %q, %v; want בן עמי", got, err)
+	}
+}
+
 func TestRandomWords(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

@@ -185,8 +185,8 @@ Outcome check(const Category& category, std::string_view letter, std::string_vie
     return Outcome{"invalid", "wrong_letter", "", "", std::move(key)};
   }
 
-  // The entries are sorted by word, so the first hit is the one an ORDER BY word LIMIT 1 query
-  // returns (up to collation: the validator's Postgres orders by its collation, this by bytes).
+  // The entries are sorted by word in byte order, so the first hit is the one the validator's
+  // ORDER BY word COLLATE "C" LIMIT 1 returns, whatever its database's collation.
   for (const Entry& e : category.entries) {
     if (e.key == key) {
       return valid(e, "exact");

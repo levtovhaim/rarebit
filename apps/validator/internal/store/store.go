@@ -262,15 +262,22 @@ func (s *Store) Categories(ctx context.Context) ([]validate.Category, error) {
 	return out, nil
 }
 
-// FindByKey returns an entry whose normalized key equals key.
+// Entries are ordered by their bytes (COLLATE "C"), not by the database's collation: a tie between
+// entries then goes to the same one in every environment, and to the one rarebit-cli picks. A
+// linguistic collation such as glibc's en_US.utf8 skips spaces and punctuation, so it would put
+// בנימין before בן עמי, while a database created with the C locale (CloudNativePG's default) puts
+// them the other way.
+
+// FindByKey returns the entry first in byte order whose normalized key equals key.
 func (s *Store) FindByKey(ctx context.Context, category, key string) (string, bool, error) {
-	return s.one(ctx, "SELECT word FROM words WHERE category_id = $1 AND norm_key = $2 ORDER BY word LIMIT 1", category, key)
+	return s.one(ctx, `SELECT word FROM words WHERE category_id = $1 AND norm_key = $2 ORDER BY word COLLATE "C" LIMIT 1`, category, key)
 }
 
-// FindBySpellingKey returns an entry whose spelling key equals spellingKey, with its stored key.
+// FindBySpellingKey returns the entry first in byte order whose spelling key equals spellingKey,
+// with its stored key.
 func (s *Store) FindBySpellingKey(ctx context.Context, category, spellingKey string) (validate.Candidate, bool, error) {
 	var c validate.Candidate
-	err := s.pool.QueryRow(ctx, "SELECT word, norm_key FROM words WHERE category_id = $1 AND spelling_key = $2 ORDER BY word LIMIT 1",
+	err := s.pool.QueryRow(ctx, `SELECT word, norm_key FROM words WHERE category_id = $1 AND spelling_key = $2 ORDER BY word COLLATE "C" LIMIT 1`,
 		category, spellingKey).Scan(&c.Word, &c.Key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return validate.Candidate{}, false, nil
@@ -279,11 +286,11 @@ func (s *Store) FindBySpellingKey(ctx context.Context, category, spellingKey str
 }
 
 // FuzzyCandidates returns up to limit entries that start with firstLetter and whose keys have
-// minLen to maxLen letters.
+// minLen to maxLen letters, in byte order.
 func (s *Store) FuzzyCandidates(ctx context.Context, category, firstLetter string, minLen, maxLen, limit int) ([]validate.Candidate, error) {
 	rows, err := s.pool.Query(ctx, `SELECT word, norm_key FROM words
 		WHERE category_id = $1 AND first_letter = $2 AND key_letters BETWEEN $3 AND $4
-		ORDER BY word LIMIT $5`, category, firstLetter, minLen, maxLen, limit)
+		ORDER BY word COLLATE "C" LIMIT $5`, category, firstLetter, minLen, maxLen, limit)
 	if err != nil {
 		return nil, err
 	}
