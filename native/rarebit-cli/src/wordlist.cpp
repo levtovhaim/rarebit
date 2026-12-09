@@ -46,8 +46,10 @@ std::string read_file(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-Outcome valid(const std::string& word, std::string match, std::string key) {
-  return Outcome{"valid", "", std::move(match), word, std::move(key)};
+// A match answers with the key of the entry it matched, whatever the spelling (as the validator does):
+// the game counts answers with the same key as the same answer.
+Outcome valid(const Entry& e, std::string match) {
+  return Outcome{"valid", "", std::move(match), e.word, e.key};
 }
 
 }  // namespace
@@ -187,7 +189,7 @@ Outcome check(const Category& category, std::string_view letter, std::string_vie
   // returns (up to collation: the validator's Postgres orders by its collation, this by bytes).
   for (const Entry& e : category.entries) {
     if (e.key == key) {
-      return valid(e.word, "exact", std::move(key));
+      return valid(e, "exact");
     }
   }
   const std::size_t letters = utf8::rune_count(key);
@@ -195,7 +197,7 @@ Outcome check(const Category& category, std::string_view letter, std::string_vie
     const std::string spelling = hn::spelling_key(answer);
     for (const Entry& e : category.entries) {
       if (!e.spelling_key.empty() && e.spelling_key == spelling) {
-        return valid(e.word, "variant", std::move(key));
+        return valid(e, "variant");
       }
     }
   }
@@ -209,7 +211,7 @@ Outcome check(const Category& category, std::string_view letter, std::string_vie
         break;
       }
       if (hn::match_keys(key, e.key) == hn::MatchKind::fuzzy) {
-        return valid(e.word, "fuzzy", std::move(key));
+        return valid(e, "fuzzy");
       }
     }
   }

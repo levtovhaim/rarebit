@@ -70,7 +70,7 @@ struct Outcome {
   std::string reason;  // invalid: too_long, empty, wrong_letter
   std::string match;   // valid: exact, variant, fuzzy
   std::string entry;   // valid: the entry that matched
-  std::string key;     // the answer's comparison key
+  std::string key;     // the comparison key: for valid, the matched entry's; otherwise the answer's own
 };
 
 // Checks answer for letter in category. Throws RequestError for a letter that isn't one of the 22.

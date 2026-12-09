@@ -33,7 +33,7 @@ The answer comes back `valid`, `invalid` or `unknown`. The game sends unknown an
 | `invalid` | `reason`: `wrong_letter`, `empty` (nothing left after normalizing) or `too_long` | ישראל for the letter ב → `wrong_letter` |
 | `unknown` | | not in the list |
 
-Every response carries `key`, the answer's normalized form (empty for `too_long`). The lookup order is the one the library's README prescribes: exact, then variant, then fuzzy among entries with the same first letter and a length within one (at most `VALIDATOR_FUZZY_CANDIDATES` of them, see Configuration). That's up to four indexed queries per answer, the category check included.
+Every response carries `key`, the key the game compares answers by. For `valid`, it's the key of the entry that matched, so a `variant` or a `fuzzy` match gets the key its entry's correct spelling gets, and the two share their points in a game. For any other result, it's the answer's own normalized form (empty for `too_long`). The lookup order is the one the library's README prescribes: exact, then variant, then fuzzy among entries with the same first letter and a length within one (at most `VALIDATOR_FUZZY_CANDIDATES` of them, see Configuration). That's up to four indexed queries per answer, the category check included.
 
 Errors from `/v1/validate` are JSON, `{"error": "<code>", "message": "..."}`:
 

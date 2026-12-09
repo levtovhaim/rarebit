@@ -134,6 +134,7 @@ TEST(WordlistCheck, SpellingVariant) {
   EXPECT_EQ(o.result, "valid");
   EXPECT_EQ(o.match, "variant");
   EXPECT_EQ(o.entry, "תרנגול");
+  EXPECT_EQ(o.key, "תרנגול");  // the entry's key, as its correct spelling gets
 }
 
 TEST(WordlistCheck, OneEditTypo) {
@@ -141,6 +142,7 @@ TEST(WordlistCheck, OneEditTypo) {
   EXPECT_EQ(o.result, "valid");
   EXPECT_EQ(o.match, "fuzzy");
   EXPECT_EQ(o.entry, "ג'ירפה");
+  EXPECT_EQ(o.key, "גירפה");  // the entry's key, as its correct spelling gets
   // Under 4 letters there's no typo match: one edit is too much of a short word.
   EXPECT_EQ(check("כ", "כלא").result, "unknown");
 }

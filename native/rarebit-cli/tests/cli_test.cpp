@@ -53,7 +53,7 @@ TEST(CliCheck, NotValidExitsOne) {
 
 TEST(CliCheck, TextOutput) {
   const Result r = run({"check", "--data", kData, "animal", "ת", "תרנגל"});
-  EXPECT_EQ(r.out, "valid: spelling variant of \"תרנגול\"\nkey: תרנגל\n");
+  EXPECT_EQ(r.out, "valid: spelling variant of \"תרנגול\"\nkey: תרנגול\n");
   EXPECT_EQ(run({"check", "--data", kData, "animal", "ח", "חמור"}).out,
             "unknown: not in the word lists; in a game, the room votes on it\nkey: חמור\n");
   EXPECT_EQ(run({"check", "--data", kData, "animal", "ח", "כלב"}).out, "invalid: doesn't start with ח\nkey: כלב\n");
