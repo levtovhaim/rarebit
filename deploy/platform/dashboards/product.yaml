@@ -1,0 +1,108 @@
+# The "Product" Grafana dashboard (ADR 0141): how many games start, how many get to the end, and where players
+# drop off, from the game's anonymous counters (apps/game/README.md → Metrics). Counts only: no panel can show a
+# room, a player or an answer, because no metric has them. Every query leaves the canary's games out
+# (canary!="true"), so they don't count as players' games once the canary marks its rooms.
+# Prometheus lives in the cluster, so these numbers go with it when the platform is taken down: they cover the
+# time it's up. A rate over $__range counts games across the whole window; a game still running at its end
+# counts as started, not yet as ended.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-product
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/part-of: rarebit
+data:
+  product.json: |
+    {
+      "title": "Product",
+      "uid": "rarebit-product",
+      "tags": ["rarebit"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "refresh": "1m",
+      "time": { "from": "now-24h", "to": "now" },
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "Games started",
+          "description": "Games whose first round began, in the time range: private, quick play and against bots",
+          "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "instant": true,
+            "expr": "sum(increase(game_games_started_total{canary!=\"true\"}[$__range]))" }]
+        },
+        {
+          "id": 2, "type": "stat", "title": "Completed",
+          "description": "Games that played every round, out of the games started in the time range",
+          "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 0 }, "overrides": [] },
+          "targets": [{ "refId": "A", "instant": true,
+            "expr": "sum(increase(game_games_ended_total{canary!=\"true\", outcome=\"completed\"}[$__range])) / sum(increase(game_games_started_total{canary!=\"true\"}[$__range]))" }]
+        },
+        {
+          "id": 3, "type": "stat", "title": "Ended early",
+          "description": "Games that went to the final ranking before the last round: at most one player still in (the others left or were out on strikes), or no person left in a game with bots",
+          "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 0 }, "overrides": [] },
+          "targets": [{ "refId": "A", "instant": true,
+            "expr": "sum(increase(game_games_ended_total{canary!=\"true\", outcome=\"ended_early\"}[$__range])) / sum(increase(game_games_started_total{canary!=\"true\"}[$__range]))" }]
+        },
+        {
+          "id": 4, "type": "stat", "title": "Abandoned",
+          "description": "Games the last person left during play: no final ranking",
+          "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 0 }, "overrides": [] },
+          "targets": [{ "refId": "A", "instant": true,
+            "expr": "sum(increase(game_games_ended_total{canary!=\"true\", outcome=\"abandoned\"}[$__range])) / sum(increase(game_games_started_total{canary!=\"true\"}[$__range]))" }]
+        },
+        {
+          "id": 5, "type": "timeseries", "title": "Games started per hour, by mode",
+          "description": "private: by room code; public: quick play with people; bots: any game with bots in it",
+          "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "legendFormat": "{{mode}}",
+            "expr": "sum by (mode) (rate(game_games_started_total{canary!=\"true\"}[$__rate_interval])) * 3600" }]
+        },
+        {
+          "id": 6, "type": "timeseries", "title": "Games ended per hour, by outcome",
+          "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "legendFormat": "{{outcome}}",
+            "expr": "sum by (outcome) (rate(game_games_ended_total{canary!=\"true\"}[$__rate_interval])) * 3600" }]
+        },
+        {
+          "id": 7, "type": "bargauge", "title": "Games that finished each round",
+          "description": "Out of the games started in the time range: the drop from one round to the next is the games that stopped there. Rounds after the 10th share one bar.",
+          "gridPos": { "x": 0, "y": 12, "w": 12, "h": 10 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "options": { "orientation": "horizontal", "displayMode": "basic", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
+          "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 0, "min": 0, "max": 1 }, "overrides": [] },
+          "targets": [{ "refId": "A", "legendFormat": "round {{round}}",
+            "expr": "sum by (round) (increase(game_rounds_finished_total{canary!=\"true\"}[$__range])) / scalar(sum(increase(game_games_started_total{canary!=\"true\"}[$__range])))" }]
+        },
+        {
+          "id": 8, "type": "bargauge", "title": "Players who left, by round",
+          "description": "Seats given up during a game (the leave button), by the round the game was in",
+          "gridPos": { "x": 12, "y": 12, "w": 12, "h": 10 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "options": { "orientation": "horizontal", "displayMode": "basic", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
+          "fieldConfig": { "defaults": { "decimals": 0, "min": 0 }, "overrides": [] },
+          "targets": [{ "refId": "A", "legendFormat": "round {{round}}",
+            "expr": "sum by (round) (increase(game_leaves_in_round_total{canary!=\"true\"}[$__range]))" }]
+        },
+        {
+          "id": 9, "type": "bargauge", "title": "Completed, by mode",
+          "description": "Games that played every round, out of the games of that mode started in the time range",
+          "gridPos": { "x": 0, "y": 22, "w": 12, "h": 6 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "options": { "orientation": "horizontal", "displayMode": "basic", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
+          "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 0, "min": 0, "max": 1 }, "overrides": [] },
+          "targets": [{ "refId": "A", "legendFormat": "{{mode}}",
+            "expr": "sum by (mode) (increase(game_games_ended_total{canary!=\"true\", outcome=\"completed\"}[$__range])) / sum by (mode) (increase(game_games_started_total{canary!=\"true\"}[$__range]))" }]
+        }
+      ]
+    }

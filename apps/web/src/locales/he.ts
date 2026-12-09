@@ -207,6 +207,7 @@ export const he = {
    *   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
    *   apps/game/src/log.ts         the game's logs (no address; nicknames and an answer only in a report)
    *   apps/game/src/engine.ts      report(): the fields of a player report's log line (ADR 0134)
+   *   apps/game/src/metrics.ts     the metrics: counts only, no label with a room, player, nickname, answer or address
    *   apps/web/nginx.conf          the web server's access log
    *   apps/web/src/session.ts      what the browser keeps (the seat, the nickname, whom it muted or reported)
    *   deploy/apps/redis            Redis keeps nothing on disk
