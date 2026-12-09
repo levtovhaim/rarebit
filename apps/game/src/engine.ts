@@ -785,12 +785,14 @@ export function createEngine(d: EngineDeps) {
 
     // The canary's rounds (ADR 0140) have a counter of their own, and nothing else: their answers would skew
     // the players' figures, and the rarity the pipeline computes from the stream.
-    if (room.synthetic) {
-      d.metrics.syntheticRoundsTotal.inc();
-      d.emit(room.code, "round:results", { ...result, standings: table(room), serverNow: now() });
-      broadcast(room);
-      return;
-    }
+    if (room.synthetic) d.metrics.syntheticRoundsTotal.inc();
+    else await countAndRecord(room, scored, result);
+    d.emit(room.code, "round:results", { ...result, standings: table(room), serverNow: now() });
+    broadcast(room);
+  }
+
+  /** A players' round, once its result is written: its counters, and its answers to the stream. */
+  async function countAndRecord(room: Room, scored: Scored[], result: RoundResult): Promise<void> {
     // Counted once, after the round's result is written. Bots' answers have counters of their own
     // (ADR 0127), so the players' figures and dashboards aren't skewed by them.
     const bots = new Set(room.players.filter(isBot).map((p) => p.id));
@@ -824,8 +826,6 @@ export function createEngine(d: EngineDeps) {
         })),
       ),
     );
-    d.emit(room.code, "round:results", { ...result, standings: table(room), serverNow: now() });
-    broadcast(room);
   }
 
   /** After the last round's results: the final ranking. Winners are decided here, from the final totals. */

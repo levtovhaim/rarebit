@@ -1,0 +1,8 @@
+# One of the origins the game allows on kind (deploy/envs/kind/game/values.yaml).
+extraEnv:
+  - name: BOTS_ORIGIN
+    value: http://127.0.0.1:8090
+
+# Prometheus scrapes /metrics here, for the canary's alerts (ADR 0140).
+serviceMonitor:
+  enabled: true

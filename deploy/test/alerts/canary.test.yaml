@@ -1,0 +1,170 @@
+# Unit tests for deploy/platform/alerts/canary.yaml (promtool test rules, run by deploy/test/alerts.sh): each alert
+# fires on the failure it's for, stays quiet on what's normal around it, and stays quiet while the environment is
+# taken down (Argo CD's application controller at 0 replicas: env.sh down's first step).
+rule_files:
+  - canary.yaml
+evaluation_interval: 1m
+tests:
+  # GameCanaryFailing: a canary that has passed games fails one at minute 11 and another at minute 17, then passes
+  # again at minute 28. Firing a minute after the second failure, quiet again once a game passes.
+  - interval: 1m
+    input_series:
+      - series: 'canary_consecutive_failures{namespace="rarebit", pod="canary-5d9c7b-x2x7q"}'
+        values: "0x10 1x5 2x10 0x10"
+      - series: 'canary_games_total{namespace="rarebit", pod="canary-5d9c7b-x2x7q", result="ok"}'
+        values: "3x38"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x38"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GameCanaryFailing
+        exp_alerts: [] # one failed game
+      - eval_time: 17m
+        alertname: GameCanaryFailing
+        exp_alerts: [] # pending: under a minute
+      - eval_time: 18m
+        alertname: GameCanaryFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: rarebit
+            exp_annotations:
+              summary: "The canary's last 2 games in rarebit failed: players' games are probably failing too."
+              description: "The synthetic canary played games against the game's Service and they failed one after another. Its log's game lines say how (failure)."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanaryfailing
+      - eval_time: 30m
+        alertname: GameCanaryFailing
+        exp_alerts: [] # a game passed
+
+  # A new environment: the canary starts before the game can play, and its games fail until it can. Quiet: it has
+  # never passed a game (GameCanaryNoSuccess is for one that never does).
+  - interval: 1m
+    input_series:
+      - series: 'canary_consecutive_failures{namespace="rarebit", pod="canary-5d9c7b-x2x7q"}'
+        values: "0 1 1 2 3 4 5x20"
+      - series: 'canary_games_total{namespace="rarebit", pod="canary-5d9c7b-x2x7q", result="ok"}'
+        values: "0x25"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x25"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GameCanaryFailing
+        exp_alerts: []
+
+  # The nightly teardown: the canary's games fail from minute 0, Argo CD's controller goes to 0 at minute 6 and
+  # the game is deleted under the canary. Firing before the teardown, quiet from its first step on.
+  - interval: 1m
+    input_series:
+      - series: 'canary_consecutive_failures{namespace="rarebit", pod="canary-5d9c7b-x2x7q"}'
+        values: "2x30"
+      - series: 'canary_games_total{namespace="rarebit", pod="canary-5d9c7b-x2x7q", result="ok"}'
+        values: "4x30"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x5 0x25"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GameCanaryFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: rarebit
+            exp_annotations:
+              summary: "The canary's last 2 games in rarebit failed: players' games are probably failing too."
+              description: "The synthetic canary played games against the game's Service and they failed one after another. Its log's game lines say how (failure)."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanaryfailing
+      - eval_time: 10m
+        alertname: GameCanaryFailing
+        exp_alerts: []
+
+  # GameCanaryNoSuccess: the canary's last success (or its start) at minute 0, and none since. Over 20 minutes at
+  # minute 21, firing 2 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'canary_last_success_timestamp_seconds{namespace="rarebit", pod="canary-5d9c7b-x2x7q"}'
+        values: "0x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GameCanaryNoSuccess
+        exp_alerts: [] # exactly 20 minutes
+      - eval_time: 22m
+        alertname: GameCanaryNoSuccess
+        exp_alerts: [] # pending
+      - eval_time: 23m
+        alertname: GameCanaryNoSuccess
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: rarebit
+            exp_annotations:
+              summary: "No canary game in rarebit has finished correctly for 23m 0s."
+              description: "The synthetic canary hasn't seen a whole game end correctly for more than 20 minutes: games fail, hang, or never start."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanarynosuccess
+
+  # A canary whose games pass, one every 6 minutes: its last success is never 20 minutes old. Quiet.
+  - interval: 1m
+    input_series:
+      - series: 'canary_last_success_timestamp_seconds{namespace="rarebit", pod="canary-5d9c7b-x2x7q"}'
+        values: "0x5 360x5 720x5 1080x5 1440x5 1800x5 2160x5"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: GameCanaryNoSuccess
+        exp_alerts: []
+
+  # The teardown again: no success for 40 minutes, while Argo CD's controller is at 0. Quiet.
+  - interval: 1m
+    input_series:
+      - series: 'canary_last_success_timestamp_seconds{namespace="rarebit", pod="canary-5d9c7b-x2x7q"}'
+        values: "0x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: GameCanaryNoSuccess
+        exp_alerts: []
+
+  # GameCanaryDown: every scrape of the canary fails from minute 0. Firing at minute 30.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="canary", namespace="rarebit", pod="canary-5d9c7b-x2x7q"}'
+        values: "0x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: GameCanaryDown
+        exp_alerts: [] # pending
+      - eval_time: 30m
+        alertname: GameCanaryDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: canary
+              namespace: rarebit
+            exp_annotations:
+              summary: "Prometheus hasn't scraped the canary for 30 minutes: the game's canary alerts can't fire."
+              description: "No successful scrape of the canary in namespace rarebit: its pod isn't running, its /metrics doesn't answer, or its ServiceMonitor is gone. Until it's back, a broken game is found by players."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanarydown
+
+  # Scraped: quiet. And the canary gone during the teardown (its target deleted, the controller at 0): quiet too.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="canary", namespace="rarebit", pod="canary-5d9c7b-x2x7q"}'
+        values: "1x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: GameCanaryDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: GameCanaryDown
+        exp_alerts: []

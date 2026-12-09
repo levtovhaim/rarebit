@@ -1,0 +1,69 @@
+# The synthetic canary's alerts (docs/runbooks/canary.md, ADR 0140): the bots in the cluster play one marked game
+# after another against the game's Service, and these fire on what they report. Each alert's runbook_url names its
+# section of the runbook, and deploy/test/alerts.sh checks that the section exists and that each alert both fires
+# and stays quiet in a unit test (deploy/test/alerts/canary.test.yaml).
+#
+# None fires while the environment is being taken down: env.sh down first scales Argo CD's application controller to
+# 0 (so nothing it deletes comes back), then deletes the services, the canary and the game among them. A controller
+# at 0 replicas is that teardown, so the nightly one (ADR 0075) pages nobody. The canary runs in prod and on kind,
+# never in a preview.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: canary
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: rarebit
+  annotations:
+    # Its kind comes from kube-prometheus-stack's CRDs: a first sync before they exist skips it, then retries.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    - name: canary
+      rules:
+        # Two canary games in a row failed, in a canary that had finished one: what a player in a game would have
+        # just met (a round that stalls, scores that don't add up, a pod that lost them). Games last about
+        # 5 minutes with a minute between them, and a stalled round fails its game 30 s past its deadline, so
+        # this fires within about two games of the break. Only once a game has passed since the canary started:
+        # while a new environment comes up its games fail until the game can play, and a canary that never
+        # finishes one is GameCanaryNoSuccess's.
+        - alert: GameCanaryFailing
+          expr: |
+            max by (namespace) (canary_consecutive_failures) >= 2
+              and on (namespace) max by (namespace) (canary_games_total{result="ok"}) > 0
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The canary's last {{ $value }} games in {{ $labels.namespace }} failed: players' games are probably failing too."
+            description: "The synthetic canary played games against the game's Service and they failed one after another. Its log's game lines say how (failure)."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanaryfailing
+        # No canary game has finished correctly for 20 minutes (about three games' worth), or since the canary
+        # started 20 minutes ago: games that hang until their timeout, a canary that can't connect, a new
+        # environment whose game never became playable.
+        - alert: GameCanaryNoSuccess
+          expr: |
+            time() - max by (namespace) (canary_last_success_timestamp_seconds) > 20 * 60
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No canary game in {{ $labels.namespace }} has finished correctly for {{ $value | humanizeDuration }}."
+            description: "The synthetic canary hasn't seen a whole game end correctly for more than 20 minutes: games fail, hang, or never start."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanarynosuccess
+        # Prometheus can't scrape the canary: without it, the two alerts above can't fire. 30 minutes: a new
+        # environment's canary starts after Prometheus, and a node replaced under it is back in a minute or two.
+        # A ticket, not a page: the game itself may be fine.
+        - alert: GameCanaryDown
+          expr: |
+            absent(up{job="canary", namespace="rarebit"} == 1)
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Prometheus hasn't scraped the canary for 30 minutes: the game's canary alerts can't fire."
+            description: "No successful scrape of the canary in namespace rarebit: its pod isn't running, its /metrics doesn't answer, or its ServiceMonitor is gone. Until it's back, a broken game is found by players."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md#gamecanarydown

@@ -724,8 +724,10 @@ assert "previews.yaml: the services' set uses project previews" \
 # shellcheck disable=SC2016 # the template's own $svc, matched literally
 listed="$(yq ea 'select(.metadata.name == "previews") | .spec.templatePatch' "$previews_file" |
   grep -oE 'range \$svc := list( "[a-z0-9-]+")+' | grep -oE '"[a-z0-9-]+"' | tr -d '"' | sort | tr '\n' ' ')"
-assert "previews.yaml: a preview runs every service in deploy/apps (${listed:-none})" \
-  test "$listed" = "$(printf '%s\n' "${services[@]}" | sort | tr '\n' ' ')"
+# All but the canary (ADR 0140): a preview's games are its pull request's checks and the arena's, and its alerts page
+# nobody, so a canary there would only take a pod of its quota.
+assert "previews.yaml: a preview runs every service in deploy/apps but the canary (${listed:-none})" \
+  test "$listed" = "$(printf '%s\n' "${services[@]}" | grep -vx canary | sort | tr '\n' ' ')"
 assert "projects.yaml: previews takes the shared chart's workloads only, nothing cluster-wide, into pr-* only" \
   yq ea -e 'select(.kind == "AppProject" and .metadata.name == "previews") | ((.spec.clusterResourceWhitelist | length == 0) and
     (([.spec.namespaceResourceWhitelist[] | .group + "/" + .kind] | sort | join(",")) == "/Service,/ServiceAccount,apps/Deployment,batch/Job,policy/PodDisruptionBudget") and
@@ -1046,11 +1048,32 @@ else
   bad "web didn't render, so its timing wasn't checked"
 fi
 
+# The canary (ADR 0140): the bots image, long-running. Nothing routes to it (Prometheus scrapes it), so no pause
+# before SIGTERM; the stop cuts its game short and waits out the bots' calls in flight (5 s acknowledgement timeout
+# each, BOTS_ACK_TIMEOUT), a few in a row at most. It plays against the game's own Service, never the ALB (the
+# per-address limits), and serves /metrics on the port the chart exposes.
+if has canary; then
+  grace="$(timing canary '.terminationGracePeriodSeconds')"
+  pre="$(timing canary '.containers[0].lifecycle.preStop.sleep.seconds // 0')"
+  canary_env() { timing canary ".containers[0].env[] | select(.name == \"$1\") | .value"; }
+  assert "canary: readiness on /readyz, liveness on /healthz" \
+    test "$(timing canary '.containers[0] | .readinessProbe.httpGet.path + " " + .livenessProbe.httpGet.path')" = "/readyz /healthz"
+  assert "canary: no preStop pause (nothing routes to it)" test "$pre" -eq 0
+  assert "canary: the grace period ($grace s) outlasts a stop: 4 calls of 5 s in a row" test "$grace" -ge 20
+  assert "canary: runs the bots image's canary mode" \
+    test "$(timing canary '.containers[0].args | join(" ")') $(yq '.image.repository' "$apps/canary/values.yaml")" = "canary rarebit/bots"
+  assert "canary: plays against the game's Service (BOTS_URL $(canary_env BOTS_URL))" test "$(canary_env BOTS_URL)" = http://game:8080
+  assert "canary: serves /metrics on the container's port (BOTS_PORT $(canary_env BOTS_PORT))" \
+    test "$(canary_env BOTS_PORT)" = "$(timing canary '.containers[0].ports[0].containerPort')"
+else
+  bad "canary didn't render, so its timing wasn't checked"
+fi
+
 # Every other service of ours that serves, as plat new-service makes them (ADR 0102): the template's settings and
 # defaults (apps/<name>/README.md → Settings the deployment must get right). A service with other settings gets
 # rules of its own, like the ones above, and its name in this list.
 for svc in "${services[@]}"; do
-  case "$svc" in game | validator | web | redis) continue ;; esac
+  case "$svc" in game | validator | web | redis | canary) continue ;; esac
   ours "$svc" && [ "$(yq '.mode // "deployment"' "$apps/$svc/values.yaml")" = deployment ] || continue
   if has "$svc"; then
     grace="$(timing "$svc" '.terminationGracePeriodSeconds')"
