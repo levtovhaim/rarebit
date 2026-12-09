@@ -188,7 +188,7 @@ for env in "${environments[@]}"; do
     assert "$id: the add-on and namespace are Kubernetes names" \
       yq -e '(.addon | test("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")) and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))' "$f"
     assert "$id: no service has the add-on's name" test ! -d "$apps/$addon"
-    assert "$id: project $project is platform, karpenter, keda, rarebit-platform or policies" bash -c "[[ '$project' =~ ^(platform|karpenter|keda|rarebit-platform|policies)\$ ]]"
+    assert "$id: project $project is platform, karpenter, keda, logging, rarebit-platform or policies" bash -c "[[ '$project' =~ ^(platform|karpenter|keda|logging|rarebit-platform|policies)\$ ]]"
     assert "$id: project $project allows namespace $(yq '.namespace' "$f")" bash -c \
       "yq 'select(.metadata.name == \"$project\") | .spec.destinations[].namespace' '$projects' | grep -qx \"\$(yq '.namespace' '$f')\""
     assert "$id: a chart or a folder of manifests, not both" \
@@ -441,6 +441,30 @@ done
 # KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
 # HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
 # read of the API server's client CA. Anything else of KEDA's there would land in the cluster's own namespace.
+# project_lists_kinds <id> <project> <rendered file...>: each kind the files render, namespaced or cluster-wide, is in
+# the project's lists, which are what Argo CD syncs.
+project_lists_kinds() {
+  local id=$1 project=$2 allowed kinds unlisted
+  shift 2
+  # Both lists inside the select: "," binds looser than "|", so a bare second list would be every project's
+  allowed="$(yq "select(.metadata.name == \"$project\") | ((.spec.namespaceResourceWhitelist[] | \"namespaced \" + .group + \"/\" + .kind),
+    (.spec.clusterResourceWhitelist[] | \"cluster \" + .group + \"/\" + .kind))" "$projects")"
+  # "<scope> <group>/<kind>" for each kind it renders. A chart may leave a namespaced object's namespace out (Argo CD
+  # puts it in the Application's), so the scope comes from Kubernetes' cluster-scoped kinds, not from the object.
+  # Read on its own first: an empty list would pass as "nothing unlisted". (yq, not yq ea: with every document at
+  # once, "+" pairs each one's fields with every other's.)
+  local cluster_kinds=" APIService ClusterRole ClusterRoleBinding CustomResourceDefinition IngressClass MutatingWebhookConfiguration Namespace PersistentVolume PriorityClass StorageClass ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding ValidatingWebhookConfiguration "
+  kinds="$(yq -N 'select(.kind != null) | (.apiVersion + " " + .kind)' "$@" |
+    while read -r api kind; do
+      group=""
+      [[ $api == */* ]] && group="${api%/*}"
+      if [[ $cluster_kinds == *" $kind "* ]]; then echo "cluster $group/$kind"; else echo "namespaced $group/$kind"; fi
+    done | sort -u)"
+  unlisted="$(grep -vxF -f <(printf '%s\n' "$allowed") <<<"$kinds")"
+  # shellcheck disable=SC2016 # the inner bash's own $1 and $2, not this shell's
+  assert "$id: its project lists every kind it renders ($(grep -c . <<<"$kinds") kinds)${unlisted:+ (not: $(tr '\n' ';' <<<"$unlisted"))}" \
+    bash -c '[ -n "$1" ] && [ -z "$2" ]' _ "$kinds" "$unlisted"
+}
 keda_renders=0
 for out in "$tmp"/addon_*_keda.yaml; do
   [ -e "$out" ] || continue
@@ -492,27 +516,135 @@ for out in "$tmp"/addon_*_keda.yaml; do
     test "$pdb" = "keda-operator-metrics-apiserver 1 keda-operator-metrics-apiserver"
   # Argo CD syncs only the kinds a project lists: each kind KEDA renders, namespaced or cluster-wide, is in the keda
   # project's lists. (A kind missing there passes every check above and fails the sync.)
-  allowed="$(yq 'select(.metadata.name == "keda") | (.spec.namespaceResourceWhitelist[] | "namespaced " + .group + "/" + .kind),
-    (.spec.clusterResourceWhitelist[] | "cluster " + .group + "/" + .kind)' "$projects")"
-  # "<scope> <group>/<kind>" for each kind it renders. A chart may leave a namespaced object's namespace out (Argo CD
-  # puts it in the Application's), so the scope comes from Kubernetes' cluster-scoped kinds, not from the object.
-  # Read on its own first: an empty list would pass as "nothing unlisted". (yq, not yq ea: with every document at
-  # once, "+" pairs each one's fields with every other's.)
-  cluster_kinds=" APIService ClusterRole ClusterRoleBinding CustomResourceDefinition IngressClass MutatingWebhookConfiguration Namespace PersistentVolume PriorityClass StorageClass ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding ValidatingWebhookConfiguration "
-  kinds="$(yq -N 'select(.kind != null) | (.apiVersion + " " + .kind)' "$out" |
-    while read -r api kind; do
-      group=""
-      [[ $api == */* ]] && group="${api%/*}"
-      if [[ $cluster_kinds == *" $kind "* ]]; then echo "cluster $group/$kind"; else echo "namespaced $group/$kind"; fi
-    done | sort -u)"
-  unlisted="$(grep -vxF -f <(printf '%s\n' "$allowed") <<<"$kinds")"
-  # shellcheck disable=SC2016 # the inner bash's own $1 and $2, not this shell's
-  assert "$env/keda: its project lists every kind it renders ($(grep -c . <<<"$kinds") kinds)${unlisted:+ (not: $(tr '\n' ';' <<<"$unlisted"))}" \
-    bash -c '[ -n "$1" ] && [ -z "$2" ]' _ "$kinds" "$unlisted"
+  project_lists_kinds "$env/keda" keda "$out"
 done
 for env in "${environments[@]}"; do
   has_keda "$env" && assert "$env: KEDA rendered and checked" test -e "$tmp/addon_${env}_keda.yaml"
 done
+# Logs (ADR 0139): Alloy reads the game's and the validator's logs through the Kubernetes API and sends them to
+# Loki. The privacy notice (apps/web/src/locales/he.ts, legal) says which pods' logs are collected and for how
+# long, so the render must say the same. Alloy's rights are one Role in rarebit (list pods, read their logs),
+# bound to it alone, and neither chart has anything cluster-wide. Loki has no authentication (one tenant), so
+# its NetworkPolicy is what keeps everyone but Alloy, Grafana and Prometheus out.
+# selector <jq of one object> <file...>: that object's pod selector, as one line of JSON; nothing when it has
+# matchExpressions too (one that no pod meets selects no pod, and leaves open the pod it was meant for)
+selector() { yq ea -N -o=json -I=0 "select($1) | .spec.podSelector | select(has(\"matchExpressions\") | not) | .matchLabels" "${@:2}"; }
+# pod_labels <jq of one workload> <file...>: its pods' labels, as one line of JSON
+pod_labels() { yq ea -N -o=json -I=0 "select($1) | .spec.template.metadata.labels" "${@:2}"; }
+# matches <selector JSON> <labels JSON>: the selector names a label or more, and the pod has each of them
+matches() {
+  [ -n "$1" ] && [ -n "$2" ] && jq -en --argjson s "$1" --argjson l "$2" '($s | length > 0) and ($s | to_entries | all(.value == $l[.key]))' >/dev/null
+}
+# ingress <jq of one NetworkPolicy> <file>: its ingress rules, sorted, each "<peers>@<ports>". A peer is
+# "<namespace>/<app.kubernetes.io/name>" (logging, its own namespace, for a pod selector alone), "ANY" for a
+# namespace or a name it doesn't pin to one, and "ANY" alone for one that names no pod (an ipBlock) or for a rule
+# with no "from" or an empty one (Kubernetes reads both as everyone). Ports are "<port>/<protocol>", "all" for none.
+ingress() {
+  yq e -N "select($1)"' | .spec.ingress[] |
+    ([(if ((.from // []) | length) == 0 then [{}] else .from end)[] |
+      if (has("podSelector") or has("namespaceSelector")) then
+        ((if has("namespaceSelector") then (.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] // "ANY") else "logging" end) + "/" +
+          (.podSelector.matchLabels["app.kubernetes.io/name"] // "ANY"))
+      else "ANY" end] | sort | unique | join("+")) + "@" +
+    (if ((.ports // []) | length) == 0 then "all" else
+      ([.ports[] | (.port | to_string) + "/" + (.protocol // "TCP") + (if has("endPort") then "-" + (.endPort | to_string) else "" end)] |
+        sort | unique | join("+")) end)' "$2" | sort | paste -sd, -
+}
+# The logging project may write into the app namespace (Alloy's Role there), and the checks below read only Loki's
+# and Alloy's renders: so those are the project's only add-ons, both in namespace logging.
+for env in "${environments[@]}"; do
+  files=("$envs/$env"/platform/*.yaml)
+  [ -e "${files[0]}" ] || continue
+  users="$(yq e -N 'select(.appProject == "logging") | (filename | sub(".*/"; "")) + " in " + .namespace' "${files[@]}" | sort | paste -sd, -)"
+  [ -z "$users" ] || assert "$env: the logging project's add-ons are Loki and Alloy, in namespace logging ($users)" \
+    test "$users" = "alloy.yaml in logging,loki.yaml in logging"
+done
+for out in "$tmp"/addon_*_alloy.yaml; do
+  [ -e "$out" ] || continue
+  env="${out#"$tmp"/addon_}"
+  env="${env%_alloy.yaml}"
+  loki="$tmp/addon_${env}_loki.yaml"
+  assert "$env: Alloy sends to Loki, which runs there too" test -s "$loki"
+  [ -s "$loki" ] || continue
+  wide="$(yq e -N 'select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding" or .kind == "CustomResourceDefinition") | .kind + "/" + .metadata.name' "$out" "$loki")"
+  assert "$env/logging: no ClusterRole, ClusterRoleBinding or CRD${wide:+ (has: $(tr '\n' ' ' <<<"$wide"))}" test -z "$wide"
+  in_rarebit="$(yq e -N 'select(.metadata.namespace == "rarebit") | .kind + "/" + .metadata.name' "$out" "$loki" | sort | paste -sd, -)"
+  assert "$env/logging: in rarebit only Alloy's Role and RoleBinding (${in_rarebit:-none})" test "$in_rarebit" = "Role/alloy,RoleBinding/alloy"
+  binding="$(yq e -N 'select(.kind == "RoleBinding") | .metadata.namespace + ": " + .roleRef.kind + "/" + .roleRef.name + " for " + (.subjects | map(.kind + " " + .namespace + "/" + .name) | join(","))' "$out" "$loki")"
+  assert "$env/logging: the one RoleBinding gives Role/alloy to Alloy's service account (${binding:-none})" \
+    test "$binding" = "rarebit: Role/alloy for ServiceAccount logging/alloy"
+  rules="$(yq e -N 'select(.kind == "Role" and .metadata.name == "alloy") | .rules[] | "[" + (.apiGroups | join(",")) + "] " + (.resources | sort | join(",")) + ": " + (.verbs | sort | join(","))' "$out" | sort | paste -sd';' -)"
+  assert "$env/alloy: its Role lists pods and reads their logs, nothing else (${rules:-none})" \
+    test "$rules" = "[] pods/log: get;[] pods: get,list,watch"
+  # What it collects: the pods of the app namespace named game, validator and validator-migrate, through the API,
+  # and nothing else (not the web server's access log, which holds addresses; not a node's files).
+  cfg="$(yq e -N 'select(.kind == "ConfigMap" and .metadata.name == "alloy") | .data["config.alloy"]' "$out")"
+  # Every component (a labelled block): pods from the API, their logs, a level label, one write to Loki. Nothing
+  # else reads, sends or loads config (an otelcol exporter, a prometheus.remote_write, an import.git module).
+  components="$(grep -oE '^\s*[a-z_]+(\.[a-z_]+)*\s+"[^"]*"\s*\{' <<<"$cfg" | sed -E 's/\s+"[^"]*"\s*\{$//; s/^\s+//' | sort | paste -sd, -)"
+  assert "$env/alloy: its components read pods' logs from the API and write them to Loki, nothing else (${components:-none})" \
+    test "$components" = "discovery.kubernetes,discovery.relabel,loki.process,loki.source.kubernetes,loki.write"
+  # shellcheck disable=SC2016 # the inner bash's own $1, not this shell's
+  assert "$env/alloy: the app namespace's game, validator and validator-migrate pods only" bash -c '
+    grep -qE "^\s*names\s*=\s*\[\"rarebit\"\]\s*$" <<<"$1" && [ "$(grep -cE "^\s*names\s*=" <<<"$1")" = 1 ] &&
+    grep -qE "^\s*label\s*=\s*\"app\.kubernetes\.io/name in \(game,validator,validator-migrate\)\"\s*$" <<<"$1" &&
+    [ "$(grep -cE "^\s*(label|field)\s*=" <<<"$1")" = 1 ]' _ "$cfg"
+  # every line that sets a URL (url, proxy_url; a quoted value or a function's), not just the quoted ones
+  urls="$(grep -E 'url\s*=' <<<"$cfg" | sed -E 's/^\s+//; s/\s+$//' | paste -sd, -)"
+  assert "$env/alloy: it sends to Loki in the cluster and nowhere else (${urls:-none})" \
+    test "$urls" = 'url = "http://loki.logging.svc.cluster.local:3100/loki/api/v1/push"'
+  assert "$env/alloy: one replica, no hostPath, no usage report" yq e -e 'select(.kind == "Deployment" and .metadata.name == "alloy") |
+    ((.spec.replicas == 1) and ([.spec.template.spec.volumes[] | select(has("hostPath"))] | length == 0) and
+    (.spec.template.spec.containers[] | select(.name == "alloy") | .args | contains(["--disable-reporting"])))' "$out"
+  # Who reaches Loki: Alloy (writes), Grafana (reads), Prometheus (its metrics, same port) and Loki itself (its
+  # components call each other). Ingress only, like the cluster's other policies (ADR 0108).
+  np='.kind == "NetworkPolicy" and .metadata.name == "loki"'
+  loki_pods="$(pod_labels '.kind == "StatefulSet" and .metadata.name == "loki"' "$loki")"
+  alloy_pods="$(pod_labels '.kind == "Deployment" and .metadata.name == "alloy"' "$out")"
+  assert "$env/loki: its NetworkPolicy covers ingress" yq e -e "select($np) | ((.spec.policyTypes | length == 1) and (.spec.policyTypes[0] == \"Ingress\"))" "$loki"
+  assert "$env/loki: its NetworkPolicy selects the Loki pod" matches "$(selector "$np" "$loki")" "$loki_pods"
+  who="$(ingress "$np" "$loki")"
+  assert "$env/loki: only Alloy, Grafana, Prometheus and Loki itself reach it, on Loki's port but for itself (${who:-none})" \
+    test "$who" = "logging/alloy@3100/TCP,logging/loki@all,monitoring/grafana+monitoring/prometheus@3100/TCP"
+  assert "$env/loki: the Alloy it lets in is the Alloy that runs" matches \
+    "$(yq e -N -o=json -I=0 "select($np) | .spec.ingress[].from[]? | select(.podSelector.matchLabels[\"app.kubernetes.io/name\"] == \"alloy\") | .podSelector.matchLabels" "$loki")" \
+    "$alloy_pods"
+  # Alloy's HTTP port serves its metrics and its UI (its config, each component's state) with no authentication
+  np_alloy='.kind == "NetworkPolicy" and .metadata.name == "alloy"'
+  assert "$env/alloy: its NetworkPolicy covers ingress" yq e -e "select($np_alloy) | ((.spec.policyTypes | length == 1) and (.spec.policyTypes[0] == \"Ingress\"))" "$out"
+  assert "$env/alloy: its NetworkPolicy selects the Alloy pod" matches "$(selector "$np_alloy" "$out")" "$alloy_pods"
+  who="$(ingress "$np_alloy" "$out")"
+  assert "$env/alloy: only Prometheus reaches it, on its HTTP port (${who:-none})" test "$who" = "monitoring/prometheus@12345/TCP"
+  # Policies add up: one more that selects either pod would let in more than these two say
+  nps="$(yq e -N 'select(.kind == "NetworkPolicy") | .metadata.name' "$out" "$loki" | sort | paste -sd, -)"
+  assert "$env/logging: two NetworkPolicies, Loki's and Alloy's (${nps:-none})" test "$nps" = "alloy,loki"
+  # Kept 24 h (the notice says up to two days, with the compactor's delay), deleted only by retention (no delete
+  # API), no usage report, and the volume goes with the StatefulSet, which prod's teardown deletes (platform/env.sh down).
+  lcfg="$(yq e -N 'select(.kind == "ConfigMap" and .metadata.name == "loki") | .data["config.yaml"]' "$loki")"
+  assert "$env/loki: retention 24 h, enforced by its compactor; no delete API; no usage report" yq -e '(.limits_config.retention_period == "24h") and
+    (.compactor.retention_enabled == true) and (.limits_config.deletion_mode == "disabled") and (.analytics.reporting_enabled == false)' <<<"$lcfg"
+  assert "$env/loki: one replica, and its volume is deleted with its StatefulSet" yq e -e 'select(.kind == "StatefulSet" and .metadata.name == "loki") |
+    ((.spec.replicas == 1) and (.spec.persistentVolumeClaimRetentionPolicy.whenDeleted == "Delete"))' "$loki"
+  # The restricted Pod Security Standard refuses these at admission; here a values change fails before it ships
+  containers='select(.kind == "Deployment" or .kind == "StatefulSet") | .spec.template.spec | (.initContainers[]?, .containers[])'
+  n="$(yq e -N "$containers | .name" "$out" "$loki" | grep -c .)"
+  bad="$(yq e -N "$containers"' | select(((.securityContext.allowPrivilegeEscalation == false) and (.securityContext.readOnlyRootFilesystem == true) and
+    ((.securityContext.capabilities.drop // []) | contains(["ALL"]))) | not) | .name' "$out" "$loki")"
+  assert "$env/logging: its $n containers run without privilege escalation or capabilities, on a read-only root${bad:+ (not: $(tr '\n' ' ' <<<"$bad"))}" \
+    test -z "$bad" -a "$n" -gt 0
+  svc="$(yq e -N 'select(.kind == "Service" and (((.spec.type // "ClusterIP") != "ClusterIP") or ((.spec.externalIPs // []) | length > 0))) | .metadata.name' "$out" "$loki")"
+  assert "$env/logging: its Services are reachable inside the cluster only${svc:+ (not: $(tr '\n' ' ' <<<"$svc"))}" test -z "$svc"
+  token="$(yq e -N 'select(.kind == "ServiceAccount" and .metadata.name == "loki") | .automountServiceAccountToken' "$loki")/$(yq e -N 'select(.kind == "StatefulSet" and .metadata.name == "loki") | .spec.template.spec.automountServiceAccountToken' "$loki")"
+  assert "$env/loki: no service account token in its pod ($token)" test "$token" = "false/false"
+  project_lists_kinds "$env/logging" logging "$out" "$loki"
+done
+for env in "${environments[@]}"; do
+  if [ -e "$envs/$env/platform/alloy.yaml" ] || [ -e "$envs/$env/platform/loki.yaml" ]; then
+    assert "$env: Loki and Alloy rendered and checked" test -e "$tmp/addon_${env}_alloy.yaml" -a -e "$tmp/addon_${env}_loki.yaml"
+  fi
+done
+assert "Grafana has Loki in the logging namespace as a data source" yq -e '[.grafana.additionalDataSources[] | select(.type == "loki") |
+  .url] | ((length == 1) and (.[0] == "http://loki.logging.svc.cluster.local:3100"))' "$root/deploy/platform/kube-prometheus-stack/values.yaml"
 # The alerts (ADR 0100): an environment with Prometheus has the rules too, and Alertmanager's config, the rules
 # and their unit tests pass deploy/test/alerts.sh against that environment's render of kube-prometheus-stack.
 for env in "${environments[@]}"; do

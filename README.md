@@ -17,7 +17,7 @@ Each round shows a Hebrew letter and a category, and every player has 20 seconds
 | Infrastructure as code | Plain Terraform modules, a thin Terragrunt layer, state in S3, AWS reached through OIDC with no stored keys | [tour](docs/tour/03-infrastructure-as-code.md) |
 | Runtime on EKS | Prod comes up and goes down with one command; Karpenter nodes, secrets from SSM, Postgres restored from S3 on every `up` | [tour](docs/tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | Argo CD deploys from git; a GitHub App promotes each main build by digest; a preview per labeled pull request | [tour](docs/tour/05-gitops-promotion-previews.md) |
-| Observability, alerts and autoscaling | Prometheus, Grafana, alerts tested offline with a burn-rate SLO, KEDA scaling the game on its players | [tour](docs/tour/06-observability-alerts-autoscaling.md) |
+| Observability, alerts and autoscaling | Prometheus, Grafana, the game's and the validator's logs in Loki for a day, alerts tested offline with a burn-rate SLO, KEDA scaling the game on its players | [tour](docs/tour/06-observability-alerts-autoscaling.md) |
 | Security and policy | Least-privilege roles, Kyverno policies, enforced NetworkPolicies, pinned everything | [tour](docs/tour/07-security-and-policy.md) |
 | Cost controls | Up only while used, a nightly teardown, budgets and anomaly alerts, a NAT instance instead of a NAT Gateway | [tour](docs/tour/08-cost-controls.md) |
 | Many agents in parallel | Headless agents in sandboxes, one issue each, no GitHub credential, a spend cap and a live off switch | [tour](docs/tour/09-many-agents.md) |
@@ -91,7 +91,7 @@ make kind-smoke  # three bots play a full game through it
 make kind-down   # deletes the cluster and its registry
 ```
 
-kind also runs Prometheus and Grafana, Kyverno, Alertmanager with the alerts, KEDA, and a preview per labeled pull request ([runbook](docs/runbooks/kind.md)).
+kind also runs Prometheus and Grafana, Loki with the game's and the validator's logs, Kyverno, Alertmanager with the alerts, KEDA, and a preview per labeled pull request ([runbook](docs/runbooks/kind.md)).
 
 ## Prod
 

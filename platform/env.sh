@@ -3,9 +3,9 @@
 #
 #   bash platform/env.sh up     [--yes]   network, cluster, Argo CD and the root; then Argo CD deploys
 #                                         everything else from git (ADR 0070); the game's origin (about 25 min)
-#   bash platform/env.sh down   [--yes]   Postgres's last backup, then the services and their ALB, Postgres's
-#                                         volume and Karpenter's nodes, then Argo CD, the cluster and the
-#                                         network, and the leak check (about 20 min)
+#   bash platform/env.sh down   [--yes]   Postgres's last backup, then the services and their ALB, the logs'
+#                                         and Postgres's volumes and Karpenter's nodes, then Argo CD, the
+#                                         cluster and the network, and the leak check (about 20 min)
 #   bash platform/env.sh status           what exists now and the game's link (read-only)
 #
 # up and down change AWS, so a person runs them (CLAUDE.md rule 2), or the nightly teardown does down
@@ -461,6 +461,20 @@ delete_scaledobjects() {
   done
 }
 
+# delete_logs: Loki's StatefulSet and its claims (ADR 0139), so the volume goes while the EBS CSI driver still
+# runs. The claim would go with the StatefulSet anyway (its retention policy, deploy/platform/loki); deleting
+# every claim of the logging namespace (Loki's only) covers a StatefulSet made without that policy. The logs go
+# with the volume, as the privacy notice says.
+delete_logs() {
+  kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m
+  kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m
+}
+
+# logs_volumes: the volumes bound to claims of the logging namespace, one name per line
+logs_volumes() {
+  kc get pv -o jsonpath='{range .items[?(@.spec.claimRef.namespace=="logging")]}{.metadata.name}{"\n"}{end}'
+}
+
 down() {
   if [ "$yes" = 0 ]; then
     local answer
@@ -536,6 +550,10 @@ down() {
         echo "  kept Postgres's volume $kept_volume: this generation has no backup (runbook: Postgres's volume was kept)" >&2
       fi
     fi
+    # Its own wait: the one below for every volume is skipped when Postgres's volume is kept.
+    step "The logs and their volume"
+    delete_logs
+    wait_gone "the logs' volume" 600 logs_volumes
     step "Postgres and its volume"
     if kc get crd clusters.postgresql.cnpg.io >/dev/null 2>&1; then
       kc -n "$ns" delete cluster.postgresql.cnpg.io rarebit-pg --ignore-not-found --wait --timeout=5m

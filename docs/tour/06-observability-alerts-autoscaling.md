@@ -7,6 +7,7 @@ How the platform watches the game, tells someone, and follows the players.
 ## What it is
 
 - **Metrics:** kube-prometheus-stack on kind and in prod: Prometheus, kube-state-metrics, Grafana and Alertmanager. The shared chart renders a ServiceMonitor for each service. Dashboards are files in git: "Game overview" for operations, "Product" for how games go (started, completed, where players drop off), from counters with no player identity in them.
+- **Logs:** Alloy reads the game's and the validator's pod logs through the Kubernetes API and sends them to Loki, which keeps them 24 hours on its own volume; Grafana queries them next to the metrics. The web server's access log isn't collected ([logs](../runbooks/logs.md)).
 - **Alerts:** rules in [`deploy/platform/alerts/`](../../deploy/platform/alerts/). A page (`critical`) repeats every hour, a ticket (`warning`) every 12 hours. A preview's alerts notify nobody.
 - **Canary:** one pod in the cluster plays a whole game every few minutes against the game's Service and pages when two in a row fail, or none has passed for 20 minutes. Its games are marked, so the game keeps them out of the players' figures and of rarity ([ADR 0140](../adr/0140-a-synthetic-canary-in-the-cluster.md)).
 - **SLO:** 99% of answers acknowledged within 250 ms. The alert follows how fast the error budget burns, over a long and a short window. Bots in quick play never send an answer through the socket, so they never enter it, and their answers have counters of their own ([ADR 0127](../adr/0127-quick-play-against-bots.md)).
@@ -27,6 +28,7 @@ How the platform watches the game, tells someone, and follows the players.
 | Roll out every new pod at once | a rollout moves no player twice | [0106](../adr/0106-autoscaled-websocket-services-surge-every-pod-at-once.md) |
 | Fixed minimum until KEDA is served | a new environment doesn't run one pod for minutes | [0107](../adr/0107-autoscaled-services-run-their-minimum-until-keda-is-served.md) |
 | Two KEDA metrics server pods | a drained node doesn't take the metrics API down | [0112](../adr/0112-keda-metrics-server-runs-two-pods.md) |
+| Loki in the cluster, Alloy through the API | logs outlive their pod for a day, with no AWS resource; no hostPath, one Role in the app namespace | [0139](../adr/0139-the-game-and-validator-logs-in-loki-sent-by-alloy.md) |
 | A canary playing whole games in the cluster | a round that doesn't finish correctly pages before a player reports it; the parts' alerts can't see it | [0140](../adr/0140-a-synthetic-canary-in-the-cluster.md) |
 
 ## How it fails
@@ -41,9 +43,11 @@ How the platform watches the game, tells someone, and follows the players.
 | Rounds don't finish correctly | the canary's games fail: a page after two in a row, or after 20 minutes without a passed game | [canary](../runbooks/canary.md#gamecanaryfailing) |
 | KEDA can't read its metric | the pod count holds; it never drops | [autoscaling: fallback](../runbooks/autoscaling.md#kedascaledobjectfallback) |
 | KEDA's metrics API is down | the HPA holds; deleted namespaces stay `Terminating` | [autoscaling: API down](../runbooks/autoscaling.md#kubeaggregatedapidown) |
+| Loki or Alloy is down | Grafana shows no logs; `kubectl logs` still reads live pods; no alert yet | [logs: diagnose](../runbooks/logs.md#diagnose-first-5-minutes-no-logs-in-grafana) |
 
 ## Limits
 
+- Loki keeps the logs 24 hours, and loses them with the cluster: by design, as the privacy notice says ([ADR 0139](../adr/0139-the-game-and-validator-logs-in-loki-sent-by-alloy.md)). Not run in a cluster yet: [logs](../runbooks/logs.md#the-first-live-run-not-verified-yet) lists the first run's checks.
 - Prometheus keeps 24 hours, on its pod's own storage. A new pod starts empty, and the SLO's windows start over ([ADR 0100](../adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md)).
 - Under 300 answers in a window the burn alert stays quiet. A slow p95 still opens a ticket ([answer SLO](../runbooks/answer-ack-slo.md#gameanswerackbudgetburn)).
 - Every teardown makes the heartbeat check email "down". That one is expected ([alerts](../runbooks/alerts.md#what-it-means)).

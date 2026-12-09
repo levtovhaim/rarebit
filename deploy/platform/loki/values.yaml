@@ -1,0 +1,202 @@
+# Loki (chart 7.7.0, Loki 3.6.23): the game's and the validator's logs on kind and in prod, which Grafana
+# queries (deploy/envs/<env>/platform/loki.yaml, ADR 0139). Alloy sends them (deploy/platform/alloy).
+# Slim on purpose:
+#   - one process, every Loki component in it (SingleBinary), one replica: a few MB of logs a day;
+#   - chunks and index on the pod's volume (a PVC from the cluster's default StorageClass: gp3 in prod, the
+#     local path on kind), kept 24 h. Prod's nightly teardown deletes the volume (platform/env.sh down);
+#   - none of the chart's extras: no gateway (Grafana and Alloy talk to Loki directly), no memcached caches,
+#     no canary, no Helm test, no rules sidecar, no ruler (alerts come from Prometheus, ADR 0100);
+#   - no calls out: no usage report to Grafana Labs.
+# Every image is pinned by digest (CLAUDE.md rule 4), and deploy/test/render.sh checks the render.
+deploymentMode: SingleBinary
+
+loki:
+  image:
+    tag: 3.6.23 # pushed 2026-11-27; the chart's own line (3.6), whose config it renders
+    digest: sha256:2ec89e3d043b0d2a869f3db6747a417869cb9ee28b32904615bedc0f4bca87d8
+  # One tenant: who may write or read is decided by the network (the NetworkPolicy below), not by a header
+  # any client could set.
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  schemaConfig:
+    configs:
+      - from: "2026-12-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+  # Kept 24 h (the shortest the 24 h index allows), then the compactor deletes it: about a day and a few hours
+  # in all, with its delete delay. Prod's nightly teardown deletes everything sooner. The privacy notice says
+  # so (apps/web/src/locales/he.ts, legal).
+  limits_config:
+    retention_period: 24h
+    reject_old_samples: true
+    reject_old_samples_max_age: 24h
+    max_query_lookback: 24h
+    # A runaway log loop is cut at the door, not by a full volume: 1 MB/s, bursts of 4 MB
+    ingestion_rate_mb: 1
+    ingestion_burst_size_mb: 4
+    # Only retention deletes: no delete API on Loki's port, which Alloy, Grafana and Prometheus reach
+    deletion_mode: disabled
+  compactor:
+    retention_enabled: true
+    delete_request_store: filesystem
+    compaction_interval: 10m
+    retention_delete_delay: 1h
+  analytics:
+    reporting_enabled: false
+  # Its pods meet the namespace's restricted Pod Security Standard: the chart's defaults, plus the seccomp
+  # profile it leaves out.
+  podSecurityContext:
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    runAsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: true
+    size: 2Gi
+    # The StatefulSet's claim goes with it (whenDeleted), so deleting the StatefulSet deletes the volume
+    whenDeleted: Delete
+    whenScaled: Delete
+    enableStatefulSetAutoDeletePVC: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      memory: 512Mi
+  extraEnv:
+    # Go's garbage collector works to stay under it, a little below the limit
+    - name: GOMEMLIMIT
+      value: 450MiB
+
+# Loki never calls the Kubernetes API: no token, and no rights. The chart's ClusterRole (a Role when
+# namespaced) serves only its rules sidecar, which is off, so namespaced renders neither.
+serviceAccount:
+  automountServiceAccountToken: false
+rbac:
+  namespaced: true
+
+# Its metrics, for Prometheus (which selects every ServiceMonitor, deploy/platform/kube-prometheus-stack).
+# No Grafana Agent MetricsInstance: no such operator runs here.
+monitoring:
+  serviceMonitor:
+    enabled: true
+    metricsInstance:
+      enabled: false
+  dashboards:
+    enabled: false
+  rules:
+    enabled: false
+  selfMonitoring:
+    enabled: false
+
+gateway:
+  enabled: false
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+memcached:
+  enabled: false
+memcachedExporter:
+  enabled: false
+lokiCanary:
+  enabled: false
+test:
+  enabled: false
+ruler:
+  enabled: false
+sidecar:
+  rules:
+    enabled: false
+minio:
+  enabled: false
+
+# The other deployment modes' components: none
+backend:
+  replicas: 0
+read:
+  replicas: 0
+write:
+  replicas: 0
+ingester:
+  replicas: 0
+querier:
+  replicas: 0
+queryFrontend:
+  replicas: 0
+queryScheduler:
+  replicas: 0
+distributor:
+  replicas: 0
+compactor:
+  replicas: 0
+indexGateway:
+  replicas: 0
+bloomCompactor:
+  replicas: 0
+bloomGateway:
+  replicas: 0
+
+# Loki has no authentication (auth_enabled false above): anything that reaches its HTTP port can read every
+# line, write lines, or delete them. So only these may: Alloy, which writes (deploy/platform/alloy); Grafana,
+# which reads (its Loki data source); Prometheus, which scrapes its metrics on the same port; and Loki's own
+# pod, which calls itself over gRPC and memberlist (the single binary's frontend, querier and ring). Ingress
+# only, like the cluster's other policies (ADR 0108). kind enforces it, and prod's VPC CNI.
+extraObjects:
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: loki
+      namespace: logging
+      labels:
+        app.kubernetes.io/name: loki
+        app.kubernetes.io/part-of: rarebit
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: loki
+          app.kubernetes.io/component: single-binary
+      policyTypes:
+        - Ingress
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: alloy
+          ports:
+            - port: 3100
+              protocol: TCP
+        - from:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: monitoring
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: grafana
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: monitoring
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: prometheus
+          ports:
+            - port: 3100
+              protocol: TCP
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: loki
+                  app.kubernetes.io/component: single-binary

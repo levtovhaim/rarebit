@@ -81,7 +81,13 @@ Each pod caps its calls to the validator, retries some of them within a budget, 
 
 ### Reading player reports
 
-A player can report another player in the room from the game (ADR 0134). Nothing is stored: each report is one log line on the pod that took it, so read it before that pod is replaced (a rollout, a scale-down, a node gone).
+A player can report another player in the room from the game (ADR 0134). Each report is one log line on the pod that took it, which Alloy sends to Loki (ADR 0139): read it in Grafana for up to a day, whatever happened to the pod ([logs.md](logs.md)). Explore, data source Loki:
+
+```logql
+{namespace="rarebit", app="game"} | json | msg = "player reported"
+```
+
+Without Loki (it's down, or the line is older than its retention), `kubectl logs` still reads the pods that are left:
 
 ```bash
 kubectl -n <namespace> logs -l app.kubernetes.io/name=game --prefix --since=24h --tail=-1 --max-log-requests=10 | grep '"msg":"player reported"'

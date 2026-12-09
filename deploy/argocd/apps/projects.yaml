@@ -178,6 +178,53 @@ spec:
     - group: policy
       kind: PodDisruptionBudget # its metrics server's two pods go one at a time (ADR 0112)
 ---
+# Logs (ADR 0139): Loki, which keeps them, and Alloy, which reads the game's and the validator's through the
+# Kubernetes API and sends them to Loki. Apart from the other add-ons because Alloy needs a Role and its
+# RoleBinding in the app namespace (list pods, read their logs), and nothing cluster-wide.
+# deploy/test/render.sh checks that rarebit gets that Role and RoleBinding and nothing else, and what the Role
+# allows.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: logging
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: Loki and Alloy, the game's and the validator's logs (deploy/platform/loki, deploy/platform/alloy)
+  sourceRepos:
+    - https://github.com/levtovhaim/rarebit.git # their values (the "$values" source)
+    - https://grafana.github.io/helm-charts
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: logging
+    - server: https://kubernetes.default.svc
+      namespace: rarebit
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace # its own, which Argo CD creates (CreateNamespace)
+  # Only what their charts render (deploy/test/render.sh checks the kinds and the namespaces). Loki's volume is
+  # its StatefulSet's claim, which Kubernetes makes, not Argo CD.
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: StatefulSet
+    - group: apps
+      kind: Deployment
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ServiceAccount
+    - group: ""
+      kind: ConfigMap
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: monitoring.coreos.com
+      kind: ServiceMonitor # their own metrics, for Prometheus
+---
 # What the platform puts into the app namespace: the namespace itself, the Postgres cluster and its scheduled
 # backup, and the Secrets External Secrets copies from SSM (prod), nothing else.
 apiVersion: argoproj.io/v1alpha1
