@@ -67,7 +67,7 @@ spec:
             severity: warning
           annotations:
             summary: 'The game in {{ $labels.namespace }} refuses {{ printf "%.2f" $value }} tries a second over the per-address {{ $labels.limit }} limit.'
-            description: "Some client address keeps going over a per-address limit (rooms opened or seats taken) for 10 minutes: a script, or many players behind one shared address."
+            description: "Some client address keeps going over a per-address limit (rooms opened, seats taken or reports) for 10 minutes: a script, or many players behind one shared address."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameaddresslimited
         # Redis refuses every write once it reaches maxmemory (noeviction, ADR 0130): no room can be created or
         # moved on, and every game pod fails readiness (its check is a write). 70 % for 5 minutes leaves time to

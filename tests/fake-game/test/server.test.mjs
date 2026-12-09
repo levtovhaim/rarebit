@@ -23,8 +23,9 @@ const game = {
 
 let app;
 let base;
+const logs = [];
 before(async () => {
-  app = createFakeGame({ categories: loadCategories(wordsDir()), web: webDir(), socketPath: "/socket.io", allowedOrigins: null, game });
+  app = createFakeGame({ categories: loadCategories(wordsDir()), web: webDir(), socketPath: "/socket.io", allowedOrigins: null, game, log: (_level, line) => logs.push(line) });
   base = `http://127.0.0.1:${await app.start(0, "127.0.0.1")}`;
 });
 after(() => app.close());
@@ -249,6 +250,32 @@ test("one seat per connection, resume with a new token, the old tab closed, the 
   for (let i = 0; i < 5; i++) await c.emit("room:join", { roomCode: "ZZZZZZ", nickname: "אבי" });
   await c.closed; // closed after the fifth refusal
   await b.close();
+});
+
+test("a report over the WebSocket: the game's checks, logged once per reporter, reported player and room (ADR 0134)", async () => {
+  const a = connect(base);
+  const b = connect(base);
+  const c = connect(base);
+  await Promise.all([a.ready, b.ready, c.ready]);
+  const host = await a.emit("room:create", { nickname: "דנה" });
+  const guest = await b.emit("room:join", { roomCode: host.roomCode, nickname: "אבי" });
+  const stranger = "00000000-0000-4000-8000-000000000000";
+  assert.deepEqual(await c.emit("player:report", { playerId: host.playerId }), { ok: false, error: "not_in_room" });
+  assert.deepEqual(await b.emit("player:report", { playerId: "not-an-id" }), { ok: false, error: "bad_request" });
+  assert.deepEqual(await b.emit("player:report", { playerId: host.playerId }), { ok: true });
+  assert.deepEqual(await b.emit("player:report", { playerId: host.playerId }), { ok: true }); // again: no second report
+  assert.deepEqual(await b.emit("player:report", { playerId: guest.playerId }), { ok: false, error: "not_allowed" });
+  assert.deepEqual(await b.emit("player:report", { playerId: stranger }), { ok: false, error: "not_allowed" });
+  assert.deepEqual(await a.emit("player:report", { playerId: guest.playerId }), { ok: true }); // the other way round is another report
+  const reported = logs.filter((l) => l.msg === "player reported" && l.room_id === host.roomCode);
+  assert.deepEqual(
+    reported.map((l) => [l.reporter_id, l.reported_id, l.reporter, l.reported]),
+    [
+      [guest.playerId, host.playerId, "אבי", "דנה"],
+      [host.playerId, guest.playerId, "דנה", "אבי"],
+    ],
+  );
+  await Promise.all([a.close(), b.close(), c.close()]);
 });
 
 test("server.mjs: starts, serves, refuses bad options, and stops cleanly on SIGTERM", { timeout: 15_000 }, async (t) => {

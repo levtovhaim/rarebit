@@ -33,6 +33,7 @@ const schemas = {
   "room:leave": z.object({}),
   "room:sync": z.object({}),
   "room:rematch": z.object({}),
+  "player:report": z.object({ playerId: id }),
 } as const;
 
 type EventName = keyof typeof schemas;
@@ -50,6 +51,7 @@ const COUNTED: Partial<Record<EventName, LimitName[]>> = {
   "quickplay:join": ["joins"],
   "room:rematch": ["joins"],
   "quickplay:bots": ["rooms"],
+  "player:report": ["reports"],
 };
 
 /** The error code a refused event gets back, by the limit it went over; the web UI shows each in Hebrew. */
@@ -57,6 +59,7 @@ const REFUSED: Record<LimitName, string> = {
   connections: "too_many_attempts",
   joins: "too_many_joins",
   rooms: "too_many_rooms",
+  reports: "too_many_reports",
 };
 
 interface SocketData {
@@ -304,6 +307,14 @@ export function attachSockets(
       });
       const joined = await data.rematch;
       return seat(joined, false);
+    });
+
+    // A report of another player in this room (ADR 0134): a log line, once per reporter, reported player and
+    // room; a repeat is acknowledged without a second one. Each try counts against the address's report
+    // limit (COUNTED), which a reconnect doesn't reset.
+    on("player:report", async ({ playerId: target }) => {
+      const { code, playerId } = bound();
+      await engine.report(code, playerId, target);
     });
 
     on("room:sync", async () => {

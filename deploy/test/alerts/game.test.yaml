@@ -221,7 +221,7 @@ tests:
               limit: joins
             exp_annotations:
               summary: "The game in rarebit refuses 0.10 tries a second over the per-address joins limit."
-              description: "Some client address keeps going over a per-address limit (rooms opened or seats taken) for 10 minutes: a script, or many players behind one shared address."
+              description: "Some client address keeps going over a per-address limit (rooms opened, seats taken or reports) for 10 minutes: a script, or many players behind one shared address."
               runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameaddresslimited
 
   # GameRedisMemoryHigh: 120 of 160 MiB (75 %) from minute 10, reported by two pods. Quiet: half full (pr-7), and

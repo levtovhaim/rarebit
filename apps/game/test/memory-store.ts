@@ -17,6 +17,7 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
   const tokens = new Map<string, Map<string, string>>();
   const answers = new Map<string, Map<string, string>>();
   const votes = new Map<string, Map<string, string>>();
+  const reports = new Map<string, Map<string, string>>();
   const stream: Array<Record<string, string>> = [];
   let open: string | null = null;
   let categories: CategoryInfo[] | null = null;
@@ -78,6 +79,13 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
       if (!p || p.eliminated || p.left) return "not_playing";
       hash(answers, `${code}:${round}`).set(playerId, answer);
       return "ok";
+    },
+    async markReported(code: string, reporterId: string, reportedId: string) {
+      const made = hash(reports, code);
+      const key = `${reporterId}:${reportedId}`;
+      if (made.has(key)) return false;
+      made.set(key, "1");
+      return true;
     },
     async answers(code: string, round: number) {
       return new Map(answers.get(`${code}:${round}`) ?? []);

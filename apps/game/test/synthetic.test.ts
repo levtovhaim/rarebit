@@ -64,6 +64,16 @@ describe("a synthetic room", () => {
     expect(await lines(h, "game_rooms_created_total")).toEqual(['game_rooms_created_total{type="private"} 0', 'game_rooms_created_total{type="public"} 0']);
   });
 
+  it("counts in the product counters under canary=\"true\" only, and not in their rounds (ADR 0141)", async () => {
+    const h = engineHarness({ MAX_ROUNDS: "1" });
+    const { code } = await playedRound(h, true);
+    expect((await h.next(code)).phase).toBe("ended");
+    const nonZero = async (name: string) => (await lines(h, name)).filter((l) => !l.endsWith(" 0"));
+    expect(await nonZero("game_games_started_total")).toEqual(['game_games_started_total{mode="private",canary="true"} 1']);
+    expect(await nonZero("game_games_ended_total")).toEqual(['game_games_ended_total{mode="private",canary="true",outcome="completed"} 1']);
+    expect(await nonZero("game_rounds_finished_total")).toEqual([]);
+  });
+
   it("is never the default: a room created without the mark has none", async () => {
     const h = engineHarness();
     const host = await h.engine.createPrivate("דני", "conn-host");

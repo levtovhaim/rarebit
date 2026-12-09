@@ -126,6 +126,22 @@ export class GameConnection {
     else if (reply.error !== "not_found") this.o.dispatch({ type: "error", code: String(reply.error) });
   }
 
+  /** Mutes or unmutes a player on this phone only, until the room ends (ADR 0134): the game isn't told. */
+  mute(playerId: string, muted: boolean): void {
+    this.o.dispatch({ type: "muted", playerId, muted });
+  }
+
+  /**
+   * Reports a player in this room to the game, which logs it (ADR 0134). Safe to send again: the game
+   * acknowledges a player reported before in the same room without a second report. Whether it went.
+   */
+  async report(playerId: string): Promise<boolean> {
+    const reply = await this.call("player:report", { playerId }, true);
+    if (reply.ok) this.o.dispatch({ type: "reported", playerId });
+    else this.o.dispatch({ type: "error", code: String(reply.error) });
+    return reply.ok === true;
+  }
+
   /**
    * Leaves the room for good (ADR 0131), or forgets a room we can't get back to. The game is told, and
    * sent it again if the reply is lost; while a reconnect is under way it's sent once the seat is back,

@@ -65,7 +65,7 @@ describe("createLimits", () => {
   it("lets the try through when Redis fails, and reports the error", async () => {
     const failing = { eval: vi.fn().mockRejectedValue(new Error("OOM command not allowed")) } as unknown as Redis;
     const onError = vi.fn();
-    const limits = createLimits(failing, { windowSeconds: 60, limits: { connections: 1, joins: 1, rooms: 1 }, onError });
+    const limits = createLimits(failing, { windowSeconds: 60, limits: { connections: 1, joins: 1, rooms: 1, reports: 1 }, onError });
     expect(await limits.take("203.0.113.7", ["joins", "rooms"])).toBeNull();
     expect(onError).toHaveBeenCalledOnce();
   });
@@ -74,7 +74,7 @@ describe("createLimits", () => {
     const evalFn = vi.fn().mockResolvedValue([2, 41_500]);
     const limits = createLimits({ eval: evalFn } as unknown as Redis, {
       windowSeconds: 60,
-      limits: { connections: 120, joins: 30, rooms: 10 },
+      limits: { connections: 120, joins: 30, rooms: 10, reports: 10 },
       onError: () => {},
     });
     expect(await limits.take("203.0.113.7", ["joins", "rooms"])).toEqual({ limit: "rooms", retryAfterMs: 41_500 });

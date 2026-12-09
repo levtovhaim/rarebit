@@ -1,4 +1,5 @@
-// JSON logs on stdout. Room and round go in as fields (room_id, round), never player answers.
+// JSON logs on stdout. Room and round go in as fields (room_id, round), never player answers, with one
+// exception: a player report (ADR 0134) carries both nicknames and the reported player's answer.
 import { pino, type Logger } from "pino";
 
 export type { Logger };

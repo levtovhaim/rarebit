@@ -8,7 +8,7 @@ import { isBlocked } from "./filter/filter.js";
 import { filterCompact } from "./filter/normalize.js";
 import { playerId, roomCode, token, tokenHash } from "./ids.js";
 import type { Logger } from "./log.js";
-import type { Metrics } from "./metrics.js";
+import { roundLabel, type GameMode, type Metrics } from "./metrics.js";
 import { snapshot, type PendingAnswer, type Room, type RoomType, type RoundResult } from "./room.js";
 import {
   MAX_PLAYERS,
@@ -41,6 +41,12 @@ const MIN_SUGGEST_LETTERS = 4;
 /** No lookup this close to the deadline: no time left to act on it, and round-close validation is due. */
 const SUGGEST_BEFORE_DEADLINE_MS = 1000;
 const hebrewLetters = (s: string) => s.replace(/[^א-ת]/g, "").length;
+/**
+ * Text for an operator to read in a report's log line (ADR 0134): invisible and control characters (a
+ * right-to-left override, a zero-width space between letters) written out as \u{…}, so what is shown
+ * is what was stored, and a search for the word finds it.
+ */
+export const visible = (s: string) => s.replace(/[\p{Cf}\p{Cc}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 
 /** Whether an answer can get a "did you mean …?" at all: four Hebrew letters or more, and not blocked. */
 export function suggestible(raw: string): boolean {
@@ -101,6 +107,11 @@ export function createEngine(d: EngineDeps) {
   const canVote = (r: Room, author: string) => r.players.some((p) => !isBot(p) && !p.left && p.id !== author);
   /** Whether this player left the game (ADR 0131): their answer is out of the round. */
   const hasLeft = (r: Room, id: string) => r.players.some((p) => p.id === id && p.left);
+  /** The product metrics' labels for a game (ADR 0141): how it's played, never who plays it. */
+  const gameLabels = (r: Room): { mode: GameMode; canary: string } => ({
+    mode: hasBots(r) ? "bots" : r.type,
+    canary: r.synthetic === true ? "true" : "false",
+  });
   /** When a seat was given up, for game_leaves_total (ADR 0131). */
   const leftWhen = (r: Room) => (r.round === 0 ? "lobby" : r.phase === "ended" ? "ended" : "game");
 
@@ -492,6 +503,41 @@ export function createEngine(d: EngineDeps) {
     },
 
     /**
+     * A player reports another in the same room (ADR 0134): one structured log line and a count, once per
+     * reporter, reported player and room (whichever pod or connection it comes from); the room doesn't
+     * change. The reporter must still hold their seat; the reported player must be in the room (one who
+     * left can still be reported), not be the reporter and not be a bot. No free text reaches the log:
+     * only the room, the two ids and nicknames, and the reported player's answer this round as the game
+     * stored it, blocked text included (it stays in the room's answers until they expire), with invisible
+     * characters written out. Whether this call logged it: a repeat doesn't.
+     */
+    async report(code: string, reporterId: string, reportedId: string): Promise<boolean> {
+      const room = await d.store.getRoom(code);
+      const reporter = room?.players.find((p) => p.id === reporterId);
+      if (!room || !reporter || reporter.left || reporter.gaveUp) throw new GameError("not_in_room");
+      const reported = room.players.find((p) => p.id === reportedId);
+      if (!reported || reported.id === reporter.id || isBot(reported)) throw new GameError("not_allowed");
+      const answer = room.round > 0 ? ((await d.store.answers(code, room.round)).get(reported.id) ?? "") : "";
+      if (!(await d.store.markReported(room.code, reporter.id, reported.id))) return false;
+      d.metrics.playerReportsTotal.inc();
+      d.log.info(
+        {
+          room_id: room.code,
+          room_type: room.type,
+          round: room.round,
+          phase: room.phase,
+          reporter_id: reporter.id,
+          reporter_nickname: reporter.nickname,
+          reported_id: reported.id,
+          reported_nickname: reported.nickname,
+          reported_answer: visible(answer),
+        },
+        "player reported",
+      );
+      return true;
+    },
+
+    /**
      * "Did you mean …?" for an answer just stored (ADR 0050): the closest list entry, or null. Only
      * for a suggestible answer, while its round runs with a second or more left, and never a word
      * the filter would block. Never throws: a suggestion is a bonus.
@@ -604,6 +650,9 @@ export function createEngine(d: EngineDeps) {
     if (!room) return;
     const when = leftWhen(room);
     if (counted) d.metrics.leavesTotal.inc({ when });
+    if (counted && when === "game") d.metrics.leavesInRoundTotal.inc({ ...gameLabels(room), round: roundLabel(room.round) });
+    // The last person out of a game in progress: it ends with no ranking (ADR 0141).
+    if (empty && when === "game") d.metrics.gamesEndedTotal.inc({ ...gameLabels(room), outcome: "abandoned" });
     if (when === "game") roomLog(room).info({ empty }, "a player left the game");
     if (empty) {
       await bestEffort("delete an empty room", code, d.store.deleteRoom(code));
@@ -670,6 +719,7 @@ export function createEngine(d: EngineDeps) {
     );
     if (!room) return;
     if (room.round === 1 && hasBots(room)) d.metrics.botGamesTotal.inc();
+    if (room.round === 1) d.metrics.gamesStartedTotal.inc(gameLabels(room));
     if (room.round === 1 && room.type === "public") {
       await bestEffort("close quick play", room.code, d.store.closeQuickplay(room.code));
       for (const p of room.players) if (!isBot(p)) d.metrics.matchmakingWaitSeconds.observe((now() - p.joinedAt) / 1000);
@@ -797,6 +847,7 @@ export function createEngine(d: EngineDeps) {
     // (ADR 0127), so the players' figures and dashboards aren't skewed by them.
     const bots = new Set(room.players.filter(isBot).map((p) => p.id));
     d.metrics.roundsTotal.inc();
+    d.metrics.roundsFinishedTotal.inc({ ...gameLabels(room), round: roundLabel(room.round) });
     for (const s of scored) {
       const label = s.verdict === "unknown" ? (s.accepted ? "accepted" : "rejected") : s.verdict;
       if (bots.has(s.playerId)) {
@@ -834,6 +885,10 @@ export function createEngine(d: EngineDeps) {
       same(r, seen) ? { ...r, phase: "ended", deadline: null, winners: winners(r.players) } : null,
     );
     if (!room) return;
+    // A game that never began (a room of bots alone before round 1) isn't one that ended.
+    if (room.round > 0) {
+      d.metrics.gamesEndedTotal.inc({ ...gameLabels(room), outcome: room.round >= room.maxRounds ? "completed" : "ended_early" });
+    }
     d.emit(room.code, "game:end", { winners: room.winners, standings: table(room) });
     roomLog(room).info({ winners: room.winners }, "game ended");
     broadcast(room);

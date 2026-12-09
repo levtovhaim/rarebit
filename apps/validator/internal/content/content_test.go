@@ -59,6 +59,8 @@ func TestReadRejects(t *testing.T) {
 		{"word with no letters", "animal.json", strings.Replace(good, `"תן"`, `"--"`, 1), "round letters"},
 		{"latin word", "animal.json", strings.Replace(good, `"תן"`, `"cat"`, 1), "round letters"},
 		{"no license", "animal.json", strings.Replace(good, `"MIT"`, `""`, 1), "license"},
+		{"url not a string", "animal.json", strings.Replace(good, `"words"`, `"url": 1, "words"`, 1), "url"},
+		{"unknown list key", "animal.json", strings.Replace(good, `"words"`, `"link": "x", "words"`, 1), "unknown field"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,6 +71,21 @@ func TestReadRejects(t *testing.T) {
 				t.Errorf("Read() error = %v, want it to mention %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// A list from open data names where and when it came from (data/README.md), and keeps it.
+func TestReadOpenDataList(t *testing.T) {
+	dir := t.TempDir()
+	writeCategory(t, dir, "animal.json", strings.Replace(good, `"words"`,
+		`"url": "https://example.org/sparql", "query": "a script", "retrieved": "2026-12-09", "words"`, 1))
+	set, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := set.Categories[0].Lists[0]
+	if l.URL != "https://example.org/sparql" || l.Query != "a script" || l.Retrieved != "2026-12-09" {
+		t.Errorf("Read() list = %+v, want its url, query and retrieved", l)
 	}
 }
 
