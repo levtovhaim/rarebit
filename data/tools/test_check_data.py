@@ -75,6 +75,28 @@ class FuzzyCandidateLimit(unittest.TestCase):
             check_data.fuzzy_candidate_limit(Path(self.enterContext(tempfile.TemporaryDirectory())) / "missing.go")
 
 
+class ListKeys(unittest.TestCase):
+    """A list holds source, license and words; one from open data adds url, query and retrieved
+    (data/README.md), the same keys the validator's content load and rarebit-cli accept."""
+
+    PATH = check_data.CATEGORIES / "test.json"
+
+    def errors(self, **extra) -> list[str]:
+        doc = category(["אריה"])
+        doc["lists"][0].update(extra)
+        return check_data.check(self.PATH, doc)
+
+    def test_accepts_the_open_data_keys(self):
+        self.assertEqual(self.errors(url="https://example.org/sparql", query="a script", retrieved="2026-12-09"), [])
+
+    def test_rejects_an_unknown_key(self):
+        self.assertEqual(len(self.errors(link="x")), 1)
+
+    def test_rejects_an_open_data_key_that_isnt_a_string(self):
+        self.assertIn("url must be a string", self.errors(url=1)[0])
+        self.assertIn("retrieved must be a string", self.errors(retrieved=None)[0])
+
+
 class LetterGroups(unittest.TestCase):
     path = check_data.CATEGORIES / "test.json"
 
