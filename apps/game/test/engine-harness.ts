@@ -5,7 +5,7 @@ import { Writable } from "node:stream";
 import { createEngine, GRACE_MS } from "../src/engine.js";
 import { loadConfig } from "../src/config.js";
 import { createLogger } from "../src/log.js";
-import { createMetrics } from "../src/metrics.js";
+import { createMetrics, type Metrics } from "../src/metrics.js";
 import type { ValidatorClient } from "../src/validator.js";
 import { memoryStore } from "./memory-store.js";
 
@@ -59,22 +59,26 @@ export function engineHarness(
     LOG_LEVEL: "error",
     ...env,
   });
-  const metrics = createMetrics({
-    roomsActive: async () => ({ private: 0, public: 0 }),
-    queueLength: async () => 0,
-    playersConnected: () => 0,
-    draining: () => false,
-  });
-  const engine = createEngine({
-    store,
-    validator: { ...validator, ...over },
-    emit: (room, event, payload) => events.push({ room, event, payload }),
-    config,
-    metrics,
-    log: opts.logs ? createLogger("info", "test", collect(opts.logs)) : createLogger("error", "test"),
-    now,
-    rng: () => 0,
-  });
+  const newMetrics = () =>
+    createMetrics({
+      roomsActive: async () => ({ private: 0, public: 0 }),
+      queueLength: async () => 0,
+      playersConnected: () => 0,
+      draining: () => false,
+    });
+  const newEngine = (metrics: Metrics) =>
+    createEngine({
+      store,
+      validator: { ...validator, ...over },
+      emit: (room, event, payload) => events.push({ room, event, payload }),
+      config,
+      metrics,
+      log: opts.logs ? createLogger("info", "test", collect(opts.logs)) : createLogger("error", "test"),
+      now,
+      rng: () => 0,
+    });
+  const metrics = newMetrics();
+  const engine = newEngine(metrics);
 
   return {
     engine,
@@ -83,6 +87,14 @@ export function engineHarness(
     metrics,
     events,
     now,
+    /**
+     * Another game server (a second pod): the same store, clock and emitted events, with metrics of its
+     * own, as each pod has. For races between pods.
+     */
+    pod() {
+      const own = newMetrics();
+      return { engine: newEngine(own), metrics: own };
+    },
     /** Moves the clock forward by `ms`. */
     tick(ms: number) {
       t += ms;
