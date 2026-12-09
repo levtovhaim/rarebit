@@ -1,0 +1,53 @@
+# The synthetic canary (ADR 0140): the bots image in its canary mode, one marked game after another against the
+# game's in-cluster Service, with its verdicts on /metrics for the alerts in deploy/platform/alerts/canary.yaml.
+# Its origin is the environment's (deploy/envs/<env>/canary/values.yaml, extraEnv): the one the game allows.
+owner: haimlevtov # catalog/canary.yaml
+tier: "3"
+image:
+  repository: rarebit/bots
+args: [canary]
+# One: two would only play twice as many games. A pod lost is back within a minute, and its games resume.
+replicas: 1
+port: 8080
+env:
+  # The game's Service, not the ALB: the canary checks the game, and stays out of the per-address limits the
+  # players' addresses count against (ADR 0130). No proxy, so the game counts the pod's own address.
+  - name: BOTS_URL
+    value: http://game:8080
+  - name: BOTS_PORT
+    value: "8080"
+  # A game takes about 5 minutes (MAX_ROUNDS 10 × 20 s rounds, the vote and results pauses); a minute's pause,
+  # so one starts about every 6 minutes. A round that stalls fails its game 30 s past its deadline (stall grace).
+  - name: BOTS_INTERVAL
+    value: "60"
+  - name: BOTS_PLAYERS
+    value: "3"
+  # A game, from connecting to the last bot seeing the end, fails after 8 minutes: a 5-minute game, and room for a
+  # pod lost under it. Two games that hang then page within about 18 minutes (GameCanaryFailing).
+  - name: BOTS_TIMEOUT
+    value: "480"
+  # Node's heap below the container's 128Mi limit, so it collects garbage before the kernel kills it
+  - name: NODE_OPTIONS
+    value: --max-old-space-size=96
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    memory: 128Mi
+
+probes:
+  type: http
+  readiness:
+    path: /readyz        # 503 once it's stopping; nothing but Prometheus connects to it
+    timeoutSeconds: 2
+    periodSeconds: 10
+    failureThreshold: 3
+  liveness:
+    path: /healthz       # "the process serves HTTP"; never the game's health: a game outage must not restart it
+    timeoutSeconds: 2
+    periodSeconds: 10
+    failureThreshold: 3
+lifecycle:
+  preStopSleepSeconds: 0 # no traffic to drain: SIGTERM cuts the game in progress short (not counted) and it exits
+terminationGracePeriodSeconds: 30 # a stop closes the bots at once, connecting or playing (within 250 ms), then exits

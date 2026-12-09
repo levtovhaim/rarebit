@@ -8,6 +8,7 @@ How the platform watches the game, tells someone, and follows the players.
 
 - **Metrics:** kube-prometheus-stack on kind and in prod: Prometheus, kube-state-metrics, Grafana and Alertmanager. The shared chart renders a ServiceMonitor for each service. Dashboards are files in git: "Game overview" for operations, "Product" for how games go (started, completed, where players drop off), from counters with no player identity in them.
 - **Alerts:** rules in [`deploy/platform/alerts/`](../../deploy/platform/alerts/). A page (`critical`) repeats every hour, a ticket (`warning`) every 12 hours. A preview's alerts notify nobody.
+- **Canary:** one pod in the cluster plays a whole game every few minutes against the game's Service and pages when two in a row fail, or none has passed for 20 minutes. Its games are marked, so the game keeps them out of the players' figures and of rarity ([ADR 0140](../adr/0140-a-synthetic-canary-in-the-cluster.md)).
 - **SLO:** 99% of answers acknowledged within 250 ms. The alert follows how fast the error budget burns, over a long and a short window. Bots in quick play never send an answer through the socket, so they never enter it, and their answers have counters of their own ([ADR 0127](../adr/0127-quick-play-against-bots.md)).
 - **Delivery in prod:** alerts go to Slack. An always-firing `Watchdog` pings an outside check, which emails when the pings stop.
 - **Autoscaling:** KEDA keeps 100 players per game pod, with 2 to 6 pods in prod and 2 to 4 on kind. Up at once, down slowly: each removed pod makes its players reconnect.
@@ -26,6 +27,7 @@ How the platform watches the game, tells someone, and follows the players.
 | Roll out every new pod at once | a rollout moves no player twice | [0106](../adr/0106-autoscaled-websocket-services-surge-every-pod-at-once.md) |
 | Fixed minimum until KEDA is served | a new environment doesn't run one pod for minutes | [0107](../adr/0107-autoscaled-services-run-their-minimum-until-keda-is-served.md) |
 | Two KEDA metrics server pods | a drained node doesn't take the metrics API down | [0112](../adr/0112-keda-metrics-server-runs-two-pods.md) |
+| A canary playing whole games in the cluster | a round that doesn't finish correctly pages before a player reports it; the parts' alerts can't see it | [0140](../adr/0140-a-synthetic-canary-in-the-cluster.md) |
 
 ## How it fails
 
@@ -36,6 +38,7 @@ How the platform watches the game, tells someone, and follows the players.
 | Slow answers burn the budget | a page for a fast burn, a ticket for a slow one | [answer SLO](../runbooks/answer-ack-slo.md#gameanswerackbudgetburn) |
 | No game pod is ready | a page; refused connections and Redis errors are tickets | [game: alerts](../runbooks/game.md#alerts) |
 | The validator is unready or a migrate fails | a page | [validator: alerts](../runbooks/validator.md#alerts) |
+| Rounds don't finish correctly | the canary's games fail: a page after two in a row, or after 20 minutes without a passed game | [canary](../runbooks/canary.md#gamecanaryfailing) |
 | KEDA can't read its metric | the pod count holds; it never drops | [autoscaling: fallback](../runbooks/autoscaling.md#kedascaledobjectfallback) |
 | KEDA's metrics API is down | the HPA holds; deleted namespaces stay `Terminating` | [autoscaling: API down](../runbooks/autoscaling.md#kubeaggregatedapidown) |
 
@@ -44,6 +47,7 @@ How the platform watches the game, tells someone, and follows the players.
 - Prometheus keeps 24 hours, on its pod's own storage. A new pod starts empty, and the SLO's windows start over ([ADR 0100](../adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md)).
 - Under 300 answers in a window the burn alert stays quiet. A slow p95 still opens a ticket ([answer SLO](../runbooks/answer-ack-slo.md#gameanswerackbudgetburn)).
 - Every teardown makes the heartbeat check email "down". That one is expected ([alerts](../runbooks/alerts.md#what-it-means)).
+- The canary's alerts are unit-tested only: none has fired live yet ([canary](../runbooks/canary.md#prevention)).
 - Scaling serves the next players: connected players stay on their pod until their next game ([load test](../benchmarks/game-load.md#keda-on-kind-2026-12-01)).
 
 ## Proof

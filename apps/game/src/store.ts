@@ -17,7 +17,7 @@
 //
 // The keys aren't hash-tagged: this is written for one Redis, not Redis Cluster.
 import type { RedisClientType } from "redis";
-import type { Room, RoomType } from "./room.js";
+import type { Room } from "./room.js";
 import type { CategoryInfo } from "./rules.js";
 
 /** A node-redis client speaking RESP2, which the Socket.IO Redis adapter's pub/sub is built for. */
@@ -168,8 +168,11 @@ export function createStore(redis: Redis, opts: StoreOptions) {
   /** Lobbies and finished games expire sooner: they hold nothing worth keeping. */
   const ttlFor = (room: Room) => (room.round === 0 || room.phase === "ended" ? lobbyMs : roomMs);
 
-  const touchActive = (type: RoomType, code: string) =>
-    redis.zAdd(`rb:rooms:${type}`, { score: Date.now(), value: code }).catch((err) => opts.onError(err, "touch active rooms"));
+  /** The active-rooms gauge counts the players' rooms: never the synthetic canary's (ADR 0140). */
+  const touchActive = (room: Pick<Room, "type" | "code" | "synthetic">) =>
+    room.synthetic
+      ? Promise.resolve()
+      : redis.zAdd(`rb:rooms:${room.type}`, { score: Date.now(), value: room.code }).catch((err) => opts.onError(err, "touch active rooms"));
 
   return {
     /** Readiness: a write, which also fails on a read-only replica after a failover. */
@@ -195,7 +198,7 @@ export function createStore(redis: Redis, opts: StoreOptions) {
         arguments: [JSON.stringify(room), String(ttlFor(room)), playerId, tokenHash],
       });
       if (created !== 1) return false;
-      void touchActive(room.type, room.code);
+      void touchActive(room);
       return true;
     },
 
@@ -219,7 +222,7 @@ export function createStore(redis: Redis, opts: StoreOptions) {
           arguments: [raw, JSON.stringify(next), String(ttlFor(next)), code, next.deadline === null ? "" : String(next.deadline)],
         });
         if (written === 1) {
-          void touchActive(next.type, code);
+          void touchActive(next);
           return next;
         }
         await new Promise((r) => setTimeout(r, Math.random() * 10 * (attempt + 1)));

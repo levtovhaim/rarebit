@@ -80,11 +80,12 @@ export interface Room {
    */
   botAnswers?: { round: number; answers: Record<string, string> } | null;
   /**
-   * A game the synthetic canary plays: the product metrics count it under canary="true", so dashboards
-   * can leave it out (ADR 0141). Nothing sets it yet; the canary will, when it opens its room. Never in a
-   * snapshot. Absent in every other room.
+   * A room the synthetic canary opened (ADR 0140): its answers stay out of the answers stream (so out of
+   * rarity) and out of the players' counters, and it isn't counted as an active room. The product metrics
+   * count its games under canary="true", so dashboards can leave them out (ADR 0141). Absent in every other
+   * room. Never in a snapshot.
    */
-  canary?: boolean;
+  synthetic?: true;
 }
 
 export interface PublicPlayer {
