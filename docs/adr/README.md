@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -44,7 +44,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0009](0009-cpp-toolchain-cmake-presets.md) | Build the C++ code as C++20 with CMake presets, one per OS | accepted |
 | [0010](0010-c-api-at-the-cgo-boundary.md) | Expose native libraries to Go through a C API on a static archive | accepted |
 | [0011](0011-googletest-through-fetchcontent.md) | Test C++ with GoogleTest, fetched by CMake and pinned by hash | accepted |
-| [0012](0012-word-lists-as-json-per-category.md) | Keep word lists as one JSON file per category, each list with its own source and license | accepted |
+| [0012](0012-word-lists-as-json-per-category.md) | Keep word lists as one JSON file per category, each list with its own source and license | accepted; an open-data list goes last and holds only words no other list has since 0137 |
 | [0013](0013-validator-http-json-api.md) | Serve validation as an HTTP/JSON API | accepted |
 | [0014](0014-migrations-and-content-load-in-the-validator.md) | Run schema migrations and the word-list load from the validator binary, as a Job | accepted |
 | [0015](0015-validator-lookups-from-postgres.md) | Look up Postgres on every validation, and include the database in readiness | accepted |
@@ -151,5 +151,8 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0134](0134-report-a-player-to-the-log-and-mute-in-your-own-view.md) | Report a player to the game's log and mute a player in your own view: `player:report` writes one fixed-field log line (both players' ids and nicknames, the reported answer) and counts it, once per pair in a room, with a per-address limit in Redis; mute stays in the browser, for the room | accepted |
 | [0135](0135-an-alert-when-prod-is-still-up-in-the-morning.md) | An alert when prod is still up in the morning: a PrometheusRule fires between 05:00 and 09:00 UTC on a cluster with EC2 nodes that is more than 6 hours old, as a ticket to Slack; it can't read `KEEP_ALIVE_UNTIL`, so it informs | accepted |
 | [0136](0136-the-web-ui-strings-in-one-locale-map.md) | The web UI's strings in one locale map: a file per language under `apps/web/src/locales/`, keyed by id, with its `lang` and `dir`; the page shell is filled from it at build; a unit test fails on a Hebrew letter anywhere else in `src/` | accepted |
+| [0137](0137-open-data-words-come-from-a-script-and-a-reviewed-exclusion-list.md) | Open-data words come from a committed script (`data/tools/wikidata_seed.py`) and a reviewed exclusion list (`data/tools/wikidata_exclude.json`), as a last list per category of the words no other list has; a category joins once its output is reviewed (country and city first) | accepted; the endpoint, the word limit and the order in which words go in made per category by 0142 |
 | [0138](0138-a-unit-test-coverage-floor-per-app.md) | Each app's unit tests keep their coverage at or above a floor in `ci/coverage-floors.json` (line coverage of `src/` from vitest, statement coverage from `go test`), checked by `ci/coverage-floor.sh` in `make game`, `bots`, `web` and `validator`; the floors start half a point below today, rounded down, and rise by hand | accepted |
 | [0139](0139-the-game-and-validator-logs-in-loki-sent-by-alloy.md) | The game's and the validator's logs in Loki in the cluster, kept 24 hours on a volume deleted with the cluster, sent by Alloy through the Kubernetes API with one Role in `rarebit`; no authentication on Loki, a NetworkPolicy lets only Alloy, Grafana and Prometheus in; Grafana queries it; the privacy notice says so | accepted |
+| [0141](0141-anonymous-product-counters-and-a-product-dashboard.md) | Anonymous product counters in the game, games started and ended (completed, ended early, abandoned), rounds finished and seats given up by round, labelled only by mode, canary, round and outcome; a "Product" Grafana dashboard with completion and drop-off per round; a canary's games count under `canary="true"` | accepted |
+| [0142](0142-open-data-words-grow-by-popularity-under-a-per-letter-cap.md) | Open-data words grow by popularity under a per-letter cap: each category names its endpoint (the Wikidata Query Service, or QLever over the same data for taxon walks and big queries), words go in most-linked first, at most 300 per category and starting letter (hand words included), a vav/yod spelling variant of a kept word is dropped; animal and plant join | accepted |

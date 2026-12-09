@@ -50,8 +50,17 @@ Different words can share a spelling key, e.g. שירה / שרה, תומר / ת�
 | Source | License | How it gets here |
 |---|---|---|
 | Rarebit contributors | MIT (this repository) | Written by hand: common everyday words and spellings |
+| Wikidata | CC0-1.0 | [`tools/wikidata_seed.py`](tools/wikidata_seed.py), for country, city, animal and plant, from the Wikidata Query Service or [QLever](https://qlever.dev/wikidata) over the same data ([ADR 0137](../docs/adr/0137-open-data-words-come-from-a-script-and-a-reviewed-exclusion-list.md), [ADR 0142](../docs/adr/0142-open-data-words-grow-by-popularity-under-a-per-letter-cap.md)) |
 
-Open data (Wikidata, CC0) is planned as a second source, through a script that adds a separate list per category.
+The Wikidata list is the last list in its file and holds only the words no other list has; the script never changes the hand-written lists. Labels that aren't answers (districts, neighborhoods, topics, long official names, scientific names in Hebrew letters, groups in the plural, words that mean something else) go into [`tools/wikidata_exclude.json`](tools/wikidata_exclude.json), by reason, so a refresh drops them again. To refresh, or to add a category (its queries in the script, then read every new word before the PR):
+
+```bash
+python data/tools/wikidata_seed.py                          # every category the script has queries for
+python data/tools/wikidata_seed.py city                     # one category
+python data/tools/wikidata_seed.py --endpoint qlever city   # every query on one endpoint
+```
+
+Each category names its endpoint: the Wikidata Query Service, or QLever for queries that walk the taxon tree or are too big for the query service (ADR 0142). The script runs one query at a time, 20 s apart, and backs off when a service answers 429 or 503. It keeps the best-known labels first (by their number of Wikipedia articles), drops a spelling that only adds or drops vav and yod from a word already kept, and stops a starting letter at 300 words, hand-written ones included, well inside the validator's typo search. A word you exclude lets the next one into a full letter, so after excluding, run it again and read what came in.
 
 ## Change the content
 

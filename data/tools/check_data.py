@@ -80,6 +80,9 @@ def check(path: Path, doc: dict) -> list[str]:
         if missing or extra:
             errors.append(f"{label}: missing {sorted(missing)}, unknown {sorted(extra)}")
             continue
+        for key in sorted(OPTIONAL_LIST_KEYS & set(lst)):
+            if not isinstance(lst[key], str):
+                errors.append(f"{label}: {key} must be a string")
         if lst["license"] not in LICENSES:
             errors.append(f"{label}: license {lst['license']!r} isn't one of {sorted(LICENSES)}")
         words = lst["words"]

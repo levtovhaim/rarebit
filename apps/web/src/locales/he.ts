@@ -207,6 +207,7 @@ export const he = {
    *   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
    *   apps/game/src/log.ts         the game's logs (no address; nicknames and an answer only in a report)
    *   apps/game/src/engine.ts      report(): the fields of a player report's log line (ADR 0134)
+   *   apps/game/src/metrics.ts     the metrics: counts only, no label with a room, player, nickname, answer or address
    *   apps/web/nginx.conf          the web server's access log
    *   apps/validator/internal/server/server.go  the validator's logs (category and letter, never the answer)
    *   deploy/platform/alloy        whose logs are collected: the game's and the validator's, not the web server's
