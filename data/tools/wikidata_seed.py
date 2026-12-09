@@ -149,6 +149,22 @@ SELECT DISTINCT ?label ?links WHERE {{
     "girl-name": Category((labeled(FEMALE, UNISEX),), endpoint="qlever", max_words=2),
     "name": Category((labeled(MALE, FEMALE, UNISEX),), endpoint="qlever", max_words=2),
     "surname": Category((labeled(FAMILY_NAME),), endpoint="qlever", max_words=2),
+    # People with a Hebrew article: living ones are famous, the dead are historical figures.
+    "famous": Category((
+        f"""
+SELECT DISTINCT ?label ?links WHERE {{
+  ?item wdt:P31 wd:Q5 ; wdt:P569 ?born . FILTER(YEAR(?born) >= 1920)
+  FILTER NOT EXISTS {{ ?item wdt:P570 ?died }}
+  {HE_ARTICLE} {HE_LABEL} {LINKS} FILTER(?links >= 15)
+}}""",
+    ), endpoint="qlever"),
+    "historical-figure": Category((
+        f"""
+SELECT DISTINCT ?label ?links WHERE {{
+  ?item wdt:P31 wd:Q5 ; wdt:P570 ?died .
+  {HE_ARTICLE} {HE_LABEL} {LINKS} FILTER(?links >= 25)
+}}""",
+    ), endpoint="qlever"),
 }
 
 # Punctuation that names carry but answers don't, read as a space so the label isn't dropped.
