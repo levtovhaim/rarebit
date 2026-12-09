@@ -197,6 +197,16 @@ export function createEngine(d: EngineDeps) {
     return r;
   }
 
+  /**
+   * Quick play's vote counts one vote per address, none from the address of the answer's author (ADR 0144):
+   * the seat's address is kept for it, hashed. A seat whose address isn't kept (it couldn't be read, or the
+   * write failed) has its votes counted on their own, as in a private room.
+   */
+  async function seatAddress(code: string, id: string, address: string | undefined): Promise<void> {
+    if (!address || address === "invalid") return;
+    await bestEffort("keep a seat's address for the vote", code, d.store.seatAddress(code, id, address));
+  }
+
   function joined(room: Room, player: Player, t: string): Joined {
     return { room, player: room.players.find((p) => p.id === player.id) ?? player, token: t };
   }
@@ -357,8 +367,11 @@ export function createEngine(d: EngineDeps) {
       throw new GameError("busy");
     },
 
-    /** Joins the open public room, or opens a new one. It starts at 8 players, or after a countdown from QUICKPLAY_MIN_PLAYERS connected. */
-    async joinQuickplay(rawNickname: string, conn: string): Promise<Joined> {
+    /**
+     * Joins the open public room, or opens a new one. It starts at 8 players, or after a countdown from
+     * QUICKPLAY_MIN_PLAYERS connected. `address`: the connection's, as the limits count it (ADR 0144).
+     */
+    async joinQuickplay(rawNickname: string, conn: string, address?: string): Promise<Joined> {
       const nick = nickname(rawNickname);
       for (let attempt = 0; attempt < 8; attempt++) {
         const open = await d.store.openQuickplayRoom();
@@ -380,6 +393,7 @@ export function createEngine(d: EngineDeps) {
           if (room) {
             if (present(room) >= MAX_PLAYERS) await bestEffort("close quick play", open, d.store.closeQuickplay(open));
             else await bestEffort("keep quick play open", open, d.store.touchOpenQuickplay(open));
+            await seatAddress(open, player.id, address);
             broadcast(room);
             return joined(room, player, t);
           }
@@ -391,13 +405,17 @@ export function createEngine(d: EngineDeps) {
           continue;
         }
         d.metrics.roomsCreatedTotal.inc({ type: "public" });
+        await seatAddress(fresh.code, player.id, address);
         return joined(fresh, player, t);
       }
       throw new GameError("busy");
     },
 
-    /** Reconnects a player to their room (after a dropped connection or a pod going away). */
-    async resume(code: string, id: string, rawToken: string, conn: string): Promise<Resumed> {
+    /**
+     * Reconnects a player to their room (after a dropped connection or a pod going away). In quick play the
+     * seat's address becomes the new connection's (ADR 0144).
+     */
+    async resume(code: string, id: string, rawToken: string, conn: string, address?: string): Promise<Resumed> {
       const stored = await d.store.tokenHash(code, id);
       const given = tokenHash(rawToken);
       if (!stored || stored.length !== given.length || !timingSafeEqual(Buffer.from(stored), Buffer.from(given))) {
@@ -417,6 +435,7 @@ export function createEngine(d: EngineDeps) {
       // old token still works for the retry.
       const t = token();
       if (!(await d.store.setToken(code, id, tokenHash(t)))) throw new GameError("not_found");
+      if (room.type === "public") await seatAddress(code, id, address);
       broadcast(room);
       return { room, token: t, previousConn };
     },
@@ -563,6 +582,12 @@ export function createEngine(d: EngineDeps) {
 
     async vote(code: string, voterId: string, round: number, ownerId: string, accept: boolean): Promise<void> {
       const result = await d.store.acceptVote(code, round, voterId, ownerId, accept);
+      // Quick play (ADR 0144): taken and acknowledged as any vote, but not counted, or counted in place of the
+      // vote before it from the same address.
+      if (result === "author_address" || result === "shared_address") {
+        d.metrics.votesDiscountedTotal.inc({ reason: result });
+        return;
+      }
       if (result !== "ok") throw new GameError(result);
     },
 

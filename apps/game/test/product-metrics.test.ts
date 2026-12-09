@@ -2,7 +2,8 @@
 // by round number, by mode (private, public, bots) and canary. Counts only: no label names a room, a
 // player, a nickname, an answer or an address, which is what the privacy notice says of the metrics.
 import { describe, expect, it } from "vitest";
-import { roundLabel } from "../src/metrics.js";
+import { GRACE_MS } from "../src/engine.js";
+import { roundLabel, type Metrics } from "../src/metrics.js";
 import { engineHarness, privateRoom } from "./engine-harness.js";
 
 type Harness = ReturnType<typeof engineHarness>;
@@ -13,6 +14,22 @@ const series = async (h: Harness, name: string) =>
 
 /** The non-zero series of one metric. */
 const counted = async (h: Harness, name: string) => (await series(h, name)).filter((l) => !l.endsWith(" 0"));
+
+/**
+ * One metric's series added up over several pods' registries, as `sum()` does over pods: series → value,
+ * the zero series left out.
+ */
+async function summed(pods: { metrics: Metrics }[], name: string): Promise<Record<string, number>> {
+  const total: Record<string, number> = {};
+  for (const p of pods) {
+    for (const line of (await p.metrics.registry.getSingleMetricAsString(name)).split("\n")) {
+      if (line === "" || line.startsWith("#")) continue;
+      const at = line.lastIndexOf(" ");
+      total[line.slice(0, at)] = (total[line.slice(0, at)] ?? 0) + Number(line.slice(at + 1));
+    }
+  }
+  return Object.fromEntries(Object.entries(total).filter(([, v]) => v !== 0));
+}
 
 /** Plays the running round: each of `ids` gives a valid answer, then the round is scored (results). */
 async function playRound(h: Harness, code: string, ids: string[]) {
@@ -147,5 +164,59 @@ describe("product metrics", () => {
         }
       }
     }
+  });
+
+  it("count a game once when two pods advance its room at the same moment", async () => {
+    // Every pod sweeps every room (ADR 0019). A room's lease keeps a second pod off it, but a lease can lapse
+    // (a slow pod), and then two pods read the same due room and both advance it. The room's write lets one
+    // of them through, and only the pod whose write landed counts. This passes on the code as it is: it
+    // guards the counts against moving ahead of that write. Ends counted on prod beyond starts came from
+    // games running across a rollout, which the runbook explains, not from this.
+    const h = engineHarness({ MAX_ROUNDS: "2" });
+    const other = h.pod();
+    const pods = [h, other];
+    const { code, host, guest } = await privateRoom(h);
+    let races = 0;
+    /** Both pods find the room due at the same moment and advance it together, as two sweeps would. */
+    const race = async () => {
+      const { deadline } = await h.room(code);
+      h.tick(Math.max(0, deadline! + GRACE_MS - h.now()));
+      await Promise.all([h.engine.advance(code), other.engine.advance(code)]);
+      races += 1;
+    };
+    const answerBoth = async () => {
+      const { round } = await h.room(code);
+      for (const id of [host.player.id, guest.player.id]) await h.engine.answer(code, id, round, "אוסטריה");
+    };
+
+    await h.engine.start(code, host.player.id);
+    await race(); // round 1
+    await answerBoth();
+    await race(); // its results
+    await race(); // round 2
+    await answerBoth();
+    await race(); // its results
+    await race(); // the final ranking
+    expect(await h.room(code)).toMatchObject({ phase: "ended", round: 2 });
+
+    // Each time, both pods found the room due and went on to advance it: the race did happen.
+    for (const p of pods) expect(await summed([p], "game_advance_lag_seconds")).toMatchObject({ game_advance_lag_seconds_count: races });
+    // One game: one start, each round once, one end, in the counters summed over the pods and in the events.
+    expect(await summed(pods, "game_games_started_total")).toEqual({ 'game_games_started_total{mode="private",canary="false"}': 1 });
+    expect(await summed(pods, "game_rounds_finished_total")).toEqual({
+      'game_rounds_finished_total{mode="private",canary="false",round="01"}': 1,
+      'game_rounds_finished_total{mode="private",canary="false",round="02"}': 1,
+    });
+    expect(await summed(pods, "game_rounds_total")).toEqual({ game_rounds_total: 2 });
+    expect(await summed(pods, "game_games_ended_total")).toEqual({
+      'game_games_ended_total{mode="private",canary="false",outcome="completed"}': 1,
+    });
+    expect(h.names(code).filter((e) => ["round:start", "round:results", "game:end"].includes(e))).toEqual([
+      "round:start",
+      "round:results",
+      "round:start",
+      "round:results",
+      "game:end",
+    ]);
   });
 });
