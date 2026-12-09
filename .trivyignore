@@ -1,0 +1,11 @@
+# Vulnerabilities the image scan accepts for a while, one per line, each with an expiry (ADR 0146).
+# Trivy reads this file from the repository root. An entry stops applying on its own at its
+# `exp:` date, so the scan fails again unless the base was fixed by then. Remove the entry in the
+# pull request that pins the fixed base.
+
+# glibc: OUTPUT_CHARSET is passed to setuid programs (GLIBC-SA-2026-0033). Fixed in Debian by
+# libc6 2.41-12+deb13u6 (DSA-6693-1, 2026-12-08); the distroless Debian 13 bases still carry
+# 2.41-12+deb13u5 (last rebuilt 2026-12-05). Not reachable in these images: they hold no setuid or
+# setgid file (each image's smoke test checks), run as a non-root user with no_new_privs
+# (allowPrivilegeEscalation: false) and have no shell. Remove it with #384.
+CVE-2026-136270 exp:2026-12-23
