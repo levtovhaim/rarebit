@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -157,3 +157,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0140](0140-a-synthetic-canary-in-the-cluster.md) | A synthetic canary in the cluster: the bots image's `canary` mode as a service (`deploy/apps/canary`) plays one marked private game after another against the game's Service and serves its verdicts on `/metrics`; its handshake's `synthetic` mark keeps its games out of the answers stream, the players' counters, the active rooms, the SLO and quick play; four alerts, silent while Argo CD's controller is at 0 (a teardown) | accepted |
 | [0141](0141-anonymous-product-counters-and-a-product-dashboard.md) | Anonymous product counters in the game, games started and ended (completed, ended early, abandoned), rounds finished and seats given up by round, labelled only by mode, canary, round and outcome; a "Product" Grafana dashboard with completion and drop-off per round; a canary's games count under `canary="true"` | accepted |
 | [0142](0142-open-data-words-grow-by-popularity-under-a-per-letter-cap.md) | Open-data words grow by popularity under a per-letter cap: each category names its endpoint (the Wikidata Query Service, or QLever over the same data for taxon walks and big queries), words go in most-linked first, at most 300 per category and starting letter (hand words included), a vav/yod spelling variant of a kept word is dropped; animal and plant join | accepted |
+| [0144](0144-quick-play-votes-count-once-per-address.md) | Quick-play votes count once per address: in a public room the `VOTE` script counts the last vote from each client address and none from the address of the answer's author, using a hash of each seat's address salted per room (never the address), kept with the room; private rooms count every vote | accepted |
