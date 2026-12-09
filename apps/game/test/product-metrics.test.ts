@@ -94,7 +94,7 @@ describe("product metrics", () => {
   it("count a canary's game apart, under canary=\"true\", so a dashboard can leave it out", async () => {
     const h = engineHarness({ MAX_ROUNDS: "1" });
     const { code, host, guest } = await privateRoom(h);
-    await h.store.updateRoom(code, (r) => ({ ...r, canary: true })); // as the canary will mark its room
+    await h.store.updateRoom(code, (r) => ({ ...r, synthetic: true as const })); // as the canary's connection marks it (ADR 0140)
     await h.engine.start(code, host.player.id);
     await h.next(code); // round 1
     await playRound(h, code, [host.player.id, guest.player.id]);
@@ -104,9 +104,8 @@ describe("product metrics", () => {
     expect(await counted(h, "game_games_ended_total")).toEqual([
       'game_games_ended_total{mode="private",canary="true",outcome="completed"} 1',
     ]);
-    expect(await counted(h, "game_rounds_finished_total")).toEqual([
-      'game_rounds_finished_total{mode="private",canary="true",round="01"} 1',
-    ]);
+    // Its rounds aren't: game_rounds_finished_total counts the rounds game_rounds_total does, never the canary's.
+    expect(await counted(h, "game_rounds_finished_total")).toEqual([]);
   });
 
   it("have every players' game series from the start, at 0, so a rate has a series before the first game", async () => {
