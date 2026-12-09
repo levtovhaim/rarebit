@@ -1,0 +1,3 @@
+# Promoted by CI (ci/promote.sh, ADR 0084): canary, built from f0013c9956e079846ef0113cc28a6c72392525a4.
+image:
+  tag: main-f0013c9@sha256:1725f338d013f7db373e2be2f6f8abe58deafdc976d0b0e6e0d006a92864623d
