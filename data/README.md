@@ -50,9 +50,9 @@ Different words can share a spelling key, e.g. שירה / שרה, תומר / ת�
 | Source | License | How it gets here |
 |---|---|---|
 | Rarebit contributors | MIT (this repository) | Written by hand: common everyday words and spellings |
-| Wikidata | CC0-1.0 | [`tools/wikidata_seed.py`](tools/wikidata_seed.py), for country, city, animal and plant, from the Wikidata Query Service or [QLever](https://qlever.dev/wikidata) over the same data ([ADR 0137](../docs/adr/0137-open-data-words-come-from-a-script-and-a-reviewed-exclusion-list.md), [ADR 0142](../docs/adr/0142-open-data-words-grow-by-popularity-under-a-per-letter-cap.md)) |
+| Wikidata | CC0-1.0 | [`tools/wikidata_seed.py`](tools/wikidata_seed.py), for country, city, animal, plant, famous people (מפורסם, living) and historical figures (no longer living), from the Wikidata Query Service or [QLever](https://qlever.dev/wikidata) over the same data ([ADR 0137](../docs/adr/0137-open-data-words-come-from-a-script-and-a-reviewed-exclusion-list.md), [ADR 0142](../docs/adr/0142-open-data-words-grow-by-popularity-under-a-per-letter-cap.md)) |
 
-The Wikidata list is the last list in its file and holds only the words no other list has; the script never changes the hand-written lists. Labels that aren't answers (districts, neighborhoods, topics, long official names, scientific names in Hebrew letters, groups in the plural, words that mean something else) go into [`tools/wikidata_exclude.json`](tools/wikidata_exclude.json), by reason, so a refresh drops them again. To refresh, or to add a category (its queries in the script, then read every new word before the PR):
+The Wikidata list is the last list in its file and holds only the words no other list has; the script never changes the hand-written lists. Labels that aren't answers (districts, neighborhoods, topics, long official names, scientific names in Hebrew letters, groups in the plural, words that mean something else, people known mainly for a crime, a title before a name) go into [`tools/wikidata_exclude.json`](tools/wikidata_exclude.json), by reason, so a refresh drops them again. To refresh, or to add a category (its queries in the script, then read every new word before the PR):
 
 ```bash
 python data/tools/wikidata_seed.py                          # every category the script has queries for
