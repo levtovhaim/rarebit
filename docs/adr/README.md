@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147, 0148 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -162,3 +162,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0145](0145-the-game-s-own-hebrew-keys-for-answers-on-a-touchscreen.md) | The game's own Hebrew keys for answers on a touchscreen: during a round on `(pointer: coarse)`, the Israeli layout at the bottom of the screen and `inputmode="none"` on the real answer field, the round's sheet fixed to the visual viewport above them; a switch to the phone's own keyboard, remembered in `localStorage`; the field asks any phone keyboard for Hebrew, no corrections and a send key | accepted |
 | [0146](0146-a-scan-exception-is-one-cve-with-an-expiry.md) | A scan exception is one CVE with an expiry: a line in `.trivyignore` (owned by the platform owner) with an `exp:` date at most two weeks out, its reason (why no pinnable base has the fix, why it isn't reachable in the images) and a tracking issue, only when no base we can pin has the fix; the first is CVE-2026-136270 in glibc, until 2026-12-23 (#384) | accepted |
 | [0147](0147-a-page-that-meets-a-version-mix-reloads-itself.md) | A page that meets a version mix during a rollout reloads itself: `recover.js`, a plain script with a fixed name revalidated on every load, runs first and, when one of the page's hashed files fails while it loads, shows a Hebrew notice and reloads after 1, 2, 4, 8, then 15 s for up to 3 minutes, then offers a button; once the page has loaded it never reloads by itself, only offers the button; the seat comes back by its token; a missing asset's 404 is `no-store`; the ALB's stickiness stays | accepted |
+| [0148](0148-answer-events-are-written-with-the-round-s-result.md) | Answer events are written with the round's result: the room's compare-and-set script appends the round's entries to `rb:answers` in the same step, so a pod or connection failure can't separate them; each entry starts with `answer_id` (`<room>:<round>:<player>`), unique per answer, for ingest to upsert on; a stream that refuses an entry is counted, and the round goes on | accepted |
