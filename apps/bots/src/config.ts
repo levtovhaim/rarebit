@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import type { Level } from "./log.js";
 import { strategyNames } from "./strategy.js";
 
-export const MODES = ["synthetic", "load", "observe"] as const;
+export const MODES = ["synthetic", "load", "observe", "canary"] as const;
 export type Mode = (typeof MODES)[number];
 
 export interface Config {
@@ -19,6 +19,10 @@ export interface Config {
   rooms: number;
   games: number;
   durationS: number;
+  /** canary: seconds between one game's end and the next game's start. */
+  intervalS: number;
+  /** canary: the port of /healthz, /readyz, /metrics and /version. */
+  port: number;
   timeoutS: number;
   stallGraceS: number;
   rampMs: number;
@@ -32,12 +36,15 @@ export interface Config {
   quiet: boolean;
 }
 
-export const USAGE = `usage: bots <synthetic|load|observe> --url <url>[,<url>...] [options]
+export const USAGE = `usage: bots <synthetic|load|observe|canary> --url <url>[,<url>...] [options]
 
   synthetic   one game; exit 0 if it finished correctly, 1 if not (black-box monitoring)
   load        --rooms games at once, --games each, one after another; a report at the end
   observe     games in --rooms rooms, back to back, for --duration seconds or until stopped;
               every game's result as it ends (the chaos observer)
+  canary      one game after another, --interval seconds apart, until stopped; serves /metrics on
+              --port for the alerts (ADR 0140). Its bots mark their connections synthetic, so the game
+              keeps their rooms out of the players' figures and of rarity
 
   --url            the game's base URL(s), comma-separated     BOTS_URL
   --socket-path    the Socket.IO path (/socket.io)             BOTS_SOCKET_PATH
@@ -48,6 +55,8 @@ export const USAGE = `usage: bots <synthetic|load|observe> --url <url>[,<url>...
   --rooms          games at once, 1-1000 (1)                   BOTS_ROOMS
   --games          load: games per room, 1-100000 (1)          BOTS_GAMES
   --duration       observe: seconds, 1-86400 (300)             BOTS_DURATION
+  --interval       canary: seconds between games, 5-3600 (60)  BOTS_INTERVAL
+  --port           canary: the HTTP port, 1-65535 (8080)        BOTS_PORT
   --timeout        seconds a game may take, 10-7200 (900)      BOTS_TIMEOUT
   --stall-grace    seconds a phase may sit past its deadline, 5-600 (30)   BOTS_STALL_GRACE
   --ramp           ms between starting rooms, 0-60000 (100)    BOTS_RAMP
@@ -59,7 +68,8 @@ export const USAGE = `usage: bots <synthetic|load|observe> --url <url>[,<url>...
   --log-level      debug | info | warn | error (info)          BOTS_LOG_LEVEL
   --quiet          only warnings, errors and the final verdict; overrides --log-level   BOTS_QUIET=true|false
 
-Exit: 0 every game finished correctly (or at most --max-failed didn't); 1 otherwise; 2 bad options.`;
+Exit: 0 every game finished correctly (or at most --max-failed didn't); 1 otherwise; 2 bad options.
+A canary runs until SIGTERM, then exits 0: its verdict is its metrics.`;
 
 export class ConfigError extends Error {}
 
@@ -75,7 +85,7 @@ export function loadConfig(argv: string[], env: Record<string, string | undefine
       strict: true,
       options: {
         ...Object.fromEntries(
-          ["url", "socket-path", "origin", "words", "game-mode", "players", "rooms", "games", "duration", "timeout", "stall-grace", "ramp", "max-failed", "strategy", "seed", "ack-timeout", "reconnect-give-up", "log-level"].map((o) => [o, { type: "string" as const }]),
+          ["url", "socket-path", "origin", "words", "game-mode", "players", "rooms", "games", "duration", "interval", "port", "timeout", "stall-grace", "ramp", "max-failed", "strategy", "seed", "ack-timeout", "reconnect-give-up", "log-level"].map((o) => [o, { type: "string" as const }]),
         ),
         quiet: { type: "boolean" as const },
       },
@@ -154,6 +164,8 @@ export function loadConfig(argv: string[], env: Record<string, string | undefine
     rooms: int("rooms", "BOTS_ROOMS", 1, 1, 1000),
     games: int("games", "BOTS_GAMES", 1, 1, 100_000),
     durationS: int("duration", "BOTS_DURATION", 300, 1, 86_400),
+    intervalS: int("interval", "BOTS_INTERVAL", 60, 5, 3600),
+    port: int("port", "BOTS_PORT", 8080, 1, 65_535),
     timeoutS: int("timeout", "BOTS_TIMEOUT", 900, 10, 7200),
     stallGraceS: int("stall-grace", "BOTS_STALL_GRACE", 30, 5, 600),
     rampMs: int("ramp", "BOTS_RAMP", 100, 0, 60_000),
@@ -166,7 +178,7 @@ export function loadConfig(argv: string[], env: Record<string, string | undefine
     quiet,
   };
   if (config.gameMode === "quickplay" && config.mode !== "synthetic") {
-    problems.push("--game-mode quickplay: only for synthetic (load and observe use private rooms, so games don't mix)");
+    problems.push("--game-mode quickplay: only for synthetic (load, observe and canary use private rooms, so games don't mix)");
   }
   if (problems.length > 0) throw new ConfigError(problems.join("; "));
   return config;

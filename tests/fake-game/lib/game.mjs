@@ -22,6 +22,18 @@ import { suggest as suggestWord, validate } from "./words.mjs";
 
 /** The real game advances a room up to this long after its deadline (its sweeper's grace). */
 export const GRACE_MS = 250;
+
+/**
+ * The fake's clock when none is given: the wall time the process started at, moved on by a monotonic
+ * timer, so a step of the machine's clock can't move it. An Incredibuild Windows machine starts its jobs
+ * with the clock 13-15 s slow and corrects it in one step in the job's first minute
+ * (docs/benchmarks/ci-runner-lifecycle.md, finding 6); Node takes the step up at its next resync. On
+ * Date.now(), a round running then had its deadline jump into the past, and an answer sent with seconds
+ * left on the page was refused as too late (pull request #280; run 48237566951). Deadlines and serverNow
+ * come from this one clock, so a page's offset follows it too.
+ */
+export const steadyNow = () => Math.round(performance.timeOrigin + performance.now());
+
 /** No "did you mean …?" this close to the round's deadline. */
 const SUGGEST_BEFORE_DEADLINE_MS = 1000;
 const MIN_SUGGEST_LETTERS = 4;
@@ -54,9 +66,9 @@ function defaultSchedule(fn, ms) {
  * config: { roundSeconds, voteSeconds, resultsSeconds, maxRounds, maxStrikes, seed,
  *           quickplayMinPlayers, quickplayCountdownSeconds }
  * emit(roomCode, event, payload) sends to everyone in the room; now() and schedule(fn, ms) are
- * the clock (the tests pass a manual one).
+ * the clock (steadyNow and setTimeout by default; the tests pass a manual one).
  */
-export function createEngine({ categories, config, emit, now = Date.now, schedule = defaultSchedule }) {
+export function createEngine({ categories, config, emit, now = steadyNow, schedule = defaultSchedule }) {
   if (!categories.some((c) => c.letters.length > 0)) throw new Error("no playable category: every letter has fewer than 3 words");
   const byId = new Map(categories.map((c) => [c.id, c]));
   const rooms = new Map();

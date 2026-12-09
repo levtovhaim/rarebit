@@ -22,6 +22,8 @@ export interface GameDeps {
   rng: Rng;
   ackTimeoutMs: number;
   reconnectGiveUpMs: number;
+  /** The canary's games: each bot marks its connection synthetic (ADR 0140). */
+  synthetic?: boolean;
 }
 
 export interface GameSpec {
@@ -59,6 +61,21 @@ class Failure extends Error {}
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const describe = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/**
+ * An event handler whose throw (or rejection) becomes the game's failure: thrown out of an EventEmitter, it would
+ * end the process, and with it a canary's count of its games.
+ */
+export function guarded<A extends unknown[]>(what: string, fail: (why: string) => void, fn: (...a: A) => unknown) {
+  return (...a: A): void => {
+    try {
+      const r = fn(...a);
+      if (r instanceof Promise) r.catch((err: unknown) => fail(`${what}: ${describe(err)}`));
+    } catch (err) {
+      fail(`${what}: ${describe(err)}`);
+    }
+  };
+}
+
 export async function playGame(d: GameDeps, spec: GameSpec): Promise<GameReport> {
   const started = Date.now();
   const bots = Array.from(
@@ -74,6 +91,7 @@ export async function playGame(d: GameDeps, spec: GameSpec): Promise<GameReport>
         rng: fork(d.rng),
         ackTimeoutMs: d.ackTimeoutMs,
         reconnectGiveUpMs: d.reconnectGiveUpMs,
+        synthetic: d.synthetic,
       }),
   );
   const botRngs = bots.map(() => fork(d.rng));
@@ -122,18 +140,24 @@ export async function playGame(d: GameDeps, spec: GameSpec): Promise<GameReport>
   }
 
   bots.forEach((bot, i) => {
-    bot.on("round:start", (r: RoundStart) => void answerRound(i, r));
-    bot.on("vote:start", (v: VoteStart) => void voteRound(i, v.round, v.items));
-    bot.on("round:results", (r: RoundResults) => results.set(r.round, r));
-    bot.on("game:end", (e: GameEnd) => endings.set(i, e));
-    bot.on("fatal", (reason: string) => failGame(`bot ${i + 1}: ${reason}`));
+    const on = <A extends unknown[]>(event: string, fn: (...a: A) => unknown) =>
+      bot.on(event, guarded(`bot ${i + 1}, ${event}`, failGame, fn));
+    on("round:start", (r: RoundStart) => answerRound(i, r));
+    on("vote:start", (v: VoteStart) => voteRound(i, v.round, v.items));
+    on("round:results", (r: RoundResults) => results.set(r.round, r));
+    on("game:end", (e: GameEnd) => endings.set(i, e));
+    on("fatal", (reason: string) => failGame(`bot ${i + 1}: ${reason}`));
     // The snapshot is the truth: after a reconnect it may be the only news of a round or a vote.
-    bot.on("state", (s: RoomSnapshot) => {
+    on("state", (s: RoomSnapshot) => {
       if (s.lastResults) results.set(s.lastResults.round, s.lastResults);
       if (s.phase === "round" && s.letter && s.category && s.deadline !== null) {
-        void answerRound(i, { round: s.round, letter: s.letter, category: s.category, deadline: s.deadline, serverNow: s.serverNow });
+        void answerRound(i, { round: s.round, letter: s.letter, category: s.category, deadline: s.deadline, serverNow: s.serverNow }).catch(
+          (err: unknown) => failGame(`bot ${i + 1}, state: ${describe(err)}`),
+        );
       }
-      if (s.phase === "voting" && s.voting) void voteRound(i, s.round, s.voting);
+      if (s.phase === "voting" && s.voting) {
+        void voteRound(i, s.round, s.voting).catch((err: unknown) => failGame(`bot ${i + 1}, state: ${describe(err)}`));
+      }
       if (s.phase === "ended" && !endings.has(i)) endings.set(i, null);
     });
   });
@@ -142,13 +166,32 @@ export async function playGame(d: GameDeps, spec: GameSpec): Promise<GameReport>
   // Once one bot has seen the end, the others must within the time a reconnect may take.
   const endSpreadMs = d.reconnectGiveUpMs + 5000;
   let firstEndAt = 0;
-  try {
+  // The setup (connecting, seating, starting) is bounded too: by the game's timeout, and cut short by an abort. A
+  // server that never answers it would otherwise hold the game, and a canary's loop, for good.
+  let setupTimer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const bound = new Promise<never>((_, reject) => {
+    setupTimer = setTimeout(() => reject(new Failure(`not started within ${spec.timeoutMs} ms (${where(freshest(bots))})`)), spec.timeoutMs);
+    onAbort = () => {
+      aborted = true;
+      reject(new Failure("aborted"));
+    };
+    if (spec.signal?.aborted) onAbort();
+    else spec.signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  bound.catch(() => {}); // settled by the race below, or never read
+  const setup = async () => {
     await Promise.all(bots.map((b) => b.connect()));
     await seat(bots, spec, d.strategy, (code) => (room = code));
     if (spec.mode === "private") {
       const start = await bots[0]!.call("game:start", {});
       if (!start.ok) throw new Failure(`game:start: ${start.error}`);
     }
+  };
+  try {
+    await Promise.race([setup(), bound]);
+    clearTimeout(setupTimer);
+    if (onAbort) spec.signal?.removeEventListener("abort", onAbort);
     await new Promise<void>((resolve, reject) => {
       const tick = setInterval(() => {
         const stop = (fn: () => void) => {
@@ -179,6 +222,8 @@ export async function playGame(d: GameDeps, spec: GameSpec): Promise<GameReport>
   } catch (err) {
     failGame(describe(err));
   } finally {
+    clearTimeout(setupTimer);
+    if (onAbort) spec.signal?.removeEventListener("abort", onAbort);
     finished = true;
     for (const b of bots) b.close();
   }

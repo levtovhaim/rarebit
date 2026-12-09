@@ -1,6 +1,6 @@
 # bots
 
-Simulated players for the game: the synthetic game (black-box monitoring), load tests, and the chaos observer. Node.js 26 + TypeScript + `socket.io-client`. Each bot is a real client of the game's protocol ([ADR 0020](../../docs/adr/0020-game-client-protocol.md)): it reconnects with jitter, resumes with its token, runs the deadline watchdog and moves on when a server drains. So a bots run tests what a phone would see.
+Simulated players for the game: the synthetic game (black-box monitoring), the canary that runs it in the cluster, load tests, and the chaos observer. Node.js 26 + TypeScript + `socket.io-client`. Each bot is a real client of the game's protocol ([ADR 0020](../../docs/adr/0020-game-client-protocol.md)): it reconnects with jitter, resumes with its token, runs the deadline watchdog and moves on when a server drains. So a bots run tests what a phone would see.
 
 Decision: [ADR 0023](../../docs/adr/0023-bots-protocol-clients-judged-by-failed-games.md). Operating it: [runbook](../../docs/runbooks/bots.md).
 
@@ -10,6 +10,7 @@ Decision: [ADR 0023](../../docs/adr/0023-bots-protocol-clients-judged-by-failed-
 node dist/main.js synthetic --url https://game.example --origin https://rarebit.example
 node dist/main.js load      --url http://game:8080 --rooms 50 --players 6 --games 3
 node dist/main.js observe   --url http://game:8080 --rooms 10 --duration 600
+node dist/main.js canary    --url http://game:8080 --origin https://rarebit.example --interval 60 --port 8080
 ```
 
 | Mode | What it does | Passes when |
@@ -17,10 +18,11 @@ node dist/main.js observe   --url http://game:8080 --rooms 10 --duration 600
 | `synthetic` | one game | it finished correctly |
 | `load` | `--rooms` games at once, `--games` each, one after another; rooms start `--ramp` ms apart | at most `--max-failed` games failed, and at least one finished |
 | `observe` | the chaos observer: games in `--rooms` rooms back to back for `--duration` seconds, or until SIGTERM; each game's result is printed as it ends | the same as `load` |
+| `canary` | one game after another, `--interval` seconds apart, until SIGTERM; serves its verdicts on `--port` (below) | never exits on a verdict: its metrics carry it |
 
-Load and observe always use private rooms, so their games never mix with each other's or with real players'. Synthetic uses a private room too, unless `--game-mode quickplay` (for tests: in a shared environment it would join real players).
+Load, observe and canary always use private rooms, so their games never mix with each other's or with real players'. Synthetic uses a private room too, unless `--game-mode quickplay` (for tests: in a shared environment it would join real players).
 
-Exit codes: **0** passed, **1** failed, **2** bad options or unreadable word lists. SIGTERM or SIGINT stops starting games and lets running ones finish (a synthetic run aborts at once, and fails); a second signal aborts the running games.
+Exit codes: **0** passed, **1** failed, **2** bad options or unreadable word lists. SIGTERM or SIGINT stops starting games and lets running ones finish (a synthetic run aborts at once, and fails); a second signal aborts the running games. A canary exits 0 on SIGTERM, its game in progress cut short and not counted, and 1 when it can't serve its port.
 
 ## Options
 
@@ -36,6 +38,8 @@ Every option has an environment variable, for Jobs; the command line wins.
 | `--rooms` | `BOTS_ROOMS` | `1` | games at once, 1–1000 |
 | `--games` | `BOTS_GAMES` | `1` | load: games per room |
 | `--duration` | `BOTS_DURATION` | `300` | observe: seconds |
+| `--interval` | `BOTS_INTERVAL` | `60` | canary: seconds between one game's end and the next one's start, 5–3600 |
+| `--port` | `BOTS_PORT` | `8080` | canary: the port of `/healthz`, `/readyz`, `/metrics` and `/version` |
 | `--game-mode` | `BOTS_GAME_MODE` | `private` | `quickplay` only for synthetic |
 | `--timeout` | `BOTS_TIMEOUT` | `900` | seconds a game may take (a 10-round game with the server's defaults takes about 5 minutes) |
 | `--stall-grace` | `BOTS_STALL_GRACE` | `30` | seconds a phase may sit past its deadline: longer than a lease (15 s) plus a sweep |
@@ -70,6 +74,26 @@ JSON lines on stdout. Every finished game is a `game` line (with `--quiet`, only
 ```
 
 The run ends with a `summary` line: games, `ok`, `failed`, `aborted`, `passed`, the first 20 failures, game durations, reconnects and resumes, players by how many times each reconnected in its game (`players_by_reconnects`: `{"0": 280, "1": 20}`, the measure of a rolling restart), acknowledgement latency per event (`latency_ms`: n, p50, p95, p99, max) and counters (`counts`: error codes per event, resends, watchdog syncs, draining notices).
+
+## Canary
+
+`deploy/apps/canary` runs this image's `canary` mode in prod and on kind (never in a preview), as a service of the shared chart, against the game's Service (`http://game:8080`): [ADR 0140](../../docs/adr/0140-a-synthetic-canary-in-the-cluster.md), [runbook](../../docs/runbooks/canary.md).
+
+- **Its games are marked.** Its bots send `{ synthetic: true }` in the Socket.IO handshake, and the game keeps their rooms out of the players' figures and the answers stream ([game README](../game/README.md) → Protocol). The other modes don't mark theirs: their games are meant to load the real path.
+- **One game at a time**, each with its own `Stats`, so a canary that runs for days holds one game's samples at most. A game that throws counts as failed: a canary that stopped counting would look healthy.
+- **Every game ends.** The whole game, connecting and seating included, fails after `--timeout` (`BOTS_TIMEOUT`, 480 s for the canary), and SIGTERM ends it at once. A connection the server opens but never lets in fails after 10 s, one it closes first fails at once, and an event a bot can't take fails its game, never the process. These hold in every mode.
+- **Its endpoints:** `/healthz` (200 while the process serves), `/readyz` (503 once it's stopping), `/version` (`GIT_SHA`) and `/metrics`:
+
+| Metric | Type | |
+|---|---|---|
+| `canary_games_total{result}` | counter | games played to a verdict: `ok` or `failed` |
+| `canary_consecutive_failures` | gauge | failed games in a row since the last that passed |
+| `canary_last_success_timestamp_seconds` | gauge | when the last passed game ended; its start before its first |
+| `canary_last_game_timestamp_seconds` | gauge | when the last game ended, whatever its verdict; its start before its first |
+| `canary_game_duration_seconds` | histogram | passed games, from connecting to the last bot seeing the end |
+| `canary_round_duration_seconds` | histogram | passed games' duration over their rounds |
+
+The alerts on them are `deploy/platform/alerts/canary.yaml`.
 
 ## Strategies: the persona hook
 

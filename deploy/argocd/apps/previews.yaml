@@ -168,7 +168,8 @@ spec:
   # preview layer (deploy/envs/preview) and what only this set knows: the PR images' registry and tag, and for the
   # game, the preview's origin, with its per-address limits raised for test players, who come from few addresses
   # (MAX_CONNECTIONS_PER_IP, and the RATE_LIMIT_* ones of ADR 0130). This text is parsed as YAML after it's filled in, so every value goes in as JSON
-  # (toJson). The list of services is checked against deploy/apps (deploy/test/render.sh).
+  # (toJson). The list of services is checked against deploy/apps, every one but the canary (ADR 0140;
+  # deploy/test/render.sh).
   templatePatch: |
     {{- $n := toString .number }}
     {{- $sha := dig "preview" "sha" "" . | toString }}

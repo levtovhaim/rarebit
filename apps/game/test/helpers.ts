@@ -79,8 +79,9 @@ export async function startPod(name: string, config = testConfig(), rng?: () => 
   return { server, port, name };
 }
 
-export async function client(pod: Pod): Promise<Socket> {
-  const socket = connect(`http://127.0.0.1:${pod.port}`, { transports: ["websocket"], reconnection: false, forceNew: true });
+/** A connected client; `auth` is its handshake's (the canary's says { synthetic: true }, ADR 0140). */
+export async function client(pod: Pod, auth?: Record<string, unknown>): Promise<Socket> {
+  const socket = connect(`http://127.0.0.1:${pod.port}`, { transports: ["websocket"], reconnection: false, forceNew: true, ...(auth ? { auth } : {}) });
   await new Promise<void>((resolve, reject) => {
     socket.once("connect", () => resolve());
     socket.once("connect_error", (err) => {
