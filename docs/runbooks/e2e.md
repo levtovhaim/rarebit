@@ -86,9 +86,9 @@ Before the upload, `make e2e` checks the report and the traces, archives inside 
 - **A real failure:** fix the code, or update the test when the change was meant (a new label, a new step), in the same pull request.
 - **A flaky test** fails, then passes on a rerun with no change. The suite has no retries on purpose (ADR 0119): a retry would hide a race between two players.
   1. Rerun once to unblock the pull request: `gh run rerun <run-id> --failed`.
-  2. Reproduce it locally, with the short-game stack up: `npx playwright test -g "<title>" --project=<browser> --repeat-each 20`.
-  3. Read a failing trace. The usual causes: waiting a fixed time instead of for a state, a locator that matches the screen being replaced, or two players acting before both see the same phase.
-  4. Fix it with a state to wait for (a web-first assertion such as `toBeVisible`, `toHaveText`), never a sleep.
+  2. Reproduce it locally, with the short-game stack up: `npx playwright test -g "<title>" --project=<browser> --repeat-each 20`. A race that shows only on a slow runner often shows here with more workers than cores (`--workers=8`).
+  3. Read a failing trace. The usual causes: waiting a fixed time instead of for a state, a locator that matches the screen being replaced, two players acting before both see the same phase, or a value read in two steps while the screen changes. A locator's `evaluate` finds its element in one round trip and reads it in another: the round's timer changes its squares every second, so a read of the first urgent square could land on one crossed out in between (#360).
+  4. Fix it with a state to wait for, never a sleep: a web-first assertion such as `toBeVisible` or `toHaveText`, or, for several computed values that must come from the same moment, one `page.waitForFunction` that checks the state and reads them all in the same pass (`specs/motion.spec.ts`).
   5. If it can't be fixed the same day: open an issue with the traces and mark the test `test.fixme(…)` with the issue's link, in a pull request of its own (CLAUDE.md, rule 9). The fix removes it.
 
 ## Verify
