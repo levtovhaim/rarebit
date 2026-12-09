@@ -356,6 +356,16 @@ grafana:
     enabled: false
   testFramework:
     enabled: false
+  # The logs, next to the metrics: Loki in the logging namespace (deploy/platform/loki, ADR 0139). Its
+  # NetworkPolicy lets Grafana in.
+  additionalDataSources:
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.logging.svc.cluster.local:3100
+      jsonData:
+        maxLines: 1000
   sidecar:
     image:
       sha: 52d311dcedd587421a236c4d6c621f05614c40a51386e955e0699dca97ec0880

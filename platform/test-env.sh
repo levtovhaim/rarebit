@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for platform/env.sh's point_domain (ADR 0125), run by make check (the env-tests hook): with kubectl
-# and aws replaced by stubs, it points the domain only once the web Ingress names the domain Argo CD's
-# cluster Secret carries, stops when Argo CD never gets there, and checks every value before AWS sees it.
-# Nothing here reaches a cluster or AWS.
+# Tests for platform/env.sh, run by make check (the env-tests hook). point_domain (ADR 0125): with kubectl and
+# aws replaced by stubs, it points the domain only once the web Ingress names the domain Argo CD's cluster
+# Secret carries, stops when Argo CD never gets there, and checks every value before AWS sees it. down deletes
+# the logs' volume and waits for it (ADR 0139). Nothing here reaches a cluster or AWS.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -134,5 +134,37 @@ quoted='example.com","Type":"TXT'
 out="$(run_case "$quoted" "$zone" "$lb_zone" "$quoted")"
 if has "isn't a domain" && lacks '^aws '; then ok; else bad "a host with quotes: $out"; fi
 
-echo "platform/env.sh point_domain: $pass passed, $fail failed"
+# down deletes the logs' volume (ADR 0139): Loki's StatefulSet, then every claim in its namespace, each waited
+# for, and a failure stops it. KC_FAILS names the kubectl call that fails.
+logs_case() {
+  : >"$tmp/log"
+  # shellcheck disable=SC2034,SC2329
+  (
+    # shellcheck disable=SC1091
+    source "$tmp/lib.sh"
+    kc() {
+      echo "kc $*" >>"$tmp/log"
+      [[ "$*" != *"${KC_FAILS:-no such call}"* ]]
+    }
+    (
+      set -e
+      delete_logs
+      echo done
+    ) 2>&1
+    cat "$tmp/log"
+  )
+}
+out="$(logs_case)"
+if [ "$(grep '^kc ' <<<"$out" | paste -sd'|' -)" = "kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m|kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m" ] &&
+  is done; then ok; else bad "the logs: $out"; fi
+out="$(KC_FAILS="statefulset" logs_case)"
+if lacks '^done' && lacks 'delete pvc'; then ok; else bad "the logs, the StatefulSet's delete fails: $out"; fi
+# In down, after the services and before the wait for every volume, which a kept Postgres volume skips: the logs'
+# volume has its own wait, so it never outlives the cluster.
+order="$(grep -nE '^\s*(delete_logs$|wait_gone "the logs'"'"' volume" 600 logs_volumes|step "Postgres and its volume"|\[ -n "\$kept_volume" \] \|\| wait_gone)' "$here/env.sh" | cut -d: -f2- | sed 's/^ *//' | cut -c1-24 | paste -sd'|' -)"
+if [ "$order" = 'delete_logs|wait_gone "the logs'"'"' vol|step "Postgres and its v|[ -n "$kept_volume" ] ||' ]; then
+  ok
+else bad "down: the logs' volume isn't deleted and waited for before Postgres's volume: $order"; fi
+
+echo "platform/env.sh point_domain and the logs' volume: $pass passed, $fail failed"
 [ "$fail" = 0 ]

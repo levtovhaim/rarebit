@@ -1,0 +1,10 @@
+# Logs: the game's and the validator's, kept 24 h, which Grafana queries (deploy/platform/loki, ADR 0139).
+# Its own project, with Alloy, which sends them.
+addon: loki
+namespace: logging
+appProject: logging
+createNamespace: true
+chart:
+  repoURL: https://grafana.github.io/helm-charts
+  name: loki
+  version: 7.7.0 # Loki 3.6, 2026-11-19

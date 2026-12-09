@@ -1,0 +1,174 @@
+# Grafana Alloy (chart 1.16.0, Alloy v1.22.0): reads the game's and the validator's logs and sends them to
+# Loki (deploy/platform/loki), on kind and in prod (deploy/envs/<env>/platform/alloy.yaml, ADR 0139).
+#
+# It reads the logs through the Kubernetes API (loki.source.kubernetes, as `kubectl logs` does), not from the
+# nodes' files: one pod, no hostPath, no node access, and the namespace's restricted Pod Security Standard. So
+# its rights are a Role in the app namespace that lists pods and reads their logs, nothing cluster-wide.
+# Which pods: the game, the validator and its migrate Job, by their app.kubernetes.io/name. Not the web
+# server, whose access log holds addresses, and not Redis or Postgres. The privacy notice lists what's
+# collected and for how long (apps/web/src/locales/he.ts, legal): change both together.
+# Every image is pinned by digest (CLAUDE.md rule 4), and deploy/test/render.sh checks the render.
+
+image:
+  tag: v1.22.0 # pushed 2026-11-13
+  digest: sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+
+# No PodLogs CRD: nothing here uses it
+crds:
+  create: false
+
+controller:
+  type: deployment
+  replicas: 1
+  volumes:
+    extra:
+      # Its storage path (the read positions): the root filesystem is read-only
+      - name: storage
+        emptyDir:
+          sizeLimit: 64Mi
+
+global:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 473 # the image's alloy user
+    runAsGroup: 473
+    fsGroup: 473
+    seccompProfile:
+      type: RuntimeDefault
+
+alloy:
+  # No usage report to Grafana Labs
+  enableReporting: false
+  storagePath: /tmp/alloy
+  mounts:
+    extra:
+      - name: storage
+        mountPath: /tmp/alloy
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  resources:
+    requests:
+      cpu: 20m
+      memory: 96Mi
+    limits:
+      memory: 256Mi
+  configMap:
+    content: |
+      // The pods whose logs are kept (ADR 0139): the game, the validator and its migrate Job in the app
+      // namespace, and nothing else. The Role (rbac below) allows only this namespace anyway.
+      discovery.kubernetes "pods" {
+        role = "pod"
+        namespaces {
+          names = ["rarebit"]
+        }
+        selectors {
+          role  = "pod"
+          label = "app.kubernetes.io/name in (game,validator,validator-migrate)"
+        }
+      }
+
+      // A few labels per stream, all bounded: Loki indexes labels, and a label per room or player would
+      // make a stream each. Room codes and the rest stay in the JSON line, searchable with | json.
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+          target_label  = "app"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+      }
+
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.process.level.receiver]
+      }
+
+      // The level as a label, in lower case: the game writes "info", the validator "INFO". (The chart passes
+      // this config through Helm's tpl, so Alloy's own template is quoted for Helm.)
+      loki.process "level" {
+        stage.json {
+          expressions = { level = "level" }
+        }
+        stage.template {
+          source   = "level"
+          template = "{{`{{ ToLower .Value }}`}}"
+        }
+        stage.labels {
+          values = { level = "" }
+        }
+        forward_to = [loki.write.loki.receiver]
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url = "http://loki.logging.svc.cluster.local:3100/loki/api/v1/push"
+        }
+      }
+
+# A Role and its RoleBinding in the app namespace only, with these rules: no ClusterRole (the chart's default
+# reads pods, Services, Secrets and ConfigMaps in every namespace, and the nodes).
+rbac:
+  create: true
+  namespaces:
+    - rarebit
+  rules:
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["pods/log"]
+      verbs: ["get"]
+  clusterRules: []
+
+# Reloads Alloy when its config changes. The same image and digest kube-prometheus-stack runs
+# (deploy/platform/kube-prometheus-stack).
+configReloader:
+  image:
+    tag: v0.95.2
+    digest: sha256:cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
+  resources:
+    requests:
+      cpu: 5m
+      memory: 16Mi
+    limits:
+      memory: 64Mi
+
+# Its metrics, for Prometheus (which selects every ServiceMonitor)
+serviceMonitor:
+  enabled: true
+
+# Its HTTP port serves its metrics and its UI (its config and each component's state) with no
+# authentication: only Prometheus may reach it. It takes no other traffic. Ingress only, like the cluster's
+# other policies (ADR 0108).
+networkPolicy:
+  enabled: true
+  flavor: kubernetes
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: 12345
+          protocol: TCP
+  egress: []
