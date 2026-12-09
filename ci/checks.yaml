@@ -49,6 +49,9 @@ checks:
     - .github/workflows/teardown.yml
     # The render test checks the teardown trigger runs the game's own runtime image (ADR 0118)
     - apps/game/Dockerfile
+    # The render test checks each metric a dashboard queries is one these files register
+    - apps/game/src/metrics.ts
+    - apps/validator/internal/server/server.go
   cli:
     - platform/cli/ # plat, the platform's command line (ADR 0066)
     # plat new-service's tests check it finds its place in these (ADR 0102)

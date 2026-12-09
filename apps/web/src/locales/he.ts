@@ -1,0 +1,255 @@
+// Hebrew, the game's one locale today: every player-facing string, keyed by id, with the language and
+// direction it's written in (src/locale.ts, ADR 0136). Another language is a file beside this one with the
+// same keys and the same signatures. Code and comments stay in English (CLAUDE.md → Conventions).
+import { verdictKey, type VerdictKey } from "../verdict";
+import type { ResultLine } from "../protocol";
+
+const lang = "he";
+/** The game's name as players see it: the home screen, the tab, the share text. */
+const name = "טיק טאק אות";
+
+/** A verdict in words, for the results and for a screen reader (src/copy.ts adds the mark). */
+const verdicts: Record<VerdictKey, string> = {
+  valid: "נכון",
+  invalid: "לא נכון",
+  acceptedByVote: "התקבל בהצבעה",
+  rejectedByVote: "נדחה בהצבעה",
+  empty: "בלי תשובה",
+  blocked: "נחסם",
+};
+
+export const he = {
+  lang,
+  dir: "rtl" as "rtl" | "ltr",
+  /** The page shell's text (index.html), filled in when the page is built (vite.config.ts). */
+  page: {
+    title: `${name} · ארץ עיר`,
+    description: "ארץ עיר לטלפון: אות, קטגוריה, 20 שניות. התשובה הנדירה מנצחת.",
+    noscript: "כדי לשחק צריך JavaScript.",
+  },
+  /** What each error code the game sends means to a player, and what to do about it. */
+  errors: {
+    bad_request: "משהו בבקשה לא תקין. רעננו את הדף ונסו שוב.",
+    rate_limited: "יותר מדי פעולות ברצף. נסו שוב בעוד רגע.",
+    bad_nickname: "כינוי צריך 2–16 אותיות בעברית או באנגלית, ספרות או רווחים.",
+    nickname_blocked: "הכינוי הזה לא מתאים למשחק. בחרו כינוי אחר.",
+    nickname_taken: "הכינוי כבר תפוס בחדר הזה. בחרו כינוי אחר.",
+    not_found: "אין חדר עם הקוד הזה. בדקו את הקוד ונסו שוב.",
+    room_full: "החדר מלא: אפשר עד 8 שחקנים.",
+    already_started: "המשחק בחדר הזה כבר התחיל.",
+    bad_token: "אי אפשר לחזור לחדר הזה מהמכשיר הזה.",
+    not_in_room: "אתם כבר לא בחדר.",
+    not_host: "רק מי שפתח את החדר יכול להתחיל את המשחק.",
+    not_enough_players: "צריך לפחות שני שחקנים כדי להתחיל.",
+    not_allowed: "אי אפשר לעשות את זה עכשיו.",
+    not_accepting: "הזמן נגמר: התשובה לא נקלטה.",
+    too_late: "הזמן נגמר: התשובה לא נקלטה.",
+    not_playing: "נפסלתם בסיבוב קודם, אז אין צורך לענות. הנקודות שלכם נשמרות.",
+    not_voting: "ההצבעה כבר נגמרה.",
+    draining: "השרת מתחלף. מתחברים מחדש…",
+    busy: "עומס רגעי. נסו שוב.",
+    unavailable: "יש תקלה בשרת. נסו שוב בעוד רגע.",
+    too_many_connections: "יותר מדי חיבורים מהרשת הזאת. סגרו לשוניות אחרות של המשחק.",
+    // The per-address limits every game server shares (ADR 0130): by default a minute's window.
+    too_many_attempts: "יותר מדי ניסיונות חיבור מהרשת הזאת. ננסה שוב בעוד רגע…",
+    too_many_joins: "יותר מדי כניסות לחדרים מהרשת הזאת. נסו שוב בעוד דקה.",
+    too_many_rooms: "נפתחו יותר מדי חדרים מהרשת הזאת. נסו שוב בעוד דקה.",
+    connect_failed: "אין חיבור לשרת. בדקו את האינטרנט ונסו שוב.",
+  },
+  verdicts,
+  strings: {
+    /** The game's name as players see it: the home screen, the tab, the share text. */
+    name,
+    tagline: "ארץ עיר לטלפון. התשובה הנדירה מנצחת.",
+    howToTitle: "איך משחקים",
+    /**
+     * How a game goes, in four short lines. The numbers are the game's defaults (apps/game/src/config.ts:
+     * MAX_ROUNDS 10, ROUND_SECONDS 20), which prod runs; the local compose stack plays shorter games.
+     */
+    howTo: [
+      "10 סיבובים של אות וקטגוריה.",
+      "יש 20 שניות לכתוב מילה מתאימה.",
+      "תשובה נכונה ונדירה שווה יותר.",
+      "מילה שלא במאגר? מצביעים עליה.",
+    ],
+    nicknameLabel: "הכינוי שלכם",
+    nicknamePlaceholder: "למשל: נועה…",
+    createRoom: "פתיחת חדר",
+    createRoomHint: "לשחק עם חברים: מקבלים קוד ושולחים אותו",
+    quickplay: "משחק מהיר",
+    quickplayHint: "לשחק עם מי שמחכה עכשיו",
+    joinTitle: "יש לכם קוד?",
+    codeLabel: "קוד חדר",
+    join: "הצטרפות",
+    roomCode: "קוד החדר",
+    scanToJoin: "סורקים ומצטרפים",
+    shareLink: "שליחת קישור",
+    copyLink: "העתקת קישור",
+    roomLink: "קישור לחדר",
+    linkCopied: "✓ הקישור הועתק: אפשר להדביק אותו בהודעה",
+    copyByHand: "הקישור מסומן למעלה: העתיקו אותו ושלחו",
+    players: (n: number, max: number) => `שחקנים · ${n} מתוך ${max}`,
+    host: "פתח/ה את החדר",
+    you: "את/ה",
+    offline: "מנותק/ת",
+    inRematch: "במשחק החוזר",
+    startGame: "התחלת המשחק",
+    needTwo: "צריך לפחות שני שחקנים",
+    waitingForHost: "מחכים שמי שפתח את החדר יתחיל",
+    lookingForPlayers: "מחפשים עוד שחקנים…",
+    quickplayNeeds: "המשחק מתחיל כשמצטרפים מספיק שחקנים. אפשר לחכות כאן.",
+    playBots: "שחקו נגד בוטים",
+    playBotsHint: "בוטים ממלאים את המקומות הפנויים, והמשחק מתחיל עכשיו",
+    bot: "בוט",
+    startsIn: "המשחק מתחיל בעוד",
+    leave: "יציאה מהחדר",
+    round: (n: number, of: number) => `סיבוב ${n} מתוך ${of}`,
+    points: (n: number) => `${n} נק׳`,
+    category: "קטגוריה",
+    letter: "אות",
+    answerLabel: (category: string, letter: string) => `${category} ב־${letter}׳`,
+    answerPlaceholder: "התשובה שלכם…",
+    working: "רגע…",
+    // Leaving a game in progress (ADR 0131): a header control on every game screen, then a confirmation.
+    leaveGame: "יציאה",
+    leaveGameLabel: "יציאה מהמשחק",
+    leaveTitle: "לצאת מהמשחק?",
+    leaveBody: "הנקודות שצברתם יישארו בטבלה, אבל לא תוכלו לחזור למשחק הזה או לנצח בו.",
+    leaveEndsGame: "אין במשחק אנשים נוספים, אז הוא ייגמר כשתצאו.",
+    leaveYes: "כן, לצאת",
+    leaving: "יוצאים…",
+    leaveNo: "להמשיך לשחק",
+    left: "יצא/ה",
+    send: "שליחה",
+    yourAnswer: "התשובה שלכם",
+    locked: "נקלטה",
+    lockedAria: (answer: string) => `התשובה שלכם נקלטה: ${answer}`,
+    canChange: "אפשר להחליף עד שהזמן נגמר",
+    lockedFinal: "הזמן נגמר: זו התשובה שנספרת",
+    sending: "שולחים…",
+    didYouMeanLead: "האם התכוונתם ל־",
+    useSuggestion: "כן, לתקן",
+    keepMine: "לא, להשאיר את שלי",
+    timeUp: "הזמן נגמר",
+    secondsLeft: (n: number) => `נותרו ${n} שניות`,
+    eliminated: "נפסלתם אחרי שלוש פסילות. הנקודות שלכם נשמרות, ואפשר עדיין לנצח.",
+    waitingForCategories: "מחכים לקטגוריות. ממשיכים בעוד רגע…",
+    voteTitle: "הצבעה",
+    voteQuestion: (category: string, letter: string) => `זו תשובה טובה ל${category} ב־${letter}׳?`,
+    accept: "מקבלים",
+    reject: "פוסלים",
+    yourAnswerIsVoted: "על התשובה שלכם מצביעים האחרים",
+    voted: (accept: boolean) => (accept ? "הצבעתם: מקבלים" : "הצבעתם: פוסלים"),
+    noOneToVote: "אין על מה להצביע",
+    resultsTitle: (round: number) => `תוצאות סיבוב ${round}`,
+    /**
+     * The player's own result line in words, for a screen reader: the answer, its verdict, then the points
+     * or the strike. Read with the results' heading, before everyone else's lines. (The words of yourAnswer
+     * and strike, written out: the strings can't name themselves in their own initializer.)
+     */
+    myResult: (line: Pick<ResultLine, "answer" | "verdict" | "final" | "points" | "strike">) => {
+      const word = verdicts[verdictKey(line)];
+      const answer = line.answer ? `התשובה שלכם: ${line.answer}. ${word}.` : `התשובה שלכם: ${word}.`;
+      return `${answer} ${line.strike ? "פסילה" : line.points === 1 ? "נקודה אחת" : `${line.points} נקודות`}.`;
+    },
+    nextRoundIn: "הסיבוב הבא בעוד",
+    lastRound: "זה היה הסיבוב האחרון",
+    finalRankingIn: "הדירוג הסופי בעוד",
+    strike: "פסילה",
+    standings: "טבלה",
+    gameOver: "המשחק נגמר",
+    winner: "במקום הראשון",
+    tie: "תיקו במקום הראשון",
+    playAgain: "למשחק חדש",
+    rematch: "משחק חוזר עם אותם שחקנים",
+    rematchJoin: "להצטרף למשחק החוזר",
+    rematchHint: "חדר חדש לשחקנים מהמשחק הזה, בלי להקליד קוד",
+    rematchWaiting: (names: string[]) => `כבר מחכים שם: ${new Intl.ListFormat(lang, { type: "conjunction" }).format(names)}`,
+    rematchStarted: "המשחק החוזר כבר התחיל בלעדיכם. אפשר לפתוח משחק חדש.",
+    reconnecting: "החיבור נפל. מתחברים מחדש…",
+    serverSwitching: "השרת מתחלף. מתחברים מחדש…",
+    lostTitle: "אי אפשר לחזור לחדר",
+    lostBody: "אולי המשחק נגמר, או שהחדר נסגר.",
+    backHome: "לדף הבית",
+    tryAgain: "לנסות שוב",
+    connecting: "מתחברים…",
+    // Moved here from the screens, so that every player-facing string is in the locale.
+    /** The Latin wordmark beside the name on the home screen. */
+    wordmark: "tiktakot",
+    /** An example room code in the code field: Latin capitals and digits, as codes are. */
+    codePlaceholder: "ABC234",
+    /** The text the share sheet sends with the room's link. */
+    shareText: (code: string) => `בואו לשחק ${name}. קוד החדר: ${code}`,
+    /** The tag on a player out of the game after three strikes. */
+    eliminatedTag: "נפסל/ה",
+  },
+  /**
+   * The privacy notice and the terms of use (src/legal.ts, at #privacy). The notice says only what the code
+   * does. Change it in the same pull request as anything that changes what is kept or for how long:
+   *   apps/game/src/store.ts       the room keys and their TTLs, the rb:answers stream and its cap
+   *   apps/game/src/config.ts      LOBBY_TTL_SECONDS (600) and ROOM_TTL_SECONDS (7200)
+   *   apps/game/src/app.ts         what the client address is used for: the per-pod connection cap
+   *   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
+   *   apps/game/src/log.ts         the game's logs (no address, nickname or answer in them)
+   *   apps/web/nginx.conf          the web server's access log
+   *   apps/web/src/session.ts      what the browser keeps
+   *   deploy/apps/redis            Redis keeps nothing on disk
+   *   deploy/apps/web              the load balancer's stickiness cookie
+   * Postgres holds the word lists only: answers aren't written there today.
+   */
+  legal: {
+    /** The home screen's link. */
+    link: "פרטיות ותנאי שימוש",
+    title: "פרטיות ותנאי שימוש",
+    updated: "עדכון אחרון: 8 בדצמבר 2026",
+    intro: "טיק טאק אות הוא משחק מילים חינמי, בלי הרשמה ובלי חשבונות. כאן כתוב מה נשמר כשמשחקים, לכמה זמן, ומה הכללים.",
+    sections: [
+      {
+        title: "מה נשמר בשרת",
+        items: [
+          "הכינוי שבחרתם והתשובות שלכם בכל סיבוב נשמרים עם החדר, ומוצגים לכל השחקנים בו. במשחק מהיר אלה שחקנים שאתם לא מכירים.",
+          "חדר נשמר עד 10 דקות אחרי השינוי האחרון בו לפני שהמשחק מתחיל ואחרי שהוא נגמר, ועד שעתיים אחרי השינוי האחרון בזמן משחק. אחר כך הוא נמחק מעצמו.",
+          "כל תשובה ששחקן שולח נכנסת גם לרשימת תשובות, לחישוב נדירות המילים: קוד החדר, הסיבוב, הקטגוריה, האות, התשובה, התוצאה, הניקוד, השעה ומזהה אקראי של השחקן בחדר, בלי הכינוי. הרשימה שומרת רק כ־100,000 תשובות אחרונות. תשובה שהמסנן חסם נכנסת אליה ריקה.",
+          "החדרים ורשימת התשובות נשמרים בזיכרון בלבד, לא בדיסק: הם נמחקים גם כשהשרת שמחזיק אותם מופעל מחדש.",
+          "מסד הנתונים של המשחק מחזיק רק את רשימות המילים. תשובות לא נשמרות בו.",
+        ],
+      },
+      {
+        title: "כתובת IP ויומנים",
+        items: [
+          "כתובת ה־IP משמשת להגבלת מספר החיבורים, החדרים והכניסות לחדרים מאותה רשת, נגד הצפה. שרת המשחק מחזיק אותה בזיכרון כל עוד החיבור פתוח, וסופר את הניסיונות ממנה בזיכרון השרתים עד דקה.",
+          "שרת האתר רושם ביומן כל בקשה: השעה, כתובת ה־IP, סוג הדפדפן והכתובת שנפתחה, בלי קוד החדר. יומני שרת המשחק לא כוללים כתובות IP, כינויים או תשובות.",
+          "היומנים נשארים על השרת שכתב אותם ולא נאספים לשום מאגר. הם נמחקים כשהשרת מוחלף או מכובה.",
+          "מדדי התפעול (כמה משחקים, כמה תשובות, זמני תגובה) הם מספרים בלבד, בלי כינויים, תשובות או כתובות.",
+        ],
+      },
+      {
+        title: "מה נשמר בטלפון שלכם",
+        items: [
+          "הדפדפן שומר את הכינוי האחרון, ואת קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
+          "שרת הכניסה (load balancer) שם עוגייה טכנית אחת (AWSALB) לשעה, כדי שכל קובצי הדף יגיעו מאותו שרת בזמן עדכון גרסה. אין בה מידע עליכם.",
+        ],
+      },
+      {
+        title: "מה לא קורה",
+        items: [
+          "אין פרסומות, אין כלי מעקב ואין אנליטיקה של צד שלישי. הדף טוען קבצים רק מהאתר עצמו.",
+          "אנחנו לא מוכרים מידע ולא מעבירים אותו לאף אחד. השרתים רצים ב־Amazon Web Services, באזור פרנקפורט, שמארחת אותם עבורנו.",
+        ],
+      },
+      {
+        title: "תנאי שימוש",
+        items: [
+          "המשחק חינמי ומוצע כמו שהוא, בלי התחייבות. השרתים לא פועלים כל הזמן, ומשחק עלול להיקטע באמצע.",
+          "בחרו כינוי ותשובות שלא פוגעים באחרים. אסור להטריד, להתחזות או לכתוב תוכן פוגעני. מסנן מילים חוסם חלק מהביטויים הפוגעניים, לא את כולם.",
+          "אסור לנסות לשבש את המשחק או להעמיס עליו, למשל בסקריפט שפותח חדרים או חיבורים בלי הפסקה. יש הגבלות קצב, ובקשות שחורגות מהן נדחות.",
+          "הניקוד וכל הכרעה במשחק נקבעים בשרת. אין פרסים.",
+          "הדף הזה עשוי להשתנות. תאריך העדכון האחרון כתוב בראשו.",
+        ],
+      },
+    ],
+    questionsTitle: "שאלות",
+    questions: "קוד המשחק פתוח, ברישיון MIT. לשאלות על הדף הזה אפשר לפתוח issue במאגר הקוד:",
+    back: "חזרה למשחק",
+  },
+};

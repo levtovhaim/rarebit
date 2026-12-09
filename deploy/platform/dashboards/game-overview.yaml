@@ -72,11 +72,12 @@ data:
         },
         {
           "id": 8, "type": "timeseries", "title": "Validator latency, p95 (seconds)",
+          "description": "Successful API requests (200), by route. A request shed when the validator is full (503 busy, ADR 0128) is answered at once, so counting it would pull the p95 down exactly when the validator struggles: shed requests and errors show in the requests panel to the left. The probes (/healthz, /readyz) are left out.",
           "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
           "targets": [{ "refId": "A", "legendFormat": "{{route}}",
-            "expr": "histogram_quantile(0.95, sum by (le, route) (rate(validator_http_request_duration_seconds_bucket[$__rate_interval])))" }]
+            "expr": "histogram_quantile(0.95, sum by (le, route) (rate(validator_http_request_duration_seconds_bucket{route=~\"/v1/.+\", code=\"200\"}[$__rate_interval])))" }]
         },
         {
           "id": 9, "type": "timeseries", "title": "Disconnects and refused connections per second",

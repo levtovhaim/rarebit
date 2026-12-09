@@ -24,8 +24,8 @@ interface ScreenProps {
   askLeave: () => void;
 }
 
-/** The nickname rule the game applies: 2–16 Hebrew or Latin letters, digits, spaces, - _ '. */
-const NICKNAME = /^[א-תA-Za-z0-9 _'-]{2,16}$/;
+/** The nickname rule the game applies: 2–16 Hebrew (U+05D0–U+05EA) or Latin letters, digits, spaces, - _ '. */
+const NICKNAME = /^[A-Za-z0-9\u05D0-\u05EA _'-]{2,16}$/;
 const cleanNickname = (s: string) => s.trim().replace(/\s+/g, " ");
 
 function ErrorNote(props: { code: string | null }) {
@@ -99,7 +99,7 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
       <div className="sheet-body">
         <h1 className="display wordmark" translate="no">
           {T.name}{" "}
-          <small dir="ltr">tiktakot</small>
+          <small dir="ltr">{T.wordmark}</small>
         </h1>
         <p className="lead">{T.tagline}</p>
         <h2 className="howto-title">{T.howToTitle}</h2>
@@ -152,7 +152,7 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
             dir="ltr"
             value={code}
             onChange={(e) => setCode(normalizeCode(e.target.value))}
-            placeholder="ABC234"
+            placeholder={T.codePlaceholder}
             autoCapitalize="characters"
             autoComplete="off"
             spellCheck={false}
@@ -202,7 +202,7 @@ export function Lobby(props: ScreenProps) {
   const sheet = typeof navigator.share === "function";
 
   async function share() {
-    const text = `בואו לשחק ${T.name}. קוד החדר: ${room.code}`;
+    const text = T.shareText(room.code);
     setShared(await shareLink({ title: T.name, text, url: link }, browserWays(navigator, () => copyFromInput(linkField.current))));
   }
 
@@ -487,7 +487,7 @@ function Standings(props: { state: State }) {
               {"✗".repeat(p.strikes)}
             </span>
           ) : null}
-          {p.left ? <span className="tag">{T.left}</span> : p.eliminated ? <span className="tag tag-red">נפסל/ה</span> : null}
+          {p.left ? <span className="tag">{T.left}</span> : p.eliminated ? <span className="tag tag-red">{T.eliminatedTag}</span> : null}
           {inRematch(room, p.id) ? <span className="tag tag-ink">{T.inRematch}</span> : null}
           <span className="score">{p.score}</span>
         </li>
