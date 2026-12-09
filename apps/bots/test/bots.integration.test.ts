@@ -3,6 +3,7 @@
 // without it a CI run fails and a local one skips (redisSuite). They cover the drills the bots exist for: a pod killed
 // mid-round, a pod drained, and every pod gone (the run must fail, not hang).
 import { spawn } from "node:child_process";
+import { createServer, type AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import type { GameDeps } from "../src/game.js";
@@ -18,6 +19,20 @@ import { loadConfig } from "../src/config.js";
 
 const maybe = redisSuite();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const s = createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address() as AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
+/** A metric's samples added up, over every label set. */
+const total = (text: string, name: string) =>
+  text
+    .split("\n")
+    .filter((l) => l.startsWith(name + " ") || l.startsWith(name + "{"))
+    .reduce((n, l) => n + Number(l.split(" ").at(-1)), 0);
 const words = loadWords(WORDS_DIR);
 const BOTS_MAIN = fileURLToPath(new URL("../dist/main.js", import.meta.url));
 // Starting a game server loads its modules; from a Windows drive under WSL that alone takes ~10 s.
@@ -194,5 +209,47 @@ maybe("the bots against the game server", { timeout: 180_000 }, () => {
     expect(bad.code).toBe(2);
     expect(bad.out).toContain("invalid options");
     expect(bad.out).toContain("--url: required");
+  });
+
+  // ADR 0140: the canary as the cluster runs it. Its game passes and its /metrics say so; the game servers count it
+  // apart from the players' (no rounds, answers or acknowledgements in their figures); SIGTERM stops it with exit 0.
+  it("works as a canary: plays a marked game, serves its metrics, and stops on SIGTERM", async () => {
+    const both = async () => (await Promise.all([pod("a"), pod("b")].map(async (p) => (await fetch(`${(await p).url}/metrics`)).text()))).join("\n");
+    const before = await both();
+    const port = await freePort();
+    // --interval 3600: one game, then a wait the stop cuts short.
+    const args = ["canary", "--url", (await pod("b")).url, "--origin", ORIGIN, "--interval", "3600", "--port", String(port), "--seed", "7"];
+    const p = spawn(process.execPath, [BOTS_MAIN, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    p.stdout.on("data", (d: Buffer) => (out += d));
+    p.stderr.on("data", (d: Buffer) => (out += d));
+    const exited = new Promise<number | null>((resolve) => p.on("exit", (code) => resolve(code)));
+    try {
+      const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`);
+      let metrics = "";
+      for (let i = 0; i < 600 && !metrics.includes('canary_games_total{result="ok"} 1\n'); i++) {
+        await sleep(100);
+        metrics = await get("/metrics").then((r) => r.text(), () => "");
+      }
+      expect(metrics, out).toContain('canary_games_total{result="ok"} 1\n');
+      expect(metrics).toContain('canary_games_total{result="failed"} 0\n');
+      expect(metrics).toContain("canary_consecutive_failures 0\n");
+      expect(metrics).toContain("canary_game_duration_seconds_count 1\n");
+      expect((await get("/readyz")).status).toBe(200);
+
+      const after = await both();
+      expect(total(after, "game_synthetic_rooms_total") - total(before, "game_synthetic_rooms_total")).toBe(1);
+      expect(total(after, "game_synthetic_rounds_total") - total(before, "game_synthetic_rounds_total")).toBe(2);
+      for (const name of ["game_rounds_total", "game_answers_total", "game_rooms_created_total", "game_answer_ack_seconds_count"]) {
+        expect({ name, delta: total(after, name) - total(before, name) }).toEqual({ name, delta: 0 });
+      }
+    } finally {
+      p.kill("SIGTERM");
+    }
+    const code = await Promise.race([exited, sleep(10_000).then(() => "still running")]);
+    expect(code, out).toBe(0);
+    const lines = out.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.find((l) => l.msg === "game")).toMatchObject({ ok: true, rounds: 2 });
+    expect(lines.at(-1)).toMatchObject({ msg: "stopped" });
   });
 });

@@ -1,0 +1,12 @@
+# The origin the game allows (deploy/envs/prod/game/values.yaml): the canary's bots send it, as a page would. One
+# value, from the ConfigMap game-origin that env.sh writes (docs/runbooks/eks.md).
+extraEnv:
+  - name: BOTS_ORIGIN
+    valueFrom:
+      configMapKeyRef:
+        name: game-origin
+        key: origins
+
+# Prometheus scrapes /metrics here, for the canary's alerts (ADR 0140).
+serviceMonitor:
+  enabled: true

@@ -1,0 +1,22 @@
+# Service catalog entry (catalog/README.md).
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: canary
+  description: The synthetic canary. The bots image playing one marked game after another in the cluster, for the alerts.
+  labels:
+    tier: "3" # players never notice it; without it, a broken round is found by a player instead of by an alert
+  links:
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/canary.md
+      title: Runbook
+    - url: https://github.com/levtovhaim/rarebit/blob/main/apps/bots/README.md
+      title: README
+spec:
+  type: service
+  lifecycle: experimental
+  owner: user:haimlevtov
+  system: rarebit
+  dependsOn:
+    - component:game
+# SLOs: none of its own. It measures the game's: a game played to its end every few minutes, which its alerts
+# (deploy/platform/alerts/canary.yaml, ADR 0140) expect at least every 20 minutes.

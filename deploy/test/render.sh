@@ -56,6 +56,9 @@ fake_pr_tag="pr-1-0000000@sha256:$zeros"
 path_rewrites='^alb[.]ingress[.]kubernetes[.]io/(actions|conditions|transforms)[.]|^traefik[.]ingress[.]kubernetes[.]io/router[.]middlewares$'
 
 ours() { [ -z "$(yq '.image.registry // ""' "$apps/$1/values.yaml")" ]; }
+# image_of <service>: which of our images it runs, from its image.repository (rarebit/<image>), as ci/services.sh
+# reads it: validator-migrate runs the validator's, the canary the bots' (ADR 0140)
+image_of() { local repo; repo="$(yq '.image.repository' "$apps/$1/values.yaml")"; printf '%s' "${repo#rarebit/}"; }
 # has_prometheus <env>: the environment runs kube-prometheus-stack (an add-on file of that chart)
 has_prometheus() { grep -lqx 'addon: kube-prometheus-stack' "$envs/$1"/platform/*.yaml 2>/dev/null; }
 # has_keda <env>: the environment runs KEDA (an add-on file of that chart)
@@ -75,7 +78,7 @@ render() {
     # A preview runs its pull request's own images, from the PR repositories, as the previews ApplicationSet
     # passes them (deploy/argocd/apps/previews.yaml, ADR 0082).
     if [ "$env" = preview ] && ours "$svc"; then
-      sets+=(--set "image.repository=rarebit/pr/${svc%-migrate}" --set-string "image.tag=$fake_pr_tag")
+      sets+=(--set "image.repository=rarebit/pr/$(image_of "$svc")" --set-string "image.tag=$fake_pr_tag")
     # Not pushed yet (deploy/push-images.sh writes it): render with the placeholder. A real install
     # without it fails the schema, since image.tag is required.
     elif ours "$svc" && [ ! -f "$envs/$env/$svc/image-tags.yaml" ]; then
@@ -724,8 +727,10 @@ assert "previews.yaml: the services' set uses project previews" \
 # shellcheck disable=SC2016 # the template's own $svc, matched literally
 listed="$(yq ea 'select(.metadata.name == "previews") | .spec.templatePatch' "$previews_file" |
   grep -oE 'range \$svc := list( "[a-z0-9-]+")+' | grep -oE '"[a-z0-9-]+"' | tr -d '"' | sort | tr '\n' ' ')"
-assert "previews.yaml: a preview runs every service in deploy/apps (${listed:-none})" \
-  test "$listed" = "$(printf '%s\n' "${services[@]}" | sort | tr '\n' ' ')"
+# All but the canary (ADR 0140): a preview's games are its pull request's checks and the arena's, and its alerts page
+# nobody, so a canary there would only take a pod of its quota.
+assert "previews.yaml: a preview runs every service in deploy/apps but the canary (${listed:-none})" \
+  test "$listed" = "$(printf '%s\n' "${services[@]}" | grep -vx canary | sort | tr '\n' ' ')"
 assert "projects.yaml: previews takes the shared chart's workloads only, nothing cluster-wide, into pr-* only" \
   yq ea -e 'select(.kind == "AppProject" and .metadata.name == "previews") | ((.spec.clusterResourceWhitelist | length == 0) and
     (([.spec.namespaceResourceWhitelist[] | .group + "/" + .kind] | sort | join(",")) == "/Service,/ServiceAccount,apps/Deployment,batch/Job,policy/PodDisruptionBudget") and
@@ -914,8 +919,9 @@ for id in "${renders[@]}"; do
   # One sync wave per service (ADR 0059): a later wave makes every sync wait for the earlier one's health.
   assert "$id: no sync waves" test "$(q '[.metadata.annotations["argocd.argoproj.io/sync-wave"] | select(. != null)] | length' | sort -u | tr -d '\n')" = 0
   if ours "$svc"; then
-    repo="rarebit/${svc%-migrate}"
-    [ "$env" = preview ] && repo="rarebit/pr/${svc%-migrate}"
+    img="$(image_of "$svc")"
+    repo="rarebit/$img"
+    [ "$env" = preview ] && repo="rarebit/pr/$img"
     assert "$id: image $repo from the install-time registry" \
       bash -c "[[ \"\$(yq ea '$pod | .containers[0].image' '$f')\" == '$fake_registry/$repo:'* ]]"
   fi
@@ -1046,11 +1052,32 @@ else
   bad "web didn't render, so its timing wasn't checked"
 fi
 
+# The canary (ADR 0140): the bots image, long-running. Nothing routes to it (Prometheus scrapes it), so no pause
+# before SIGTERM; the stop closes its bots at once, whether they're connecting or playing, and it exits within a
+# second: the grace period is a wide margin. It plays against the game's own Service, never the ALB (the
+# per-address limits), and serves /metrics on the port the chart exposes.
+if has canary; then
+  grace="$(timing canary '.terminationGracePeriodSeconds')"
+  pre="$(timing canary '.containers[0].lifecycle.preStop.sleep.seconds // 0')"
+  canary_env() { timing canary ".containers[0].env[] | select(.name == \"$1\") | .value"; }
+  assert "canary: readiness on /readyz, liveness on /healthz" \
+    test "$(timing canary '.containers[0] | .readinessProbe.httpGet.path + " " + .livenessProbe.httpGet.path')" = "/readyz /healthz"
+  assert "canary: no preStop pause (nothing routes to it)" test "$pre" -eq 0
+  assert "canary: the grace period ($grace s) leaves a wide margin over a stop (under a second)" test "$grace" -ge 10
+  assert "canary: runs the bots image's canary mode" \
+    test "$(timing canary '.containers[0].args | join(" ")') $(yq '.image.repository' "$apps/canary/values.yaml")" = "canary rarebit/bots"
+  assert "canary: plays against the game's Service (BOTS_URL $(canary_env BOTS_URL))" test "$(canary_env BOTS_URL)" = http://game:8080
+  assert "canary: serves /metrics on the container's port (BOTS_PORT $(canary_env BOTS_PORT))" \
+    test "$(canary_env BOTS_PORT)" = "$(timing canary '.containers[0].ports[0].containerPort')"
+else
+  bad "canary didn't render, so its timing wasn't checked"
+fi
+
 # Every other service of ours that serves, as plat new-service makes them (ADR 0102): the template's settings and
 # defaults (apps/<name>/README.md → Settings the deployment must get right). A service with other settings gets
 # rules of its own, like the ones above, and its name in this list.
 for svc in "${services[@]}"; do
-  case "$svc" in game | validator | web | redis) continue ;; esac
+  case "$svc" in game | validator | web | redis | canary) continue ;; esac
   ours "$svc" && [ "$(yq '.mode // "deployment"' "$apps/$svc/values.yaml")" = deployment ] || continue
   if has "$svc"; then
     grace="$(timing "$svc" '.terminationGracePeriodSeconds')"
