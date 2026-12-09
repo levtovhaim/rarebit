@@ -22,8 +22,7 @@ const counted = async (h: Harness, name: string) => (await series(h, name)).filt
 async function summed(pods: { metrics: Metrics }[], name: string): Promise<Record<string, number>> {
   const total: Record<string, number> = {};
   for (const p of pods) {
-    for (const line of (await p.metrics.registry.getSingleMetricAsString(name)).split("
-")) {
+    for (const line of (await p.metrics.registry.getSingleMetricAsString(name)).split("\n")) {
       if (line === "" || line.startsWith("#")) continue;
       const at = line.lastIndexOf(" ");
       total[line.slice(0, at)] = (total[line.slice(0, at)] ?? 0) + Number(line.slice(at + 1));
