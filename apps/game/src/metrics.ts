@@ -79,6 +79,7 @@ export function createMetrics(gauges: Gauges) {
       ["when"],
     ),
     botGamesTotal: counter("game_bot_games_total", "Games started with bots in them (ADR 0127)."),
+    playerReportsTotal: counter("game_player_reports_total", "Reports of a player that passed the checks and were written to the log (ADR 0134)."),
     botAnswersTotal: counter(
       "game_bot_answers_total",
       "Bots' answers scored, by result (game_answers_total counts players' answers only).",
