@@ -6,12 +6,13 @@ import { useLegalPage } from "./legal";
 import { basePath, roomFromSearch, socketPath } from "./location";
 import { screenKey, screenOf, useScreenFocus } from "./screen";
 import { End, Home, LeaveDialog, Legal, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
-import { loadSeat, saveSeat } from "./session";
+import { loadModeration, loadSeat, saveModeration, saveSeat } from "./session";
 import { initialState, reducer } from "./store";
 import { useTabTitle } from "./title";
 
 export function App() {
-  const [state, dispatch] = useReducer(reducer, initialState);
+  // Whom the player muted or reported in their room comes back with the seat after a reload (ADR 0134).
+  const [state, dispatch] = useReducer(reducer, initialState, (s) => ({ ...s, moderation: loadModeration() }));
   const conn = useRef<GameConnection | null>(null);
   // A join link (?room=CODE) fills in the code once; then the address is cleaned.
   const [prefillCode] = useState(() => roomFromSearch(location.search));
@@ -25,6 +26,7 @@ export function App() {
   // closes by itself once leaving would cost nothing (the game ended) or the seat is gone.
   const [askingToLeave, setAskingToLeave] = useState(false);
   const stake = costsTheSeat(state.seat ? state.room : null);
+  useEffect(() => saveModeration(state.moderation), [state.moderation]);
   useEffect(() => {
     if (!stake) setAskingToLeave(false);
   }, [stake]);

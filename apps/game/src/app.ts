@@ -156,7 +156,7 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
   // The per-address limits every pod shares (ADR 0130), counted in Redis.
   const limits = createLimits(redis, {
     windowSeconds: config.RATE_LIMIT_WINDOW_SECONDS,
-    limits: { connections: config.RATE_LIMIT_CONNECTIONS, joins: config.RATE_LIMIT_JOINS, rooms: config.RATE_LIMIT_ROOMS },
+    limits: { connections: config.RATE_LIMIT_CONNECTIONS, joins: config.RATE_LIMIT_JOINS, rooms: config.RATE_LIMIT_ROOMS, reports: config.RATE_LIMIT_REPORTS },
     onError: (err) => {
       metrics.redisErrorsTotal.inc();
       log.warn({ err: String(err) }, "couldn't check a rate limit; let the try through");
