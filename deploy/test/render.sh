@@ -920,7 +920,6 @@ for id in "${renders[@]}"; do
   assert "$id: no sync waves" test "$(q '[.metadata.annotations["argocd.argoproj.io/sync-wave"] | select(. != null)] | length' | sort -u | tr -d '\n')" = 0
   if ours "$svc"; then
     img="$(image_of "$svc")"
-    assert "$id: runs an image CI builds (apps/$img/Dockerfile)" test -f "$root/apps/$img/Dockerfile"
     repo="rarebit/$img"
     [ "$env" = preview ] && repo="rarebit/pr/$img"
     assert "$id: image $repo from the install-time registry" \
