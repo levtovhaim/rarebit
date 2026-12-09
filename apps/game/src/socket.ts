@@ -62,6 +62,12 @@ const REFUSED: Record<LimitName, string> = {
 interface SocketData {
   /** The client's address, as the limits count it (set at the handshake, app.ts). */
   address?: string;
+  /**
+   * The synthetic canary's connection (ADR 0140): its handshake's auth says { synthetic: true }. Its rooms are
+   * marked, and its answers stay out of the acknowledgement SLO and of "Did you mean …?". Nothing else differs:
+   * the same limits, filter and rules. Any client may say so; it only takes its own games out of the figures.
+   */
+  synthetic?: boolean;
   roomCode?: string;
   playerId?: string;
   /** "Did you mean …?" in one room's round ("code:round"): lookups made, one in flight, one shown (ADR 0050). */
@@ -105,6 +111,7 @@ export function attachSockets(
 
   io.on("connection", (socket: Socket) => {
     const data = socket.data as SocketData;
+    data.synthetic = (socket.handshake.auth as { synthetic?: unknown } | undefined)?.synthetic === true;
     const take = bucket();
     let failedJoins = 0;
 
@@ -186,7 +193,7 @@ export function attachSockets(
 
     on("room:create", async ({ nickname: nick }) => {
       notDraining();
-      return seat(await engine.createPrivate(nick, socket.id));
+      return seat(await engine.createPrivate(nick, socket.id, data.synthetic === true));
     });
 
     on("room:join", async ({ roomCode: code, nickname: nick }) => {
@@ -196,6 +203,8 @@ export function attachSockets(
 
     on("quickplay:join", async ({ nickname: nick }) => {
       notDraining();
+      // The canary plays private rooms only: in quick play it would sit in the players' games (ADR 0140).
+      if (data.synthetic) throw new GameError("not_allowed");
       return seat(await engine.joinQuickplay(nick, socket.id));
     });
 
@@ -225,7 +234,8 @@ export function attachSockets(
 
     on("answer:submit", async ({ round: r, answer }) => {
       const { code, playerId } = bound();
-      const end = deps.metrics.answerAckSeconds.startTimer();
+      // The SLO is the players' (ADR 0100): the canary's answers aren't in it (ADR 0140).
+      const end = data.synthetic ? () => 0 : deps.metrics.answerAckSeconds.startTimer();
       let stored: string;
       try {
         stored = await engine.answer(code, playerId, r, answer);
@@ -242,6 +252,7 @@ export function attachSockets(
 
     /** At most once a round per connection, one lookup at a time, and never past the pod's cap. */
     function lookUpSuggestion(code: string, r: number, answer: string): void {
+      if (data.synthetic) return; // the canary never reads one, and its lookups would load the validator for nothing
       if (!suggestible(answer)) return; // short or blocked: no lookup, and no lookup spent
       const key = `${code}:${r}`;
       if (data.suggest?.key !== key) data.suggest = { key, lookups: 0, pending: false, shown: false };

@@ -22,6 +22,8 @@ export interface GameDeps {
   rng: Rng;
   ackTimeoutMs: number;
   reconnectGiveUpMs: number;
+  /** The canary's games: each bot marks its connection synthetic (ADR 0140). */
+  synthetic?: boolean;
 }
 
 export interface GameSpec {
@@ -74,6 +76,7 @@ export async function playGame(d: GameDeps, spec: GameSpec): Promise<GameReport>
         rng: fork(d.rng),
         ackTimeoutMs: d.ackTimeoutMs,
         reconnectGiveUpMs: d.reconnectGiveUpMs,
+        synthetic: d.synthetic,
       }),
   );
   const botRngs = bots.map(() => fork(d.rng));

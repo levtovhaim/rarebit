@@ -79,6 +79,12 @@ export function createMetrics(gauges: Gauges) {
       ["when"],
     ),
     botGamesTotal: counter("game_bot_games_total", "Games started with bots in them (ADR 0127)."),
+    // The synthetic canary's games (ADR 0140): counted here only, never with the players' rooms, rounds or answers.
+    syntheticRoomsTotal: counter("game_synthetic_rooms_total", "Rooms the synthetic canary opened (game_rooms_created_total counts the players')."),
+    syntheticRoundsTotal: counter(
+      "game_synthetic_rounds_total",
+      "Rounds finished in the synthetic canary's rooms (game_rounds_total counts the players'); their answers stay out of every counter and of the answers stream.",
+    ),
     botAnswersTotal: counter(
       "game_bot_answers_total",
       "Bots' answers scored, by result (game_answers_total counts players' answers only).",

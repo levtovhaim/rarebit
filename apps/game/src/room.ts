@@ -79,6 +79,12 @@ export interface Room {
    * round, would leave an older round's here. Never in a snapshot. Absent in rooms without bots.
    */
   botAnswers?: { round: number; answers: Record<string, string> } | null;
+  /**
+   * A room the synthetic canary opened (ADR 0140): its answers stay out of the answers stream (so out of
+   * rarity) and out of the players' counters, and it isn't counted as an active room. Absent in every
+   * other room. Never in a snapshot.
+   */
+  synthetic?: true;
 }
 
 export interface PublicPlayer {

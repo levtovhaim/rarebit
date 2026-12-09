@@ -80,6 +80,8 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `game:end` | `{ winners: [playerId], standings }`, when the last round's results pause ends: the phase is then `ended`. A player who left during the game is never a winner (ADR 0131) |
 | `server:draining` | `{}`: reconnect (to another pod) and send `room:resume` |
 
+**The synthetic canary's connections** (ADR 0140) say so in the handshake: `io(url, { auth: { synthetic: true } })`. A room such a connection creates is marked synthetic, and so is its rematch. Its rounds count only in `game_synthetic_rounds_total` and its rooms in `game_synthetic_rooms_total`: its answers stay out of the answers stream (and so out of rarity), out of `game_answers_total`, `game_rounds_total` and `game_rooms_created_total`, and out of the active-rooms gauge. Such a connection's answers stay out of `game_answer_ack_seconds` (the players' SLO) and get no "did you mean …?", and its `quickplay:join` is refused with `not_allowed`, so it never sits in a player's game. Everything else is the same: the limits, the filter, the rules. Any client may send the mark; it only takes its own games out of the figures.
+
 Deadlines are epoch milliseconds on the server's clock (Redis's). A client shows `deadline - serverNow` from the moment the event arrived, so a skewed phone clock doesn't matter.
 
 What a client must do:

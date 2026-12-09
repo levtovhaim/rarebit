@@ -42,8 +42,8 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     return p;
   }
 
-  async function player(p: Pod) {
-    const s = await client(p);
+  async function player(p: Pod, auth?: Record<string, unknown>) {
+    const s = await client(p, auth);
     sockets.push(s);
     return s;
   }
@@ -101,6 +101,38 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(await redis.xLen("rb:answers")).toBe(4);
     const first = (await redis.xRange("rb:answers", "-", "+", { COUNT: 1 }))?.[0];
     expect(first?.message).toMatchObject({ room: created.roomCode, round: "1", category: "country", letter: "א" });
+  });
+
+  // ADR 0140: the canary's connections say { synthetic: true } in the handshake. Their game is played like any other,
+  // across pods, and kept out of the answers stream, the players' counters and the active rooms.
+  it("plays the synthetic canary's game like any other, and keeps it out of the players' figures", async () => {
+    const [a, b] = [await pod("a", testConfig({ MAX_ROUNDS: "1" })), await pod("b", testConfig({ MAX_ROUNDS: "1" }))];
+    const [host, guest] = [await player(a, { synthetic: true }), await player(b, { synthetic: true })];
+    expect(await call(host, "quickplay:join", { nickname: "דני" })).toMatchObject({ ok: false, error: "not_allowed" });
+    const created = await call(host, "room:create", { nickname: "דני" });
+    expect(created.ok).toBe(true);
+    expect((await call(guest, "room:join", { roomCode: created.roomCode, nickname: "רותי" })).ok).toBe(true);
+    const start = next(host, "round:start");
+    expect((await call(host, "game:start")).ok).toBe(true);
+    await start;
+    const ended = next(guest, "game:end", () => true, 20_000);
+    expect((await call(host, "answer:submit", { round: 1, answer: "אוסטריה" })).ok).toBe(true);
+    expect((await call(guest, "answer:submit", { round: 1, answer: "ארגנטינה" })).ok).toBe(true);
+    const results = await next(guest, "round:results");
+    expect(results.answers.map((l: any) => l.points).sort()).toEqual([10, 10]);
+    expect((await ended).winners).toHaveLength(2);
+
+    expect(JSON.parse((await redis.get(`rb:room:${created.roomCode}`))!)).toMatchObject({ synthetic: true });
+    expect(await redis.xLen("rb:answers")).toBe(0);
+    expect(await redis.zCard("rb:rooms:private")).toBe(0);
+    const metrics = (await Promise.all([a, b].map(async (p) => (await fetch(`http://127.0.0.1:${p.port}/metrics`)).text()))).join("\n");
+    const total = (name: string) =>
+      metrics.split("\n").filter((l) => l.startsWith(name + " ") || l.startsWith(name + "{")).reduce((n, l) => n + Number(l.split(" ").at(-1)), 0);
+    expect(total("game_synthetic_rooms_total")).toBe(1);
+    expect(total("game_synthetic_rounds_total")).toBe(1);
+    expect(total("game_rounds_total")).toBe(0);
+    expect(total("game_answers_total")).toBe(0);
+    expect(total("game_answer_ack_seconds_count")).toBe(0);
   });
 
   it("moves the players to a new game together when they ask at once from two pods (ADR 0123)", async () => {

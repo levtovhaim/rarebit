@@ -27,6 +27,11 @@ export interface ClientOptions {
   ackTimeoutMs: number;
   /** Give up reconnecting after this long, and fail. */
   reconnectGiveUpMs: number;
+  /**
+   * The canary's bots say so in the handshake (auth { synthetic: true }, ADR 0140): the game keeps their rooms out of
+   * the players' figures and of rarity. The other modes leave it out: their games are meant to load the real path.
+   */
+  synthetic?: boolean;
 }
 
 const SERVER_EVENTS = ["round:start", "vote:start", "round:results", "game:end"] as const;
@@ -128,6 +133,7 @@ export class BotClient extends EventEmitter {
         forceNew: true,
         timeout: 5000,
         ...(this.o.origin ? { extraHeaders: { origin: this.o.origin } } : {}),
+        ...(this.o.synthetic ? { auth: { synthetic: true } } : {}),
       });
       socket.once("connect_error", (err) => {
         socket.removeAllListeners();
