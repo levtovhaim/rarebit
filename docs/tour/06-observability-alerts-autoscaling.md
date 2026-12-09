@@ -6,7 +6,7 @@ How the platform watches the game, tells someone, and follows the players.
 
 ## What it is
 
-- **Metrics:** kube-prometheus-stack on kind and in prod: Prometheus, kube-state-metrics, Grafana and Alertmanager. The shared chart renders a ServiceMonitor for each service. Dashboards are files in git.
+- **Metrics:** kube-prometheus-stack on kind and in prod: Prometheus, kube-state-metrics, Grafana and Alertmanager. The shared chart renders a ServiceMonitor for each service. Dashboards are files in git: "Game overview" for operations, "Product" for how games go (started, completed, where players drop off), from counters with no player identity in them.
 - **Alerts:** rules in [`deploy/platform/alerts/`](../../deploy/platform/alerts/). A page (`critical`) repeats every hour, a ticket (`warning`) every 12 hours. A preview's alerts notify nobody.
 - **SLO:** 99% of answers acknowledged within 250 ms. The alert follows how fast the error budget burns, over a long and a short window. Bots in quick play never send an answer through the socket, so they never enter it, and their answers have counters of their own ([ADR 0127](../adr/0127-quick-play-against-bots.md)).
 - **Delivery in prod:** alerts go to Slack. An always-firing `Watchdog` pings an outside check, which emails when the pings stop.
@@ -18,6 +18,7 @@ How the platform watches the game, tells someone, and follows the players.
 |---|---|---|
 | kube-prometheus-stack | parts tested together, from one add-on | [0053](../adr/0053-metrics-with-kube-prometheus-stack.md) |
 | ServiceMonitors from the chart, dashboards in git | a service is scraped with no extra step | [0055](../adr/0055-servicemonitors-from-the-shared-chart-and-dashboards-in-git.md) |
+| Product numbers as counters, labelled by mode and round only | completion and drop-off, within what the privacy notice says of the metrics | [0141](../adr/0141-anonymous-product-counters-and-a-product-dashboard.md) |
 | Rules in git, unit-tested offline | none of the project's alerts merges without a test and a runbook section | [0100](../adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md) |
 | A traffic floor, and a wait for new Deployments | a quiet hour or a bring-up doesn't page | [0113](../adr/0113-alerts-wait-for-traffic-and-for-a-new-deployment.md) |
 | Destinations in SSM, and a heartbeat | URLs stay out of git; a dead alerting path is noticed from outside | [0110](../adr/0110-alert-destinations-in-ssm-and-a-heartbeat-for-watchdog.md) |
