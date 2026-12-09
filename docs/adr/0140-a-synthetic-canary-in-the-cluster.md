@@ -46,7 +46,7 @@
 - **Bad / risks:**
   - **`game_players_connected` counts its 3 connections** while a game runs: the KEDA metric reads 3 players more than there are, far under one pod's target of 100.
   - **A canary that restarts often never fires `GameCanaryNoSuccess`:** its start stands in for a success. `GameCanaryRestarting` reports it instead, as a ticket.
-  - **Previews build the bots image** too: `ci/services.sh preview-images` lists the images the services in `deploy/apps` run, and the canary runs the bots'. One more image build per preview pull request.
+  - **Previews build the bots image** too: `ci/services.sh preview-images` lists the images the services in `deploy/apps` run, and the canary runs the bots' (kind's bootstrap and `deploy/push-images.sh` need it in that list). One more image build per preview pull request, and a pull request that changes only `apps/bots` now gets a preview, though a preview doesn't run the canary. A list of its own for what a preview runs would end both, at the price of changing kind's bootstrap and the image push.
   - **A new prod needs the canary's first pin:** `env.sh up` refuses a service without `deploy/envs/prod/<service>/image-tags.yaml`, which the first main build of the bots image after this change writes through its promotion.
   - **`env.sh up` restarts the canary with the game** when it changes the ConfigMap `game-origin` on a running cluster. A change made by hand restarts neither, and the canary's games then fail until it restarts (the runbook says so).
   - **A new environment whose database takes over 20 minutes** to become playable after the ConfigMap exists would fire `GameCanaryNoSuccess` during `env.sh up`.
