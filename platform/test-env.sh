@@ -149,22 +149,27 @@ logs_case() {
     (
       set -e
       delete_logs
-      echo done
+      echo finished
     ) 2>&1
     cat "$tmp/log"
   )
 }
 out="$(logs_case)"
 if [ "$(grep '^kc ' <<<"$out" | paste -sd'|' -)" = "kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m|kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m" ] &&
-  is done; then ok; else bad "the logs: $out"; fi
+  is finished; then ok; else bad "the logs: $out"; fi
 out="$(KC_FAILS="statefulset" logs_case)"
-if lacks '^done' && lacks 'delete pvc'; then ok; else bad "the logs, the StatefulSet's delete fails: $out"; fi
+if lacks '^finished' && lacks 'delete pvc'; then ok; else bad "the logs, the StatefulSet's delete fails: $out"; fi
 # In down, after the services and before the wait for every volume, which a kept Postgres volume skips: the logs'
 # volume has its own wait, so it never outlives the cluster.
-order="$(grep -nE '^\s*(delete_logs$|wait_gone "the logs'"'"' volume" 600 logs_volumes|step "Postgres and its volume"|\[ -n "\$kept_volume" \] \|\| wait_gone)' "$here/env.sh" | cut -d: -f2- | sed 's/^ *//' | cut -c1-24 | paste -sd'|' -)"
-if [ "$order" = 'delete_logs|wait_gone "the logs'"'"' vol|step "Postgres and its v|[ -n "$kept_volume" ] ||' ]; then
+line_of() { grep -nxF -- "$1" "$here/env.sh" | head -n1 | cut -d: -f1; }
+logs="$(line_of "    delete_logs")"
+logs_wait="$(line_of "    wait_gone \"the logs' volume\" 600 logs_volumes")"
+postgres="$(line_of "    step \"Postgres and its volume\"")"
+every_volume="$(grep -nF "wait_gone \"Postgres's volume\"" "$here/env.sh" | head -n1 | cut -d: -f1)"
+if [ -n "$logs" ] && [ -n "$every_volume" ] && [ "$logs" -lt "$logs_wait" ] && [ "$logs_wait" -lt "$postgres" ] &&
+  [ "$postgres" -lt "$every_volume" ]; then
   ok
-else bad "down: the logs' volume isn't deleted and waited for before Postgres's volume: $order"; fi
+else bad "down: the logs' volume isn't deleted and waited for before Postgres's volume (lines $logs $logs_wait $postgres $every_volume)"; fi
 
 echo "platform/env.sh point_domain and the logs' volume: $pass passed, $fail failed"
 [ "$fail" = 0 ]
