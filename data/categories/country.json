@@ -215,9 +215,9 @@
     {
       "source": "Wikidata",
       "license": "CC0-1.0",
-      "url": "https://www.wikidata.org/",
+      "url": "https://qlever.dev/api/wikidata",
       "query": "data/tools/wikidata_seed.py (country)",
-      "retrieved": "2026-12-08",
+      "retrieved": "2026-12-09",
       "words": [
         "איחוד האמירויות הערביות",
         "איי בהאמה",
