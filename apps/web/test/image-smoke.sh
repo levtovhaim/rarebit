@@ -2,8 +2,8 @@
 # Smoke test for the web UI image, run the way Kubernetes runs it: non-root, read-only root
 # filesystem with a tmpfs on /tmp, no capabilities. Checks the image contract (apps/web/Dockerfile):
 # the files and their permissions, the runtime contract endpoints, the page and its assets at /
-# and under a path prefix, caching and security headers, compression, JSON logs, and a graceful
-# stop with a download in flight.
+# and under a path prefix, the page's guard against a version mix (recover.js), caching and
+# security headers, compression, JSON logs, and a graceful stop with a download in flight.
 #
 #   bash image-smoke.sh <image>      (make web-image-smoke)
 #
@@ -165,6 +165,41 @@ expect_status 200 "/$css"
 ! grep -q 'data:font' <<<"$body" || fail "/$css inlines fonts as data: URLs, which the CSP (font-src 'self') blocks"
 pass "/$css: no fonts inlined as data: URLs (the CSP allows font files from the page's origin only)"
 
+# The page's guard against a version mix during a rollout (public/recover.js, ADR 0147): the head's
+# first script, before the page's own files, so it sees them fail; its notice filled in from the
+# locale; under any prefix; revalidated on every load, since its name never changes.
+first_script="$(grep -oE '<script[^>]*>' <<<"$page" | head -n1)"
+[ "$first_script" = '<script src="./recover.js">' ] || fail "index.html's first script isn't ./recover.js: $first_script"
+recover_at="$(grep -bo '<script src="./recover.js">' <<<"$page" | head -n1 | cut -d: -f1)"
+for own in "$asset" "$css"; do
+  at="$(grep -boF "$own" <<<"$page" | head -n1 | cut -d: -f1)"
+  [ "$recover_at" -lt "$at" ] || fail "index.html names $own before recover.js, which must see it fail"
+done
+grep -q '<div id="recover" class="banner recover" role="status" hidden>' <<<"$page" || fail "index.html has no #recover notice"
+! grep -q '%LOCALE_' <<<"$page" || fail "index.html has a placeholder the build didn't fill"
+for path in /recover.js /pr-12/recover.js; do
+  fetch "$path"
+  expect_status 200 "$path"
+  grep -q '^\(application\|text\)/javascript' <<<"$(header content-type)" || fail "$path content type: $(header content-type)"
+  grep -qE '(^|[ ,])no-cache([ ,]|$)' <<<"$(header cache-control)" ||
+    fail "$path must be revalidated on every load (no-cache): its name never changes; Cache-Control: \"$(header cache-control)\""
+  expect_security_headers "$path"
+  grep -q 'sessionStorage' <<<"$body" || fail "$path isn't the page's guard"
+done
+fetch /recover.js -H 'Accept-Encoding: gzip'
+[ "$(header content-encoding)" = gzip ] || fail "/recover.js with Accept-Encoding: gzip isn't gzip-encoded"
+pass "/recover.js: the head's first script, its notice filled in; under any prefix, revalidated (no-cache), precompressed"
+
+# A missing asset: an old page asking for a file a newer build dropped, or a page of one version
+# asking a pod of the other during a rollout. Never stored, so the page's reload asks again.
+for path in /assets/nope.js /pr-12/assets/index-Nope0000.css; do
+  fetch "$path"
+  expect_status 404 "$path"
+  [ "$(header cache-control)" = no-store ] || fail "the 404 for $path must have Cache-Control: no-store, not \"$(header cache-control)\""
+  expect_security_headers "the 404 for $path"
+done
+pass "a missing asset: 404 with Cache-Control: no-store, with the security headers"
+
 # Under a path prefix, the same files.
 fetch /pr-12/
 expect_status 200 /pr-12/
@@ -178,7 +213,7 @@ expect_security_headers "the 301 for /pr-12"
 pass "/pr-12/ and /pr-12/$asset: the same files; /pr-12 redirects to /pr-12/, with the security headers"
 
 # Nothing else: 404, never cached, with the security headers.
-for path in /nope.txt /assets/nope.js /src/main.tsx /index.html.gz /favicon.ico; do
+for path in /nope.txt /src/main.tsx /index.html.gz /favicon.ico /recover.json; do
   fetch "$path"
   expect_status 404 "$path"
   [ -z "$(header cache-control)" ] || fail "the 404 for $path has Cache-Control: $(header cache-control)"
