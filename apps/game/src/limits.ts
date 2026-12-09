@@ -1,6 +1,7 @@
 // Per-address rate limits that every pod shares (ADR 0130). A client address may open
 // RATE_LIMIT_CONNECTIONS WebSockets, take RATE_LIMIT_JOINS seats (room:create, room:join, quickplay:join,
-// room:rematch) and open RATE_LIMIT_ROOMS rooms (room:create, quickplay:bots) per RATE_LIMIT_WINDOW_SECONDS,
+// room:rematch), open RATE_LIMIT_ROOMS rooms (room:create, quickplay:bots) and send RATE_LIMIT_REPORTS
+// player reports (ADR 0134) per RATE_LIMIT_WINDOW_SECONDS,
 // whichever pod it reaches. Each count is one Redis key per limit and address, `rb:limit:<limit>:<address>`, which expires
 // with its window (a fixed window): an attack costs Redis one small key per address, not one entry per try.
 //
@@ -9,7 +10,7 @@
 import { isIP } from "node:net";
 import type { Redis } from "./store.js";
 
-export type LimitName = "connections" | "joins" | "rooms";
+export type LimitName = "connections" | "joins" | "rooms" | "reports";
 
 // Counts one try against each key, and starts each key's window on its first try (a key left without an
 // expiry gets one too). Returns the position (1-based) of the first limit the try went over, and how long

@@ -41,6 +41,12 @@ const MIN_SUGGEST_LETTERS = 4;
 /** No lookup this close to the deadline: no time left to act on it, and round-close validation is due. */
 const SUGGEST_BEFORE_DEADLINE_MS = 1000;
 const hebrewLetters = (s: string) => s.replace(/[^א-ת]/g, "").length;
+/**
+ * Text for an operator to read in a report's log line (ADR 0134): invisible and control characters (a
+ * right-to-left override, a zero-width space between letters) written out as \u{…}, so what is shown
+ * is what was stored, and a search for the word finds it.
+ */
+export const visible = (s: string) => s.replace(/[\p{Cf}\p{Cc}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 
 /** Whether an answer can get a "did you mean …?" at all: four Hebrew letters or more, and not blocked. */
 export function suggestible(raw: string): boolean {
@@ -489,6 +495,41 @@ export function createEngine(d: EngineDeps) {
         d.log.warn({ err: String(err), room_id: room.code }, "couldn't read the player's locked answer");
         return null;
       }
+    },
+
+    /**
+     * A player reports another in the same room (ADR 0134): one structured log line and a count, once per
+     * reporter, reported player and room (whichever pod or connection it comes from); the room doesn't
+     * change. The reporter must still hold their seat; the reported player must be in the room (one who
+     * left can still be reported), not be the reporter and not be a bot. No free text reaches the log:
+     * only the room, the two ids and nicknames, and the reported player's answer this round as the game
+     * stored it, blocked text included (it stays in the room's answers until they expire), with invisible
+     * characters written out. Whether this call logged it: a repeat doesn't.
+     */
+    async report(code: string, reporterId: string, reportedId: string): Promise<boolean> {
+      const room = await d.store.getRoom(code);
+      const reporter = room?.players.find((p) => p.id === reporterId);
+      if (!room || !reporter || reporter.left || reporter.gaveUp) throw new GameError("not_in_room");
+      const reported = room.players.find((p) => p.id === reportedId);
+      if (!reported || reported.id === reporter.id || isBot(reported)) throw new GameError("not_allowed");
+      const answer = room.round > 0 ? ((await d.store.answers(code, room.round)).get(reported.id) ?? "") : "";
+      if (!(await d.store.markReported(room.code, reporter.id, reported.id))) return false;
+      d.metrics.playerReportsTotal.inc();
+      d.log.info(
+        {
+          room_id: room.code,
+          room_type: room.type,
+          round: room.round,
+          phase: room.phase,
+          reporter_id: reporter.id,
+          reporter_nickname: reporter.nickname,
+          reported_id: reported.id,
+          reported_nickname: reported.nickname,
+          reported_answer: visible(answer),
+        },
+        "player reported",
+      );
+      return true;
     },
 
     /**

@@ -958,3 +958,25 @@ h2.lead {
   gap: 10px;
   margin-block-start: 8px;
 }
+
+/* ---- A player's actions: mute and report (ADR 0134) ---------------------------------------- */
+
+/* The ⋯ at the end of another person's row: a full tap target that reads as a quiet mark, so the list
+   stays a list of names. The dialog it opens is the sheet above. */
+.player-more {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--graphite-soft);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+@media (hover: hover) {
+  .player-more:hover {
+    color: var(--ink);
+  }
+}

@@ -122,6 +122,7 @@ export function createMetrics(gauges: Gauges) {
       "Seats given up during a game (game_leaves_total{when=\"game\"}), by mode, canary and the round the game was in (01 to 10, then 11+).",
       ["mode", "canary", "round"],
     ),
+    playerReportsTotal: counter("game_player_reports_total", "Reports of a player that passed the checks and were written to the log (ADR 0134)."),
     botAnswersTotal: counter(
       "game_bot_answers_total",
       "Bots' answers scored, by result (game_answers_total counts players' answers only).",

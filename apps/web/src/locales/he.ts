@@ -54,6 +54,8 @@ export const he = {
     too_many_attempts: "יותר מדי ניסיונות חיבור מהרשת הזאת. ננסה שוב בעוד רגע…",
     too_many_joins: "יותר מדי כניסות לחדרים מהרשת הזאת. נסו שוב בעוד דקה.",
     too_many_rooms: "נפתחו יותר מדי חדרים מהרשת הזאת. נסו שוב בעוד דקה.",
+    // Reports, a per-address limit like the ones above (ADR 0134): by default 10 a minute.
+    too_many_reports: "יותר מדי דיווחים מהרשת הזאת. אפשר לדווח שוב בעוד דקה.",
     connect_failed: "אין חיבור לשרת. בדקו את האינטרנט ונסו שוב.",
   },
   verdicts,
@@ -120,6 +122,19 @@ export const he = {
     leaving: "יוצאים…",
     leaveNo: "להמשיך לשחק",
     left: "יצא/ה",
+    // Mute and report (ADR 0134): a control on each other player's line, then a dialog.
+    playerActions: "⋯",
+    playerActionsLabel: (name: string) => `השתקה או דיווח: ${name}`,
+    mute: "השתקה",
+    unmute: "ביטול השתקה",
+    muteBody: "בהשתקה השם והתשובות שלו/ה לא יוצגו לכם עד סוף החדר. זה רק אצלכם: אף אחד לא מקבל הודעה.",
+    report: "דיווח",
+    reporting: "מדווחים…",
+    reported: "דיווחתם",
+    reportBody: "דיווח נרשם ביומן של השרת עם שני הכינויים והתשובה של השחקן/ית בסיבוב הזה, כדי שאפשר יהיה לבדוק. לא כותבים בו כלום.",
+    close: "סגירה",
+    mutedName: "שחקן/ית מושתק/ת",
+    hiddenAnswer: "מוסתר",
     send: "שליחה",
     yourAnswer: "התשובה שלכם",
     locked: "נקלטה",
@@ -186,14 +201,15 @@ export const he = {
   /**
    * The privacy notice and the terms of use (src/legal.ts, at #privacy). The notice says only what the code
    * does. Change it in the same pull request as anything that changes what is kept or for how long:
-   *   apps/game/src/store.ts       the room keys and their TTLs, the rb:answers stream and its cap
+   *   apps/game/src/store.ts       the room keys and their TTLs (the reported pairs too), the rb:answers stream and its cap
    *   apps/game/src/config.ts      LOBBY_TTL_SECONDS (600) and ROOM_TTL_SECONDS (7200)
    *   apps/game/src/app.ts         what the client address is used for: the per-pod connection cap
    *   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
-   *   apps/game/src/log.ts         the game's logs (no address, nickname or answer in them)
+   *   apps/game/src/log.ts         the game's logs (no address; nicknames and an answer only in a report)
+   *   apps/game/src/engine.ts      report(): the fields of a player report's log line (ADR 0134)
    *   apps/game/src/metrics.ts     the metrics: counts only, no label with a room, player, nickname, answer or address
    *   apps/web/nginx.conf          the web server's access log
-   *   apps/web/src/session.ts      what the browser keeps
+   *   apps/web/src/session.ts      what the browser keeps (the seat, the nickname, whom it muted or reported)
    *   deploy/apps/redis            Redis keeps nothing on disk
    *   deploy/apps/web              the load balancer's stickiness cookie
    * Postgres holds the word lists only: answers aren't written there today.
@@ -202,7 +218,7 @@ export const he = {
     /** The home screen's link. */
     link: "פרטיות ותנאי שימוש",
     title: "פרטיות ותנאי שימוש",
-    updated: "עדכון אחרון: 8 בדצמבר 2026",
+    updated: "עדכון אחרון: 9 בדצמבר 2026",
     intro: "טיק טאק אות הוא משחק מילים חינמי, בלי הרשמה ובלי חשבונות. כאן כתוב מה נשמר כשמשחקים, לכמה זמן, ומה הכללים.",
     sections: [
       {
@@ -218,16 +234,24 @@ export const he = {
       {
         title: "כתובת IP ויומנים",
         items: [
-          "כתובת ה־IP משמשת להגבלת מספר החיבורים, החדרים והכניסות לחדרים מאותה רשת, נגד הצפה. שרת המשחק מחזיק אותה בזיכרון כל עוד החיבור פתוח, וסופר את הניסיונות ממנה בזיכרון השרתים עד דקה.",
-          "שרת האתר רושם ביומן כל בקשה: השעה, כתובת ה־IP, סוג הדפדפן והכתובת שנפתחה, בלי קוד החדר. יומני שרת המשחק לא כוללים כתובות IP, כינויים או תשובות.",
+          "כתובת ה־IP משמשת להגבלת מספר החיבורים, החדרים, הכניסות לחדרים והדיווחים מאותה רשת, נגד הצפה. שרת המשחק מחזיק אותה בזיכרון כל עוד החיבור פתוח, וסופר את הניסיונות ממנה בזיכרון השרתים עד דקה.",
+          "שרת האתר רושם ביומן כל בקשה: השעה, כתובת ה־IP, סוג הדפדפן והכתובת שנפתחה, בלי קוד החדר. יומני שרת המשחק לא כוללים כתובות IP. כינויים ותשובות נכנסים אליהם רק בדיווח על שחקן (למטה).",
           "היומנים נשארים על השרת שכתב אותם ולא נאספים לשום מאגר. הם נמחקים כשהשרת מוחלף או מכובה.",
-          "מדדי התפעול (כמה משחקים, כמה תשובות, זמני תגובה) הם מספרים בלבד, בלי כינויים, תשובות או כתובות.",
+          "מדדי התפעול (כמה משחקים, כמה תשובות, כמה דיווחים, זמני תגובה) הם מספרים בלבד, בלי כינויים, תשובות או כתובות.",
+        ],
+      },
+      {
+        title: "השתקה ודיווח",
+        items: [
+          "אפשר להשתיק שחקן אחר מרשימת השחקנים: השם והתשובות שלו לא יוצגו אצלכם עד שתעזבו את החדר. ההשתקה לא נשלחת לשרת, ואף אחד לא מקבל עליה הודעה.",
+          "דיווח על שחקן נרשם ביומן של שרת המשחק: קוד החדר, הסיבוב, המזהים והכינויים שלכם ושל השחקן, והתשובה שלו בסיבוב הזה. אין בו טקסט חופשי ולא כתובת IP, והשחקן לא מקבל עליו הודעה. הוא נמחק עם היומן.",
+          "כדי לא לרשום אותו דיווח פעמיים, השרת זוכר עם החדר מי דיווח על מי בו (לפי המזהים בחדר, בלי כינויים), ושוכח את זה כשהחדר נמחק.",
         ],
       },
       {
         title: "מה נשמר בטלפון שלכם",
         items: [
-          "הדפדפן שומר את הכינוי האחרון, ואת קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
+          "הדפדפן שומר את הכינוי האחרון, את קוד החדר ומפתח שמחזירים אתכם לחדר אחרי רענון, ואת מי השתקתם ועל מי דיווחתם בחדר הזה. אפשר למחוק אותם בניקוי נתוני האתר בדפדפן.",
           "שרת הכניסה (load balancer) שם עוגייה טכנית אחת (AWSALB) לשעה, כדי שכל קובצי הדף יגיעו מאותו שרת בזמן עדכון גרסה. אין בה מידע עליכם.",
         ],
       },

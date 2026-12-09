@@ -53,6 +53,9 @@ const schema = z.object({
   RATE_LIMIT_CONNECTIONS: int(120, 1, 100000),
   RATE_LIMIT_JOINS: int(30, 1, 100000),
   RATE_LIMIT_ROOMS: int(10, 1, 100000),
+  // Player reports (player:report, ADR 0134): each is a log line, the only place reports are kept, so a
+  // flood of them would push the others out of the pod's log.
+  RATE_LIMIT_REPORTS: int(10, 1, 100000),
   // How many proxies in front of the pod append to X-Forwarded-For (the ALB: 1). 0 = use the peer
   // address. Required: a wrong default behind a load balancer would count every player as the
   // load balancer's address, and the per-address cap would refuse them all past a few dozen.
@@ -117,6 +120,7 @@ export const LOGGED_SETTINGS = [
   "RATE_LIMIT_CONNECTIONS",
   "RATE_LIMIT_JOINS",
   "RATE_LIMIT_ROOMS",
+  "RATE_LIMIT_REPORTS",
   "VALIDATOR_MAX_IN_FLIGHT",
   "VALIDATOR_MAX_QUEUED",
   "VALIDATOR_BUDGET_MS",

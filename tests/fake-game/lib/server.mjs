@@ -44,6 +44,7 @@ const schemas = {
   "room:leave": () => ({}),
   "room:sync": () => ({}),
   "room:rematch": () => ({}),
+  "player:report": (p) => (typeof p.playerId === "string" && UUID.test(p.playerId) ? { playerId: p.playerId } : null),
 };
 
 /** 10 events in a burst, then 5 a second, per connection. */
@@ -208,6 +209,12 @@ export function createFakeGame(options) {
     on("room:sync", () => {
       const { code, playerId } = bound();
       return { state: engine.sync(code), myAnswer: engine.lockedAnswer(code, playerId) };
+    });
+    on("player:report", ({ playerId: target }) => {
+      // The game also limits reports per client address (too_many_reports); the fake has no per-address limits.
+      const { code, playerId } = bound();
+      const names = engine.report(code, playerId, target);
+      if (names) log("info", { msg: "player reported", room_id: code, reporter_id: playerId, reported_id: target, ...names });
     });
 
     /** At most one suggestion a round per connection, after at most MAX_SUGGEST_LOOKUPS lookups. */

@@ -3,6 +3,7 @@
 //   rb:room:<code>:t          playerId -> sha256 of the player's resume token
 //   rb:room:<code>:a:<round>  playerId -> answer
 //   rb:room:<code>:v:<round>  "<answer owner>:<voter>" -> 1 or 0
+//   rb:room:<code>:r          "<reporter>:<reported player>" -> 1: the reports made in the room (ADR 0134)
 //   rb:deadlines              sorted set: room code by the epoch ms its phase ends
 //   rb:lease:<code>           which pod is advancing the room right now
 //   rb:quickplay:open         the code of the public room new quick-play players join
@@ -127,6 +128,12 @@ local d = cjson.decode(raw).deadline
 if d == nil or d == cjson.null then redis.call('ZREM', KEYS[2], ARGV[1]) else redis.call('ZADD', KEYS[2], d, ARGV[1]) end
 return 1`;
 
+// Records one report (ADR 0134): 1 the first time a reporter reports a player in the room, 0 after.
+const MARK_REPORTED = `
+local added = redis.call('HSETNX', KEYS[1], ARGV[1], '1')
+redis.call('PEXPIRE', KEYS[1], ARGV[2])
+return added`;
+
 const DEL_IF = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
 return 0`;
@@ -245,6 +252,14 @@ export function createStore(redis: Redis, opts: StoreOptions) {
           arguments: [playerId, String(round), answer, String(roomMs)],
         }),
       );
+    },
+
+    /**
+     * Records that `reporterId` reported `reportedId` in the room (ADR 0134): true the first time, false
+     * after, from any pod or connection. Kept as long as a game's room.
+     */
+    async markReported(code: string, reporterId: string, reportedId: string): Promise<boolean> {
+      return (await redis.eval(MARK_REPORTED, { keys: [`${roomKey(code)}:r`], arguments: [`${reporterId}:${reportedId}`, String(roomMs)] })) === 1;
     },
 
     async answers(code: string, round: number): Promise<Map<string, string>> {
