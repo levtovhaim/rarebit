@@ -4,6 +4,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import type { GameConnection } from "../src/connection";
+import { hasNonCodeCharacters, normalizeCode } from "../src/location";
+import { ROOM_CODE } from "../src/protocol";
 import { Home } from "../src/screens";
 import { initialState } from "../src/store";
 import { KEYBOARD_PX, keyboardState, watchKeyboard, type KeyboardState, type ResizingViewport } from "../src/viewport";
@@ -134,5 +136,22 @@ describe("the home's fields and the phone's keyboard", () => {
     }
     // A code has letters as well as digits (ROOM_CODE): no digits-only keyboard.
     expect(code).not.toContain("inputmode");
+    // No note until a key a code can't have.
+    expect(code).toContain('aria-invalid="false"');
+    expect(code).not.toContain("aria-describedby");
+  });
+});
+
+describe("the room code takes English letters and digits only", () => {
+  it("drops a Hebrew layout's letters and anything else a code can't have", () => {
+    expect(normalizeCode("שנב234")).toBe("234");
+    expect(normalizeCode("ab!c.2@34")).toBe("ABC234");
+    expect(normalizeCode("abc٢٣٤")).toBe("ABC");
+    expect(ROOM_CODE.test(normalizeCode("k7q 2-mx"))).toBe(true);
+  });
+
+  it("tells a key a code can't have from spaces and dashes", () => {
+    for (const typed of ["ש", "abcש", "abc.", "١"]) expect(hasNonCodeCharacters(typed), typed).toBe(true);
+    for (const typed of ["", "abc234", "K7Q 2-MX"]) expect(hasNonCodeCharacters(typed), typed).toBe(false);
   });
 });

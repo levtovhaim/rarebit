@@ -5,7 +5,9 @@
 // test makes the visible part shorter the way a phone does when its keyboard opens: Android's browsers shrink
 // the page (interactive-widget=resizes-content in index.html), iOS Safari keeps the page's height and shrinks
 // only the visual viewport. Without a touchscreen (Firefox here: it has no touch emulation) the home stays as
-// it is. Enter in the nickname field takes the next step: it joins when a join link brought a room code.
+// it is. Enter in the nickname field takes the next step: it joins when a join link brought a room code. The
+// room code takes English letters and digits only: a Hebrew keyboard's letters don't get in, and the line above
+// the field says so.
 import type { Page } from "@playwright/test";
 import { checkA11y } from "../support/axe";
 import { createRoom, expect, openHome, test } from "../support/game";
@@ -63,6 +65,7 @@ async function snap(page: Page): Promise<{ visible: Box; parts: Record<string, B
         nickname: box(document.querySelector("#nickname")),
         create: box(buttons[0]),
         quickplay: box(buttons[1]),
+        note: box(document.querySelector("#code-note")),
         code: box(document.querySelector("#code")),
         join: box(buttons[2]),
       },
@@ -80,7 +83,8 @@ function expectInViewInOrder(s: { visible: Box; parts: Record<string, Box> }, wh
   const pairs: Array<[string, string]> = [
     ["nickname", "create"],
     ["create", "quickplay"],
-    ["quickplay", "code"],
+    ["quickplay", "note"],
+    ["note", "code"],
   ];
   for (const [above, below] of pairs) {
     expect(s.parts[above]!.bottom, `${where}: ${above} ends before ${below} starts`).toBeLessThanOrEqual(s.parts[below]!.top + 0.5);
@@ -110,7 +114,7 @@ for (const way of ["android", "ios"] as const) {
       await expect(page.getByText("ארץ עיר לטלפון. התשובה הנדירה מנצחת.")).toBeHidden();
       await expect(nickname).toBeFocused();
       expectInViewInOrder(await snap(page), `${where}, nickname`);
-      if (height === 812) await checkA11y(page, `home with the keyboard up (${way})`, nickname);
+      if (height === 812) expect(await checkA11y(page, `home with the keyboard up (${way})`, nickname)).toBe("checked");
 
       // The keyboard closes: the whole home again, how to play included.
       await closeKeyboard(page, way, height);
@@ -160,4 +164,37 @@ test("the nickname field reads a Latin nickname left to right", async ({ page })
   expect(await nickname.evaluate((el) => getComputedStyle(el).direction)).toBe("ltr");
   await nickname.fill("נועה");
   expect(await nickname.evaluate((el) => getComputedStyle(el).direction)).toBe("rtl");
+});
+
+test("the room code takes English letters and digits only, and says so", async ({ page }) => {
+  const touch = !!test.info().project.use.hasTouch;
+  await page.setViewportSize({ width: 375, height: 667 });
+  await openHome(page);
+  const code = page.getByLabel("קוד חדר");
+  const note = page.locator("#code-note");
+  await expect(note).toHaveText("יש לכם קוד?");
+  if (touch) await code.tap();
+  else await code.click();
+
+  // A Hebrew keyboard: its letters don't get in, and the line above the field says what does.
+  await code.pressSequentially("שנב");
+  await expect(code).toHaveValue("");
+  await expect(note).toHaveText("הקוד באנגלית ובספרות");
+  await expect(code).toHaveAttribute("aria-invalid", "true");
+  await expect(code).toHaveAttribute("aria-describedby", "code-note");
+  if (touch) {
+    // On the smallest phone with its keyboard up, the note is in view, right above the field.
+    await openKeyboard(page, "android", 667, 260);
+    await expect(page.getByRole("heading", { level: 2, name: "איך משחקים" })).toBeHidden();
+    await expect(code).toBeFocused();
+    expectInViewInOrder(await snap(page), "375×667, keyboard 260 px, the code's note");
+  }
+  expect(await checkA11y(page, "home with the room code's note", code)).toBe("checked");
+
+  // English keys again: in they go, and the note gives its line back.
+  await code.pressSequentially("abc234");
+  await expect(code).toHaveValue("ABC234");
+  await expect(note).toHaveText("יש לכם קוד?");
+  await expect(code).toHaveAttribute("aria-invalid", "false");
+  await expect(code).not.toHaveAttribute("aria-describedby");
 });
