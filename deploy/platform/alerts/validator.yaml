@@ -53,14 +53,15 @@ spec:
             summary: "validator migrate failed in {{ $labels.namespace }} ({{ $labels.job_name }})."
             description: "The migrate Job ran out of retries or time. The validator keeps the old schema, or isn't ready on a new environment."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatormigratefailed
-        # The word lists' keys came from another normalizer than this binary's: answers may match wrongly. Not
-        # during a rollout, which runs old and new side by side for a while: 15 minutes.
+        # The latest word-list load came from another normalizer build than this binary's: the pod serves its own
+        # build's keys from an earlier load, so content may be stale (ADR 0152). Not during a rollout, which runs old
+        # and new side by side for a while: 15 minutes.
         - alert: ValidatorNormalizerMismatch
           expr: max by (namespace) (validator_content_normalizer_mismatch) == 1
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "The validator in {{ $labels.namespace }} runs another normalizer than its word lists were loaded with."
-            description: "validator_content_normalizer_mismatch has been 1 for 15 minutes: a new image without its migrate, or a migrate from an older image."
+            summary: "The validator in {{ $labels.namespace }} serves word lists from an earlier load than the latest one."
+            description: "validator_content_normalizer_mismatch has been 1 for 15 minutes: the latest load came from another normalizer build. A rollout that didn't finish, or a migrate from another image ran last."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornormalizermismatch

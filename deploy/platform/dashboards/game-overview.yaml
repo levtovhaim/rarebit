@@ -97,6 +97,23 @@ data:
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "targets": [{ "refId": "A", "legendFormat": "{{outcome}}",
             "expr": "sum by (outcome) (rate(game_answer_suggestions_total[$__rate_interval]))" }]
+        },
+        {
+          "id": 11, "type": "timeseries", "title": "Rooms past their deadline",
+          "description": "Rooms whose phase ended more than 15 s ago that no pod has moved on: their games are stuck. Read from Redis at each scrape, the same on every pod (hence max). Over 0 for 5 minutes fires GameRoomsOverdue.",
+          "gridPos": { "x": 0, "y": 28, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "legendFormat": "{{namespace}}",
+            "expr": "max by (namespace) (game_rooms_overdue)" }]
+        },
+        {
+          "id": 12, "type": "timeseries", "title": "Rooms moving on late, p99 (seconds)",
+          "description": "From a room's deadline to a pod advancing it. 0.25 s is on time (the sweeper's grace); seconds mean the sweep is falling behind, before rooms go overdue.",
+          "gridPos": { "x": 12, "y": 28, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+          "targets": [{ "refId": "A", "legendFormat": "p99",
+            "expr": "histogram_quantile(0.99, sum by (le) (rate(game_advance_lag_seconds_bucket[$__rate_interval])))" }]
         }
       ]
     }

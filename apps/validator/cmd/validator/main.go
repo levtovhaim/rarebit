@@ -94,7 +94,8 @@ func serve(ctx context.Context, stopSignals func(), cfg config.Config, log *slog
 	if err != nil {
 		return err
 	}
-	db, err := store.Open(ctx, cfg.DatabaseURL, cfg.DBMaxConns, len(migrations))
+	// Lookups read this build's key set only (ADR 0152).
+	db, err := store.Open(ctx, cfg.DatabaseURL, cfg.DBMaxConns, len(migrations), content.ThisBuild().Key())
 	if err != nil {
 		return err
 	}
@@ -170,15 +171,16 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 	if err != nil {
 		return err
 	}
-	var changed bool
+	var load content.Result
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		changed, err = content.Apply(ctx, tx, set)
+		load, err = content.Apply(ctx, tx, set)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("load the word lists: %w", err)
 	}
-	log.Info("migrate done", "migrations_applied", applied, "content_changed", changed,
+	log.Info("migrate done", "migrations_applied", applied, "content_changed", load.Changed,
+		"key_version", content.ThisBuild().Key(), "key_sets_pruned", load.Pruned,
 		"categories", len(set.Categories), "words", set.Words, "content_sha256", set.SHA256)
 	return nil
 }

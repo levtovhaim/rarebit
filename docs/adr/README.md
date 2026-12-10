@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147, 0148, 0149, 0152 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -46,13 +46,13 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0011](0011-googletest-through-fetchcontent.md) | Test C++ with GoogleTest, fetched by CMake and pinned by hash | accepted |
 | [0012](0012-word-lists-as-json-per-category.md) | Keep word lists as one JSON file per category, each list with its own source and license | accepted; an open-data list goes last and holds only words no other list has since 0137 |
 | [0013](0013-validator-http-json-api.md) | Serve validation as an HTTP/JSON API | accepted |
-| [0014](0014-migrations-and-content-load-in-the-validator.md) | Run schema migrations and the word-list load from the validator binary, as a Job | accepted |
-| [0015](0015-validator-lookups-from-postgres.md) | Look up Postgres on every validation, and include the database in readiness | accepted |
+| [0014](0014-migrations-and-content-load-in-the-validator.md) | Run schema migrations and the word-list load from the validator binary, as a Job | accepted; the load rewriting every key superseded by 0152 |
+| [0015](0015-validator-lookups-from-postgres.md) | Look up Postgres on every validation, and include the database in readiness | accepted; readiness whatever keys are loaded superseded by 0152 |
 | [0016](0016-own-migration-runner.md) | Apply migrations with a small runner in the validator, not a migration tool | accepted |
 | [0017](0017-validator-image-distroless-cc.md) | Build the validator image in two stages and link glibc and libstdc++ dynamically, on distroless cc | accepted |
 | [0018](0018-word-lists-in-the-validator-image.md) | Ship the word lists in the validator image | accepted |
 | [0019](0019-game-state-in-redis.md) | Keep game state and matchmaking in Redis, changed only by compare-and-set | accepted |
-| [0020](0020-game-client-protocol.md) | Speak to game clients in Socket.IO events with acknowledgements, resume tokens and server deadlines | accepted; `game:end` comes after the last round's results pause since 0121; the answer acknowledgement, `room:resume` and `room:sync` carry the answer locked in since 0122; `room:rematch` and the snapshot's `rematch` added by 0123; `quickplay:bots` and the players' `bot` flag added by 0127 |
+| [0020](0020-game-client-protocol.md) | Speak to game clients in Socket.IO events with acknowledgements, resume tokens and server deadlines | accepted; `game:end` comes after the last round's results pause since 0121; the answer acknowledgement, `room:resume` and `room:sync` carry the answer locked in since 0122; `room:rematch` and the snapshot's `rematch` added by 0123; `quickplay:bots` and the players' `bot` flag added by 0127; when a draining pod sends `server:draining`, and the `draining` error, superseded by 0149 |
 | [0021](0021-game-timers-swept-with-leases.md) | Run game timers from a deadline set that every pod sweeps, under per-room leases | accepted |
 | [0022](0022-game-image-distroless-nodejs.md) | Run the game image on distroless Node.js, with Node itself as PID 1 | accepted |
 | [0023](0023-bots-protocol-clients-judged-by-failed-games.md) | Build the bots as real protocol clients with a strategy hook, and judge runs by failed games | accepted |
@@ -60,7 +60,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0025](0025-bots-image-and-smoke-from-it.md) | Ship the bots as an image, and run `make smoke` from it | accepted |
 | [0026](0026-web-ui-static-bundle-from-the-snapshot.md) | Build the web UI as one static bundle that renders from the room snapshot | accepted |
 | [0027](0027-web-image-nginx-any-path.md) | Serve the web UI from its own nginx-unprivileged image, under any path prefix | accepted; the base image superseded by 0031 |
-| [0028](0028-web-caching.md) | Cache the web UI's hashed assets for a year, and revalidate the page on every load | accepted |
+| [0028](0028-web-caching.md) | Cache the web UI's hashed assets for a year, and revalidate the page on every load | accepted; a missing asset's 404 without Cache-Control, and the rollout gap left to the chart, superseded by 0147 |
 | [0029](0029-web-security-headers.md) | Send a strict Content-Security-Policy and security headers on every web response | accepted; `Strict-Transport-Security` comes from the load balancer since 0125 |
 | [0030](0030-rarebit-cli-in-cpp.md) | Write rarebit-cli in C++, judging answers offline with the validator's rules | accepted |
 | [0031](0031-web-image-slim-base-with-pinned-alpine-updates.md) | Build the web image on the slim nginx-unprivileged base, with pinned Alpine security updates | accepted |
@@ -161,3 +161,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0144](0144-quick-play-votes-count-once-per-address.md) | Quick-play votes count once per address: in a public room the `VOTE` script counts the last vote from each client address and none from the address of the answer's author, using a hash of each seat's address salted per room (never the address), kept with the room; private rooms count every vote | accepted |
 | [0145](0145-the-game-s-own-hebrew-keys-for-answers-on-a-touchscreen.md) | The game's own Hebrew keys for answers on a touchscreen: during a round on `(pointer: coarse)`, the Israeli layout at the bottom of the screen and `inputmode="none"` on the real answer field, the round's sheet fixed to the visual viewport above them; a switch to the phone's own keyboard, remembered in `localStorage`; the field asks any phone keyboard for Hebrew, no corrections and a send key | accepted |
 | [0146](0146-a-scan-exception-is-one-cve-with-an-expiry.md) | A scan exception is one CVE with an expiry: a line in `.trivyignore` (owned by the platform owner) with an `exp:` date at most two weeks out, its reason (why no pinnable base has the fix, why it isn't reachable in the images) and a tracking issue, only when no base we can pin has the fix; the first is CVE-2026-136270 in glibc, until 2026-12-23 (#384) | accepted |
+| [0147](0147-a-page-that-meets-a-version-mix-reloads-itself.md) | A page that meets a version mix during a rollout reloads itself: `recover.js`, a plain script with a fixed name revalidated on every load, runs first and, when one of the page's hashed files fails while it loads, shows a Hebrew notice and reloads after 1, 2, 4, 8, then 15 s for up to 3 minutes, then offers a button; once the page has loaded it never reloads by itself, only offers the button; the seat comes back by its token; a missing asset's 404 is `no-store`; the ALB's stickiness stays | accepted |
+| [0148](0148-answer-events-are-written-with-the-round-s-result.md) | Answer events are written with the round's result: the room's compare-and-set script appends the round's entries to `rb:answers` in the same step, so a pod or connection failure can't separate them; each entry starts with `answer_id` (`<room>:<round>:<player>`), unique per answer, for ingest to upsert on; a stream that refuses an entry is counted, and the round goes on | accepted |
+| [0149](0149-a-draining-game-pod-moves-connections-without-a-seat-at-once.md) | A draining game pod sends `server:draining` at once to the connections that hold no seat (after any reply in flight) and serves every request until each connection goes; seated players still move when the drain delay ends | accepted |
+| [0152](0152-word-list-keys-per-normalizer-build.md) | Word-list keys are stored per normalizer build (`key_version`, a `key_sets` row per set): `validator migrate` rewrites only its own build's set and keeps the three most recently loaded; each validator reads only its own build's set and is ready only once that set exists; migration 0002 turns the existing lists into the set of the build that loaded them | accepted |

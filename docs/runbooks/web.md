@@ -3,7 +3,7 @@
 - **Alert(s):** none yet; with the monitoring stack, the game's alerts and the synthetic game cover what players feel.
 - **Service:** [`catalog/web.yaml`](../../catalog/web.yaml)
 - **Severity:** page (nobody can play)
-- **Last fired on purpose:** 2026-11-25, `make web-image-smoke` and its negative controls: an image without `add_header_inherit merge` (the page lost its CSP), one with fonts inlined as `data:` URLs (blocked by the CSP), and a stop by SIGTERM instead of the image's SIGQUIT (the download in flight was cut off).
+- **Last fired on purpose:** 2026-11-25, `make web-image-smoke` and its negative controls: an image without `add_header_inherit merge` (the page lost its CSP), one with fonts inlined as `data:` URLs (blocked by the CSP), and a stop by SIGTERM instead of the image's SIGQUIT (the download in flight was cut off). 2026-12-10, `tests/e2e/specs/rollout.spec.ts` against the fake game with a build whose page lacks `recover.js`: the page stayed blank on Chromium and WebKit; with the guard it reloaded, and the player mid-game got the seat back.
 
 ## What it means
 
@@ -26,7 +26,10 @@ The UI is static files served by nginx from the web image ([apps/web](../../apps
 | "מתחברים…" forever; the WebSocket gets `400` | the game refused the upgrade: the page's origin isn't in its `ALLOWED_ORIGINS`, or no game pod is ready | add the origin; check the game pods ([game runbook](game.md)) |
 | the WebSocket gets `404`, or the web server's own 404 page | `<page prefix>socket.io` isn't routed to the game, or the game's `SOCKET_PATH` doesn't match it | route the socket path to the game; set `SOCKET_PATH` to the prefix plus `socket.io` |
 | a `Content-Security-Policy` error in the console | something the page loads isn't from its own origin (or is a `data:` font) | ship it as a file of the build, or change the policy in `nginx.conf` (ADR 0029) |
-| a blank page during a rollout, 404s for `assets/index-*.js` in the Network tab; a reload fixes it | old and new pods side by side: the page came from one version, its assets were asked of the other | it ends when the rollout does; for good, the rollout setting in `apps/web/README.md` → Settings the deployment must get right |
+| during a rollout, the notice "המשחק מתעדכן לגרסה חדשה…" (the game is updating) and the page reloads by itself, a few times; 404s for `assets/*` in the Network tab | old and new pods side by side: the page came from one version, a file it needs was asked of the other (the load balancer's stickiness missed: a first visit, or a cookie for a pod that's gone) | nothing: the page tries again after 1 s, then 2, 4 and 8 s, then every 15 s, and loads once its files are there; it ends with the rollout ([ADR 0147](../adr/0147-a-page-that-meets-a-version-mix-reloads-itself.md)) |
+| the notice "הדף לא נטען כמו שצריך" (the page didn't load properly) with a reload button | the page kept failing to load its files for 3 minutes: a rollout stuck half way (new pods never ready), or a release whose page names files its image doesn't have | `kubectl rollout status deploy/web`; `curl -sI <url>` for the page, then `curl -sI <url>assets/<file>` for each file it names, against each pod; roll a broken release back |
+| the notice "יש גרסה חדשה של המשחק" (there's a new version) with a reload button, on a page that was already running | a file the running page asked for later wasn't there: its version is gone from every pod | expected after a rollout, for a page opened before it; the reload keeps the seat (it resumes by token) |
+| a blank page and no notice; 404s for `assets/*` | the page has no `recover.js` (a build from before ADR 0147), or `recover.js` itself failed to load | it ends when the rollout does; `curl -sI <url>recover.js` must give 200 with `Cache-Control: no-cache` |
 | 502s or refused connections for a few seconds on every deploy or node drain | the pod stopped before the load balancer dropped it: no preStop sleep, or one shorter than the deregistration | the preStop and deregistration settings in `apps/web/README.md` |
 | players see the old version after a deploy | something in between caches `index.html` (a CDN or proxy that ignores `no-cache`), or the page itself came with a long `max-age` | `curl -sI <url>` must show `Cache-Control: no-cache` on the page; fix the layer that adds caching |
 | the reconnecting banner never clears | the game is down, or Redis lost the room | [game runbook](game.md); a lost room shows "אי אפשר לחזור לחדר" (can't get back into the room) |
@@ -37,7 +40,7 @@ The UI is static files served by nginx from the web image ([apps/web](../../apps
 
 ## Fix
 
-The UI holds no state of its own beyond the player's seat in `localStorage`, so redeploying it is always safe. Stopping a pod is graceful: SIGQUIT finishes the downloads in flight. A new build never breaks a page already open: its asset names are new, so the old page keeps its old files until it reloads. Changes to `ALLOWED_ORIGINS` or `SOCKET_PATH` are game settings (a PR to its values).
+The UI holds no state of its own beyond the player's seat in `localStorage`, so redeploying it is always safe. Stopping a pod is graceful: SIGQUIT finishes the downloads in flight. A page already open keeps running on the files it has. During a rollout, a page that meets a mix of versions reloads itself, and one that's already running and needs a file its version no longer has shows a reload button; either way the player keeps the seat (ADR 0147). Changes to `ALLOWED_ORIGINS` or `SOCKET_PATH` are game settings (a PR to its values).
 
 ## Verify
 
@@ -51,6 +54,7 @@ The UI holds no state of its own beyond the player's seat in `localStorage`, so 
 
 ## Prevention
 
-- `make web-image-smoke` on every change to `apps/web`: the contract, the caching rules, the security headers, no inlined fonts, a graceful stop with a download in flight.
+- `make web-image-smoke` on every change to `apps/web`: the contract, the caching rules, the security headers, no inlined fonts, `recover.js` first in the page's head and served at any prefix, a missing asset's 404 with `no-store`, a graceful stop with a download in flight.
+- The browser tests' `rollout.spec.ts` makes the page's files 404 and checks that the page reloads itself and the player keeps the seat.
 - `make smoke` checks that the local stack's nginx serves the UI at `/`.
 - The browser tests (`make e2e`, the `e2e` check: [e2e.md](e2e.md)) play the UI in Chromium, Firefox and WebKit, and fail on any CSP violation or uncaught error on the page, and on any WCAG 2 A or AA violation axe-core finds on a screen of a game ([ADR 0126](../adr/0126-axe-checks-every-screen-in-the-browser-tests.md)).
