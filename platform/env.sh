@@ -84,13 +84,52 @@ use_cluster() {
   cluster_answers || die "the cluster doesn't answer: is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)"
 }
 
-# The gitops unit is destroyed right after the in-cluster cleanup, so a gitops state that reads without
-# error and lists nothing means that cleanup already ran. Anything else (no state, an error, a resource
-# still listed) is not proof. Only the exit status and whether it printed anything are used.
-gitops_gone() {
-  local out
-  out="$(cd infra/live/prod/gitops && terragrunt state list -no-color 2>/dev/null)" || return 1
-  [ -z "$out" ]
+# state_url <unit> [.tflock]: a prod unit's state in S3, or its lock. infra/live/root.hcl's state_bucket and
+# remote_state key say where Terragrunt keeps it, and platform/test-env.sh checks that the two still agree: a
+# state moved elsewhere would leave its old, empty object here, and a unit with resources would be skipped.
+state_url() {
+  printf 's3://rarebit-tfstate-%s-%s/prod/%s/terraform.tfstate%s' "$RAREBIT_AWS_ACCOUNT_ID" "$region" "$1" "${2:-}"
+}
+
+# unit_destroyed <unit>: 0 when the unit's state lists no managed resource, 1 when it lists one or isn't a state,
+# 2 when it couldn't be read (no state, no access). It's read from S3, not through Terragrunt, which first reads
+# the outputs of the unit's dependencies: a down that was cut off part way leaves a destroyed unit whose
+# dependency has no outputs any more, and Terragrunt then refuses even `state list` (postmortem 2026-12-10).
+# Only 0 is proof of a destroy. The state goes to jq only: it can hold values no log may show.
+unit_destroyed() {
+  local state
+  state="$(aws s3 cp --only-show-errors "$(state_url "$1")" - 2>/dev/null)" || return 2
+  jq -e '(.resources | type) == "array" and ([.resources[] | select(.mode == "managed")] | length) == 0' \
+    <<<"$state" >/dev/null 2>&1 || return 1
+}
+
+# check_lock <unit>: stops when the unit's state is locked. A run that was cut off (a power cut, a closed
+# terminal) leaves its lock behind, and every later run of the unit stops on it. So does a run that's still
+# going, an up's or the nightly teardown's: only a person can tell the two apart, so this prints the command
+# that releases the lock and never runs it (rule 2). A lock it can't read is left to Terraform, which refuses
+# to run past it anyway. Who holds it isn't printed: CI's log is public.
+check_lock() {
+  local lock id created
+  lock="$(aws s3 cp --only-show-errors "$(state_url "$1" .tflock)" - 2>/dev/null)" || return 0
+  id="$(jq -r '.ID // empty' <<<"$lock" 2>/dev/null)" || id=""
+  created="$(jq -r '.Created // empty' <<<"$lock" 2>/dev/null)" || created=""
+  [[ $id =~ ^[0-9a-f-]{36}$ ]] || id="<the lock's ID>"
+  [[ $created =~ ^[0-9][0-9T:.Z+-]+$ ]] || created="an unknown time"
+  die "prod/$1 is locked since $created (it's $(date -u +%Y-%m-%dT%H:%M:%SZ) now). A run may still hold it: another up or down, or the teardown in CI (gh run list --workflow teardown.yml). Only if none is running, a run that was cut off left it: release it with
+  cd infra/live/prod/$1 && terragrunt run -- force-unlock -force $id
+then run the same command again (runbook eks.md: a down that was cut off)"
+}
+
+# destroy_unit <unit>: stops at a lock, skips a unit that's already destroyed (without Terragrunt: see
+# unit_destroyed), and destroys the rest, a unit whose state couldn't be read included: Terraform says why.
+# So a down that was cut off goes on from where it stopped.
+destroy_unit() {
+  check_lock "$1"
+  if unit_destroyed "$1"; then
+    echo "  prod/$1 is already destroyed: skipped" >&2
+    return 0
+  fi
+  tg "$1" destroy
 }
 
 # What the LB controller made outside Terraform that still exists: the ALB, its target groups and its
@@ -175,7 +214,7 @@ leftovers() {
 
 preflight() {
   local tool account mine
-  for tool in aws terragrunt terraform kubectl curl; do
+  for tool in aws terragrunt terraform kubectl curl jq; do
     command -v "$tool" >/dev/null || die "$tool isn't on PATH: run this in WSL from the repo root, after mise install"
   done
   [[ ${RAREBIT_AWS_ACCOUNT_ID:-} =~ ^[0-9]{12}$ ]] || die "RAREBIT_AWS_ACCOUNT_ID isn't set (.mise.local.toml)"
@@ -485,18 +524,25 @@ down() {
   # What the controllers made (the ALB, Postgres's volume, Karpenter's nodes) is deleted by the same
   # controllers, so it goes while they still run, and before the cluster. Without a cluster, there's
   # nothing of theirs left to delete this way.
-  local state incluster=0 kept_volume=""
+  local state incluster=0 kept_volume="" unit gitops_destroyed=0
+  # A lock on any unit stops the down before it deletes anything: an up may be applying that unit right now,
+  # and the in-cluster cleanup below would take a quarter of an hour before Terraform found the lock.
+  step "No unit is locked"
+  for unit in gitops eks network; do check_lock "$unit"; done
   state="$(cluster_status)"
   if [ "$state" != NONE ]; then
     step "kubectl"
     # The cluster's destroy deletes the access entries before the cluster: when it stopped part way, kubectl
-    # no longer gets in, and the rerun goes straight to Terraform (postmortem 2026-12-01).
+    # no longer gets in, and the rerun goes straight to Terraform (postmortems 2026-12-01 and 2026-12-10).
     if cluster_answers; then
       incluster=1
-    elif gitops_gone; then
-      echo "  kubectl can't get in, and the gitops unit is already destroyed, so the in-cluster cleanup ran: on to the cluster" >&2
     else
-      die "the cluster doesn't answer: is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)"
+      unit_destroyed gitops || gitops_destroyed=$?
+      case "$gitops_destroyed" in
+        0) echo "  kubectl can't get in, and the gitops unit is already destroyed, so the in-cluster cleanup ran: on to the cluster" >&2 ;;
+        2) die "the cluster doesn't answer, and the gitops unit's state couldn't be read (no state, or no access to the bucket): is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)" ;;
+        *) die "the cluster doesn't answer, and the gitops unit isn't destroyed yet: is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)" ;;
+      esac
     fi
   fi
   if [ "$incluster" = 1 ]; then
@@ -578,14 +624,14 @@ down() {
 
   if [ "$incluster" = 1 ]; then
     step "Argo CD and the bootstrap"
-    tg gitops destroy
+    destroy_unit gitops
   elif [ "$state" = NONE ]; then
     echo "no cluster: skipping the gitops unit (runbook: the cluster went before the gitops unit)" >&2
   fi
   step "Cluster (about 10 min)"
-  tg eks destroy
+  destroy_unit eks
   step "Network (about 3 min)"
-  tg network destroy
+  destroy_unit network
   step "Leak check"
   local kept=""
   [ -z "$kept_volume" ] || kept=". The Postgres volume $kept_volume is kept on purpose: its data has no backup (runbook: Postgres's volume was kept)"

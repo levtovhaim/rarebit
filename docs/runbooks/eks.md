@@ -61,6 +61,7 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | `down --yes` fails at the leak check: `Postgres's volume … is kept on purpose` | The last backup failed and this generation had none: its data is only on that EBS volume (2 GiB, cents a month). Don't delete it. On the next `up`, before Argo CD's first sync of `postgres`, make a PersistentVolume for it and a claim `rarebit-pg-1` bound to it, and bootstrap the cluster from that volume, or start a throwaway Postgres on it and `pg_dump` the data. Ask for help: there's no script for it yet |
 | `plat doctor`: `teardown env` fails | GitHub's environment `teardown` is missing, or admits other branches than main: any branch's workflow could then take the teardown role. Bring up, step 0 |
 | `env.sh down` stops at `still there` (the ALB, target groups, security groups, a volume, an instance) | The controllers didn't delete them in time. Check their logs, then delete them by hand (Tear down, step 3) and run again |
+| A down that was cut off part way (a power loss, a closed terminal, a crash) | Run the same command again: it goes on from where the last run stopped. It reads each unit's state from S3 and skips a unit whose state lists no managed resource (Terragrunt itself refuses a unit whose dependency has no outputs any more: postmortem 2026-12-10). If it stops at `prod/<unit> is locked since …`, the dead run left its lock: make sure no other up or down is running, a teardown in CI included, then run the `force-unlock` command it prints (rule 2; `docs/runbooks/terraform-state.md` → A stuck lock) and the down again |
 | `terragrunt destroy` in `eks` fails: `DeleteConflict` on the Karpenter node role | Karpenter's instance profile is still attached: `kubectl delete ec2nodeclasses --all` didn't finish before the cluster went. `aws iam list-instance-profiles-for-role --role-name rarebit-prod-karpenter-node`, then remove the role from it and delete it (rule 2) |
 | `terragrunt destroy` in `network` hangs on the VPC | Something a controller created is still there: an ALB, a target group, a security group, a Karpenter instance's network interface (Tear down, step 3) |
 | The page loads but the game says it can't connect | `ALLOWED_ORIGINS` doesn't match the page's origin: the ConfigMap `game-origin` (Bring up, step 4) |
@@ -303,6 +304,13 @@ The order matters. The LB controller made the ALB, its target groups and securit
    cd infra/live/prod/gitops && terragrunt destroy && cd -
    cd infra/live/prod/eks && terragrunt destroy && cd -
    cd infra/live/prod/network && terragrunt destroy && cd -
+   ```
+
+   If one fails with `… is a dependency of … but detected no outputs`, the unit it depends on is already destroyed, or its destroy was cut off. Count what the unit's own state still lists, read-only: `0` means it's destroyed too, so skip it and go on with the next one:
+
+   ```bash
+   aws s3 cp "s3://rarebit-tfstate-$RAREBIT_AWS_ACCOUNT_ID-eu-central-1/prod/<unit>/terraform.tfstate" - |
+     jq '[.resources[] | select(.mode == "managed")] | length'
    ```
 
 5. **Leak check.** `bash platform/env.sh status` lists everything that bills by the hour: every line must be `none`. If one isn't:
