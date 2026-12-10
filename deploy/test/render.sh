@@ -153,9 +153,13 @@ spec:
       image: example.invalid/app@sha256:0000000000000000000000000000000000000000000000000000000000000000
       hostCgroupNamespace: false
 EOF
-assert "kubeconform checks against Kubernetes $kube_version: it refuses a field only a newer version has" \
-  bash -c 'out="$(kubeconform -kubernetes-version "$1" -strict -summary -cache "$2" "$3" 2>&1)" && exit 1; grep -q hostCgroupNamespace <<<"$out"' \
-  _ "$kube_version" "${KUBECONFORM_CACHE:-$tmp}" "$tmp/newer-field.yaml"
+# refuses_newer_field: kconform, as every check here runs it, refuses that Pod, and for that field
+refuses_newer_field() {
+  local out
+  out="$(kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" "$tmp/newer-field.yaml" 2>&1)" && return 1
+  grep -q hostCgroupNamespace <<<"$out"
+}
+assert "kubeconform checks against Kubernetes $kube_version: it refuses a field only a newer version has" refuses_newer_field
 
 assert "helm lint --strict (with the game's values)" \
   helm lint --strict "$chart" -f "$apps/game/values.yaml" --set "global.registry=$fake_registry" --set-string "image.tag=$fake_tag"
