@@ -77,6 +77,31 @@ interface SocketData {
   suggest?: { key: string; lookups: number; pending: boolean; shown: boolean };
   /** A rematch being asked for on this connection: a second ask waits for it instead of racing it (ADR 0123). */
   rematch?: Promise<Joined>;
+  /** Events on this connection whose reply hasn't gone out yet. */
+  busy?: number;
+  /** server:draining has been sent to this connection (ADR 0149). */
+  moved?: boolean;
+}
+
+/**
+ * The drain's first step (ADR 0149): tells a connection that holds no seat to move to another pod, unless it
+ * already was or a reply of its own is still to come (then its event handler tells it after that reply, so the
+ * reply reaches it first). It has no room to resume, so moving now costs it nothing, and what it does next
+ * happens on a pod that stays. Whether it was told.
+ */
+function moveIfSeatless(socket: Socket): boolean {
+  const data = socket.data as SocketData;
+  if (data.roomCode || data.moved || (data.busy ?? 0) > 0) return false;
+  data.moved = true;
+  socket.emit("server:draining", {});
+  return true;
+}
+
+/** At the start of a drain: every connection on this pod that holds no seat is told to move. How many were. */
+export function moveSeatless(io: Server): number {
+  let moved = 0;
+  for (const socket of io.of("/").sockets.values()) if (moveIfSeatless(socket)) moved++;
+  return moved;
 }
 
 /** Per round and connection: at most this many lookups, one at a time, and one suggestion shown. */
@@ -123,11 +148,6 @@ export function attachSockets(
       return { code: data.roomCode, playerId: data.playerId };
     }
 
-    function notDraining() {
-      // Readiness is already failing; anyone still arriving should reconnect elsewhere.
-      if (deps.draining()) throw new GameError("draining");
-    }
-
     /** Counts guesses at room codes and tokens; the socket is closed after MAX_FAILED_JOINS. */
     async function guarded<T>(work: () => Promise<T>): Promise<T> {
       try {
@@ -168,7 +188,19 @@ export function attachSockets(
     function on<E extends EventName>(event: E, handler: (payload: z.output<(typeof schemas)[E]>) => Promise<Record<string, unknown> | void>) {
       socket.on(event as string, async (payload: unknown, ack: unknown) => {
         if (typeof ack !== "function") return;
-        const reply = ack as Ack;
+        data.busy = (data.busy ?? 0) + 1;
+        try {
+          await handle(payload, ack as Ack);
+        } finally {
+          data.busy = (data.busy ?? 1) - 1;
+          // While draining, every event is served: what a connection here does is in Redis, and its seat moves
+          // with the others at the end of the drain (ADR 0149). One that still holds no seat moves now, after
+          // its reply.
+          if (deps.draining()) moveIfSeatless(socket);
+        }
+      });
+
+      async function handle(payload: unknown, reply: Ack): Promise<void> {
         if (!take()) {
           deps.metrics.rateLimitedTotal.inc();
           return reply({ ok: false, error: "rate_limited" });
@@ -191,21 +223,18 @@ export function attachSockets(
           deps.log.error({ err: String(err), event, room_id: data.roomCode }, "event failed");
           reply({ ok: false, error: "unavailable" });
         }
-      });
+      }
     }
 
     on("room:create", async ({ nickname: nick }) => {
-      notDraining();
       return seat(await engine.createPrivate(nick, socket.id, data.synthetic === true));
     });
 
     on("room:join", async ({ roomCode: code, nickname: nick }) => {
-      notDraining();
       return seat(await guarded(() => engine.joinPrivate(code, nick, socket.id)));
     });
 
     on("quickplay:join", async ({ nickname: nick }) => {
-      notDraining();
       // The canary plays private rooms only: in quick play it would sit in the players' games (ADR 0140).
       if (data.synthetic) throw new GameError("not_allowed");
       return seat(await engine.joinQuickplay(nick, socket.id, data.address));
@@ -213,13 +242,11 @@ export function attachSockets(
 
     // Quick play against bots (ADR 0127): bots fill the waiting room's empty seats and the game starts now.
     on("quickplay:bots", async () => {
-      notDraining();
       const { code, playerId } = bound();
       await engine.addBots(code, playerId);
     });
 
     on("room:resume", async ({ roomCode: code, playerId, token }) => {
-      notDraining();
       const resumed = await guarded(() => engine.resume(code, playerId, token, socket.id, data.address));
       await bind(code, playerId);
       // The seat's older connection (another tab, or a socket the pod hasn't noticed is dead) is
@@ -300,7 +327,6 @@ export function attachSockets(
     // A new game with the same players, from the ended room this socket is in (ADR 0123). The reply is a
     // seat in the new room, like room:create's.
     on("room:rematch", async () => {
-      notDraining();
       const { code, playerId } = bound();
       data.rematch ??= engine.rematch(code, playerId, socket.id).finally(() => {
         data.rematch = undefined;

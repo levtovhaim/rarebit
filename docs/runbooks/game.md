@@ -8,7 +8,7 @@
   - Redis dropped every client connection mid-round: the pod reconnected, finished the round, and was ready again;
   - Redis refused the publishing connection's reconnect for a while: broadcasts failed (`couldn't publish to other pods`), the round still started, readiness was 503 until the connection was back;
   - 25 deadline entries for rooms that no longer exist: the sweep removed them and the next game started on time;
-  - a drain: readiness 503 at once, `server:draining` to the connected players after the drain delay.
+  - a drain: readiness 503 at once, `server:draining` at once to the connections without a seat and to the players in rooms after the drain delay (ADR 0149).
 
 ## What it means
 
