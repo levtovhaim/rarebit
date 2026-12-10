@@ -58,7 +58,8 @@ type Store interface {
 	FindByKey(ctx context.Context, category, key string) (word string, found bool, err error)
 	FindBySpellingKey(ctx context.Context, category, spellingKey string) (entry Candidate, found bool, err error)
 	// FuzzyCandidates returns up to limit entries that start with firstLetter and whose keys have
-	// minLen to maxLen letters, in alphabetical order.
+	// minLen to maxLen letters, in byte order (whatever the database's collation): the first one that
+	// matches wins a tie, as in rarebit-cli. FindByKey and FindBySpellingKey pick by the same order.
 	FuzzyCandidates(ctx context.Context, category, firstLetter string, minLen, maxLen, limit int) ([]Candidate, error)
 	// RandomWords returns up to limit distinct entries of a live category whose keys start with
 	// firstLetter, picked at random on each call.
@@ -66,7 +67,7 @@ type Store interface {
 }
 
 // Truncation is a typo search that found more entries than the candidate limit, so it compared
-// only the first ones (alphabetically): an entry after them can't match. data/tools/check_data.py
+// only the first ones (in byte order): an entry after them can't match. data/tools/check_data.py
 // keeps every (category, first letter) group within the default limit, so under the default a
 // truncation means the limit was lowered.
 type Truncation struct {

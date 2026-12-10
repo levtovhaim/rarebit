@@ -173,6 +173,6 @@ tests:
               severity: warning
               namespace: rarebit
             exp_annotations:
-              summary: "The validator in rarebit runs another normalizer than its word lists were loaded with."
-              description: "validator_content_normalizer_mismatch has been 1 for 15 minutes: a new image without its migrate, or a migrate from an older image."
+              summary: "The validator in rarebit serves word lists from an earlier load than the latest one."
+              description: "validator_content_normalizer_mismatch has been 1 for 15 minutes: the latest load came from another normalizer build. A rollout that didn't finish, or a migrate from another image ran last."
               runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/validator.md#validatornormalizermismatch

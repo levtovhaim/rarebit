@@ -1,6 +1,6 @@
 # 0015. Look up Postgres on every validation, and include the database in readiness
 
-- **Status:** accepted
+- **Status:** accepted; readiness whatever keys are loaded superseded by ADR 0152 (a validator is ready only when its normalizer build's key set exists)
 - **Date:** 2026-11-24
 - **Deciders:** platform owner
 

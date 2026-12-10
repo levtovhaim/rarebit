@@ -9,7 +9,7 @@ node tests/fake-game/server.mjs --port 8081 --web apps/web/dist     # after make
 
 It prints one JSON line, `{"msg":"listening","url":"http://127.0.0.1:8081",...}`, and serves:
 - the game's protocol ([apps/game/README.md → Protocol](../../apps/game/README.md#protocol)) at `--socket-path`;
-- the UI the way [`apps/web/nginx.conf`](../../apps/web/nginx.conf) does: the page at any path that ends in `/` (so `/pr-12/` works), the hashed files under `assets/` at any prefix, a prefix without its slash redirected to it, 404 for anything else, and the same security headers (a test compares them with `nginx.conf`, so a page that breaks the Content-Security-Policy breaks here too);
+- the UI the way [`apps/web/nginx.conf`](../../apps/web/nginx.conf) does: the page at any path that ends in `/` (so `/pr-12/` works), the hashed files under `assets/` at any prefix (a missing one a 404 with `Cache-Control: no-store`), `recover.js` at any prefix (ADR 0147), a prefix without its slash redirected to it, 404 for anything else, and the same security headers (a test compares them with `nginx.conf`, so a page that breaks the Content-Security-Policy breaks here too);
 - `/healthz`, `/readyz` (200 until it stops) and `/version` (`{"version":"fake"}`).
 
 SIGTERM or SIGINT closes every connection and exits 0; a second signal exits 1 at once.

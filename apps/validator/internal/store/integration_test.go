@@ -59,6 +59,13 @@ func TestMain(m *testing.M) {
 // freshDatabase creates an empty database and returns its URL.
 func freshDatabase(t *testing.T, ctx context.Context) string {
 	t.Helper()
+	return freshDatabaseWith(t, ctx, "")
+}
+
+// freshDatabaseWith creates an empty database with CREATE DATABASE's options (a collation, say) and
+// returns its URL.
+func freshDatabaseWith(t *testing.T, ctx context.Context, options string) string {
+	t.Helper()
 	base := os.Getenv("VALIDATOR_TEST_DATABASE_URL")
 	if base == "" {
 		t.Skip("VALIDATOR_TEST_DATABASE_URL isn't set (run make validator-integration)")
@@ -70,7 +77,7 @@ func freshDatabase(t *testing.T, ctx context.Context) string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
 	name := "validator_it_" + hex.EncodeToString(b)
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name+options); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -83,6 +90,14 @@ func freshDatabase(t *testing.T, ctx context.Context) string {
 }
 
 func migrateAndLoad(t *testing.T, ctx context.Context, conn *pgx.Conn, set content.Set) (applied int, changed bool) {
+	t.Helper()
+	applied, load := migrateAndLoadAs(t, ctx, conn, set, content.ThisBuild())
+	return applied, load.Changed
+}
+
+// migrateAndLoadAs runs the migrations, then loads set as build's key set (another build stands in for
+// an older or newer image: the keys still come from this binary's library).
+func migrateAndLoadAs(t *testing.T, ctx context.Context, conn *pgx.Conn, set content.Set, build content.Build) (applied int, load content.Result) {
 	t.Helper()
 	ms, err := migrate.Embedded()
 	if err != nil {
@@ -97,12 +112,23 @@ func migrateAndLoad(t *testing.T, ctx context.Context, conn *pgx.Conn, set conte
 		t.Fatal(err)
 	}
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		changed, err = content.Apply(ctx, tx, set)
+		load, err = content.ApplyBuild(ctx, tx, set, build)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return applied, changed
+	return applied, load
+}
+
+// openStore opens a store on build's key set, closed at the end of the test.
+func openStore(t *testing.T, ctx context.Context, url string, maxConns int32, wantSchema int, build content.Build) *store.Store {
+	t.Helper()
+	db, err := store.Open(ctx, url, maxConns, wantSchema, build.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return db
 }
 
 func TestMigrateLoadAndValidate(t *testing.T) {
@@ -114,20 +140,12 @@ func TestMigrateLoadAndValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	db, err := store.Open(ctx, dbURL, 4, schemaVersion(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := openStore(t, ctx, dbURL, 4, schemaVersion(t), content.ThisBuild())
 
 	if err := db.Ready(ctx); err == nil {
 		t.Error("Ready() before migrate succeeded, want an error")
 	}
-	newer, err := store.Open(ctx, dbURL, 1, schemaVersion(t)+1) // an image ahead of the schema
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer newer.Close()
+	newer := openStore(t, ctx, dbURL, 1, schemaVersion(t)+1, content.ThisBuild()) // an image ahead of the schema
 	set, err := content.Read(filepath.Join("..", "..", "..", "..", "data"))
 	if err != nil {
 		t.Fatal(err)
@@ -143,8 +161,8 @@ func TestMigrateLoadAndValidate(t *testing.T) {
 	if err := db.Ready(ctx); err != nil {
 		t.Errorf("Ready() after load: %v", err)
 	}
-	if got := db.ContentNormalizer(); got == "" {
-		t.Error("ContentNormalizer() is empty after a successful Ready")
+	if behind, latest := db.KeysBehind(); behind || latest != content.ThisBuild().Key() {
+		t.Errorf("KeysBehind() = %v, %q after this build's load; want false, %q", behind, latest, content.ThisBuild().Key())
 	}
 	checkWordsLoaded(t, ctx, conn, db, set)
 	if err := newer.Ready(ctx); err == nil || !strings.Contains(err.Error(), "needs") {
@@ -288,6 +306,59 @@ func checkWordsLoaded(t *testing.T, ctx context.Context, conn *pgx.Conn, db *sto
 
 // The bots' answers (/v1/words): only the letter's entries of a live category, at most the
 // limit, each once, in an order that changes between calls, and each one a valid exact answer.
+// TestTiesGoByByteOrder: an answer as close to two entries gets the one first in byte order, as in
+// rarebit-cli, even in a database whose collation sorts them the other way. glibc's en_US.utf8 (the
+// local stack's Postgres) skips spaces and the geresh, so it puts בנימין before בן עמי and גאורג before
+// ג'אפר; CloudNativePG's databases use the C locale, which doesn't.
+func TestTiesGoByByteOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dbURL := freshDatabaseWith(t, ctx, " TEMPLATE template0 LOCALE_PROVIDER libc LOCALE 'en_US.utf8'")
+	conn, err := store.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	category := func(id string, words ...string) content.Category {
+		return content.Category{ID: id, Name: id, Kind: "regular",
+			Lists: []content.List{{Source: "test", License: "MIT", Words: words}}}
+	}
+	set := content.Set{Categories: []content.Category{
+		category("names", "בנימין", "בן עמי"),
+		category("people", "גאורג", "ג'אפר"),
+	}, Words: 4, SHA256: "ties"}
+	migrateAndLoad(t, ctx, conn, set)
+
+	// The database's own order is the other one, or this test couldn't tell the two apart.
+	var first string
+	if err := conn.QueryRow(ctx, "SELECT word FROM words WHERE category_id = 'names' ORDER BY word LIMIT 1").Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if first != "בנימין" {
+		t.Fatalf("this database's collation puts %q first; the test needs one that puts בנימין first", first)
+	}
+
+	db, err := store.Open(ctx, dbURL, 2, schemaVersion(t), content.ThisBuild().Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	v := validate.New(db, 64, 500)
+	for _, c := range []struct{ category, letter, answer, entry string }{
+		{"names", "ב", "בנימי", "בן עמי"}, // one edit from each entry
+		{"people", "ג", "גאור", "ג'אפר"},  // one edit from each entry
+	} {
+		out, err := v.Validate(ctx, c.category, c.letter, c.answer)
+		if err != nil || out.Result != validate.Valid || out.Match != "fuzzy" || out.Entry != c.entry {
+			t.Errorf("Validate(%s, %s, %s) = %+v, %v; want a fuzzy match on %s", c.category, c.letter, c.answer, out, err, c.entry)
+		}
+	}
+	// Two edits from each entry: unknown, and the suggestion is the one first in byte order.
+	if got, err := v.Suggest(ctx, "names", "ב", "בגימי"); err != nil || got != "בן עמי" {
+		t.Errorf("Suggest(names, ב, בגימי) = %q, %v; want בן עמי", got, err)
+	}
+}
+
 func TestRandomWords(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -306,11 +377,7 @@ func TestRandomWords(t *testing.T) {
 	vegetable := category("vegetable", "ירק", "אפונה", "ארטישוק")
 	set := content.Set{Categories: []content.Category{fruit, vegetable}, Words: 10, SHA256: "random-words"}
 	migrateAndLoad(t, ctx, conn, set)
-	db, err := store.Open(ctx, dbURL, 2, schemaVersion(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := openStore(t, ctx, dbURL, 2, schemaVersion(t), content.ThisBuild())
 
 	pick := func(category, letter string, limit int) []string {
 		t.Helper()
@@ -378,6 +445,265 @@ func TestRandomWords(t *testing.T) {
 	}
 	if _, err := v.Words(ctx, "vegetable", "א", 8); !errors.Is(err, validate.ErrUnknownCategory) {
 		t.Errorf("Words(retired category) error = %v, want ErrUnknownCategory", err)
+	}
+}
+
+// Keys per normalizer build (ADR 0152): a build's key set stays for the pods that read it while
+// another build loads, each store reads only its own build's set, a new image is ready only once
+// its own load ran, a retired category leaves every set, and loads keep the newest KeepKeySets
+// sets. Builds other than this binary's stand in for older and newer images.
+func TestKeySetsPerBuild(t *testing.T) {
+	if content.KeepKeySets != 3 {
+		t.Fatalf("this test is written for KeepKeySets = 3, not %d", content.KeepKeySets)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dbURL := freshDatabase(t, ctx)
+	conn, err := store.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	category := func(id, name string, words ...string) content.Category {
+		return content.Category{ID: id, Name: name, Kind: "regular",
+			Lists: []content.List{{Source: "test", License: "MIT", Words: words}}}
+	}
+	vegetable := category("vegetable", "ירק", "אפונה")
+	older := content.Set{Categories: []content.Category{category("fruit", "פרי", "אגס", "אפרסק", "בננה"), vegetable},
+		Words: 4, SHA256: "older"}
+	newer := content.Set{Categories: []content.Category{category("fruit", "פרי", "אגס", "בננה", "ענבים", "תפוח"), vegetable},
+		Words: 5, SHA256: "newer"}
+	this := content.ThisBuild()
+	next := content.Build{Normalizer: "99.0.0", Unicode: this.Unicode}
+
+	migrateAndLoadAs(t, ctx, conn, older, this)
+	db := openStore(t, ctx, dbURL, 2, schemaVersion(t), this)
+	nextDB := openStore(t, ctx, dbURL, 2, schemaVersion(t), next)
+	ready := func(name string, s *store.Store) {
+		t.Helper()
+		if err := s.Ready(ctx); err != nil {
+			t.Fatalf("%s: Ready() = %v", name, err)
+		}
+	}
+	ready("this build", db)
+	// A new image whose migrate hasn't run isn't ready: a rollout keeps the old pods serving.
+	if err := nextDB.Ready(ctx); err == nil || !strings.Contains(err.Error(), "no word-list keys for this build") {
+		t.Errorf("the next build before its load: Ready() = %v, want the missing key set", err)
+	}
+	exact := func(s *store.Store, letter, answer string) bool {
+		t.Helper()
+		out, err := validate.New(s, 64, 500).Validate(ctx, "fruit", letter, answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Result == validate.Valid && out.Match == "exact"
+	}
+	words := func(s *store.Store, letter string) []string {
+		t.Helper()
+		got, err := s.RandomWords(ctx, "fruit", letter, 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Sorted(slices.Values(got))
+	}
+
+	// The next build loads the newer lists. This build's set stays, from the earlier load.
+	if _, load := migrateAndLoadAs(t, ctx, conn, newer, next); !load.Changed || len(load.Pruned) != 0 {
+		t.Fatalf("the next build's load = %+v, want a change and nothing pruned", load)
+	}
+	ready("this build", db)
+	ready("the next build", nextDB)
+	if behind, latest := db.KeysBehind(); !behind || latest != next.Key() {
+		t.Errorf("this build: KeysBehind() = %v, %q; want true, %q", behind, latest, next.Key())
+	}
+	if behind, _ := nextDB.KeysBehind(); behind {
+		t.Error("the next build: KeysBehind() = true after its own load")
+	}
+	if !exact(db, "א", "אפרסק") || exact(db, "ע", "ענבים") {
+		t.Error("this build doesn't answer from its own (older) set")
+	}
+	if exact(nextDB, "א", "אפרסק") || !exact(nextDB, "ע", "ענבים") {
+		t.Error("the next build doesn't answer from its own (newer) set")
+	}
+	if got := words(db, "א"); !slices.Equal(got, []string{"אגס", "אפרסק"}) {
+		t.Errorf("this build: RandomWords(fruit, א) = %q, want its own set's", got)
+	}
+	if got := words(nextDB, "א"); !slices.Equal(got, []string{"אגס"}) {
+		t.Errorf("the next build: RandomWords(fruit, א) = %q, want its own set's", got)
+	}
+	if a, b := db.WordsLoaded()["fruit"], nextDB.WordsLoaded()["fruit"]; a != 3 || b != 4 {
+		t.Errorf("WordsLoaded()[fruit] = %d for this build and %d for the next, want 3 and 4", a, b)
+	}
+
+	// This build loads again (a rollback that runs its migrate): it rewrites its own set, the next
+	// build's stays, and a second run is a no-op.
+	if _, load := migrateAndLoadAs(t, ctx, conn, newer, this); !load.Changed {
+		t.Error("this build's load after the next build's changed nothing")
+	}
+	ready("this build", db)
+	ready("the next build", nextDB)
+	if behind, _ := db.KeysBehind(); behind {
+		t.Error("this build: KeysBehind() = true after its own load")
+	}
+	if behind, latest := nextDB.KeysBehind(); !behind || latest != this.Key() {
+		t.Errorf("the next build: KeysBehind() = %v, %q; want true, %q", behind, latest, this.Key())
+	}
+	if !exact(db, "ע", "ענבים") || !exact(nextDB, "ע", "ענבים") {
+		t.Error("an entry of the newer lists isn't found by both builds")
+	}
+	if _, load := migrateAndLoadAs(t, ctx, conn, newer, this); load.Changed {
+		t.Error("loading the same files with the same build again wasn't a no-op")
+	}
+
+	// Two more builds: the third set is kept, the fourth pushes out the oldest, the next build's.
+	third := content.Build{Normalizer: "99.1.0", Unicode: this.Unicode}
+	fourth := content.Build{Normalizer: "99.2.0", Unicode: this.Unicode}
+	if _, load := migrateAndLoadAs(t, ctx, conn, newer, third); len(load.Pruned) != 0 {
+		t.Errorf("the third build's load pruned %q, want nothing (3 sets)", load.Pruned)
+	}
+	if _, load := migrateAndLoadAs(t, ctx, conn, newer, fourth); !slices.Equal(load.Pruned, []string{next.Key()}) {
+		t.Errorf("the fourth build's load pruned %q, want [%s]", load.Pruned, next.Key())
+	}
+	if err := nextDB.Ready(ctx); err == nil || !strings.Contains(err.Error(), "no word-list keys for this build") {
+		t.Errorf("the pruned build: Ready() = %v, want the missing key set", err)
+	}
+	var sets, prunedLists, prunedWords int
+	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM key_sets),
+		(SELECT count(*) FROM word_lists WHERE key_version = $1), (SELECT count(*) FROM words WHERE key_version = $1)`,
+		next.Key()).Scan(&sets, &prunedLists, &prunedWords); err != nil {
+		t.Fatal(err)
+	}
+	if sets != 3 || prunedLists != 0 || prunedWords != 0 {
+		t.Errorf("after pruning: %d key sets, %d lists and %d words of the pruned set; want 3, 0, 0", sets, prunedLists, prunedWords)
+	}
+
+	// A category the latest load retires leaves every set.
+	onlyVegetable := content.Set{Categories: []content.Category{vegetable}, Words: 1, SHA256: "only-vegetable"}
+	migrateAndLoadAs(t, ctx, conn, onlyVegetable, fourth)
+	var fruitLists int
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM word_lists WHERE category_id = 'fruit'").Scan(&fruitLists); err != nil || fruitLists != 0 {
+		t.Errorf("lists of the retired category in any set = %d (%v), want 0", fruitLists, err)
+	}
+	if ok, _ := db.CategoryExists(ctx, "fruit"); ok {
+		t.Error("this build still serves the retired category")
+	}
+}
+
+// Migration 0002 on a database a pre-0002 image loaded: the lists there become the key set of the
+// build that loaded them, so this image's first migrate changes nothing. After a rollback, a
+// pre-0002 image's migrate writes lists with no key version; the next load of a newer image
+// replaces them with its own set.
+func TestKeySetsUpgradeAndRollback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dbURL := freshDatabase(t, ctx)
+	conn, err := store.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	ms, err := migrate.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrate.Up(ctx, conn, ms[:1], quiet); err != nil {
+		t.Fatal(err)
+	}
+	set := content.Set{Categories: []content.Category{{ID: "fruit", Name: "פרי", Kind: "regular",
+		Lists: []content.List{{Source: "test", License: "MIT", Words: []string{"אגס", "אֲנָנָס", "בננה"}}}}},
+		Words: 3, SHA256: "before-0002"}
+	this := content.ThisBuild()
+	count := func(where string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRow(ctx, "SELECT count(*) FROM words WHERE "+where, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	legacyLoad(t, ctx, conn, set)
+	applied, load := migrateAndLoadAs(t, ctx, conn, set, this)
+	if applied != len(ms)-1 || load.Changed {
+		t.Errorf("first run of this image: applied %d, %+v; want the newer migrations and no reload", applied, load)
+	}
+	var keySets string
+	if err := conn.QueryRow(ctx, "SELECT string_agg(key_version, ',') FROM key_sets").Scan(&keySets); err != nil || keySets != this.Key() {
+		t.Errorf("key sets after migration 0002 = %q (%v), want [%s]: the SQL and content.Build.Key must agree", keySets, err, this.Key())
+	}
+	if n := count("key_version = $1", this.Key()); n != set.Words {
+		t.Errorf("words in this build's set after migration 0002 = %d, want %d", n, set.Words)
+	}
+	db := openStore(t, ctx, dbURL, 2, schemaVersion(t), this)
+	if err := db.Ready(ctx); err != nil {
+		t.Fatalf("Ready() after migration 0002: %v", err)
+	}
+	v := validate.New(db, 64, 500)
+	if out, err := v.Validate(ctx, "fruit", "א", "אננס"); err != nil || out.Result != validate.Valid || out.Entry != "אֲנָנָס" {
+		t.Errorf("Validate(אננס) after migration 0002 = %+v, %v; want the entry with niqqud", out, err)
+	}
+
+	// A rollback to a pre-0002 image whose migrate reloads.
+	rolledBack := set
+	rolledBack.SHA256 = "rollback"
+	legacyLoad(t, ctx, conn, rolledBack)
+	if n := count("key_version = ''"); n != set.Words {
+		t.Errorf("words a pre-0002 image wrote = %d, want %d without a key version", n, set.Words)
+	}
+	if _, load := migrateAndLoadAs(t, ctx, conn, set, this); !load.Changed {
+		t.Error("this image's load after a pre-0002 image's changed nothing")
+	}
+	if a, b := count("key_version = ''"), count("key_version = $1", this.Key()); a != 0 || b != set.Words {
+		t.Errorf("after this image's load: %d words without a key version and %d in its set; want 0 and %d", a, b, set.Words)
+	}
+	if err := db.Ready(ctx); err != nil {
+		t.Fatalf("Ready() after this image's load: %v", err)
+	}
+	if out, err := v.Validate(ctx, "fruit", "ב", "בננה"); err != nil || out.Result != validate.Valid {
+		t.Errorf("Validate(בננה) after this image's load = %+v, %v; want valid", out, err)
+	}
+}
+
+// legacyLoad writes set as an image from before migration 0002 did: no key version, every list of a
+// category replaced, then the load recorded with this binary's normalizer.
+func legacyLoad(t *testing.T, ctx context.Context, conn *pgx.Conn, set content.Set) {
+	t.Helper()
+	this := content.ThisBuild()
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for _, c := range set.Categories {
+			if _, err := tx.Exec(ctx, `INSERT INTO categories (id, name, kind) VALUES ($1, $2, $3)
+				ON CONFLICT (id) DO UPDATE SET retired_at = NULL`, c.ID, c.Name, c.Kind); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "DELETE FROM word_lists WHERE category_id = $1", c.ID); err != nil {
+				return err
+			}
+			for pos, l := range c.Lists {
+				var listID int64
+				if err := tx.QueryRow(ctx, `INSERT INTO word_lists (category_id, position, source, license)
+					VALUES ($1, $2, $3, $4) RETURNING id`, c.ID, pos, l.Source, l.License).Scan(&listID); err != nil {
+					return err
+				}
+				for _, word := range l.Words {
+					w, err := content.Keys(word)
+					if err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, `INSERT INTO words
+						(category_id, word, norm_key, spelling_key, first_letter, key_letters, list_id)
+						VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7)`,
+						c.ID, w.Word, w.Key, w.SpellingKey, w.FirstLetter, w.Letters, listID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO content_loads (categories, words, content_sha256, normalizer_version, unicode_version)
+			VALUES ($1, $2, $3, $4, $5)`, len(set.Categories), set.Words, set.SHA256, this.Normalizer, this.Unicode)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -479,7 +805,7 @@ func TestPoolRecoversQuicklyAfterADatabaseStall(t *testing.T) {
 	u, _ := url.Parse(dbURL)
 	proxy := newStallProxy(t, u.Host)
 	u.Host = proxy.ln.Addr().String()
-	db, err := store.Open(ctx, u.String(), 2, schemaVersion(t))
+	db, err := store.Open(ctx, u.String(), 2, schemaVersion(t), content.ThisBuild().Key())
 	if err != nil {
 		t.Fatal(err)
 	}

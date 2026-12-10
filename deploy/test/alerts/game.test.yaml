@@ -261,3 +261,31 @@ tests:
               summary: "Redis for the game in rarebit is 75% full."
               description: "Redis refuses writes when full rather than evict a game's keys: rooms can't be created or advanced, and the game pods fail readiness."
               runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameredismemoryhigh
+
+  # GameRoomsOverdue: 3 rooms stuck from minute 10, reported the same by both pods. Quiet: none overdue, and a
+  # short backlog (pr-7: 2 rooms for 2 minutes, a pod lost mid-advance and its rooms taken over).
+  - interval: 1m
+    input_series:
+      - series: 'game_rooms_overdue{namespace="rarebit", pod="game-a"}'
+        values: "0x9 3x20"
+      - series: 'game_rooms_overdue{namespace="rarebit", pod="game-b"}'
+        values: "0x9 3x20"
+      - series: 'game_rooms_overdue{namespace="pr-7", pod="game-c"}'
+        values: "0x9 2x1 0x18"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GameRoomsOverdue
+        exp_alerts: [] # none overdue
+      - eval_time: 13m
+        alertname: GameRoomsOverdue
+        exp_alerts: [] # pending: under 5 minutes
+      - eval_time: 16m
+        alertname: GameRoomsOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "3 rooms in rarebit are past their deadline and not moving on."
+              description: "Rooms whose phase ended more than 15 s ago, and that no game pod has advanced, for 5 minutes: those games are stuck for their players."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameroomsoverdue
