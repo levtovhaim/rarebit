@@ -4,8 +4,9 @@
 #   bash platform/env.sh up     [--yes]   network, cluster, Argo CD and the root; then Argo CD deploys
 #                                         everything else from git (ADR 0070); the game's origin (about 25 min)
 #   bash platform/env.sh down   [--yes]   Postgres's last backup, then the services and their ALB, the logs'
-#                                         and Postgres's volumes and Karpenter's nodes, then Argo CD, the
-#                                         cluster and the network, and the leak check (about 20 min)
+#                                         and Postgres's volumes and Karpenter's nodes, the domain's record to
+#                                         the ALB (the standby page answers), then Argo CD, the cluster and the
+#                                         network, and the leak check (about 20 min)
 #   bash platform/env.sh status           what exists now and the game's link (read-only)
 #
 # up and down change AWS, so a person runs them (CLAUDE.md rule 2), or the nightly teardown does down
@@ -275,16 +276,35 @@ applications() {
   for f in deploy/apps/*/; do basename "$f"; done
 }
 
-# With a domain (ADR 0125), the Ingresses name it as their host, and players open https://<domain>. Each up
-# makes a new load balancer, so the domain's alias record is pointed at this one; down leaves it pointing at
-# a load balancer that's gone (its name is AWS's, with a random part no one else can take).
+# With a domain (ADR 0125), the Ingresses name it as their host, and players open https://<domain>. The domain's
+# A records are a failover pair (ADR 0161): _global/standby-page owns the SECONDARY one, to the standby page, and
+# env.sh the PRIMARY one, to prod's load balancer. Each up makes a new load balancer and points the PRIMARY at it,
+# with EvaluateTargetHealth, so the page shows until the game's targets are healthy; down deletes the PRIMARY once
+# the load balancer is gone.
+
+# domain_zone <domain>: the domain's hosted zone ID (/hostedzone/Z...), or nothing when there's none
+domain_zone() {
+  aws route53 list-hosted-zones-by-name --dns-name "$1." --max-items 1 \
+    --query "HostedZones[?Name=='$1.'] | [0].Id" --output text
+}
+
+# records_to_prod <zone> <domain>: the domain's A records that send players to prod, as a JSON array: the PRIMARY,
+# and the simple record an up wrote before ADR 0161. Never the SECONDARY, the standby page's. Filtered here, not
+# in --query, so the tests' stubs go through the same filter.
+records_to_prod() {
+  local all
+  all="$(aws route53 list-resource-record-sets --hosted-zone-id "$1" --start-record-name "$2." --start-record-type A \
+    --max-items 20 --query ResourceRecordSets --output json)" || return 1
+  jq -ce --arg name "$2." '[.[] | select(.Name == $name and .Type == "A" and .Failover != "SECONDARY")]' <<<"$all"
+}
+
 # The domain this up deploys is the one gitops has just written on Argo CD's cluster Secret. The web Ingress
 # names it only once Argo CD has synced, and on a cluster that was already up, that comes after gitops
 # returns: the first up after a domain was set read the old Ingress 2 s too early and pointed nothing
 # (prod, 2026-12-08). So this waits until the Ingress names the Secret's domain, or none when it has none.
 domain_wait=600 # seconds
 point_domain() { # point_domain <the ALB's address>: sets the caller's host and origin
-  local alb="$1" want zone lb_zone change end=$((SECONDS + domain_wait))
+  local alb="$1" want zone lb_zone old batch change end=$((SECONDS + domain_wait))
   want="$(kc -n argocd get secret in-cluster -o jsonpath='{.metadata.annotations.rarebit/domain}')" ||
     die "can't read Argo CD's cluster Secret (argocd/in-cluster)"
   while :; do
@@ -299,15 +319,59 @@ point_domain() { # point_domain <the ALB's address>: sets the caller's host and 
   [ -n "$host" ] || return 0
   step "The domain: $host to the ALB"
   [[ $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "the web Ingress's host isn't a domain: $host"
-  zone="$(aws route53 list-hosted-zones-by-name --dns-name "$host." --max-items 1 \
-    --query "HostedZones[?Name=='$host.'] | [0].Id" --output text)"
+  zone="$(domain_zone "$host")"
   [[ $zone =~ ^/hostedzone/Z[A-Z0-9]+$ ]] || die "no hosted zone for $host (runbook eks.md: The domain)"
   lb_zone="$(aws elbv2 describe-load-balancers --query "LoadBalancers[?DNSName=='$alb'] | [0].CanonicalHostedZoneId" --output text)"
   [[ $lb_zone =~ ^Z[A-Z0-9]+$ ]] || die "no load balancer named $alb"
-  change="$(aws route53 change-resource-record-sets --hosted-zone-id "$zone" --query ChangeInfo.Id --output text --change-batch \
-    "{\"Comment\":\"rarebit: the domain to this up's ALB (ADR 0125)\",\"Changes\":[{\"Action\":\"UPSERT\",\"ResourceRecordSet\":{\"Name\":\"$host.\",\"Type\":\"A\",\"AliasTarget\":{\"HostedZoneId\":\"$lb_zone\",\"DNSName\":\"$alb.\",\"EvaluateTargetHealth\":false}}}]}")"
+  old="$(records_to_prod "$zone" "$host")" || die "couldn't read the domain's records in $zone"
+  # One batch, which Route 53 applies whole or not at all. It deletes any other record to prod first: the simple
+  # record an up wrote before ADR 0161 (a simple record and failover records can't share a name and type), or a
+  # PRIMARY under another set identifier (a failover pair has one).
+  batch="$(jq -c --arg name "$host." --arg zone "$lb_zone" --arg alb "$alb." '{
+    Comment: "rarebit: the domain to the ALB of this up, the standby page while it is unhealthy (ADRs 0125, 0161)",
+    Changes: ([.[] | select(.SetIdentifier != "prod") | {Action: "DELETE", ResourceRecordSet: .}] + [{
+      Action: "UPSERT",
+      ResourceRecordSet: {Name: $name, Type: "A", SetIdentifier: "prod", Failover: "PRIMARY",
+        AliasTarget: {HostedZoneId: $zone, DNSName: $alb, EvaluateTargetHealth: true}}
+    }])
+  }' <<<"$old")" || die "couldn't build the domain's change"
+  change="$(aws route53 change-resource-record-sets --hosted-zone-id "$zone" --query ChangeInfo.Id --output text --change-batch "$batch")"
   aws route53 wait resource-record-sets-changed --id "$change"
   origin="https://$host"
+}
+
+# unpoint_domain: deletes the domain's records to prod once the load balancer is gone (ADR 0161), so Route 53
+# answers with the standby page's SECONDARY record alone. The domain is shared.hcl's: down may run without a
+# cluster to read it from. Returns 1 on any failure, which down only reports: prod goes down either way, and the
+# PRIMARY's target health has already sent players to the page. CI's teardown role may delete these A records only.
+shared_hcl=infra/live/_global/shared.hcl
+unpoint_domain() {
+  local host zone old batch change
+  host="$(sed -n 's/^  domain *= *"\([^"]*\)".*$/\1/p' "$shared_hcl")" || return 1
+  if [ -z "$host" ]; then
+    echo "  no domain in $shared_hcl: nothing to delete"
+    return 0
+  fi
+  [[ $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || {
+    echo "  the domain in $shared_hcl isn't one: $host" >&2
+    return 1
+  }
+  zone="$(domain_zone "$host")" || return 1
+  [[ $zone =~ ^/hostedzone/Z[A-Z0-9]+$ ]] || {
+    echo "  no hosted zone for $host" >&2
+    return 1
+  }
+  old="$(records_to_prod "$zone" "$host")" || return 1
+  if [ "$old" = "[]" ]; then
+    echo "  $host has no record to prod: it shows the standby page"
+    return 0
+  fi
+  batch="$(jq -c '{Comment: "rarebit: prod is down, the domain to the standby page (ADR 0161)",
+    Changes: [.[] | {Action: "DELETE", ResourceRecordSet: .}]}' <<<"$old")" || return 1
+  change="$(aws route53 change-resource-record-sets --hosted-zone-id "$zone" --query ChangeInfo.Id --output text \
+    --change-batch "$batch")" || return 1
+  aws route53 wait resource-record-sets-changed --id "$change" || return 1
+  echo "  deleted $host's record to prod: it shows the standby page"
 }
 
 up() {
@@ -399,6 +463,8 @@ up() {
       die "the page at $origin has no Strict-Transport-Security header"
   fi
   printf '\nRarebit is up: %s\n' "$origin"
+  [ -z "$host" ] ||
+    printf 'A browser that asked for the domain in the last minute may still get the standby page (DNS answers live 60 s)\n'
   printf 'It costs about %s/h until: bash platform/env.sh down, or the nightly teardown (docs/cost.md)\n' "\$0.37"
   [ "$alerts_missing" = 0 ] ||
     printf 'Alerts: a destination is missing (warning above): alerts still show in Alertmanager and Grafana, and reach no one there\n'
@@ -622,6 +688,15 @@ down() {
   left="$({ controller_leftovers && karpenter_instances; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
   [ -z "$left" ] || die "still there: $left. Delete them by hand (runbook: Tear down, leak check), then run again"
 
+  # The ALB is gone: the domain's record to it goes too, and the standby page answers alone (ADR 0161). A failure
+  # only warns: it must never leave prod up, billing.
+  step "The domain: the standby page"
+  local domain_left=0
+  unpoint_domain || {
+    domain_left=1
+    echo "  warning: the domain's record to prod is still there (runbook eks.md: Tear down, the domain)" >&2
+  }
+
   if [ "$incluster" = 1 ]; then
     step "Argo CD and the bootstrap"
     destroy_unit gitops
@@ -637,6 +712,8 @@ down() {
   [ -z "$kept_volume" ] || kept=". The Postgres volume $kept_volume is kept on purpose: its data has no backup (runbook: Postgres's volume was kept)"
   leftovers || die "something is left, and it may bill (runbook: Tear down, leak check)$kept"
   printf '\nprod is down. Nothing that bills by the hour is left; Postgres waits in S3 for the next up.\n'
+  [ "$domain_left" = 0 ] ||
+    printf 'The domain: its record to the deleted ALB is still there (warning above): delete it by hand (runbook eks.md: Tear down, the domain), or players may get an error instead of the standby page\n'
 }
 
 status() {

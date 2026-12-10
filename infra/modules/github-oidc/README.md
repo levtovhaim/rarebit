@@ -16,10 +16,11 @@ The job trades the token for a role's credentials (`aws-actions/configure-aws-cr
 |---|---|---|
 | `pr` | pull request runs | push, read and delete images in the PR repositories (`rarebit/pr/*`) |
 | `main` | runs on the `main` branch | push and read images in the main repositories; no delete |
-| `tf_plan` | pull request runs | read configuration (`ReadOnlyAccess`) and write nothing; denied secret and parameter values, the account's contact, billing and cost data, data-plane reads (logs, messages, table items, CloudTrail's event history, objects outside the state bucket), the state of units listed in `private_state_prefixes` (ADR 0042), and other accounts' buckets |
+| `tf_plan` | pull request runs | read configuration (`ReadOnlyAccess`) and write nothing; denied secret and parameter values, the account's contact, billing and cost data, data-plane reads (logs, messages, table items, CloudTrail's event history, objects outside the state bucket and `public_content_buckets`, the standby page's files, ADR 0161), the state of units listed in `private_state_prefixes` (ADR 0042), and other accounts' buckets |
 
 - **No inline policy** of a CI role may change IAM, repository policies, lifecycle rules, tag mutability, scanning or replication, or allow a `*` action. `ReadOnlyAccess` is AWS's managed policy of `Get*`, `List*` and `Describe*` actions.
 - **Whoever opens a pull request** controls the code that runs with `pr` and `tf_plan`, and can take either: the denies on `tf_plan` are what limit it (ADR 0038).
+- **The teardown role** may delete the A records of `teardown_domain` and nothing else in Route 53 (ADR 0161): `env.sh down` deletes the record to the load balancer once it is gone, so the standby page answers.
 - **Each role has exactly its policies** (`aws_iam_role_policies_exclusive`, `aws_iam_role_policy_attachments_exclusive`): a policy attached outside Terraform shows up in the next plan.
 - **`prevent_destroy`** on the provider and the roles (ADR 0037): renaming a role, or changing its path, is a reviewed change that lifts it first.
 - **The main repositories enforce the split on their side:** a repository policy refuses pushes from anyone but the main role and people (`ecr-repositories`, ADR 0040).
@@ -85,9 +86,11 @@ inputs = {
 | pr\_repositories | Names of the ECR repositories for PR images (rarebit/pr/<service>): the pr role may push to and delete from these. | `list(string)` | n/a | yes |
 | region | The region of the ECR repositories. | `string` | n/a | yes |
 | roles | The role names: pr (pull request image builds), main (main image builds), tf\_plan (pull request terraform plans), teardown (the nightly environment teardown). | `map(string)` | n/a | yes |
-| state\_bucket | The Terraform state bucket: the only bucket whose objects the tf\_plan role may read (each unit's state, except those in private\_state\_prefixes). | `string` | n/a | yes |
+| state\_bucket | The Terraform state bucket: the tf\_plan role may read its objects (each unit's state, except those in private\_state\_prefixes), and only those of public\_content\_buckets besides. | `string` | n/a | yes |
 | private\_state\_prefixes | Unit paths (state keys under the bucket, e.g. \_global/cost-alerts) whose state holds personal data: the tf\_plan role may not read them. | `list(string)` | `[]` | no |
+| public\_content\_buckets | Buckets whose files anyone can read once served (the standby page's, ADR 0161): the tf\_plan role may read their objects too, which a plan refreshes. | `list(string)` | `[]` | no |
 | role\_path | The IAM path for the roles, e.g. /ci/; repository policies match the roles by their ARN, which includes it. | `string` | `"/ci/"` | no |
+| teardown\_domain | The domain players open (ADR 0125): the teardown role may delete its A records, the record env.sh up writes to the load balancer, once the load balancer is gone (ADR 0161). Empty: no Route 53 rights. | `string` | `""` | no |
 | teardown\_env | The environment the teardown role takes down: the Env tag it may remove, and its units' state folder (infra/live/<env>). | `string` | `"prod"` | no |
 | teardown\_github\_environment | The GitHub environment whose jobs may take the teardown role. Its deployment rule (a repository setting) must admit main only. | `string` | `"teardown"` | no |
 | teardown\_name | The name the environment's resources are called by (infra/live/<env>'s name input, e.g. rarebit-prod): the teardown role may remove only the IAM roles, policies and instance profiles named <name>-..., and Karpenter's instance profiles for the cluster of that name. | `string` | `"rarebit-prod"` | no |
