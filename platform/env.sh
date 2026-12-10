@@ -282,10 +282,11 @@ applications() {
 # with EvaluateTargetHealth, so the page shows until the game's targets are healthy; down deletes the PRIMARY once
 # the load balancer is gone.
 
-# domain_zone <domain>: the domain's hosted zone ID (/hostedzone/Z...), or nothing when there's none
+# domain_zone <domain>: the domain's public hosted zone ID (/hostedzone/Z...), or nothing when there's none.
+# Zones are listed from that name on: a private zone of the same name may come first, so a few, then filtered.
 domain_zone() {
-  aws route53 list-hosted-zones-by-name --dns-name "$1." --max-items 1 \
-    --query "HostedZones[?Name=='$1.'] | [0].Id" --output text
+  aws route53 list-hosted-zones-by-name --dns-name "$1." --max-items 5 \
+    --query "HostedZones[?Name=='$1.' && Config.PrivateZone==\`false\`] | [0].Id" --output text
 }
 
 # records_to_prod <zone> <domain>: the domain's A records that send players to prod, as a JSON array: the PRIMARY,
@@ -305,6 +306,8 @@ records_to_prod() {
 domain_wait=600 # seconds
 point_domain() { # point_domain <the ALB's address>: sets the caller's host and origin
   local alb="$1" want zone lb_zone old batch change end=$((SECONDS + domain_wait))
+  # The address comes from the Ingress's status and goes into a query and the domain's record: an ALB's only.
+  [[ $alb =~ ^[a-z0-9-]+\.[a-z0-9-]+\.elb\.amazonaws\.com$ ]] || die "the web Ingress's address isn't an ALB's: $alb"
   want="$(kc -n argocd get secret in-cluster -o jsonpath='{.metadata.annotations.rarebit/domain}')" ||
     die "can't read Argo CD's cluster Secret (argocd/in-cluster)"
   while :; do

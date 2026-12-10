@@ -258,7 +258,7 @@ Set it up once, by a person (rule 2), after `_global/dns`. It costs nothing by t
    An `up` deletes it too, in the batch that writes the PRIMARY. By hand instead: print the record, then delete it with exactly what was printed:
 
    ```bash
-   zone="$(aws route53 list-hosted-zones-by-name --dns-name <domain>. --max-items 1 --query 'HostedZones[0].Id' --output text)"
+   zone="$(aws route53 list-hosted-zones-by-name --dns-name <domain>. --max-items 5 --query "HostedZones[?Name=='<domain>.' && Config.PrivateZone==\`false\`] | [0].Id" --output text)"
    aws route53 list-resource-record-sets --hosted-zone-id "$zone" --query "ResourceRecordSets[?Name=='<domain>.' && Type=='A']"
    aws route53 change-resource-record-sets --hosted-zone-id "$zone" \
      --change-batch '{"Changes":[{"Action":"DELETE","ResourceRecordSet":<the record printed above>}]}'

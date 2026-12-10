@@ -91,6 +91,12 @@ lb_zone=Z215JYRZR1TBD5
 out="$(run_case "" "" "" "")"
 if is "host= origin=http://$alb" && lacks '^aws ' && lacks '^sleep'; then ok; else bad "no domain: $out"; fi
 
+# An address that isn't an ALB's (it comes from the Ingress's status) never reaches AWS or the domain's record.
+out="$(alb="evil.example.com" run_case example.com "$zone" "$lb_zone" example.com)"
+if has "the web Ingress's address isn't an ALB's: evil.example.com" && is "exit=2" && lacks '^aws '; then
+  ok
+else bad "not an ALB's address: $out"; fi
+
 # A domain the Ingress already names: the PRIMARY failover record to this ALB, with its target health, in the
 # domain's zone, then HTTPS (ADR 0161: the standby page's SECONDARY answers while the ALB is unhealthy).
 primary_to() { # the PRIMARY record env.sh writes, for an ALB
@@ -105,6 +111,7 @@ if jq -e --argjson p "$(primary_to "$alb")" '.Changes == [{"Action":"UPSERT","Re
   ok
 else bad "domain: the change batch: $batch"; fi
 if has "--hosted-zone-id $zone"; then ok; else bad "domain: not in the domain's zone: $out"; fi
+if has "HostedZones\[?Name=='example.com.' && Config.PrivateZone==\`false\`\]"; then ok; else bad "domain: a private zone may be picked: $out"; fi
 if has '^aws route53 wait resource-record-sets-changed --id /change/C0001'; then ok; else bad "domain: no wait for INSYNC: $out"; fi
 
 # The zone's records as AWS lists them: the simple record an up wrote before ADR 0161, the standby page's

@@ -368,8 +368,10 @@ locals {
           },
         ],
         # Once the load balancer is gone, env.sh down deletes the domain's A record to it, so the standby page
-        # answers alone (ADR 0161). Deletes of that one name and type only: never a create or a change, never
-        # another record. Records carry no tags, and Route 53 is global: the conditions name the record instead.
+        # answers alone (ADR 0161). Deletes of that one name and type only: never a create or a change, so never
+        # the domain to anywhere else. Route 53 has no key for the set identifier, so the standby page's own
+        # SECONDARY is within reach too: env.sh never deletes it, and its unit's next plan would show it missing.
+        # Records carry no tags, and Route 53 is global: the conditions name the record instead.
         # Null: with a key missing from the request, ForAllValues would match nothing and pass.
         var.teardown_domain == "" ? [] : [{
           Sid      = "RemoveTheDomainsRecordToProd"
