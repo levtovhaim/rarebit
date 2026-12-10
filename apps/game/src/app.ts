@@ -13,7 +13,7 @@ import { createEngine, GRACE_MS } from "./engine.js";
 import { clientAddress, createLimits } from "./limits.js";
 import type { Logger } from "./log.js";
 import { createMetrics, ROOM_OVERDUE_SECONDS } from "./metrics.js";
-import { attachSockets } from "./socket.js";
+import { attachSockets, moveSeatless } from "./socket.js";
 import { createStore, type Redis } from "./store.js";
 import { createValidatorClient, type ValidatorClient } from "./validator.js";
 
@@ -359,16 +359,19 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
     },
 
     async drain() {
-      // 1. Fail readiness and refuse new players; the sweeper stops, other pods take over rooms.
+      // 1. Fail readiness and refuse new connections; the sweeper stops, other pods take over rooms. Connections
+      //    holding no seat move now (ADR 0149): they have nothing to resume, and what they do next happens on a pod
+      //    that stays. The others are still served, seats taken during the drain included: all in Redis.
       draining = true;
-      log.info({ drain_delay: config.DRAIN_DELAY_SECONDS }, "draining");
+      const moved = moveSeatless(io);
+      log.info({ drain_delay: config.DRAIN_DELAY_SECONDS, moved_without_seat: moved }, "draining");
       // 2. Keep serving connected players while the load balancer stops sending new ones. Rooms
       //    this pod is advancing finish meanwhile (bounded: their leases let other pods take over).
       await Promise.all([
         sleep(config.DRAIN_DELAY_SECONDS * 1000),
         Promise.race([Promise.allSettled([...inFlight.values()]), sleep(IN_FLIGHT_WAIT_MS)]),
       ]);
-      // 3. Tell the clients to reconnect; they resume on another pod from Redis.
+      // 3. Tell the clients still here to reconnect; they resume on another pod from Redis.
       io.local.emit("server:draining", {});
       await sleep(1000);
       // 4. Close what's left.

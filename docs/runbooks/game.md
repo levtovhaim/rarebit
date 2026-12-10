@@ -8,7 +8,7 @@
   - Redis dropped every client connection mid-round: the pod reconnected, finished the round, and was ready again;
   - Redis refused the publishing connection's reconnect for a while: broadcasts failed (`couldn't publish to other pods`), the round still started, readiness was 503 until the connection was back;
   - 25 deadline entries for rooms that no longer exist: the sweep removed them and the next game started on time;
-  - a drain: readiness 503 at once, `server:draining` to the connected players after the drain delay.
+  - a drain: readiness 503 at once, `server:draining` at once to the connections without a seat and to the players in rooms after the drain delay (ADR 0149).
 
 ## What it means
 
@@ -115,6 +115,8 @@ More than 3 connections a minute refused for 10 minutes, labeled with the `reaso
 ### GameRedisErrors
 
 `game_redis_errors_total` has risen for 5 minutes while the pods stay ready: Redis answers some commands and fails others, or one connection flaps. Diagnose steps 1 and 3 (the log lines `redis error`, `sweep failed`, `couldn't publish to other pods`; which pod holds which connection), then Fix by cause. A Redis that's down makes the pods unready instead, and `GameNotReady` fires.
+
+One cause that isn't a flapping Redis: `couldn't append answers to the stream` with `WRONGTYPE` on every round means `rb:answers` is a key of another type (written by hand, or by another tool on the same database). Rounds go on, and their answer events are lost (ADR 0148). Check with `redis-cli TYPE rb:answers` (expect `stream`); a key of another type holds nothing the pipeline needs, so delete it, and the next round's result creates the stream again.
 
 ### GameAddressLimited
 

@@ -27,7 +27,7 @@ import {
   type Player,
   type Scored,
 } from "./rules.js";
-import { GameError, type Store } from "./store.js";
+import { GameError, type AnswerEvent, type Store } from "./store.js";
 import type { ValidatorClient } from "./validator.js";
 
 /** Answers can still be landing in Redis when a round's deadline passes: wait this long. */
@@ -52,6 +52,33 @@ export const visible = (s: string) => s.replace(/[\p{Cf}\p{Cc}]/gu, (c) => `\\u{
 export function suggestible(raw: string): boolean {
   const answer = cleanAnswer(raw);
   return hebrewLetters(answer) >= MIN_SUGGEST_LETTERS && !isBlocked(answer, "answer");
+}
+
+/**
+ * A round's scored answers for the data pipeline (ADR 0148), from the room as its result is written: they go to
+ * the stream in the same Redis step. Never a bot's (ADR 0127) or the synthetic canary's (ADR 0140): they'd skew
+ * the rarity the pipeline computes. `answer_id` (room, round, player) is unique per answer, since a player id is
+ * new for every seat: ingest keeps one row per id, so an entry it reads twice is stored once.
+ */
+export function answerEvents(room: Room, at: number): AnswerEvent[] {
+  const result = room.lastResults;
+  if (room.synthetic || !result) return [];
+  const bots = new Set(room.players.filter(isBot).map((p) => p.id));
+  return result.answers
+    .filter((line) => !bots.has(line.playerId))
+    .map((line) => ({
+      answer_id: `${room.code}:${result.round}:${line.playerId}`,
+      room: room.code,
+      room_type: room.type,
+      round: String(result.round),
+      category: result.category.id,
+      letter: result.letter,
+      player: line.playerId,
+      answer: line.answer,
+      verdict: line.verdict === "unknown" ? (line.final === "valid" ? "accepted" : "rejected") : line.verdict,
+      points: String(line.points),
+      at: new Date(at).toISOString(),
+    }));
 }
 
 export type Emit = (room: string, event: string, payload: unknown) => void;
@@ -825,6 +852,7 @@ export function createEngine(d: EngineDeps) {
     let scored: Scored[] = [];
     // Every round, the last one included, shows its results for RESULTS_SECONDS (ADR 0121); the
     // sweeper then starts the next round or, after the last one, ends the game (endGame).
+    // The round's answer events go to the stream in the same Redis step as its result (ADR 0148).
     const room = await d.store.updateRoom(seen.code, (r) => {
       if (!same(r, seen)) return null;
       // Scored against the room written, not the one read: a leave that landed in between takes the
@@ -854,20 +882,20 @@ export function createEngine(d: EngineDeps) {
         winners: null,
         botAnswers: null,
       };
-    });
+    }, (next) => answerEvents(next, now()));
     if (!room) return;
     const result = room.lastResults!;
 
     // The canary's rounds (ADR 0140) have a counter of their own, and nothing else: their answers would skew
-    // the players' figures, and the rarity the pipeline computes from the stream.
+    // the players' figures.
     if (room.synthetic) d.metrics.syntheticRoundsTotal.inc();
-    else await countAndRecord(room, scored, result);
+    else count(room, scored);
     d.emit(room.code, "round:results", { ...result, standings: table(room), serverNow: now() });
     broadcast(room);
   }
 
-  /** A players' round, once its result is written: its counters, and its answers to the stream. */
-  async function countAndRecord(room: Room, scored: Scored[], result: RoundResult): Promise<void> {
+  /** A players' round, once its result is written: its counters. */
+  function count(room: Room, scored: Scored[]): void {
     // Counted once, after the round's result is written. Bots' answers have counters of their own
     // (ADR 0127), so the players' figures and dashboards aren't skewed by them.
     const bots = new Set(room.players.filter(isBot).map((p) => p.id));
@@ -882,26 +910,6 @@ export function createEngine(d: EngineDeps) {
       d.metrics.answersTotal.inc({ result: label });
       if (s.verdict === "blocked") d.metrics.filterBlockedTotal.inc({ field: "answer" });
     }
-    // The game goes on without its analytics record. Bots' answers never reach it: they'd skew the
-    // rarity the pipeline computes (ADR 0127).
-    await bestEffort(
-      "append answers to the stream",
-      room.code,
-      d.store.appendAnswers(
-        scored.filter((s) => !bots.has(s.playerId)).map((s) => ({
-          room: room.code,
-          room_type: room.type,
-          round: String(room.round),
-          category: result.category.id,
-          letter: result.letter,
-          player: s.playerId,
-          answer: s.answer,
-          verdict: s.verdict === "unknown" ? (s.accepted ? "accepted" : "rejected") : s.verdict,
-          points: String(s.points),
-          at: new Date(now()).toISOString(),
-        })),
-      ),
-    );
   }
 
   /** After the last round's results: the final ranking. Winners are decided here, from the final totals. */

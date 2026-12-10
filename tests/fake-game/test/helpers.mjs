@@ -53,6 +53,7 @@ export function webDir() {
   mkdirSync(join(dir, "assets"));
   writeFileSync(join(dir, "assets", "index-Ab12.js"), "console.log(1)");
   writeFileSync(join(dir, "assets", "font-Cd34.woff2"), "w");
+  writeFileSync(join(dir, "recover.js"), "void 0");
   writeFileSync(join(dir, "secret.txt"), "not served");
   return dir;
 }

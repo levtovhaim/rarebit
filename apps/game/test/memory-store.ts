@@ -4,13 +4,13 @@
 // make (answers, votes) are made here against `now()`.
 import { addressHash, addressSalt } from "../src/ids.js";
 import type { Room, RoomType } from "../src/room.js";
-import type { Store } from "../src/store.js";
+import type { AnswerEvent, Store } from "../src/store.js";
 import type { CategoryInfo } from "../src/rules.js";
 
 export interface MemoryStore extends Store {
   /** Every key's raw value, for assertions: rooms as JSON. */
   readonly rooms: Map<string, string>;
-  readonly stream: Array<Record<string, string>>;
+  readonly stream: AnswerEvent[];
 }
 
 export function memoryStore(now: () => number = Date.now): MemoryStore {
@@ -20,7 +20,7 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
   const answers = new Map<string, Map<string, string>>();
   const votes = new Map<string, Map<string, string>>();
   const reports = new Map<string, Map<string, string>>();
-  const stream: Array<Record<string, string>> = [];
+  const stream: AnswerEvent[] = [];
   let open: string | null = null;
   let categories: CategoryInfo[] | null = null;
 
@@ -54,12 +54,15 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
       tokens.delete(code);
       addresses.delete(code);
     },
-    async updateRoom(code: string, change: (room: Room) => Room | null) {
+    async updateRoom(code: string, change: (room: Room) => Room | null, record?: (next: Room) => AnswerEvent[]) {
       const cur = read(code);
       if (!cur) return null;
       const next = change(cur);
       if (!next) return null;
+      // As the Lua script: the answer events are written with the room (ADR 0148).
+      const events = record?.(next) ?? [];
       rooms.set(code, JSON.stringify(next));
+      stream.push(...events);
       return next;
     },
     async setToken(code: string, playerId: string, tokenHash: string) {
@@ -175,9 +178,6 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
     },
     async sharedCategories() {
       return categories;
-    },
-    async appendAnswers(events: Array<Record<string, string>>) {
-      stream.push(...events);
     },
   };
   // Every method the real store has, so an engine change that calls a new one fails to compile here.

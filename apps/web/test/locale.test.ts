@@ -30,6 +30,8 @@ describe("the locale", () => {
     );
     expect(stray).toEqual([]);
     expect(HEBREW.test(readFileSync(join(root, "index.html"), "utf8")), "index.html").toBe(false);
+    // public/recover.js isn't built: its notice's text is index.html's, filled from the locale.
+    for (const f of files(join(root, "public"))) expect(HEBREW.test(readFileSync(f, "utf8")), relative(root, f)).toBe(false);
   });
 
   it("gives the page shell its language, direction and text", () => {
@@ -38,6 +40,7 @@ describe("the locale", () => {
     expect(html).toContain(`<title>${locale.page.title}</title>`);
     expect(html).toContain(`<meta name="description" content="${locale.page.description}" />`);
     expect(html).toContain(`<noscript>${locale.page.noscript}</noscript>`);
+    for (const [part, text] of Object.entries(locale.page.recover)) expect(html, part).toContain(`data-recover="${part}" hidden>${text}<`);
     expect(html).not.toContain("%LOCALE_");
   });
 
