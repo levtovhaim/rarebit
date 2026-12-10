@@ -3,9 +3,18 @@
 
 data "aws_region" "current" {}
 
+# The provider's default_tags reach every resource here but an Auto Scaling group, which takes its tags
+# from its own tag blocks: the NAT instance's gets them through fck-nat's tags input.
+data "aws_default_tags" "current" {}
+
 locals {
   # The zones both maps name, in order, so every list output has the same order.
   zones = sort(keys(var.private_subnets))
+
+  # The tags fck-nat gives its resources, its Auto Scaling group included: the provider's (Env among
+  # them, CLAUDE.md rule 6). The nightly teardown may empty and delete only a group tagged with its
+  # environment (ADR 0151).
+  nat_tags = data.aws_default_tags.current.tags
 }
 
 check "same_zones" {
@@ -119,6 +128,7 @@ module "nat" {
   ami_id             = var.nat_ami_id
   ha_mode            = true
   eip_allocation_ids = [aws_eip.nat.allocation_id]
+  tags               = local.nat_tags
 
   update_route_tables = true
   route_tables_ids    = { private = aws_route_table.private.id }

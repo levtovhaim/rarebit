@@ -92,7 +92,7 @@ variable "teardown_env" {
 }
 
 variable "teardown_name" {
-  description = "The name the environment's resources are called by (infra/live/<env>'s name input, e.g. rarebit-prod): the teardown role may remove only the IAM roles, policies and instance profiles named <name>-..., and Karpenter's instance profiles for the cluster of that name."
+  description = "The name the environment's resources are called by (infra/live/<env>'s name input, e.g. rarebit-prod): the teardown role may remove only the IAM roles, policies and instance profiles named <name>-..., and Karpenter's instance profiles for the cluster of that name; in EKS, only that cluster and its node groups, add-ons, access entries and Pod Identity associations."
   type        = string
   default     = "rarebit-prod"
 

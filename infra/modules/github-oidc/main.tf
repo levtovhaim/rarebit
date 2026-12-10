@@ -158,28 +158,49 @@ locals {
   ]
 
   # What the teardown takes down: every resource of the environment, as Terraform's destroy and the
-  # controllers' cleanup need, and nothing tagged as anything else (ADRs 0075, 0109). The verbs only
-  # remove; none creates, attaches, passes a role or writes data. IfExists: a resource with no Env tag at
-  # all (a route table association, a rule inside a tagged security group, a network interface the VPC
-  # CNI made) passes, so the destroy doesn't stop half way, while everything tagged for _global (the CI
-  # roles, the registries) or another environment is refused.
+  # controllers' cleanup need, and nothing tagged as anything else (ADRs 0075, 0109, 0151). The verbs only
+  # remove; none creates, attaches, passes a role or writes data. Every resource these act on carries the
+  # environment's tag, so they need it (StringEquals, not IfExists): the units' resources take it from the
+  # provider's default_tags, and the NAT instance's Auto Scaling group, which default_tags don't reach,
+  # from infra/modules/network. A route table association or a rule inside a security group isn't a
+  # resource of its own: the call is checked against the route table, the subnet or the security group,
+  # which are tagged. Only two kinds of resource the units don't make themselves may lack the tag; each
+  # has its own narrow statement in the policy below.
   teardown_verbs = [
     "autoscaling:DeleteAutoScalingGroup",
     "autoscaling:DeleteLifecycleHook",
     "autoscaling:DeleteTags",
     "ec2:DeleteLaunchTemplate",
-    "ec2:DeleteNetworkInterface",
     "ec2:DeleteRoute",
     "ec2:DeleteRouteTable",
     "ec2:DeleteSecurityGroup",
     "ec2:DeleteTags",
     "ec2:DeleteVpcEndpoints",
-    "ec2:DetachNetworkInterface",
+    "ec2:DetachNetworkInterface", # checked against the instance too: the NAT instance, tagged at launch
     "ec2:DisassociateAddress",
     "ec2:DisassociateRouteTable",
     "ec2:ReleaseAddress",
     "ec2:RevokeSecurityGroupEgress",
     "ec2:RevokeSecurityGroupIngress",
+    "events:DeleteRule",
+    "events:RemoveTargets",
+    "sqs:DeleteQueue",
+    "sqs:SetQueueAttributes", # deleting a queue policy (Karpenter's) sets the queue's Policy to empty
+    "ssm:DeleteParameter",
+    "ssm:DeleteParameters",
+  ]
+
+  # EKS's part, by the cluster's name as well as its tag: every EKS resource's ARN starts with its
+  # cluster's name, so the role reaches its environment's cluster, node groups, add-ons, access entries
+  # and Pod Identity associations, and nothing in another cluster, tagged or not.
+  teardown_eks_resources = [
+    "arn:aws:eks:${var.region}:${var.account_id}:cluster/${var.teardown_name}",
+    "arn:aws:eks:${var.region}:${var.account_id}:nodegroup/${var.teardown_name}/*",
+    "arn:aws:eks:${var.region}:${var.account_id}:addon/${var.teardown_name}/*",
+    "arn:aws:eks:${var.region}:${var.account_id}:access-entry/${var.teardown_name}/*",
+    "arn:aws:eks:${var.region}:${var.account_id}:podidentityassociation/${var.teardown_name}/*",
+  ]
+  teardown_eks_verbs = [
     "eks:DeleteAccessEntry",
     "eks:DeleteAddon",
     "eks:DeleteCluster",
@@ -187,12 +208,6 @@ locals {
     "eks:DeletePodIdentityAssociation",
     "eks:DisassociateAccessPolicy",
     "eks:UpdateClusterConfig", # adds the runner's own address to the API's allowed ones, for kubectl
-    "events:DeleteRule",
-    "events:RemoveTargets",
-    "sqs:DeleteQueue",
-    "sqs:SetQueueAttributes", # deleting a queue policy (Karpenter's) sets the queue's Policy to empty
-    "ssm:DeleteParameter",
-    "ssm:DeleteParameters",
   ]
 
   # The network itself: the VPC, its subnets and its internet gateway. The environment's network unit
@@ -324,10 +339,53 @@ locals {
             Action   = local.teardown_verbs
             Resource = "*"
             Condition = {
+              StringEquals = {
+                "aws:ResourceTag/Env" = var.teardown_env
+                # The environment's region only
+                "aws:RequestedRegion" = var.region
+              }
+            }
+          },
+          {
+            Sid      = "RemoveItsEnvironmentsCluster"
+            Effect   = "Allow"
+            Action   = local.teardown_eks_verbs
+            Resource = local.teardown_eks_resources
+            Condition = {
+              StringEquals = {
+                "aws:ResourceTag/Env" = var.teardown_env
+                "aws:RequestedRegion" = var.region
+              }
+            }
+          },
+          {
+            # Exception: network interfaces the nodes left behind. The VPC CNI makes a node's extra
+            # interfaces and tags them with its own keys (the cluster's and the node's), not the
+            # environment's; one still there when Terraform deletes its subnet or security group is
+            # removed by the AWS provider first, or the destroy stops there. So no Env tag passes, in the
+            # region only, and another environment's tag is refused. An interface in use can't be
+            # deleted, and detaching it needs its instance tagged as the environment's (above).
+            Sid      = "RemoveNetworkInterfacesItsNodesLeft"
+            Effect   = "Allow"
+            Action   = ["ec2:DeleteNetworkInterface", "ec2:DetachNetworkInterface"]
+            Resource = "arn:aws:ec2:${var.region}:${var.account_id}:network-interface/*"
+            Condition = {
               StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env }
-              # The environment's region only: an untagged resource elsewhere (another region's default
-              # VPC) is out of reach.
-              StringEquals = { "aws:RequestedRegion" = var.region }
+              StringEquals         = { "aws:RequestedRegion" = var.region }
+            }
+          },
+          {
+            # Exception: the Pod Identity association EKS makes for an add-on (the EBS CSI driver's,
+            # infra/modules/eks). EKS creates it from the add-on's settings, so its tags aren't
+            # Terraform's, and deleting the add-on deletes it under the caller's own rights. In the
+            # environment's cluster only (its ARN names the cluster); another environment's tag is refused.
+            Sid      = "RemoveItsClustersAddonAssociations"
+            Effect   = "Allow"
+            Action   = ["eks:DeleteAddon", "eks:DeletePodIdentityAssociation"]
+            Resource = "arn:aws:eks:${var.region}:${var.account_id}:podidentityassociation/${var.teardown_name}/*"
+            Condition = {
+              StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env }
+              StringEquals         = { "aws:RequestedRegion" = var.region }
             }
           },
           {
@@ -357,9 +415,11 @@ locals {
             Action   = "autoscaling:UpdateAutoScalingGroup"
             Resource = "*"
             Condition = {
-              StringEqualsIfExists = { "aws:ResourceTag/Env" = var.teardown_env }
-              StringEquals         = { "aws:RequestedRegion" = var.region }
-              NumericEquals        = { "autoscaling:MaxSize" = "0" }
+              StringEquals = {
+                "aws:ResourceTag/Env" = var.teardown_env
+                "aws:RequestedRegion" = var.region
+              }
+              NumericEquals = { "autoscaling:MaxSize" = "0" }
             }
           },
         ],

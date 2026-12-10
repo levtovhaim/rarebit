@@ -6,6 +6,10 @@ mock_provider "aws" {
   mock_data "aws_region" {
     defaults = { region = "eu-central-1" }
   }
+  # What root.hcl's default_tags give every unit
+  mock_data "aws_default_tags" {
+    defaults = { tags = { Project = "rarebit", Env = "test", ManagedBy = "terraform", Owner = "platform", Source = "infra/live/test/network" } }
+  }
 }
 
 # fck-nat's own instance, AMI lookup and IAM aren't this module's to test; only its inputs are.
@@ -138,4 +142,20 @@ run "refuses_an_x86_nat_type" {
   }
 
   expect_failures = [var.nat_instance_type]
+}
+
+# ADR 0151: the provider's default_tags don't reach an Auto Scaling group, and the nightly teardown may
+# empty and delete only a group tagged with its environment. fck-nat tags its group with its tags input.
+run "the_nat_instances_group_carries_the_environments_tags" {
+  command = plan
+
+  assert {
+    condition     = local.nat_tags == tomap({ Project = "rarebit", Env = "test", ManagedBy = "terraform", Owner = "platform", Source = "infra/live/test/network" })
+    error_message = "fck-nat gets the provider's default tags (Env among them), so its Auto Scaling group carries them."
+  }
+
+  assert {
+    condition     = !contains(keys(local.nat_tags), "Name")
+    error_message = "No Name in fck-nat's tags: the module names its own resources (a Name there would rename the instance)."
+  }
 }
