@@ -27,7 +27,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147, 0148, 0149 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147, 0148, 0149, 0152 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -46,8 +46,8 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0011](0011-googletest-through-fetchcontent.md) | Test C++ with GoogleTest, fetched by CMake and pinned by hash | accepted |
 | [0012](0012-word-lists-as-json-per-category.md) | Keep word lists as one JSON file per category, each list with its own source and license | accepted; an open-data list goes last and holds only words no other list has since 0137 |
 | [0013](0013-validator-http-json-api.md) | Serve validation as an HTTP/JSON API | accepted |
-| [0014](0014-migrations-and-content-load-in-the-validator.md) | Run schema migrations and the word-list load from the validator binary, as a Job | accepted |
-| [0015](0015-validator-lookups-from-postgres.md) | Look up Postgres on every validation, and include the database in readiness | accepted |
+| [0014](0014-migrations-and-content-load-in-the-validator.md) | Run schema migrations and the word-list load from the validator binary, as a Job | accepted; the load rewriting every key superseded by 0152 |
+| [0015](0015-validator-lookups-from-postgres.md) | Look up Postgres on every validation, and include the database in readiness | accepted; readiness whatever keys are loaded superseded by 0152 |
 | [0016](0016-own-migration-runner.md) | Apply migrations with a small runner in the validator, not a migration tool | accepted |
 | [0017](0017-validator-image-distroless-cc.md) | Build the validator image in two stages and link glibc and libstdc++ dynamically, on distroless cc | accepted |
 | [0018](0018-word-lists-in-the-validator-image.md) | Ship the word lists in the validator image | accepted |
@@ -164,3 +164,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0147](0147-a-page-that-meets-a-version-mix-reloads-itself.md) | A page that meets a version mix during a rollout reloads itself: `recover.js`, a plain script with a fixed name revalidated on every load, runs first and, when one of the page's hashed files fails while it loads, shows a Hebrew notice and reloads after 1, 2, 4, 8, then 15 s for up to 3 minutes, then offers a button; once the page has loaded it never reloads by itself, only offers the button; the seat comes back by its token; a missing asset's 404 is `no-store`; the ALB's stickiness stays | accepted |
 | [0148](0148-answer-events-are-written-with-the-round-s-result.md) | Answer events are written with the round's result: the room's compare-and-set script appends the round's entries to `rb:answers` in the same step, so a pod or connection failure can't separate them; each entry starts with `answer_id` (`<room>:<round>:<player>`), unique per answer, for ingest to upsert on; a stream that refuses an entry is counted, and the round goes on | accepted |
 | [0149](0149-a-draining-game-pod-moves-connections-without-a-seat-at-once.md) | A draining game pod sends `server:draining` at once to the connections that hold no seat (after any reply in flight) and serves every request until each connection goes; seated players still move when the drain delay ends | accepted |
+| [0152](0152-word-list-keys-per-normalizer-build.md) | Word-list keys are stored per normalizer build (`key_version`, a `key_sets` row per set): `validator migrate` rewrites only its own build's set and keeps the three most recently loaded; each validator reads only its own build's set and is ready only once that set exists; migration 0002 turns the existing lists into the set of the build that loaded them | accepted |

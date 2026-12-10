@@ -14,7 +14,8 @@
 - **not ready:** one of these:
   - Postgres didn't answer within 1 s;
   - the schema is older than this image's newest migration;
-  - the word lists were never loaded (no successful `validator migrate` against this database).
+  - the word lists were never loaded (no successful `validator migrate` against this database);
+  - the database has no key set for this image's normalizer build: this image's `validator migrate` hasn't run (ADR 0152).
 
 `validator migrate` exits 1 with a JSON log line `"msg":"migrate failed"` and the cause in `err`.
 
@@ -41,6 +42,7 @@ A ready pod whose `/v1/suggest` answers 503 `busy` or `timeout` (`validator_sugg
    - `relation "schema_migrations" does not exist`: never migrated; see the migrate Job.
    - `the schema is at migration N and this binary needs M`: this image is newer than the schema; the migrate Job for this release didn't run or failed.
    - `no word lists loaded yet`: the schema exists but no content load finished.
+   - `no word-list keys for this build's normalizer (<key version>)`: the lists were loaded, but by an image with another build of `native/hebrew-normalize`; this image's migrate hasn't run. In a rollout that changes the library, the new pods wait here while the old ones keep serving with their own keys: the rollout stalls instead of answering wrongly. Run this image's migrate Job (step 3).
    - `validation failed`, `suggestion failed`, `picking words failed` or `listing categories failed` (level ERROR): a request to `/v1/validate`, `/v1/suggest`, `/v1/words` or `/v1/categories` hit a Postgres error; the cause is in `err`.
 3. The migrate Job:
    ```bash
@@ -49,7 +51,7 @@ A ready pod whose `/v1/suggest` answers 503 `busy` or `timeout` (`validator_sugg
    ```
 4. Locally (docker compose or a shell): `curl -s localhost:8080/readyz` and the process's stdout.
 
-A ready pod that logs `the word lists were keyed by another normalizer version` is in a rollout with mixed images. That's expected for its duration; if it lasts, finish or roll back the rollout ([issue 24](https://github.com/levtovhaim/rarebit/issues/24)).
+A ready pod that logs `serving this build's word-list keys from an earlier load: the latest load came from another normalizer build` (WARN, with `latest` and `running`) answers with its own keys, on the lists as of its build's last load (ADR 0152). That's expected on the old pods while a rollout that changes the library runs; if it lasts, see [`ValidatorNormalizerMismatch`](#validatornormalizermismatch).
 
 ## Alerts
 
@@ -69,7 +71,7 @@ The migrate Job's Failed condition: it ran out of retries (`backoffLimit`) or ti
 
 ### ValidatorNormalizerMismatch
 
-The word lists' keys were made by another version of `native/hebrew-normalize` than this image has, for 15 minutes: a new image whose migrate hasn't run, or an older image's migrate ran last. Answers may match wrongly until the keys are rebuilt. Run this image's migrate (the Job of the current render), and check that the validator and validator-migrate run the same image (`deploy/envs/<env>/*/image-tags.yaml`).
+For 15 minutes, a ready validator pod has served word-list keys from an earlier load than the latest one, because the latest load came from another build of `native/hebrew-normalize` (ADR 0152). Answers still match correctly: each pod reads only its own build's keys. What can be stale is content: a list change loaded only by the other build doesn't reach this pod. Usual causes: a rollout that changed the library didn't finish (the new pods are unready on `no word-list keys for this build's normalizer`, Diagnose step 2), or an older image's migrate ran last, as after a rollback. Check that the validator and validator-migrate run the same image (`deploy/envs/<env>/*/image-tags.yaml`), then run the migrate Job of the current render: it rewrites this build's key set from the image's lists. The database keeps the three most recently loaded key sets, so a rollback to an image older than that waits unready until its own migrate runs.
 
 ## Fix
 
@@ -91,7 +93,7 @@ Match the error in the log:
 | `failed to connect ...` with `password authentication failed` or `database "…" does not exist` | the wrong credentials or database name: `migrate` doesn't wait for these, since waiting won't fix them | fix the Secret that `DATABASE_URL` comes from, then rerun the Job |
 | `typo search cut at the candidate limit: entries after it can't match` (WARN, with `use`, `category`, `letter`, `limit`), and `validator_fuzzy_candidates_truncated_total{use="match"\|"suggest"}` rising | the entries of that category and first letter within one letter of the answer's length (`match`) or two (`suggest`) are more than `VALIDATOR_FUZZY_CANDIDATES`, so only the first ones alphabetically were compared: a typo of a later entry was reported `unknown` (it went to the room vote) or got no "did you mean …?". The word-list check keeps every letter of a category within the default (500), so with the default this means the deployed value is lower | compare the deployed `VALIDATOR_FUZZY_CANDIDATES` with `limit` in the log and with the words under that letter (`python data/tools/check_data.py --coverage`). A lowered value: put the default back (a PR to the values). Otherwise split the category into narrower ones, or raise the default in `apps/validator/internal/config/config.go` and rarebit-cli's `kFuzzyCandidates` together (a validator deploy). Nothing is lost meanwhile: votes settle the answers |
 
-Rerunning the migrate Job is always safe: applied migrations are skipped, and an unchanged content load does nothing.
+Rerunning the migrate Job is always safe: applied migrations are skipped, and a content load does nothing when the latest load had the same files and wrote this image's key set.
 
 **State-changing commands:**
 - deleting and recreating a Job (`kubectl delete job <migrate-job>`, then a resync);

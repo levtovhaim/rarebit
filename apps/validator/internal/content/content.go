@@ -1,7 +1,7 @@
 // Package content reads the word lists in data/categories/*.json, computes each word's keys
-// with native/hebrew-normalize, and replaces the database's copy in one transaction. The files
-// are checked in CI (data/tools/check_data.py); this package rejects only what would break the
-// load or the lookups.
+// with native/hebrew-normalize, and replaces this build's key set in the database in one
+// transaction. The files are checked in CI (data/tools/check_data.py); this package rejects only
+// what would break the load or the lookups.
 package content
 
 import (
@@ -147,19 +147,55 @@ func Keys(word string) (Word, error) {
 	return w, nil
 }
 
-// Apply replaces the database's word lists with set inside tx and records the load. A category
-// whose file is gone is retired (kept, with its lists emptied), never deleted. It does nothing
-// when the latest load has the same files and the same normalizer, so running it on every
-// deploy is cheap. Readers keep seeing the previous lists until tx commits.
-func Apply(ctx context.Context, tx pgx.Tx, set Set) (changed bool, err error) {
-	var lastSHA, lastNormalizer, lastUnicode string
-	err = tx.QueryRow(ctx, `SELECT content_sha256, normalizer_version, unicode_version
-		FROM content_loads ORDER BY id DESC LIMIT 1`).Scan(&lastSHA, &lastNormalizer, &lastUnicode)
+// Build is a build of native/hebrew-normalize. An entry's keys depend on it, so the word lists are
+// stored once per build (a key set), and each validator reads its own build's set (ADR 0152).
+type Build struct {
+	Normalizer string // the library's version, hebrew.Version()
+	Unicode    string // the Unicode version of its tables, hebrew.UnicodeVersion()
+}
+
+// Key labels the build's key set in the database. Migration 0002 builds the same string in SQL for
+// the set that was there before it.
+func (b Build) Key() string { return b.Normalizer + "+unicode-" + b.Unicode }
+
+// ThisBuild is the build linked into this binary.
+func ThisBuild() Build { return Build{Normalizer: hebrew.Version(), Unicode: hebrew.UnicodeVersion()} }
+
+// KeepKeySets is how many builds' key sets a load keeps: its own and the most recently loaded
+// others. A rollout runs the old and the new build side by side, and a rollout that starts before
+// the previous one finished runs a third.
+const KeepKeySets = 3
+
+// Result is what a load did.
+type Result struct {
+	Changed bool     // false when the latest load already had these files and this build
+	Pruned  []string // the key sets it removed, beyond the newest KeepKeySets
+}
+
+// Apply loads set as this binary's build's key set inside tx (ApplyBuild).
+func Apply(ctx context.Context, tx pgx.Tx, set Set) (Result, error) {
+	return ApplyBuild(ctx, tx, set, ThisBuild())
+}
+
+// ApplyBuild replaces build's key set with set inside tx and records the load. The other builds'
+// key sets stay for the pods that still read them, up to KeepKeySets in all; older ones are
+// removed, and so are lists an image from before migration 0002 wrote. Categories are shared by
+// every set and follow the latest load: a category whose file is gone is retired (kept, with its
+// lists emptied in every set), never deleted. It does nothing when the latest load had the same
+// files and wrote this build's key set, so running it on every deploy is cheap. Readers keep
+// seeing the previous lists until tx commits. The keys always come from this binary's library:
+// a build other than ThisBuild only labels them (for tests that stand in for another image).
+func ApplyBuild(ctx context.Context, tx pgx.Tx, set Set, build Build) (Result, error) {
+	key := build.Key()
+	var lastSHA, lastKey string
+	err := tx.QueryRow(ctx, `SELECT l.content_sha256, coalesce(k.key_version, '')
+		FROM content_loads l LEFT JOIN key_sets k ON k.content_load_id = l.id
+		ORDER BY l.id DESC LIMIT 1`).Scan(&lastSHA, &lastKey)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
+		return Result{}, err
 	}
-	if lastSHA == set.SHA256 && lastNormalizer == hebrew.Version() && lastUnicode == hebrew.UnicodeVersion() {
-		return false, nil
+	if lastSHA == set.SHA256 && lastKey == key {
+		return Result{}, nil
 	}
 
 	ids := make([]string, len(set.Categories))
@@ -168,40 +204,71 @@ func Apply(ctx context.Context, tx pgx.Tx, set Set) (changed bool, err error) {
 	}
 	if _, err := tx.Exec(ctx, `UPDATE categories SET retired_at = now()
 		WHERE retired_at IS NULL AND NOT (id = ANY($1))`, ids); err != nil {
-		return false, err
+		return Result{}, err
 	}
+	// No build serves a retired category, so its lists go from every key set. This build's own set
+	// is then rewritten whole (its words go with its lists: ON DELETE CASCADE).
 	if _, err := tx.Exec(ctx, `DELETE FROM word_lists
-		WHERE category_id IN (SELECT id FROM categories WHERE retired_at IS NOT NULL)`); err != nil {
-		return false, err
+		WHERE category_id IN (SELECT id FROM categories WHERE retired_at IS NOT NULL) OR key_version = $1`, key); err != nil {
+		return Result{}, err
 	}
 	for _, c := range set.Categories {
-		if err := applyCategory(ctx, tx, c); err != nil {
-			return false, fmt.Errorf("category %s: %w", c.ID, err)
+		if err := applyCategory(ctx, tx, c, key); err != nil {
+			return Result{}, fmt.Errorf("category %s: %w", c.ID, err)
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO content_loads
+	var loadID int64
+	if err := tx.QueryRow(ctx, `INSERT INTO content_loads
 		(categories, words, content_sha256, normalizer_version, unicode_version)
-		VALUES ($1, $2, $3, $4, $5)`,
-		len(set.Categories), set.Words, set.SHA256, hebrew.Version(), hebrew.UnicodeVersion())
-	return err == nil, err
+		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		len(set.Categories), set.Words, set.SHA256, build.Normalizer, build.Unicode).Scan(&loadID); err != nil {
+		return Result{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO key_sets (key_version, content_load_id) VALUES ($1, $2)
+		ON CONFLICT (key_version) DO UPDATE SET content_load_id = EXCLUDED.content_load_id`, key, loadID); err != nil {
+		return Result{}, err
+	}
+	pruned, err := prune(ctx, tx)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Changed: true, Pruned: pruned}, nil
 }
 
-func applyCategory(ctx context.Context, tx pgx.Tx, c Category) error {
+// prune keeps the KeepKeySets most recently loaded key sets, and removes the lists of any other
+// (an older build's, or the unlabeled lists an image from before migration 0002 wrote).
+func prune(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	rows, err := tx.Query(ctx, `DELETE FROM key_sets WHERE key_version NOT IN
+		(SELECT key_version FROM key_sets ORDER BY content_load_id DESC LIMIT $1)
+		RETURNING key_version`, KeepKeySets)
+	if err != nil {
+		return nil, err
+	}
+	pruned, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM word_lists
+		WHERE key_version NOT IN (SELECT key_version FROM key_sets)`); err != nil {
+		return nil, err
+	}
+	sort.Strings(pruned)
+	return pruned, nil
+}
+
+func applyCategory(ctx context.Context, tx pgx.Tx, c Category, key string) error {
 	if _, err := tx.Exec(ctx, `INSERT INTO categories (id, name, kind) VALUES ($1, $2, $3)
 		ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, retired_at = NULL`,
 		c.ID, c.Name, c.Kind); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, "DELETE FROM word_lists WHERE category_id = $1", c.ID); err != nil {
 		return err
 	}
 	var rows [][]any
 	for pos, l := range c.Lists {
 		var listID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO word_lists
-			(category_id, position, source, license, url, query, retrieved)
-			VALUES ($1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, '')) RETURNING id`,
-			c.ID, pos, l.Source, l.License, l.URL, l.Query, l.Retrieved).Scan(&listID); err != nil {
+			(category_id, key_version, position, source, license, url, query, retrieved)
+			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, '')) RETURNING id`,
+			c.ID, key, pos, l.Source, l.License, l.URL, l.Query, l.Retrieved).Scan(&listID); err != nil {
 			return err
 		}
 		for _, word := range l.Words {
@@ -213,11 +280,11 @@ func applyCategory(ctx context.Context, tx pgx.Tx, c Category) error {
 			if w.SpellingKey != "" {
 				spelling = w.SpellingKey
 			}
-			rows = append(rows, []any{c.ID, w.Word, w.Key, spelling, w.FirstLetter, w.Letters, listID})
+			rows = append(rows, []any{c.ID, key, w.Word, w.Key, spelling, w.FirstLetter, w.Letters, listID})
 		}
 	}
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"words"},
-		[]string{"category_id", "word", "norm_key", "spelling_key", "first_letter", "key_letters", "list_id"},
+		[]string{"category_id", "key_version", "word", "norm_key", "spelling_key", "first_letter", "key_letters", "list_id"},
 		pgx.CopyFromRows(rows))
 	return err
 }
