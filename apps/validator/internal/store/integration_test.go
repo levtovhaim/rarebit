@@ -338,7 +338,7 @@ func TestTiesGoByByteOrder(t *testing.T) {
 		t.Fatalf("this database's collation puts %q first; the test needs one that puts בנימין first", first)
 	}
 
-	db, err := store.Open(ctx, dbURL, 2, schemaVersion(t))
+	db, err := store.Open(ctx, dbURL, 2, schemaVersion(t), content.ThisBuild().Key())
 	if err != nil {
 		t.Fatal(err)
 	}
