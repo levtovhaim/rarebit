@@ -20,7 +20,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Area | Decisions | Tour |
 |---|---|---|
 | CI and runners | 0005, 0043, 0044, 0061–0065, 0067, 0103, 0104, 0119, 0120, 0126, 0132, 0133, 0138 | [01](../tour/01-ci-golden-path.md), [02](../tour/02-ci-runners.md) |
-| Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047 | [03](../tour/03-infrastructure-as-code.md) |
+| Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047, 0158 | [03](../tour/03-infrastructure-as-code.md) |
 | Runtime on EKS | 0048, 0049, 0070–0073, 0075, 0109, 0118, 0125, 0135, 0143 | [04](../tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086, 0124 | [05](../tour/05-gitops-promotion-previews.md) |
 | Observability, alerts and autoscaling | 0053, 0055, 0059, 0100, 0101, 0105–0107, 0110, 0112, 0113, 0140, 0141 | [06](../tour/06-observability-alerts-autoscaling.md) |
@@ -165,3 +165,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0148](0148-answer-events-are-written-with-the-round-s-result.md) | Answer events are written with the round's result: the room's compare-and-set script appends the round's entries to `rb:answers` in the same step, so a pod or connection failure can't separate them; each entry starts with `answer_id` (`<room>:<round>:<player>`), unique per answer, for ingest to upsert on; a stream that refuses an entry is counted, and the round goes on | accepted |
 | [0149](0149-a-draining-game-pod-moves-connections-without-a-seat-at-once.md) | A draining game pod sends `server:draining` at once to the connections that hold no seat (after any reply in flight) and serves every request until each connection goes; seated players still move when the drain delay ends | accepted |
 | [0152](0152-word-list-keys-per-normalizer-build.md) | Word-list keys are stored per normalizer build (`key_version`, a `key_sets` row per set): `validator migrate` rewrites only its own build's set and keeps the three most recently loaded; each validator reads only its own build's set and is ready only once that set exists; migration 0002 turns the existing lists into the set of the build that loaded them | accepted |
+| [0158](0158-one-audit-trail-with-data-events-for-the-state-bucket-only.md) | One CloudTrail trail for the account (`_global/audit`), in every region: every management event, and data events for the Terraform state bucket's objects only (an advanced event selector on its ARN), into a log bucket with the state bucket's baseline that only this trail writes and nobody deletes from, kept 365 days; no CloudWatch Logs, no KMS key | accepted |
