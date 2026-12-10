@@ -9,7 +9,7 @@ Who can change what, and what stops them.
 - **No static cloud keys:** CI gets a short-lived AWS role through GitHub OIDC. There is one role per kind of job, and each trusts one exact subject and audience.
 - **No secrets in git:** the cluster's passwords and URLs are in SSM Parameter Store, and External Secrets copies them into the cluster.
 - **Supply chain:** actions are pinned by commit, images by digest, and tools by version. Dependency updates wait 7 days, except security fixes. Images are scanned before they're pushed ([ADR 0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md)).
-- **In the cluster:** services run non-root with a read-only root filesystem. [Five Kyverno policies](../../platform/policies/) report what breaks the golden path. Two native admission policies refuse writes: one fences previews, one KEDA's operator.
+- **In the cluster:** services run non-root with a read-only root filesystem. [Six Kyverno policies](../../platform/policies/) report what breaks the golden path, one of them any new binding to `cluster-admin`, in every namespace. Two native admission policies refuse writes: one fences previews, one KEDA's operator.
 - **The game in public:** each client address has a limit on connection attempts, seats and rooms, counted in Redis so every game pod shares it. Redis refuses writes when full rather than drop a game ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)). The Ingress sends the game only its Socket.IO path, so its `/metrics` and probes stay private. In quick play, a room's vote counts one vote per client address and none from the address of the answer's author, so extra tabs can't decide it; the room keeps a salted hash of each seat's address, never the address ([ADR 0144](../adr/0144-quick-play-votes-count-once-per-address.md)).
 - **People and agents:** a command that changes infrastructure needs a person's decision ([ADR 0007](../adr/0007-infra-changes-by-human-approval.md)); the nightly teardown is the one that runs unattended. Agents run by `plat agents run` get no GitHub credential.
 
@@ -23,6 +23,7 @@ Who can change what, and what stops them.
 | Write-only secrets in SSM | no value in git, a plan or Terraform state | [0071](../adr/0071-secrets-from-ssm-through-external-secrets.md) |
 | No Actions cache | a job on a vendor's runner could poison what other runs restore | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
 | Kyverno audits first | a rule proves itself before it blocks | [0054](../adr/0054-policies-as-code-with-kyverno-audit-first.md) |
+| No binding to `cluster-admin` but the platform's own | one binding would outrank every other guard; `make deploy` covers the namespaces Kyverno doesn't see | [0157](../adr/0157-no-binding-to-cluster-admin.md) |
 | Native admission fences | a hard boundary, with no webhook to fail open | [0086](../adr/0086-a-native-admission-fence-for-previews.md), [0105](../adr/0105-keda-operator-fenced-by-a-native-admission-policy.md) |
 | NetworkPolicies enforced in prod | what kind enforces, prod enforces too | [0108](../adr/0108-prod-enforces-networkpolicies-with-the-vpc-cni.md) |
 | A scoped teardown role | an unattended job can't remove the account's other roles or an untagged VPC | [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
