@@ -58,6 +58,7 @@ A `plat env down` run from a workstation died with the machine, a power loss, wh
 | Action | Type (prevent / detect / mitigate) | Owner | Issue |
 |---|---|---|---|
 | `env.sh down` reads each unit's state from S3, not through Terragrunt, and skips a unit whose state lists no managed resource, so a rerun goes on from where the last run stopped | mitigate | platform | this PR |
-| `env.sh down` stops at a lock left on a unit's state, with the exact `force-unlock` command, before Terraform; it never releases the lock itself (rule 2) | mitigate | platform | this PR |
-| Tests: a destroyed unit is skipped, a unit with resources or with no state is destroyed, a lock stops it, and only a well-formed lock ID reaches the printed command. Each new check was mutated once to show a test catches it | detect | platform | this PR |
+| `env.sh down` checks every unit's lock before it deletes anything, and stops at one with the exact `force-unlock` command and a word on runs that may still hold it (an up, the teardown in CI); it never releases a lock itself (rule 2) | mitigate | platform | this PR |
+| When `kubectl` is refused, the stop message says whether the gitops unit's state couldn't be read or still lists resources, not only the admin address | detect | platform | this PR |
+| Tests: a destroyed unit is skipped; a unit with resources, a half-destroyed one (data sources beside a resource) or one with no state is destroyed; a lock stops it; only a well-formed lock ID reaches the printed command; `env.sh` and `infra/live/root.hcl` agree on where the state is. Each new check was mutated once to show a test catches it | detect | platform | this PR |
 | Runbook: "a down that was cut off", and how to check a unit's state by hand when Terragrunt reports `detected no outputs` | mitigate | platform | this PR |
