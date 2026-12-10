@@ -748,15 +748,17 @@ assert "platform/policies/restrict-cluster-admin-bindings.yaml: no namespace or 
   yq -e '.kind == "ValidatingPolicy" and .spec.matchConstraints.namespaceSelector == null and .spec.matchConstraints.objectSelector == null and
     .spec.evaluation.background.enabled == true' "$cpol"
 assert "platform/policies/restrict-cluster-admin-bindings.yaml: it matches every binding to the cluster-admin ClusterRole, and no other" \
-  yq -e '[.spec.matchConditions[].expression] == ["object.roleRef.kind == \"ClusterRole\" && object.roleRef.name == \"cluster-admin\""]' "$cpol"
+  yq -e '(.spec.matchConditions | length) == 1 and .spec.matchConditions[0].expression == "object.roleRef.kind == \"ClusterRole\" && object.roleRef.name == \"cluster-admin\""' "$cpol"
 cpol_allowed="$(yq '.spec.variables[] | select(.name == "allowed") | .expression' "$cpol" | grep -oE 'object[.]metadata[.]name == "[^"]+" && variables[.]subjects == \[[^]]*\]' | sort | tr '\n' ';')"
 assert "platform/policies/restrict-cluster-admin-bindings.yaml: only the platform's three bindings, each with its exact subjects (${cpol_allowed:-none})" \
   test "$cpol_allowed" = 'object.metadata.name == "cluster-admin" && variables.subjects == ["Group:system:masters"];object.metadata.name == "eks:addon-cluster-admin" && variables.subjects == ["User:eks:addon-manager"];object.metadata.name == "kubeadm:cluster-admins" && variables.subjects == ["Group:kubeadm:cluster-admins"];'
+# shellcheck disable=SC2016 # yq's own variable
 assert "platform/policies/restrict-cluster-admin-bindings.yaml: three allowed bindings in all, ClusterRoleBindings only, and one rule that is the list" \
-  yq -e '(.spec.variables[] | select(.name == "allowed") | .expression | test("^object[.]kind == \"ClusterRoleBinding\" && [(]") and
-    ([match("object[.]metadata[.]name"; "g")] | length) == 3) and
-    ([.spec.validations[].expression] == ["variables.allowed"]) and
-    ((.spec.validationActions | join(",")) == "Audit" or (.spec.validationActions | join(",")) == "Deny")' "$cpol"
+  yq -e '(.spec.variables[] | select(.name == "allowed") | .expression) as $e | (
+    ($e | test("^object[.]kind == \"ClusterRoleBinding\" && [(]")) and
+    ([$e | match("object[.]metadata[.]name"; "g")] | length) == 3 and
+    (.spec.validations | length) == 1 and .spec.validations[0].expression == "variables.allowed" and
+    ((.spec.validationActions | join(",")) == "Audit" or (.spec.validationActions | join(",")) == "Deny"))' "$cpol"
 
 # Argo CD's own chart and manifests (deploy/argocd, ADR 0051). Each bootstrap (kind's, infra/modules/gitops) installs the
 # chart deploy/argocd/chart.yaml pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.
