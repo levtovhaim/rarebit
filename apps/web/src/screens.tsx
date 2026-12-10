@@ -11,7 +11,7 @@ import { deleteBack, typeAt, useTouchScreen, usesGameKeyboard, type Edit, type K
 import { lastPerson, ranking } from "./leave";
 import { LEGAL, LEGAL_HASH } from "./legal";
 import { locale } from "./locale";
-import { basePath, joinLink, normalizeCode } from "./location";
+import { basePath, hasNonCodeCharacters, joinLink, normalizeCode } from "./location";
 import { canModerate, isMuted, isReported, shownAnswer, shownName } from "./moderation";
 import { isFinalResults } from "./phase";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
@@ -72,6 +72,8 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
   const [code, setCode] = useState(props.prefillCode ?? "");
   const [busy, setBusy] = useState(false);
   const [tried, setTried] = useState(false);
+  // The last key in the code field was one a code can't have (a Hebrew letter, say): the line above the field says so.
+  const [codeNote, setCodeNote] = useState(false);
   const nicknameInput = useRef<HTMLInputElement>(null);
   const nick = cleanNickname(nickname);
   const nickOk = NICKNAME.test(nick);
@@ -173,7 +175,10 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
           <span>{busy ? T.working : T.quickplay}</span>
           <small>{T.quickplayHint}</small>
         </button>
-        <div className="rule">{T.joinTitle}</div>
+        {/* The note takes the heading's line, so the home's height doesn't change while the keyboard is up. */}
+        <div id="code-note" className={codeNote ? "rule verdict-bad" : "rule"} aria-live="polite">
+          {codeNote ? T.codeLatinOnly : T.joinTitle}
+        </div>
         <form className="row" onSubmit={onJoin}>
           <label className="sr-only" htmlFor="code">
             {T.codeLabel}
@@ -185,13 +190,18 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
             className="input input-code grow"
             dir="ltr"
             value={code}
-            onChange={(e) => setCode(normalizeCode(e.target.value))}
+            onChange={(e) => {
+              setCode(normalizeCode(e.target.value));
+              setCodeNote(hasNonCodeCharacters(e.target.value));
+            }}
             placeholder={T.codePlaceholder}
             autoCapitalize="characters"
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
             enterKeyHint="go"
+            aria-invalid={codeNote}
+            aria-describedby={codeNote ? "code-note" : undefined}
           />
           <button className="button button-paper" type="submit" disabled={!can || !codeReady}>
             {busy ? T.working : T.join}
