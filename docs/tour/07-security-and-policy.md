@@ -25,7 +25,7 @@ Who can change what, and what stops them.
 | Kyverno audits first | a rule proves itself before it blocks | [0054](../adr/0054-policies-as-code-with-kyverno-audit-first.md) |
 | Native admission fences | a hard boundary, with no webhook to fail open | [0086](../adr/0086-a-native-admission-fence-for-previews.md), [0105](../adr/0105-keda-operator-fenced-by-a-native-admission-policy.md) |
 | NetworkPolicies enforced in prod | what kind enforces, prod enforces too | [0108](../adr/0108-prod-enforces-networkpolicies-with-the-vpc-cni.md) |
-| A scoped teardown role | an unattended job can't remove the account's other roles or an untagged VPC | [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
+| A scoped teardown role | an unattended job can't remove the account's other roles or anything untagged, and in the cluster it can't read the app's Secrets or exec into a pod | [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md), [0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md) |
 | Per-address limits in Redis, fixed windows | one script can't fill Redis with rooms, whichever pod it reaches, and an address costs one small key per limit | [0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md) |
 | Agents without a credential, sandboxed | an agent's work reaches GitHub only through checks | [0090](../adr/0090-agents-hold-no-github-credential.md), [0091](../adr/0091-agents-run-under-an-allowlist-and-an-os-sandbox.md), [0115](../adr/0115-the-agents-sandbox-reopens-only-the-pinned-tools.md) |
 
@@ -37,7 +37,7 @@ Who can change what, and what stops them.
 | A pod in the app's namespace breaks a golden-path policy | it's admitted, reported and alerted on | [policy violations](../runbooks/policy-violations.md#policyviolation) |
 | A preview's chart writes outside its preview | the sync is refused | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
 | KEDA's operator writes what it shouldn't | the write is refused | [autoscaling: fix](../runbooks/autoscaling.md#fix) |
-| The teardown is denied a call | prod stays partly up | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
+| The teardown is denied a call (`AccessDenied` in AWS, `Forbidden` in the cluster) | prod stays partly up | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 | One address opens rooms or takes seats past its limit | it's refused, and a warning fires after 10 minutes | [game: GameAddressLimited](../runbooks/game.md#gameaddresslimited) |
 | Redis fills up | it refuses writes: no room starts or moves on until keys expire, and a warning fires at 70 % | [game: GameRedisMemoryHigh](../runbooks/game.md#gameredismemoryhigh) |
 | A webhook URL or the agents' key leaks | replace it, or suspend the App | [alerts: fix](../runbooks/alerts.md#fix), [agents: fix](../runbooks/agents.md#fix) |
@@ -47,7 +47,7 @@ Who can change what, and what stops them.
 - Kyverno's policies audit; none is enforced yet (#82).
 - The app's own namespace has no NetworkPolicy (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).
-- The teardown role can still remove some untagged resources in its region, such as security groups ([ADR 0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md)).
+- The teardown role can still remove two kinds of untagged resource in its region: network interfaces, and its own cluster's Pod Identity associations. In the cluster it can read Argo CD's own Secrets, where Helm keeps its release records ([ADR 0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md)).
 - Players reach the load balancer over plain HTTP until there's a domain and TLS (#45, [eks](../runbooks/eks.md#verify)).
 - The game's limits are per address: many addresses at once (a botnet) meet only Redis's cap; there's no WAF ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)).
 - Some of the agents' sandbox controls haven't been tried in a live session ([agents runbook](../runbooks/agents.md)).
@@ -56,7 +56,7 @@ Who can change what, and what stops them.
 
 - **Trust conditions:** seven wrong variants each failed the module's tests ([CI and AWS](../runbooks/github-oidc.md)).
 - **What the plan role can't read:** IAM's policy simulator showed it refused contact, payment and invoice data, among others ([CI and AWS](../runbooks/github-oidc.md)).
-- **Teardown role:** the calls of a real teardown, replayed in the simulator, were allowed; the same calls on another environment's or an untagged resource were denied ([ADR 0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md)).
+- **Teardown role:** the calls of a real teardown, replayed in the simulator, were allowed; the same calls on another environment's or an untagged resource were denied ([ADR 0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md)). Its narrower policy and cluster rights ([ADR 0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md)) are checked by the module's tests and `make deploy`, and wait for the next teardown run.
 - **NetworkPolicy on kind:** Alertmanager's refused a game pod and admitted Grafana ([alerts runbook](../runbooks/alerts.md)). In prod, the runbook checks it after each `up` ([eks: verify](../runbooks/eks.md#verify)).
 - **Per-address limits:** the integration tests, on two game pods sharing one Redis, refuse an address past each limit on both pods and admit it again after the window ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)).
 - **Agents, live on 2026-12-02:** the off switch stopped a running session in 17 seconds. Fetching a page, reading the machine's cloud config, `curl` and `git push` were denied. A commit to protected paths wasn't published ([agents runbook](../runbooks/agents.md)).
