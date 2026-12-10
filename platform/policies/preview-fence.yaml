@@ -65,7 +65,7 @@ spec:
         variables.template == null ||
         (variables.template.spec.containers +
           (has(variables.template.spec.initContainers) ? variables.template.spec.initContainers : []))
-        .all(c, c.image.matches("^([0-9]{12}[.]dkr[.]ecr[.][a-z0-9-]+[.]amazonaws[.]com/rarebit/pr/[a-z0-9-]+|(docker[.]io|public[.]ecr[.]aws/docker)/library/redis):[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$"))
+        .all(c, c.image.matches("^([0-9]{12}[.]dkr[.]ecr[.][a-z0-9-]+[.]amazonaws[.]com/rarebit/pr/[a-z0-9-]+|public[.]ecr[.]aws/docker/library/redis):[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$"))
       message: a preview runs its pull request's images from ECR (rarebit/pr/) or Redis, each by digest
 ---
 apiVersion: admissionregistration.k8s.io/v1

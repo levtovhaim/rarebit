@@ -36,8 +36,8 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 gives every service of ours (global.registry: the ApplicationSet reads it from the cluster, ADR 0070). */ -}}
 {{- define "service.image" -}}
 {{- $registry := .Values.image.registry | default (.Values.global).registry | default "" -}}
-{{- if not (regexMatch "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001|docker\\.io)$" $registry) -}}
-{{- fail (printf "the image needs a registry: image.registry, or global.registry for our own images (our ECR, kind's localhost:5001 or docker.io), not %q" $registry) -}}
+{{- if not (regexMatch "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001|public\\.ecr\\.aws)$" $registry) -}}
+{{- fail (printf "the image needs a registry: image.registry, or global.registry for our own images (our ECR, kind's localhost:5001 or ECR Public), not %q" $registry) -}}
 {{- end -}}
 {{ $registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag }}
 {{- end -}}

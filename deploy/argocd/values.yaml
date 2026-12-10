@@ -41,12 +41,21 @@ configs:
     exec.enabled: false
     users.anonymous.enabled: false
 
-# Argo CD's cache. The same Redis the game runs, by digest (deploy/apps/redis): the chart's default image
-# was last pushed in June 2026.
+# Argo CD's cache. The same Redis the game runs, by digest, from the same mirror on ECR Public (deploy/apps/redis,
+# ADR 0153): the chart's default image was last pushed in June 2026. And like the game's, it loads none of the
+# image's bundled modules: an empty, read-only folder over theirs.
 redis:
   image:
-    repository: docker.io/library/redis
+    repository: public.ecr.aws/docker/library/redis
     tag: 8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+  volumes:
+    - name: no-modules
+      emptyDir:
+        sizeLimit: 1Mi
+  volumeMounts:
+    - name: no-modules
+      mountPath: /usr/local/lib/redis/modules
+      readOnly: true
   resources:
     requests:
       cpu: 10m

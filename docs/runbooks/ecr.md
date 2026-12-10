@@ -1,7 +1,7 @@
 # Runbook: an image can't be pushed or pulled
 
 - **Alert(s):** none yet; these show up as a failed CI push, or pods in `ImagePullBackOff`.
-- **Service:** the image registries from `infra/live/_global/ecr` (ADRs 0036, 0037, 0040)
+- **Service:** the image registries from `infra/live/_global/ecr` (ADRs 0036, 0037, 0040), and ECR Public for Redis (ADR 0153)
 - **Severity:** page when a running environment can't pull its image, ticket for a failed CI push
 - **Last fired on purpose:** 2026-11-26, the destroy guard: `terragrunt run -- destroy`, the `destroy` shortcut and `run --all -- destroy` all left the `_global` units alone, and `make infra` fails when the guard is removed. Push and pull failures haven't been exercised: no images exist yet.
 
@@ -15,6 +15,7 @@ Main images (`main-<sha7>`) live in `rarebit/<service>`; PR images (`pr-<number>
 | `ImagePullBackOff` with `not found` or `manifest unknown` | The tag doesn't exist (anymore): a `pr-` image older than 7 days, a `main-` image more than 50 builds old, or a wrong tag in the deploy values |
 | `ImagePullBackOff` with `403` or `no basic auth credentials` | The node role can't pull: its IAM policy, or the image is in another account or region |
 | `ImagePullBackOff` with `no match for platform in manifest` | The image was built for one CPU architecture (amd64) and the node is another (arm64 spot capacity, say) |
+| `ImagePullBackOff` for `public.ecr.aws/docker/library/redis` with `429` or `toomanyrequests` | ECR Public's limit on anonymous pulls; with `not found`, the mirror lost the digest: [Redis's image from ECR Public](#rediss-image-from-ecr-public) |
 | `RepositoryNotFoundException` or `name unknown` on push | The service isn't in `image_services` in `infra/live/_global/shared.hcl`, which makes its main and its PR repository (`plat new-service` adds it, ADR 0102): then an apply of `_global/ecr` and of `_global/github-oidc`, so the CI roles may push to it (ADR 0039) |
 | `AccessDeniedException` on push from CI | The CI role may not push to this repository. A refused push usually fails first on `ecr:InitiateLayerUpload`, not `PutImage`. `explicit deny in a resource-based policy` means the repository policy refused it: a PR job pushing to a main repository, or a role not in its list (ADR 0040). `no identity-based policy allows` means the role's IAM policy doesn't cover the repository: a new service whose `github-oidc` unit wasn't applied yet. Otherwise the OIDC role wasn't assumed ([github-oidc runbook](github-oidc.md)) |
 | `AccessDeniedException` on `BatchDeleteImage` | The repository policy allows deletes only to `delete_principals` (ADR 0040): in a main repository, IAM users only. A person working through an assumed role, or a PR cleanup job pointed at a main repository, is refused. Main images normally go by the lifecycle rules; a person deletes one by hand as their IAM user |
@@ -22,7 +23,7 @@ Main images (`main-<sha7>`) live in `rarebit/<service>`; PR images (`pr-<number>
 
 ## Impact on players
 
-A failed pull matters only when a pod has to start: a rollout, a replaced node, a crash, or the next `plat env up`. Running pods keep running. A failed CI push blocks only that PR or merge.
+A failed pull matters only when a pod has to start: a rollout, a replaced node, a crash, or the next `plat env up`. Running pods keep running. A failed CI push blocks only that PR or merge. Redis is the one that stops the game: a Redis pod that can't start leaves every game pod unready (`GameNotReady`).
 
 ## Diagnose (first 5 minutes)
 
@@ -57,6 +58,23 @@ PR images expire 7 days after their push. Push a new commit to the PR, or re-run
 ### A push refused because the tag exists
 
 If the digest matches, nothing to fix: the image for that commit is already there. If it doesn't, stop: someone pushed different content under that tag. Find out who (CloudTrail `PutImage` events) before anything uses it.
+
+### Redis's image from ECR Public
+
+Both Redis pods, the game's (`deploy/apps/redis`) and Argo CD's cache, pull the Docker Official Image from its mirror on ECR Public, `public.ecr.aws/docker/library/redis`, pinned by digest, without logging in (ADR 0153). The node pulls it only when a Redis pod starts: an up, a replaced node, a rollout.
+
+1. Read the pull error (Diagnose). `429` or `toomanyrequests` is ECR Public's limit for anonymous pulls (1 pull a second per Region, 500 GB a month): wait and the kubelet retries. `not found` or `manifest unknown` means the mirror no longer has that digest.
+2. Check that both registries serve the pinned digest (read-only, no login; `D` is the pin's `sha256:…`):
+
+   ```bash
+   docker buildx imagetools inspect "public.ecr.aws/docker/library/redis@$D" | head -3
+   docker buildx imagetools inspect "docker.io/library/redis@$D" | head -3
+   ```
+
+3. If ECR Public stays down or lost the digest and Docker Hub has it: revert the pull request that moved Redis to ECR Public (`git revert` of its commit, through a pull request). It changes the image's registry back in `deploy/apps/redis/values.yaml` and `deploy/argocd/values.yaml` and allows Docker Hub again in the chart and both image policies, in one change; the digest stays the same. Argo CD's own values take effect at the next up (`infra/live/prod/gitops` installs Argo CD).
+4. A new Redis version: pin its digest from ECR Public, and check Docker Hub serves the same one (step 2).
+
+Redis loads none of the image's bundled modules: an empty, read-only volume covers `/usr/local/lib/redis/modules`. Its log at start has no `Module '…' loaded` line, and `MODULE LIST` shows only `vectorset`, which Redis builds in. A command such as `FT.SEARCH` or `JSON.GET` is unknown there, on purpose.
 
 ### A repository to delete
 

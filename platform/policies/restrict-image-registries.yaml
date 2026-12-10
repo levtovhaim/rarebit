@@ -1,7 +1,7 @@
 # The app namespace runs only our images and the few upstream ones we chose and pinned (ADR 0054):
 #   - ours, from an ECR registry in eu-central-1 (main or PR repositories) or from kind's local registry;
-#   - Redis, the Docker Official Image, from Docker Hub or from its mirror on ECR Public, the same digest in
-#     both (deploy/apps/redis);
+#   - Redis, the Docker Official Image, from its mirror on ECR Public, never Docker Hub (deploy/apps/redis,
+#     ADR 0153);
 #   - Postgres, CloudNativePG's image (deploy/platform/postgres), and the operator's own image, which every
 #     Postgres pod runs as an init container to copy its instance manager in.
 # An image from anywhere else is reported. Audit only. Two limits before this one may enforce (#82): the ECR
@@ -38,8 +38,7 @@ spec:
         variables.images.all(i,
           i.matches('^[0-9]{12}\\.dkr\\.ecr\\.eu-central-1\\.amazonaws\\.com/rarebit/') ||
           i.startsWith('localhost:5001/rarebit/') ||
-          i.startsWith('docker.io/library/redis:') ||
           i.startsWith('public.ecr.aws/docker/library/redis:') ||
           i.startsWith('ghcr.io/cloudnative-pg/postgresql:') ||
           i.startsWith('ghcr.io/cloudnative-pg/cloudnative-pg:'))
-      message: images come from our registries, the official Redis image (Docker Hub or ECR Public) or CloudNativePG's Postgres
+      message: images come from our registries, the official Redis image from ECR Public or CloudNativePG's Postgres
