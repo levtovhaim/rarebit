@@ -12,7 +12,8 @@ name: teardown
 #   admits main only (a repository setting): a pull request's code never reaches it. It reads through
 #   ReadOnlyAccess and removes only what's tagged Env=prod (infra/modules/github-oidc).
 # - The cluster's API answers only the operator's address: the job adds its runner's own for the run, then
-#   the cluster goes. Its access entry gives the role cluster admin (infra/modules/eks).
+#   the cluster goes. Its access entry puts the role in the Kubernetes group rarebit-teardown, whose rights are
+#   only what this teardown deletes (deploy/platform/teardown-access, ADR 0151), not cluster admin.
 # - The logs are public: before anything reads them, the job masks the cluster's allowed addresses and the
 #   names in its access entries, and Terraform's output goes to a file, not the log (platform/env.sh).
 

@@ -135,7 +135,8 @@ out="$(run_case "$quoted" "$zone" "$lb_zone" "$quoted")"
 if has "isn't a domain" && lacks '^aws '; then ok; else bad "a host with quotes: $out"; fi
 
 # down deletes the logs' volume (ADR 0139): Loki's StatefulSet, then every claim in its namespace, each waited
-# for, and a failure stops it. KC_FAILS names the kubectl call that fails.
+# for, and a failure stops it. KC_FAILS names the kubectl call that fails. With no logging namespace there's
+# nothing to delete, and the teardown's role may not ask (ADR 0151): NS_ERROR is what reading it prints.
 logs_case() {
   : >"$tmp/log"
   # shellcheck disable=SC2034,SC2329
@@ -144,6 +145,10 @@ logs_case() {
     source "$tmp/lib.sh"
     kc() {
       echo "kc $*" >>"$tmp/log"
+      if [[ "$*" == "get namespace logging"* && -n "${NS_ERROR:-}" ]]; then
+        echo "$NS_ERROR" >&2
+        return 1
+      fi
       [[ "$*" != *"${KC_FAILS:-no such call}"* ]]
     }
     (
@@ -155,10 +160,14 @@ logs_case() {
   )
 }
 out="$(logs_case)"
-if [ "$(grep '^kc ' <<<"$out" | paste -sd'|' -)" = "kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m|kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m" ] &&
+if [ "$(grep '^kc ' <<<"$out" | paste -sd'|' -)" = "kc get namespace logging -o name|kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m|kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m" ] &&
   is finished; then ok; else bad "the logs: $out"; fi
 out="$(KC_FAILS="statefulset" logs_case)"
 if lacks '^finished' && lacks 'delete pvc'; then ok; else bad "the logs, the StatefulSet's delete fails: $out"; fi
+out="$(NS_ERROR='Error from server (NotFound): namespaces "logging" not found' logs_case)"
+if has "no logging namespace" && lacks 'delete ' && is finished; then ok; else bad "the logs, no logging namespace: $out"; fi
+out="$(NS_ERROR='Unable to connect to the server: dial tcp: i/o timeout' logs_case)"
+if has "couldn't read the logging namespace" && lacks 'delete ' && lacks '^finished'; then ok; else bad "the logs, the namespace can't be read: $out"; fi
 # In down, after the services and before the wait for every volume, which a kept Postgres volume skips: the logs'
 # volume has its own wait, so it never outlives the cluster.
 line_of() { grep -nxF -- "$1" "$here/env.sh" | head -n1 | cut -d: -f1; }

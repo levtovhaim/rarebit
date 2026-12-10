@@ -225,6 +225,39 @@ spec:
     - group: monitoring.coreos.com
       kind: ServiceMonitor # their own metrics, for Prometheus
 ---
+# The nightly teardown's rights in the cluster (ADR 0151): RBAC only, for the Kubernetes group its EKS access entry
+# puts it in, in the three namespaces platform/env.sh down works in and cluster-wide. Apart from the other add-ons
+# because it writes Roles into argocd and the app namespace. deploy/test/render.sh checks that it is the project's
+# only add-on and what each Role allows.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: teardown
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: The nightly teardown's RBAC (deploy/platform/teardown-access)
+  sourceRepos:
+    - https://github.com/levtovhaim/rarebit.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+    - server: https://kubernetes.default.svc
+      namespace: rarebit
+    - server: https://kubernetes.default.svc
+      namespace: logging
+  clusterResourceWhitelist:
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+  namespaceResourceWhitelist:
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+---
 # What the platform puts into the app namespace: the namespace itself, the Postgres cluster and its scheduled
 # backup, and the Secrets External Secrets copies from SSM (prod), nothing else.
 apiVersion: argoproj.io/v1alpha1

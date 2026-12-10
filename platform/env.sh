@@ -466,6 +466,15 @@ delete_scaledobjects() {
 # every claim of the logging namespace (Loki's only) covers a StatefulSet made without that policy. The logs go
 # with the volume, as the privacy notice says.
 delete_logs() {
+  local out
+  # No logging namespace (its add-on never synced): nothing to delete. The teardown's role has rights there only
+  # in a namespace that exists (deploy/platform/teardown-access, ADR 0151), so the delete itself would be refused.
+  # Any other error stops here: a claim left behind would keep its volume after the cluster goes.
+  if ! out="$(kc get namespace logging -o name 2>&1)"; then
+    [[ $out == *NotFound* ]] || die "couldn't read the logging namespace: $out"
+    echo "  no logging namespace: no logs to delete"
+    return 0
+  fi
   kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m
   kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m
 }

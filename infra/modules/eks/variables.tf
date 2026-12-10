@@ -64,7 +64,7 @@ variable "node_count" {
 }
 
 variable "teardown_role_arn" {
-  description = "The nightly teardown's CI role (infra/modules/github-oidc, ADR 0075), given cluster admin through an access entry, or null for none."
+  description = "The nightly teardown's CI role (infra/modules/github-oidc, ADR 0075), given the Kubernetes group rarebit-teardown through an access entry (its rights: deploy/platform/teardown-access, ADR 0151), or null for none."
   type        = string
   default     = null
 

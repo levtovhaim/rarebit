@@ -188,7 +188,7 @@ for env in "${environments[@]}"; do
     assert "$id: the add-on and namespace are Kubernetes names" \
       yq -e '(.addon | test("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")) and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))' "$f"
     assert "$id: no service has the add-on's name" test ! -d "$apps/$addon"
-    assert "$id: project $project is platform, karpenter, keda, logging, rarebit-platform or policies" bash -c "[[ '$project' =~ ^(platform|karpenter|keda|logging|rarebit-platform|policies)\$ ]]"
+    assert "$id: project $project is platform, karpenter, keda, logging, rarebit-platform, policies or teardown" bash -c "[[ '$project' =~ ^(platform|karpenter|keda|logging|rarebit-platform|policies|teardown)\$ ]]"
     assert "$id: project $project allows namespace $(yq '.namespace' "$f")" bash -c \
       "yq 'select(.metadata.name == \"$project\") | .spec.destinations[].namespace' '$projects' | grep -qx \"\$(yq '.namespace' '$f')\""
     assert "$id: a chart or a folder of manifests, not both" \
@@ -941,6 +941,104 @@ assert "platform/env.sh: down deletes every kind the rarebit project allows (${h
 # And the runbook's manual teardown (docs/runbooks/eks.md), across its delete lines (ScaledObjects go on their own)
 have="$(grep -oE 'delete [a-z,]+ -l app\.kubernetes\.io/part-of=rarebit' "$root/docs/runbooks/eks.md" | cut -d' ' -f2 | tr ',' '\n' | sort -u | tr '\n' ,)"
 assert "docs/runbooks/eks.md: the manual teardown deletes every kind the rarebit project allows (${have:-none})" test -n "$have" -a "$have" = "$want"
+
+# The nightly teardown's rights in the cluster (ADR 0151): the RBAC in deploy/platform/teardown-access, for the
+# Kubernetes group the teardown role's EKS access entry puts it in (infra/modules/eks), instead of cluster admin. It
+# must allow every call platform/env.sh down makes and every delete the gitops unit's destroy makes through Helm, or
+# the nightly teardown stops half way with prod still billing; and nothing else that matters: no Secret outside
+# argocd, no exec, attach, port-forward, proxy, impersonation, escalation, token or node rights, no wildcard.
+ta="$root/deploy/platform/teardown-access"
+users="$(yq e -N 'select(.appProject == "teardown") | (filename | sub(".*/deploy/envs/"; "")) + " in " + .namespace' "$envs"/*/platform/*.yaml | sort | paste -sd, -)"
+assert "the teardown project's one add-on is prod's teardown-access, in argocd (${users:-none})" \
+  test "$users" = "prod/platform/teardown-access.yaml in argocd"
+project_lists_kinds "prod/teardown-access" teardown "$ta"/*.yaml
+group="$(sed -n 's/^ *kubernetes_groups *= *\["\([a-z0-9-]*\)"\]$/\1/p' "$root/infra/modules/eks/main.tf")"
+assert "infra/modules/eks: the teardown's access entry puts it in one Kubernetes group (${group:-none})" \
+  test -n "$group" -a "$(wc -l <<<"$group")" = 1
+roles="$(yq e -N 'select(.kind != null) | (.metadata.namespace // "-") + " " + .kind + "/" + .metadata.name + (if has("roleRef") then " -> " +
+  .roleRef.kind + "/" + .roleRef.name + " for " + (.subjects | map(.kind + "/" + .name) | join(",")) else "" end)' "$ta"/*.yaml | sort | paste -sd';' -)"
+want_roles="- ClusterRole/rarebit-teardown;- ClusterRoleBinding/rarebit-teardown -> ClusterRole/rarebit-teardown for Group/$group"
+for ns in argocd logging rarebit; do
+  want_roles+=";$ns Role/rarebit-teardown;$ns RoleBinding/rarebit-teardown -> Role/rarebit-teardown for Group/$group"
+done
+assert "teardown-access: one ClusterRole and a Role in argocd, logging and rarebit, each bound to the group $group alone (${roles:-none})" \
+  test "$roles" = "$want_roles"
+# grants: one line per grant, "<namespace, or - cluster-wide> <group>/<resource> <verb> <names, or *>" (yq e, one
+# document at a time: yq ea pairs every document's fields with every other's)
+grants="$(yq e -N 'select(.kind == "Role" or .kind == "ClusterRole") | (.metadata.namespace // "-") as $ns | .rules[] |
+  (.resourceNames // ["*"] | join(",")) as $names | .apiGroups[] as $g | .resources[] as $res | .verbs[] as $v |
+  $ns + " " + $g + "/" + $res + " " + $v + " " + $names' "$ta"/*.yaml | sort)"
+# grants_to <namespace or -> <group/resource> <verb> <name>: a grant allows that verb on that object
+grants_to() { awk -v ns="$1" -v r="$2" -v v="$3" -v n="$4" \
+  '$1 == ns && $2 == r && $3 == v && ($4 == "*" || index("," $4 ",", "," n ",")) { found = 1 } END { exit !found }' <<<"$grants"; }
+# plural <Kind>: its resource, as the API names it
+plural() { local k="${1,,}"; case "$k" in *y) echo "${k%y}ies" ;; *s) echo "${k}es" ;; *) echo "${k}s" ;; esac; }
+risky="$(awk '$3 ~ /^(\*|escalate|bind|impersonate|deletecollection)$/ || $2 ~ /^\*\// || $2 ~ /\/\*$/ ||
+  $2 ~ /^\/(nodes|nodes\/.*|pods\/.*|services\/proxy|serviceaccounts\/token)$/ || ($2 == "/pods" && $3 !~ /^(get|list|watch)$/) ||
+  ($2 == "/secrets" && $1 != "argocd") || ($3 == "create" && $2 != "postgresql.cnpg.io/backups") ||
+  ($3 ~ /^(update|patch)$/ && $2 !~ /^(\/persistentvolumes|keda\.sh\/scaledobjects|apps\/(deployments|statefulsets)\/scale|\/secrets)$/)' <<<"$grants")"
+assert "teardown-access: no wildcard, escalation, impersonation, exec, port-forward, proxy, token or node right; Secrets in argocd only; it creates only a Postgres Backup and changes only volumes, ScaledObjects, two scales and Helm's records${risky:+ (has: $(tr '\n' ';' <<<"$risky"))}" \
+  test -n "$grants" -a -z "$risky"
+# What env.sh down does (its calls, with their names taken from it where it names them). need records each call,
+# so that every grant can be checked against them after.
+missing=""
+needed=""
+need() {
+  needed+="$1 $2 $3"$'\n'
+  grants_to "$@" || missing+="${missing:+; }$*"
+}
+while IFS=/ read -r g k; do
+  for v in get list watch delete; do need rarebit "$g/$(plural "$k")" "$v" any; done
+done < <(yq 'select(.metadata.name == "rarebit") | .spec.namespaceResourceWhitelist[] | .group + "/" + .kind' "$projects")
+need rarebit keda.sh/scaledobjects patch any
+for v in get list watch delete; do need rarebit postgresql.cnpg.io/clusters "$v" rarebit-pg; done
+for v in get list watch create delete; do need rarebit postgresql.cnpg.io/backups "$v" any; done
+need rarebit /persistentvolumeclaims list any
+for v in get list patch; do need - /persistentvolumes "$v" any; done
+for name in $(grep -oE 'kc get namespace [a-z0-9-]+' "$root/platform/env.sh" | cut -d' ' -f4 | sort -u); do need - /namespaces get "$name"; done
+for name in $(grep -oE '\]=[a-z0-9-]+\.[a-z0-9.-]+|kc get crd [a-z0-9-]+\.[a-z0-9.-]+' "$root/platform/env.sh" | sed -E 's/.*[= ]//' | sort -u); do
+  need - apiextensions.k8s.io/customresourcedefinitions get "$name"
+done
+for v in get list watch delete; do need - karpenter.sh/nodepools "$v" any; need - karpenter.k8s.aws/ec2nodeclasses "$v" any; done
+need - karpenter.sh/nodeclaims list any
+while read -r kind name; do
+  need argocd "apps/${kind}s" get "$name"
+  need argocd "apps/${kind}s/scale" patch "$name"
+done < <(grep -oE 'kc -n argocd scale (statefulset|deployment) [a-z0-9-]+' "$root/platform/env.sh" | cut -d' ' -f5,6)
+for v in list watch; do need argocd /pods "$v" any; done
+for v in get list watch delete; do need logging apps/statefulsets "$v" loki; need logging /persistentvolumeclaims "$v" any; done
+assert "teardown-access: it allows every call platform/env.sh down makes in the cluster${missing:+ (not: $missing)}" test -z "$missing"
+# What Helm's uninstall of the gitops unit's two releases does: list, update and delete their records (Secrets in
+# argocd), then delete every object of each release and wait for it to go. The argocd release is the chart as
+# rendered above, but its hooks and what it keeps (its CRDs); rarebit-bootstrap is root.yaml and the cluster Secret.
+cluster_secret="$(sed -n 's/^ *name *= *"\([a-z0-9-]*\)"$/\1/p' "$root/infra/modules/gitops/main.tf" | head -n1)"
+helm_objects="$({
+  yq e -N 'select(.kind != null and (.metadata.annotations["helm.sh/hook"] // "") == "" and (.metadata.annotations["helm.sh/resource-policy"] // "") != "keep") |
+    (.metadata.namespace // "-") + " " + .apiVersion + " " + .kind + " " + .metadata.name' "$argocd_out" 2>/dev/null
+  yq e -N 'select(.kind != null) | "argocd " + .apiVersion + " " + .kind + " " + .metadata.name' "$root/deploy/argocd/root.yaml"
+  echo "argocd v1 Secret $cluster_secret"
+} | while read -r ns api kind name; do
+  g=""
+  [[ $api == */* ]] && g="${api%/*}"
+  echo "$ns $g/$(plural "$kind") $name"
+done | sort -u)"
+missing=""
+for v in get list update delete; do need argocd /secrets "$v" any; done
+while read -r ns r name; do
+  for v in get delete; do need "$ns" "$r" "$v" "$name"; done
+done <<<"$helm_objects"
+assert "teardown-access: Helm can uninstall argocd and rarebit-bootstrap ($(grep -c . <<<"$helm_objects") objects)${missing:+ (not: $missing)}" \
+  test "$(grep -c . <<<"$helm_objects")" -gt 40 -a -z "$missing"
+# And it deletes by name nothing else: a name left over after the chart drops an object is a right nobody uses.
+named="$(awk '$3 == "delete" && $4 != "*" { n = split($4, a, ","); for (i = 1; i <= n; i++) print $1 " " $2 " " a[i] }' <<<"$grants" | sort -u)"
+stale="$(comm -23 <(printf '%s\n' "$named") <(printf '%s\n' "$helm_objects"))"
+assert "teardown-access: each object it may delete by name is one of those releases'${stale:+ (not: $(tr '\n' ';' <<<"$stale"))}" \
+  test -n "$named" -a -z "$stale"
+# And it allows no call that env.sh down and Helm's uninstall don't make: each grant's namespace, resource and verb
+# is one of theirs.
+unused="$(comm -23 <(awk '{ print $1 " " $2 " " $3 }' <<<"$grants" | sort -u) <(grep . <<<"$needed" | sort -u))"
+assert "teardown-access: each right it grants is one env.sh down or Helm's uninstall uses${unused:+ (not: $(tr '\n' ';' <<<"$unused"))}" \
+  test -n "$needed" -a -z "$unused"
 
 # Where alerts go (ADR 0110) and the teardown trigger's App (ADR 0118): the parameters infra/live/_global/shared.hcl
 # names are the ones the _global/alerting and _global/teardown-trigger units write and prod's External Secrets role

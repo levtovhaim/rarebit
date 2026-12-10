@@ -1,0 +1,5 @@
+addon: teardown-access
+namespace: argocd
+appProject: teardown
+createNamespace: false
+manifests: deploy/platform/teardown-access
