@@ -125,7 +125,7 @@ They answer at these exact paths only, on the port players reach; any other path
 | Metric | Labels | Meaning |
 |---|---|---|
 | `game_rooms_active` | `type` | rooms with activity within the room TTL, read from Redis (the same on every pod) |
-| `game_rooms_overdue` | | rooms whose phase ended more than 15 s ago and that no pod has advanced, read from Redis (the same on every pod); above 0 for long, the sweepers are stuck or behind |
+| `game_rooms_overdue` | | rooms whose phase ended more than 15 s ago and that no pod has advanced, read from Redis (the same on every pod); above 0 for long, the sweepers are stuck or behind (`GameRoomsOverdue` after 5 minutes) |
 | `game_advance_lag_seconds` | | how late a room moved to its next phase, from its deadline to the sweeper advancing it (0.25 s of grace included) |
 | `game_players_connected` | | sockets on this pod (sum across pods) |
 | `game_rounds_total` | | rounds finished (not the canary's) |
