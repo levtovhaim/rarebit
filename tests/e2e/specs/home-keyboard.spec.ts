@@ -52,7 +52,7 @@ interface Box {
 async function snap(page: Page): Promise<{ visible: Box; parts: Record<string, Box> }> {
   return page.evaluate(() => {
     const vv = window.visualViewport!;
-    const box = (el: Element | null): Box => {
+    const box = (el: Element | null | undefined): Box => {
       const r = el!.getBoundingClientRect();
       return { top: r.top, bottom: r.bottom };
     };
@@ -72,19 +72,18 @@ async function snap(page: Page): Promise<{ visible: Box; parts: Record<string, B
 
 /** Every part inside the visible part, and each one below the one before it, none over another. */
 function expectInViewInOrder(s: { visible: Box; parts: Record<string, Box> }, where: string): void {
-  const names = Object.keys(s.parts);
-  for (const name of names) {
-    const b = s.parts[name];
+  for (const [name, b] of Object.entries(s.parts)) {
     expect(b.top, `${where}: the ${name} top is in view`).toBeGreaterThanOrEqual(s.visible.top - 0.5);
     expect(b.bottom, `${where}: the ${name} bottom is in view`).toBeLessThanOrEqual(s.visible.bottom + 0.5);
   }
   // The code field and its join button share a line; the rest come one under another.
-  for (const [above, below] of [
+  const pairs: Array<[string, string]> = [
     ["nickname", "create"],
     ["create", "quickplay"],
     ["quickplay", "code"],
-  ]) {
-    expect(s.parts[above].bottom, `${where}: ${above} ends before ${below} starts`).toBeLessThanOrEqual(s.parts[below].top + 0.5);
+  ];
+  for (const [above, below] of pairs) {
+    expect(s.parts[above]!.bottom, `${where}: ${above} ends before ${below} starts`).toBeLessThanOrEqual(s.parts[below]!.top + 0.5);
   }
 }
 
@@ -111,7 +110,7 @@ for (const way of ["android", "ios"] as const) {
       await expect(page.getByText("ארץ עיר לטלפון. התשובה הנדירה מנצחת.")).toBeHidden();
       await expect(nickname).toBeFocused();
       expectInViewInOrder(await snap(page), `${where}, nickname`);
-      if (height === PHONES[0].height) await checkA11y(page, `home with the keyboard up (${way})`, nickname);
+      if (height === 812) await checkA11y(page, `home with the keyboard up (${way})`, nickname);
 
       // The keyboard closes: the whole home again, how to play included.
       await closeKeyboard(page, way, height);
