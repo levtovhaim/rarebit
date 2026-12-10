@@ -37,6 +37,18 @@ exclude {
   no_run  = true
 }
 
+# A command that takes the state lock waits up to 10 minutes for it instead of failing at once (#62): a
+# person's apply and the nightly teardown can meet, and the second should wait for the first, not fail
+# halfway through a night. Terragrunt's list of the commands that lock (apply, destroy, import, plan,
+# refresh, taint, untaint and the like). Pull request plans run with -lock=false, which makes this a no-op
+# for them (ADR 0038). A lock left by a crashed run still needs force-unlock (docs/runbooks/terraform-state.md).
+terraform {
+  extra_arguments "lock_timeout" {
+    commands  = get_terraform_commands_that_need_locking()
+    arguments = ["-lock-timeout=10m"]
+  }
+}
+
 # The AWS provider for every unit. allowed_account_ids makes plan and apply stop before they touch
 # any other account, whatever credentials are active (ADR 0002). default_tags puts the same tags on
 # every resource the provider creates (CLAUDE.md → Rules, rule 6).
