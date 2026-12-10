@@ -65,13 +65,26 @@ test("the web UI: the page at any prefix, assets under any prefix, a redirect, 4
     assert.equal(await res.text(), "console.log(1)");
   }
   assert.equal((await get("/assets/font-Cd34.woff2")).headers.get("content-type"), "font/woff2");
+  for (const path of ["/recover.js", "/pr-12/recover.js"]) {
+    const res = await get(path);
+    assert.equal(res.status, 200, path);
+    assert.equal(res.headers.get("content-type"), "text/javascript; charset=utf-8");
+    assert.equal(res.headers.get("cache-control"), "no-cache", `${path}: its name never changes, so it's revalidated`);
+    assert.equal(await res.text(), "void 0");
+  }
   const redirect = await get("/pr-12?room=ABC234");
   assert.equal(redirect.status, 301);
   assert.equal(redirect.headers.get("location"), "/pr-12/");
-  for (const path of ["/assets/missing.js", "/secret.txt", "/index.html"]) {
+  for (const path of ["/assets/missing.js", "/pr-12/assets/missing.css"]) {
     const res = await get(path);
     assert.equal(res.status, 404, path);
-    assert.equal(res.headers.get("cache-control"), null, `${path}: a 404 isn't cached`);
+    assert.equal(res.headers.get("cache-control"), "no-store", `${path}: a missing asset's 404 is never stored (ADR 0147)`);
+  }
+  for (const path of ["/secret.txt", "/index.html", "/recover.json", "/assets/recover.js"]) {
+    const res = await get(path);
+    assert.equal(res.status, 404, path);
+    assert.notEqual(res.headers.get("cache-control"), "no-cache", `${path}: not the page's guard`);
+    if (!path.startsWith("/assets/")) assert.equal(res.headers.get("cache-control"), null, `${path}: a 404 isn't cached`);
   }
   for (const path of ["/assets/..", "/assets/../secret.txt", "/x/../secret.txt", "/assets/%2e%2e", "/../secret.txt"]) {
     assert.equal(await rawStatus(path), 404, path);
@@ -84,9 +97,12 @@ test("the web UI: the page at any prefix, assets under any prefix, a redirect, 4
 test("the web UI's security headers are nginx.conf's, on every response", async () => {
   const conf = readFileSync(`${repo}apps/web/nginx.conf`, "utf8");
   const fromNginx = {};
-  for (const m of conf.matchAll(/^\s*add_header\s+([A-Za-z-]+)\s+(?:"([^"]*)"|(\S+))\s+always;/gm)) fromNginx[m[1]] = m[2] ?? m[3];
+  // Every header nginx adds `always`, but Cache-Control: that one is per location, checked above.
+  for (const m of conf.matchAll(/^\s*add_header\s+([A-Za-z-]+)\s+(?:"([^"]*)"|(\S+))\s+always;/gm)) {
+    if (m[1] !== "Cache-Control") fromNginx[m[1]] = m[2] ?? m[3];
+  }
   assert.deepEqual(SECURITY_HEADERS, fromNginx);
-  for (const path of ["/", "/assets/index-Ab12.js", "/missing.txt", "/pr-12"]) {
+  for (const path of ["/", "/assets/index-Ab12.js", "/assets/missing.js", "/recover.js", "/missing.txt", "/pr-12"]) {
     const res = await get(path);
     for (const [name, value] of Object.entries(fromNginx)) assert.equal(res.headers.get(name), value, `${path}: ${name}`);
   }

@@ -96,3 +96,17 @@ spec:
             summary: "Answers in {{ $labels.namespace }} take {{ $value | humanizeDuration }} to acknowledge (p95)."
             description: "The 95th percentile of game_answer_ack_seconds has been over 250 ms for 10 minutes."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameanswerackslow
+        # Games stuck mid-round: rooms whose phase ended more than 15 s ago that no pod has moved on. A pod
+        # advancing a room pushes its deadline entry 15 s ahead, so one that late was missed, not just not
+        # reached yet (game_rooms_overdue, read from Redis at each scrape: the same on every pod, hence max).
+        # A pod that dies mid-advance leaves its rooms to the others within that 15 s; 5 minutes is the sweep
+        # not keeping up or not running. A pod without Redis reports 0 here: that's GameNotReady's (a page).
+        - alert: GameRoomsOverdue
+          expr: max by (namespace) (game_rooms_overdue) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value }} rooms in {{ $labels.namespace }} are past their deadline and not moving on."
+            description: "Rooms whose phase ended more than 15 s ago, and that no game pod has advanced, for 5 minutes: those games are stuck for their players."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/game.md#gameroomsoverdue

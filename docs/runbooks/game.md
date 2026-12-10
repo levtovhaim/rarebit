@@ -1,6 +1,6 @@
 # Runbook: game not ready, or rounds stall
 
-- **Alert(s):** [`GameNotReady`](#gamenotready) (page), [`GameConnectionsRefused`](#gameconnectionsrefused), [`GameRedisErrors`](#gamerediserrors), [`GameAddressLimited`](#gameaddresslimited), [`GameRedisMemoryHigh`](#gameredismemoryhigh) and [`GameAnswerAckSlow`](#gameanswerackslow) (tickets), from [`deploy/platform/alerts/game.yaml`](../../deploy/platform/alerts/game.yaml). The answer SLO has [its own runbook](answer-ack-slo.md), and so does [scaling](autoscaling.md).
+- **Alert(s):** [`GameNotReady`](#gamenotready) (page), [`GameConnectionsRefused`](#gameconnectionsrefused), [`GameRedisErrors`](#gamerediserrors), [`GameAddressLimited`](#gameaddresslimited), [`GameRedisMemoryHigh`](#gameredismemoryhigh), [`GameAnswerAckSlow`](#gameanswerackslow) and [`GameRoomsOverdue`](#gameroomsoverdue) (tickets), from [`deploy/platform/alerts/game.yaml`](../../deploy/platform/alerts/game.yaml). The answer SLO has [its own runbook](answer-ack-slo.md), and so does [scaling](autoscaling.md).
 - **Service:** [`catalog/game.yaml`](../../catalog/game.yaml)
 - **Severity:** page (nobody can play)
 - **Last fired on purpose:** 2026-12-01, on kind: `GameNotReady` (Redis writes paused for 200 s: both pods unready within 30 s, firing after 2 minutes, resolved when the pause ended) and `GameConnectionsRefused` (bots from a page origin the game does not allow, about 19 refused a second for 16 minutes: firing after 10 minutes). `GameRedisErrors` (Redis dropped the game's client connections every 20 s for 7 minutes under a `bots load` run: firing after 5 minutes, resolved once the drops stopped) and `GameAnswerAckSlow` (Redis paused writes 400 ms out of every 500 ms for 15 minutes under load: firing after 10 minutes, resolved within 5 minutes of the end). Before that, 2026-11-25, in the integration tests:
@@ -8,7 +8,7 @@
   - Redis dropped every client connection mid-round: the pod reconnected, finished the round, and was ready again;
   - Redis refused the publishing connection's reconnect for a while: broadcasts failed (`couldn't publish to other pods`), the round still started, readiness was 503 until the connection was back;
   - 25 deadline entries for rooms that no longer exist: the sweep removed them and the next game started on time;
-  - a drain: readiness 503 at once, `server:draining` to the connected players after the drain delay.
+  - a drain: readiness 503 at once, `server:draining` at once to the connections without a seat and to the players in rooms after the drain delay (ADR 0149).
 
 ## What it means
 
@@ -116,6 +116,8 @@ More than 3 connections a minute refused for 10 minutes, labeled with the `reaso
 
 `game_redis_errors_total` has risen for 5 minutes while the pods stay ready: Redis answers some commands and fails others, or one connection flaps. Diagnose steps 1 and 3 (the log lines `redis error`, `sweep failed`, `couldn't publish to other pods`; which pod holds which connection), then Fix by cause. A Redis that's down makes the pods unready instead, and `GameNotReady` fires.
 
+One cause that isn't a flapping Redis: `couldn't append answers to the stream` with `WRONGTYPE` on every round means `rb:answers` is a key of another type (written by hand, or by another tool on the same database). Rounds go on, and their answer events are lost (ADR 0148). Check with `redis-cli TYPE rb:answers` (expect `stream`); a key of another type holds nothing the pipeline needs, so delete it, and the next round's result creates the stream again.
+
 ### GameAddressLimited
 
 Tries refused by a per-address limit (`limit`: `joins`, `rooms` or `reports`) at more than 3 a minute for 10 minutes (ADR 0130). The limits count in Redis, per client address (an IPv6 address by its /64) and window, across every pod. Tell a script from a crowd:
@@ -144,6 +146,14 @@ Never switch to an eviction policy to make room: it would drop running games' ke
 ### GameAnswerAckSlow
 
 The p95 of answer acknowledgement has been over 250 ms for 10 minutes. The acknowledgement waits for the answer's write to Redis, not for the validator (answers are validated when the round ends), so look at Redis first: `GameRedisErrors`, Redis's own latency, the node it runs on. Then the game pods' CPU (Node.js runs on one thread, so a pod at a full core queues every event) and `game_players_connected` per pod: more players per pod than the autoscaling target means scaling lags ([autoscaling.md](autoscaling.md)). The SLO's budget-burn alert says what it costs ([answer-ack-slo.md](answer-ack-slo.md)).
+
+### GameRoomsOverdue
+
+Some rooms' phase ended more than 15 s ago and no pod has moved them on, for 5 minutes: their players see the timer run out and nothing happen. A pod advancing a room pushes its deadline entry 15 s ahead, so a room that late was missed by every pod, not just reached late. Diagnose step 2 lists the rooms and who holds their leases. Then, by what the log and the metrics show:
+- **`advancing the room failed` again and again with the same `room_id`** (Diagnose step 1): that room fails each time a pod advances it, and the next sweep tries again. It's a bug, in the engine or in that room's state. Each failure also counts in `game_redis_errors_total`, so `GameRedisErrors` fires with it. The other rooms still move on. Open an issue with the room's JSON (Diagnose step 4); its players can start a new game, and the room expires within `ROOM_TTL_SECONDS` (2 hours).
+- **`sweep failed` on every pod:** the sweep can't read Redis. See [GameRedisErrors](#gamerediserrors) and Fix.
+- **The count grows with the load**, and the p99 of `game_advance_lag_seconds` (Diagnose step 2) climbed past a few seconds before it: the sweep can't keep up. Every 200 ms each pod reads the 20 oldest rooms that are due, and a claim in Redis decides which pod advances each one, so more pods (their sweeps fall at different moments) get through more. Check scaling ([autoscaling.md](autoscaling.md)) and the pods' CPU: a pod at a full core sweeps late.
+- **A lease (`rb:lease:<CODE>`) that doesn't go away:** a pod's lease expires within 15 s, and another pod takes the room. One with no expiry (`redis-cli PTTL rb:lease:<CODE>` answers `-1`: set by hand, never by a pod) blocks every pod's claim on that room for good. Deleting that key lets the next sweep move the room on. It changes state, so a human runs it or approves the exact command: `redis-cli DEL rb:lease:<CODE>`.
 
 ## Fix
 
@@ -186,7 +196,7 @@ That ends the game for its players, so it's state-changing: in a shared environm
 
 ## Prevention
 
-- The alerts above (ADR 0100). Rooms past their deadline have no metric yet, so no alert: that needs a gauge from the sweep first.
+- The alerts above (ADR 0100), rooms past their deadline included (`GameRoomsOverdue`, on `game_rooms_overdue`).
 - The test arena kills game pods during play on every preview.
 - Per-address limits on connections, seats and rooms, counted across the pods (ADR 0130), and `GameRedisMemoryHigh` well before Redis is full.
 - Redis with `maxmemory-policy noeviction` and a `maxmemory` cap (ADR 0130); persistence and a replica are follow-ups (ADR 0019).

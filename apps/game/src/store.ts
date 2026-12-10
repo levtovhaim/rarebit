@@ -11,7 +11,7 @@
 //   rb:rooms:<type>           sorted set: room code by last activity (for the active-rooms gauge)
 //   rb:categories             the last playable-category list any pod fetched
 //   rb:ready:<pod>            written by each readiness check
-//   rb:answers                stream of scored answers, for the data pipeline
+//   rb:answers                stream of scored answers, for the data pipeline: written with each round's result (ADR 0148)
 // A room's keys expire after LOBBY_TTL_SECONDS until its game starts (and once it ends), and
 // after ROOM_TTL_SECONDS during the game, counted from the last change. The sorted sets are
 // pruned instead.
@@ -46,13 +46,26 @@ return 1`;
 // Writes the room only if nobody changed it since it was read, moves its deadline in the same
 // step (so a pod that dies between the two can't leave a room without a timer), and keeps the
 // token hashes and quick play's address hashes alive as long as the room.
-const CAS = `
+const CAS_WRITE = `
 local cur = redis.call('GET', KEYS[1])
 if cur ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 redis.call('PEXPIRE', KEYS[3], ARGV[3])
 redis.call('PEXPIRE', KEYS[4], ARGV[3])
-if ARGV[5] == '' then redis.call('ZREM', KEYS[2], ARGV[4]) else redis.call('ZADD', KEYS[2], ARGV[5], ARGV[4]) end
+if ARGV[5] == '' then redis.call('ZREM', KEYS[2], ARGV[4]) else redis.call('ZADD', KEYS[2], ARGV[5], ARGV[4]) end`;
+
+const CAS = `${CAS_WRITE}
+return 1`;
+
+// The same, and the round's answer events to the stream in that step (ADR 0148): written with the result or
+// not at all, whatever happens to the connection or the pod. ARGV[6] is a JSON array with one array per entry,
+// its fields and values in order. A stream that refuses an entry doesn't hold the round up: the room is
+// written, and the script returns the error for the caller to count.
+const CAS_RECORD = `${CAS_WRITE}
+for _, e in ipairs(cjson.decode(ARGV[6])) do
+  local added = redis.pcall('XADD', KEYS[5], 'MAXLEN', '~', ARGV[7], '*', unpack(e))
+  if type(added) == 'table' and added.err then return added.err end
+end
 return 1`;
 
 // A token for a room that exists, expiring with it: a guessed room code leaves nothing behind. A seat's
@@ -185,6 +198,12 @@ const EXPIRE_IF = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
 return 0`;
 
+/**
+ * One scored answer for the data pipeline (ADR 0148): an entry of `rb:answers`, its fields in this order. The
+ * game's README → State in Redis lists them.
+ */
+export type AnswerEvent = Record<string, string>;
+
 /** A change the game refuses: sent back to the client as its code. */
 export class GameError extends Error {
   constructor(readonly code: string) {
@@ -247,18 +266,29 @@ export function createStore(redis: Redis, opts: StoreOptions) {
      * Read, change, write if unchanged, retry if not. `change` gets the current room and returns
      * the new one, or null to leave it as it is; it may throw GameError. Returns the room as
      * written, or null when the room doesn't exist or `change` left it as it was.
+     *
+     * `record` gives the answer events to append to `rb:answers` with the room it's about to write (ADR 0148):
+     * they're written in the same Redis step as the room, so with every write that lands and with no other.
+     * One the stream refuses is counted (onError) and the room is written all the same.
      */
-    async updateRoom(code: string, change: (room: Room) => Room | null): Promise<Room | null> {
+    async updateRoom(code: string, change: (room: Room) => Room | null, record?: (next: Room) => AnswerEvent[]): Promise<Room | null> {
       for (let attempt = 0; attempt < 20; attempt++) {
         const raw = await redis.get(roomKey(code));
         if (!raw) return null;
         const next = change(JSON.parse(raw) as Room);
         if (!next) return null;
-        const written = await redis.eval(CAS, {
-          keys: [roomKey(code), DEADLINES, tokensKey(code), addressesKey(code)],
-          arguments: [raw, JSON.stringify(next), String(ttlFor(next)), code, next.deadline === null ? "" : String(next.deadline)],
-        });
-        if (written === 1) {
+        const events = record?.(next) ?? [];
+        const keys = [roomKey(code), DEADLINES, tokensKey(code), addressesKey(code)];
+        const args = [raw, JSON.stringify(next), String(ttlFor(next)), code, next.deadline === null ? "" : String(next.deadline)];
+        const written =
+          events.length === 0
+            ? await redis.eval(CAS, { keys, arguments: args })
+            : await redis.eval(CAS_RECORD, {
+                keys: [...keys, STREAM],
+                arguments: [...args, JSON.stringify(events.map((e) => Object.entries(e).flat())), String(STREAM_MAX)],
+              });
+        if (written === 1 || typeof written === "string") {
+          if (typeof written === "string") opts.onError(new Error(written), "append answers to the stream");
           void touchActive(next);
           return next;
         }
@@ -411,16 +441,6 @@ export function createStore(redis: Redis, opts: StoreOptions) {
     async sharedCategories(): Promise<CategoryInfo[] | null> {
       const raw = await redis.get(CATEGORIES);
       return raw ? (JSON.parse(raw) as CategoryInfo[]) : null;
-    },
-
-    /**
-     * Scored answers for the data pipeline. Written after the round's result, not with it: a
-     * failed append loses those entries. Room, round and player identify an entry.
-     */
-    async appendAnswers(events: Array<Record<string, string>>): Promise<void> {
-      for (const event of events) {
-        await redis.xAdd(STREAM, "*", event, { TRIM: { strategy: "MAXLEN", strategyModifier: "~", threshold: STREAM_MAX } });
-      }
     },
   };
 }

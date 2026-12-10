@@ -34,6 +34,8 @@ RUN npm ci --no-fund --no-audit
 
 COPY apps/web/tsconfig.json apps/web/vite.config.ts apps/web/index.html ./
 COPY apps/web/src/ src/
+# Copied as they are to the build's root: recover.js, the page's guard against a version mix (ADR 0147).
+COPY apps/web/public/ public/
 # The commit: 7 hex characters, with -dirty when the tree had uncommitted changes. Checked
 # before it goes into nginx's configuration.
 ARG GIT_SHA

@@ -79,7 +79,7 @@ Clients connect with `transports: ["websocket"]` to `SOCKET_PATH` (default `/soc
 | `round:results` | `{ round, letter, category, answers: [{ playerId, nickname, answer, verdict, final, points, strike }], standings, serverNow }`; each standing is `{ id, nickname, score, strikes, eliminated, left }`, those who left after everyone who stayed (ADR 0131) |
 | `answer:suggest` | `{ round, answer, suggestion }`, to the player who sent `answer` only: the list word closest to an answer that matched nothing ("did you mean …?", ADR 0050). At most one a round; a client shows it only while `answer` is still its latest answer in that round |
 | `game:end` | `{ winners: [playerId], standings }`, when the last round's results pause ends: the phase is then `ended`. A player who left during the game is never a winner (ADR 0131) |
-| `server:draining` | `{}`: reconnect (to another pod) and send `room:resume` |
+| `server:draining` | `{}`: reconnect (to another pod) and send `room:resume`. A draining pod sends it at once to a connection that holds no seat (after the reply to any request it is still serving), and to the others when the drain delay ends (ADR 0149) |
 
 **The synthetic canary's connections** (ADR 0140) say so in the handshake: `io(url, { auth: { synthetic: true } })`. A room such a connection creates is marked synthetic, and so is its rematch. Its rounds count only in `game_synthetic_rounds_total` and its rooms in `game_synthetic_rooms_total`: its answers stay out of the answers stream (and so out of rarity), out of `game_answers_total`, `game_rounds_total` and `game_rooms_created_total`, and out of the active-rooms gauge. Such a connection's answers stay out of `game_answer_ack_seconds` (the players' SLO) and get no "did you mean …?", and its `quickplay:join` is refused with `not_allowed`, so it never sits in a player's game. Everything else is the same: the limits, the filter, the rules. Any client may send the mark; it only takes its own games out of the figures.
 
@@ -109,7 +109,7 @@ Error codes:
 - **nicknames:** `bad_nickname` (2–16 Hebrew or Latin letters, digits, spaces, `-`, `_`, `'`), `nickname_blocked`, `nickname_taken`;
 - **joining:** `not_found`, `room_full`, `already_started`, `bad_token`, `not_in_room`, `too_many_joins`, `too_many_rooms`;
 - **game actions:** `not_host`, `not_enough_players`, `not_allowed`, `not_accepting`, `too_late`, `not_playing`, `not_voting`, `too_many_reports`;
-- **the server:** `draining` (reconnect elsewhere), `busy` (too many concurrent changes to one room: retry), `unavailable` (Redis failed: retry).
+- **the server:** `draining` (reconnect elsewhere; only from servers before ADR 0149, which serve every request while draining), `busy` (too many concurrent changes to one room: retry), `unavailable` (Redis failed: retry).
 
 ## Runtime endpoints
 
@@ -125,7 +125,7 @@ They answer at these exact paths only, on the port players reach; any other path
 | Metric | Labels | Meaning |
 |---|---|---|
 | `game_rooms_active` | `type` | rooms with activity within the room TTL, read from Redis (the same on every pod) |
-| `game_rooms_overdue` | | rooms whose phase ended more than 15 s ago and that no pod has advanced, read from Redis (the same on every pod); above 0 for long, the sweepers are stuck or behind |
+| `game_rooms_overdue` | | rooms whose phase ended more than 15 s ago and that no pod has advanced, read from Redis (the same on every pod); above 0 for long, the sweepers are stuck or behind (`GameRoomsOverdue` after 5 minutes) |
 | `game_advance_lag_seconds` | | how late a room moved to its next phase, from its deadline to the sweeper advancing it (0.25 s of grace included) |
 | `game_players_connected` | | sockets on this pod (sum across pods) |
 | `game_rounds_total` | | rounds finished (not the canary's) |
@@ -210,7 +210,7 @@ Environment variables, checked at startup; the process exits listing every probl
 | `RATE_LIMIT_ROOMS` | `10` | 1–100000 rooms opened (or quick-play rooms started with bots) per window, at most `RATE_LIMIT_JOINS`. The defaults leave room for a class or an office behind one address; the local stack, kind and previews raise these three, since their players and bots share one address. |
 | `RATE_LIMIT_REPORTS` | `10` | 1–100000 `player:report` tries per window (ADR 0134): reports are log lines, so a flood can't push other lines out of a pod's log |
 | `TRUSTED_PROXY_HOPS` | required | 0–5: how many proxies in front of the pod append to `X-Forwarded-For`: behind the ALB 1, behind the local stack's nginx 1, connected directly 0 (the peer address counts). No default: a wrong value behind a load balancer counts every player as the load balancer's address, and `MAX_CONNECTIONS_PER_IP` then refuses all but a few dozen per pod. |
-| `DRAIN_DELAY_SECONDS` | `15` | 0–60: how long readiness fails before players are told to reconnect |
+| `DRAIN_DELAY_SECONDS` | `15` | 0–60: how long readiness fails before players in a room are told to reconnect (those without a seat are told at once) |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `10` | 1–300: after that and the 1 s for clients to hear `server:draining`, the process gives up waiting and exits 1 |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `GIT_SHA` | `unknown` | what `/version` reports; the image sets it |
@@ -222,7 +222,23 @@ All keys start with `rb:`, with no per-environment prefix (environments get a Re
 - **Answers, votes and resume-token hashes:** small hashes beside it. Answers and votes are checked and written in one script, against Redis's clock.
 - **Quick play's address hashes** (ADR 0144): `rb:room:<code>:ip`, a hash of each seat's address salted per room, never the address, for the vote's one-vote-per-address rule. Written on `quickplay:join` and `room:resume`, kept alive by the room's compare-and-set, and deleted with the room. Private rooms have none.
 - **Timers:** every pod sweeps `rb:deadlines` every 200 ms. It takes a 15 s lease on a due room, advances it only if the room is still in the state it read, then puts the room's entry back at its real deadline or removes it. A transition happens once even when two pods race, and an entry for a room that's gone is removed by the first sweep that reaches it. The sweep needs only the command connection: with pub/sub down, a pod still advances rooms (its own players get the events; the others catch up with `room:sync`).
-- **Answer events:** every scored answer goes to the stream `rb:answers` (trimmed near 100,000 entries) for the data pipeline.
+- **Answer events** (ADR 0148): every scored answer goes to the stream `rb:answers` (trimmed near 100,000 entries) for the data pipeline, written by the same script as its round's result: with the result or not at all, even if the pod dies or Redis's connection drops. One entry per answer of a person, never a bot's (ADR 0127) or the canary's (ADR 0140), its fields in this order:
+
+  | Field | Value |
+  |---|---|
+  | `answer_id` | `<room>:<round>:<player>`: unique per answer (a player id is new for every seat). Ingest keeps one row per id, so an entry read twice is stored once. |
+  | `room` | the room's code |
+  | `room_type` | `private` or `public` |
+  | `round` | the round's number, from 1 |
+  | `category` | the category's id |
+  | `letter` | the round's letter |
+  | `player` | the seat's player id |
+  | `answer` | as stored (trimmed, spaces collapsed); empty for a blocked answer |
+  | `verdict` | `valid`, `invalid`, `empty` or `blocked`; for an answer the room voted on, `accepted` or `rejected` |
+  | `points` | the points it scored |
+  | `at` | when the round's result was written, ISO 8601 |
+
+  The stream's own entry ids are Redis's (time-based); `answer_id` is the one to deduplicate on. A stream key that refuses an entry (a key of another type) doesn't hold the round up: the result is written and `game_redis_errors_total` counts the refusal.
 - **Rate limits:** one counter per limit and client address, `rb:limit:<limit>:<address>` (`src/limits.ts`), which expires with its window.
 - **Memory:** a room's keys expire `LOBBY_TTL_SECONDS` after its last change before the game starts and after it ends, `ROOM_TTL_SECONDS` during it; plus the stream and the rate-limit counters.
 
@@ -231,9 +247,9 @@ The Redis it runs on must use `maxmemory-policy noeviction`, with a `maxmemory` 
 ## Shutdown
 
 On SIGTERM:
-1. Readiness fails, new players are refused (`draining`), and this pod stops advancing rooms (the others take over).
-2. It keeps serving connected players for `DRAIN_DELAY_SECONDS`, long enough for the readiness probe to fail and the load balancer to stop sending new connections. Rooms it was advancing finish meanwhile, or are left to other pods after 2 s.
-3. It sends `server:draining`; clients reconnect, and resume on another pod from Redis.
+1. Readiness fails, new WebSocket connections are refused, and this pod stops advancing rooms (the others take over). Connections that hold no seat (a player on the home screen, or one who just left a room) get `server:draining` at once and reconnect to another pod; one with a request in flight gets it right after the reply (ADR 0149).
+2. It keeps serving the connections still here for `DRAIN_DELAY_SECONDS`, long enough for the readiness probe to fail and the load balancer to stop sending new connections. Every request is still served: a player who creates or joins a room meanwhile gets the room, then resumes it elsewhere with everyone else. A connection that ends up without a seat (it left its room) is moved after that reply. Rooms it was advancing finish meanwhile, or are left to other pods after 2 s.
+3. It sends `server:draining` to the rest; clients reconnect, and resume on another pod from Redis.
 4. A second later it closes the sockets and Redis, and exits 0. A second SIGTERM exits at once; if closing takes longer than `SHUTDOWN_TIMEOUT_SECONDS`, it exits 1.
 
 The pod's `terminationGracePeriodSeconds` must exceed `DRAIN_DELAY_SECONDS + 1 + SHUTDOWN_TIMEOUT_SECONDS` (26 s with the defaults; 30 leaves a margin), so the process ends on its own before the kubelet's SIGKILL. WebSocket connections idle for longer than the load balancer's idle timeout are kept alive by Socket.IO's 10 s pings.
@@ -251,6 +267,7 @@ The unit tests cover:
 - the rules (scoring, strikes, elimination, the end, winners, ties, the vote, picking rounds, nicknames);
 - the filter: a table of spellings it must block and innocent text it must let through (`test/filter-cases.ts`), every word in `data/categories` as an answer, every bot name, and the list file itself;
 - config (origins included);
+- the drain's first step (`drain-move.test.ts`): connections without a seat told to move, once; seated ones and ones still waiting for a reply left alone;
 - the validator client against a fake HTTP server: retries, a 503, a validator that never answers, a body that isn't JSON; the categories cache, its fallback, an empty list, one request for many callers, no new request for 5 s after a failure;
 - the validator client's limits (`validator-load.test.ts`): the calls in flight capped, the queue refusing past its length and its budget, the slot back after a stalled body, a shed 503 retried after `Retry-After` plus jitter, retries spread by jitter with and without `Retry-After`, no retry that wouldn't fit the budget, after a timeout or after a slow 503 without `Retry-After`; the breaker opening, failing calls at once, stopping the calls in line, closing after one probe and handing the probe on, ignoring a 4xx and a timeout the queue caused; suggestions that never wait or move it; and a round whose validator never answers ending within the budget, then at once while the breaker is open.
 
@@ -259,7 +276,7 @@ The Redis tests run game servers in one process as pods:
 - a pod shut down mid-round while the other finishes the round;
 - the vote;
 - quick play across pods;
-- the drain;
+- the drain: connections without a seat moved at once, a join during the drain served, a player who leaves moved after the reply, the seated ones moved when the delay ends;
 - leftover deadline entries (more than a sweep's batch) that would otherwise block every room;
 - Redis dropping every connection mid-round;
 - the publishing connection down and refused for a while: broadcasts fail without crashing, the round still starts, readiness fails until it's back;
