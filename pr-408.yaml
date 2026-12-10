@@ -1,0 +1,9 @@
+# Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #408 runs
+# this commit, with these images (ADR 0082).
+preview:
+  sha: 795c59c7b444e9ddbb802bdbf5db28399e4a452b
+  images:
+    bots: pr-408-795c59c@sha256:ac443b9d2fc53a50fb91081dd333834c295376c0a63b95f71c70d9e60c48af88
+    game: pr-408-795c59c@sha256:47ea8e58666ecdc0e38df4e7d9e115f17f68eadf2840f0b72e9c07fa4825c53f
+    validator: pr-408-795c59c@sha256:db5b782bbed6d08fca99994ad94f1b464ba9c340d081d03db5b756a82cc52a38
+    web: pr-408-795c59c@sha256:d217e31f187c6f8ec9e8ed20e44f7358094c91a197863a34fd48bbd1ab3a634f
