@@ -41,7 +41,7 @@ mock_provider "aws" {
 
   mock_resource "aws_acm_certificate" {
     defaults = {
-      arn ="arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+      arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
       domain_validation_options = [
         {
           domain_name           = "example.com"

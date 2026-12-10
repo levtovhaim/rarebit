@@ -251,7 +251,7 @@ if [ -n "$real_domain" ] && has "^aws route53 list-hosted-zones-by-name --dns-na
 else bad "down: shared.hcl's domain ('$real_domain') isn't what unpoint_domain reads: $out"; fi
 # In down: after the check that the ALB is gone, outside the in-cluster part (a rerun without a cluster still runs
 # it), before Terraform's destroys, and only reported when it fails.
-alb_gone="$(grep -nF 'die "still there: $left.' "$here/env.sh" | head -n1 | cut -d: -f1)"
+alb_gone="$(grep -nF "die \"still there: \$left." "$here/env.sh" | head -n1 | cut -d: -f1)"
 unpoint="$(line_of '  unpoint_domain || {')"
 first_destroy="$(line_of "    destroy_unit gitops")"
 if [ -n "$alb_gone" ] && [ -n "$unpoint" ] && [ -n "$first_destroy" ] && [ "$alb_gone" -lt "$unpoint" ] &&
