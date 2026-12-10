@@ -45,6 +45,16 @@ for tool in helm kubeconform yq jq ct kube-linter untt promtool amtool; do
   command -v "$tool" >/dev/null || { echo "render.sh: needs $tool (mise install)" >&2; exit 2; }
 done
 
+# The Kubernetes version every render and every schema check takes: prod's EKS version (infra/live/prod/eks), as
+# its minor plus ".0" (the API is the same across a minor's patch releases), so a manifest that only a newer API
+# server would accept fails here, not at sync (#72). kind runs the same minor (deploy/kind/cluster.yaml, checked in
+# Part 1).
+kube_minor="$(sed -n 's/^[[:space:]]*kubernetes_version[[:space:]]*=[[:space:]]*"\(1[.][0-9][0-9]*\)".*/\1/p' "$root/infra/live/prod/eks/terragrunt.hcl")"
+[[ $kube_minor =~ ^1[.][0-9]+$ ]] || { echo "render.sh: no kubernetes_version in infra/live/prod/eks/terragrunt.hcl" >&2; exit 2; }
+kube_version="$kube_minor.0"
+# kconform <kubeconform args...>: kubeconform with that version's schemas, not the newest published ones
+kconform() { kubeconform -kubernetes-version "$kube_version" "$@"; }
+
 # What a render needs and git doesn't hold: the registry's host (it holds the account ID, ADR 0035),
 # and, for deploy/apps alone, an image tag (an environment's image-tags.yaml holds the real one).
 fake_registry=000000000000.dkr.ecr.eu-central-1.amazonaws.com
@@ -93,8 +103,8 @@ render() {
   fi
   # Our images' registry, as the services ApplicationSet passes it (global.registry, ADR 0070)
   ours "$svc" && sets+=(--set "global.registry=$fake_registry")
-  # The cluster's Kubernetes version (deploy/kind/cluster.yaml, ADR 0047), for templates that check it
-  helm template "$svc" "$chart" --kube-version 1.37.0 "${files[@]}" "${sets[@]}" "$@"
+  # The cluster's Kubernetes version (kube_version, above), for templates that check it
+  helm template "$svc" "$chart" --kube-version "$kube_version" "${files[@]}" "${sets[@]}" "$@"
 }
 
 # render_folder <env> <add-on file>: a folder add-on's manifests, as Argo CD applies them. A folder with a
@@ -105,7 +115,7 @@ render_folder() {
   dir="$root/$(yq '.manifests' "$2")"
   if [ -f "$dir/Chart.yaml" ]; then
     [ "$env" != kind ] && [ -f "$here/values-$(yq '.addon' "$2").yaml" ] && args+=(-f "$here/values-$(yq '.addon' "$2").yaml")
-    helm template "$(yq '.addon' "$2")" "$dir" --kube-version 1.37.0 -n "$(yq '.namespace' "$2")" "${args[@]}"
+    helm template "$(yq '.addon' "$2")" "$dir" --kube-version "$kube_version" -n "$(yq '.namespace' "$2")" "${args[@]}"
   else
     local m
     for m in "$dir"/*.yaml; do printf -- '---\n'; cat "$m"; done
@@ -125,6 +135,28 @@ done
 mapfile -t environments < <([ -d "$envs" ] && find "$envs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
 
 # --- Part 1: lint, render, schemas, image tags --------------------------------------------------------
+# kind runs the minor prod runs, so what passes here against prod's version is what kind's API server takes too
+mapfile -t kind_minors < <(grep -oE 'kindest/node:v1[.][0-9]+' "$root/deploy/kind/cluster.yaml" | sed 's/.*:v//' | sort -u)
+assert "deploy/kind/cluster.yaml: every node runs Kubernetes $kube_minor, prod's version (found: ${kind_minors[*]:-none})" \
+  test "${kind_minors[*]:-}" = "$kube_minor"
+# The schemas are the cluster's: a Pod with a container field that Kubernetes added after 1.37 (hostCgroupNamespace,
+# in the newest published schemas) is refused. When prod moves to a version that has it, pick a newer field again
+# (diff that version's pod-v1.json with master's in yannh/kubernetes-json-schema).
+cat >"$tmp/newer-field.yaml" <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: newer-field
+spec:
+  containers:
+    - name: app
+      image: example.invalid/app@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      hostCgroupNamespace: false
+EOF
+assert "kubeconform checks against Kubernetes $kube_version: it refuses a field only a newer version has" \
+  bash -c 'out="$(kubeconform -kubernetes-version "$1" -strict -summary -cache "$2" "$3" 2>&1)" && exit 1; grep -q hostCgroupNamespace <<<"$out"' \
+  _ "$kube_version" "${KUBECONFORM_CACHE:-$tmp}" "$tmp/newer-field.yaml"
+
 assert "helm lint --strict (with the game's values)" \
   helm lint --strict "$chart" -f "$apps/game/values.yaml" --set "global.registry=$fake_registry" --set-string "image.tag=$fake_tag"
 
@@ -135,7 +167,7 @@ check_render() {
   if render "$svc" "$env" >"$out" 2>"$out.err"; then
     pass=$((pass + 1))
     renders+=("$id")
-    assert "$id passes kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$out"
+    assert "$id passes kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$out"
   else
     bad "$id renders: $(grep -m1 -v '^$' "$out.err")"
   fi
@@ -208,7 +240,7 @@ for env in "${environments[@]}"; do
       # rendered first, as Argo CD renders it, with the values a bootstrap writes for it (render_folder).
       out="$tmp/folder_${env}_$addon.yaml"
       if render_folder "$env" "$f" >"$out" 2>"$out.err"; then
-        assert "$id: its manifests pass kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
+        assert "$id: its manifests pass kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
           -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
           -skip postgresql.cnpg.io/v1/Cluster,external-secrets.io/v1/ClusterSecretStore "$out"
       else
@@ -365,7 +397,7 @@ helm_fetch() { # helm_fetch <out> <release> <chart> <repository> <version> <name
   local try from=("$3" --repo "$4")
   [[ $4 == https://* ]] || from=("oci://$4/$3")
   for try in 1 2 3; do
-    helm template "$2" "${from[@]}" --version "$5" --kube-version 1.37.0 -n "$6" -f "$7" >"$1" 2>"$1.err" && return 0
+    helm template "$2" "${from[@]}" --version "$5" --kube-version "$kube_version" -n "$6" -f "$7" >"$1" 2>"$1.err" && return 0
     [ "$try" = 3 ] || sleep $((try * 5))
   done
   return 1
@@ -764,7 +796,7 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
         then . + {additionalProperties: false} else . end)' >"$tmp/schemas/argoproj.io/${kind,,}_v1alpha1.json"
   done
   assert_shown "deploy/argocd: root.yaml and apps/ pass kubeconform, with Argo CD's own schemas" \
-    kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
+    kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
     -schema-location "$tmp/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     "$root/deploy/argocd/root.yaml" "$root"/deploy/argocd/apps/*.yaml
 else
@@ -876,7 +908,7 @@ preview_chart="$root/deploy/preview"
 preview_render() { # preview_render [namespace] [helm args...]
   local ns=${1:-pr-12}
   shift || true
-  helm template preview "$preview_chart" --kube-version 1.37.0 -n "$ns" --set-string number=12 \
+  helm template preview "$preview_chart" --kube-version "$kube_version" -n "$ns" --set-string number=12 \
     --set-string origin=http://pr-12.preview.localhost:8090 "$@"
 }
 assert "deploy/preview: helm lint --strict" helm lint --strict "$preview_chart" --set-string number=12 --set-string origin=http://pr-12.preview.localhost:8090
@@ -884,7 +916,7 @@ preview_out="$tmp/preview-base.yaml"
 if preview_render >"$preview_out" 2>"$preview_out.err"; then
   pass=$((pass + 1))
   pq() { yq ea -e "$1" "$preview_out" >/dev/null 2>&1; }
-  assert "deploy/preview passes kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
+  assert "deploy/preview passes kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
     -skip postgresql.cnpg.io/v1/Cluster "$preview_out"
   assert "deploy/preview: namespace pr-12, restricted Pod Security enforced" \
     pq 'select(.kind == "Namespace") | ((.metadata.name == "pr-12") and (.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"))'
