@@ -505,7 +505,9 @@ down() {
     elif gitops_gone; then
       echo "  kubectl can't get in, and the gitops unit is already destroyed, so the in-cluster cleanup ran: on to the cluster" >&2
     else
-      die "the cluster doesn't answer: is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)"
+      # kubectl's own error is just above: a timeout (the address), or Forbidden (the nightly teardown's rights,
+      # deploy/platform/teardown-access, ADR 0151)
+      die "kubectl can't get in: is RAREBIT_ADMIN_CIDR still your address, or, in the nightly teardown, did the add-on teardown-access sync? (runbook: kubectl times out; Forbidden from kubectl or Helm)"
     fi
   fi
   if [ "$incluster" = 1 ]; then

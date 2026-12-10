@@ -178,6 +178,12 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   kubectl -n teardown-trigger logs -f job/check-<the number it printed>   # ready: the App can start teardown.yml on main (check only, nothing started)
   kubectl -n teardown-trigger delete job check-<the number>
   ```
+- **The teardown's rights in the cluster** (ADR 0151): `kubectl -n argocd get application teardown-access` shows `Synced` and `Healthy`. Without it, tonight's teardown gets `Forbidden` at its first `kubectl` call (Roll back or escalate). Its group can't read the app's Secrets or exec into a pod; both lines must print `no`:
+
+  ```bash
+  kubectl auth can-i get secrets -n rarebit --as=check --as-group=rarebit-teardown
+  kubectl auth can-i create pods/exec -n argocd --as=check --as-group=rarebit-teardown
+  ```
 
 ## The nightly trigger
 
