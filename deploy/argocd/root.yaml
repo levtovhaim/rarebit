@@ -14,6 +14,11 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: argocd
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-root
   # Only what deploy/argocd/apps holds: no workloads, no secrets, nothing outside argocd.
   clusterResourceWhitelist: []
   namespaceResourceWhitelist:

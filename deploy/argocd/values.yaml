@@ -37,6 +37,11 @@ configs:
     # No shell into pods from the UI, no anonymous access: changes come from git, and so do their reviews.
     exec.enabled: false
     users.anonymous.enabled: false
+    # Each sync runs as its project's own ServiceAccount, not as the controller (ADR 0156): the accounts and their
+    # rules are in extraObjects, below, and each project names its own (destinationServiceAccounts). A sync that
+    # needs a kind its account lacks fails with Forbidden, and only that Application's; to switch back while a rule
+    # is fixed, set this to "false" in argocd-cm (docs/runbooks/eks.md).
+    application.sync.impersonation.enabled: "true"
 
 # Argo CD's cache. The same Redis the game runs, by digest (deploy/apps/redis): the chart's default image
 # was last pushed in June 2026.
@@ -340,3 +345,461 @@ extraObjects:
           ports:
             - port: 8081
               protocol: TCP
+  # Sync impersonation (ADR 0156): one ServiceAccount per AppProject, which Argo CD's controller impersonates to sync
+  # that project's Applications (application.sync.impersonation.enabled, configs.cm above), so a sync can write only
+  # the kinds its project allows, whatever the controller itself may. Each project names its own account in
+  # destinationServiceAccounts (deploy/argocd/apps/projects.yaml, root.yaml), and deploy/test/render.sh checks that
+  # every kind each project renders is in its account's rules.
+  #   - The rules name kinds, cluster-wide: the project's destinations still limit the namespaces, as before, and
+  #     RBAC adds the limit on kinds. Never a wildcard.
+  #   - Writing a Role or a binding takes either every permission it grants, or escalate and bind. karpenter, keda
+  #     and logging get those only for the roles their charts make or bind, by name (their syncs are server-side
+  #     applies, which carry the name even on create). platform's charts make dozens, so platform gets them for
+  #     any role: it can grant itself anything, as the controller can.
+  #   - Accounts only the controller uses: no pod mounts their tokens.
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-root
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: argocd-sync-root
+      namespace: argocd
+    rules:
+      - apiGroups: [argoproj.io]
+        resources: [appprojects, applicationsets]
+        verbs: [get, list, watch, create, update, patch, delete]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: argocd-sync-root
+      namespace: argocd
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: argocd-sync-root
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-root
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-platform
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-platform
+    rules:
+      - apiGroups: [""]
+        resources: [namespaces]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apiextensions.k8s.io]
+        resources: [customresourcedefinitions]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [admissionregistration.k8s.io]
+        resources: [mutatingwebhookconfigurations, validatingwebhookconfigurations]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterrolebindings, clusterroles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [networking.k8s.io]
+        resources: [ingressclasses]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [elbv2.k8s.aws]
+        resources: [ingressclassparams]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [external-secrets.io]
+        resources: [clustersecretstores]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [""]
+        resources: [configmaps, secrets, serviceaccounts, services]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apps]
+        resources: [deployments]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [batch]
+        resources: [cronjobs]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [external-secrets.io]
+        resources: [externalsecrets]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [monitoring.coreos.com]
+        resources: [alertmanagers, prometheuses, prometheusrules, servicemonitors]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [networking.k8s.io]
+        resources: [networkpolicies]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [policy]
+        resources: [poddisruptionbudgets]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [rolebindings, roles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterroles, roles]
+        verbs: [bind, escalate]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-platform
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-platform
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-platform
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-karpenter
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-karpenter
+    rules:
+      - apiGroups: [""]
+        resources: [namespaces]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apiextensions.k8s.io]
+        resources: [customresourcedefinitions]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterrolebindings, clusterroles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [karpenter.sh]
+        resources: [nodepools]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [karpenter.k8s.aws]
+        resources: [ec2nodeclasses]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apps]
+        resources: [deployments]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [""]
+        resources: [serviceaccounts, services]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [policy]
+        resources: [poddisruptionbudgets]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [rolebindings, roles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterroles]
+        verbs: [bind, escalate]
+        resourceNames: [karpenter, karpenter-admin, karpenter-core]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [roles]
+        verbs: [bind, escalate]
+        resourceNames: [karpenter, karpenter-dns]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-karpenter
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-karpenter
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-karpenter
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-keda
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-keda
+    rules:
+      - apiGroups: [""]
+        resources: [namespaces]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apiextensions.k8s.io]
+        resources: [customresourcedefinitions]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterrolebindings, clusterroles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [admissionregistration.k8s.io]
+        resources: [validatingwebhookconfigurations]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apiregistration.k8s.io]
+        resources: [apiservices]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apps]
+        resources: [deployments]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [""]
+        resources: [serviceaccounts, services]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [rolebindings, roles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [monitoring.coreos.com]
+        resources: [servicemonitors]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [policy]
+        resources: [poddisruptionbudgets]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterroles]
+        verbs: [bind, escalate]
+        resourceNames: [keda-operator, keda-operator-external-metrics-reader, keda-operator-minimal-cluster-role, keda-operator-webhook]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterroles]
+        verbs: [bind]
+        resourceNames: ["system:auth-delegator"]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [roles]
+        verbs: [bind, escalate]
+        resourceNames: [keda-operator-certs]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [roles]
+        verbs: [bind]
+        resourceNames: [extension-apiserver-authentication-reader]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-keda
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-keda
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-keda
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-logging
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-logging
+    rules:
+      - apiGroups: [""]
+        resources: [namespaces]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apps]
+        resources: [deployments, statefulsets]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [""]
+        resources: [configmaps, serviceaccounts, services]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [rolebindings, roles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [networking.k8s.io]
+        resources: [networkpolicies]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [monitoring.coreos.com]
+        resources: [servicemonitors]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [roles]
+        verbs: [bind, escalate]
+        resourceNames: [alloy]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-logging
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-logging
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-logging
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-rarebit-platform
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-rarebit-platform
+    rules:
+      - apiGroups: [""]
+        resources: [namespaces]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [postgresql.cnpg.io]
+        resources: [clusters, scheduledbackups]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [external-secrets.io]
+        resources: [externalsecrets]
+        verbs: [get, list, watch, create, update, patch, delete]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-rarebit-platform
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-rarebit-platform
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-rarebit-platform
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-policies
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-policies
+    rules:
+      - apiGroups: [policies.kyverno.io]
+        resources: [validatingpolicies]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [admissionregistration.k8s.io]
+        resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+        verbs: [get, list, watch, create, update, patch, delete]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-policies
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-policies
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-policies
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-rarebit
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-rarebit
+    rules:
+      - apiGroups: [apps]
+        resources: [deployments]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [batch]
+        resources: [jobs]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [""]
+        resources: [serviceaccounts, services]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [networking.k8s.io]
+        resources: [ingresses]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [policy]
+        resources: [poddisruptionbudgets]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [monitoring.coreos.com]
+        resources: [servicemonitors]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [keda.sh]
+        resources: [scaledobjects]
+        verbs: [get, list, watch, create, update, patch, delete]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-rarebit
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-rarebit
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-rarebit
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-previews-base
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-previews-base
+    rules:
+      - apiGroups: [""]
+        resources: [namespaces]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [""]
+        resources: [limitranges, resourcequotas, secrets]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [networking.k8s.io]
+        resources: [ingresses, networkpolicies]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [postgresql.cnpg.io]
+        resources: [clusters]
+        verbs: [get, list, watch, create, update, patch, delete]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-previews-base
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-previews-base
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-previews-base
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-previews
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-previews
+    rules:
+      - apiGroups: [apps]
+        resources: [deployments]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [batch]
+        resources: [jobs]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [""]
+        resources: [serviceaccounts, services]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [policy]
+        resources: [poddisruptionbudgets]
+        verbs: [get, list, watch, create, update, patch, delete]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-previews
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-previews
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-previews
+        namespace: argocd
