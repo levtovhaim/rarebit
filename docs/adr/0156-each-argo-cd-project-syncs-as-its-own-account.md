@@ -9,7 +9,7 @@ Part of #78's access hardening. Builds on [0051](0051-argo-cd-deploys-each-envir
 ## Context
 
 - **Every sync runs as the application controller,** whose ClusterRole (the chart's) is `*` on `*`. The AppProjects limit what each project may deploy and where, but Argo CD enforces that itself: the API server sees one identity that may do anything, for every project.
-- **Argo CD can impersonate** (since 2.13; we run 3.6.3). With `application.sync.impersonation.enabled` in `argocd-cm`, each sync's writes run as the ServiceAccount the Application's project names for its destination (`destinationServiceAccounts`). That covers apply, prune, hooks and an Application's cascading delete. The controller still reads the cluster with its own account, for its cache.
+- **Argo CD can impersonate** (a beta feature since 3.5; we run 3.6.3). With `application.sync.impersonation.enabled` in `argocd-cm`, each sync's writes run as the ServiceAccount the Application's project names for its destination (`destinationServiceAccounts`). Its documentation lists creating, updating and pruning objects, the deletes of an Application's finalizer, and actions from the UI. An Application whose project names no account for its destination fails its sync: Argo CD doesn't fall back to the controller unless told to (`application.sync.impersonation.enforced`, on by default). The controller still reads the cluster with its own account, for its cache.
 - **The projects and what they write** (prod's Applications on 2026-12-10, and `make deploy`'s renders):
   - `root`: AppProjects and ApplicationSets, in `argocd`;
   - `platform`, `karpenter`, `keda`, `logging`: the add-ons, with CRDs, webhooks, and their controllers' roles and bindings;

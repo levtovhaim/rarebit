@@ -497,7 +497,11 @@ extraObjects:
       - apiGroups: [rbac.authorization.k8s.io]
         resources: [clusterroles]
         verbs: [bind, escalate]
-        resourceNames: [karpenter, karpenter-admin, karpenter-core]
+        resourceNames: [karpenter, karpenter-core]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterroles]
+        verbs: [escalate] # aggregated into admin, bound by no binding of Karpenter's
+        resourceNames: [karpenter-admin]
       - apiGroups: [rbac.authorization.k8s.io]
         resources: [roles]
         verbs: [bind, escalate]
@@ -787,9 +791,6 @@ extraObjects:
         verbs: [get, list, watch, create, update, patch, delete]
       - apiGroups: [""]
         resources: [serviceaccounts, services]
-        verbs: [get, list, watch, create, update, patch, delete]
-      - apiGroups: [policy]
-        resources: [poddisruptionbudgets]
         verbs: [get, list, watch, create, update, patch, delete]
   - apiVersion: rbac.authorization.k8s.io/v1
     kind: ClusterRoleBinding

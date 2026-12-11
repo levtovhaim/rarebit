@@ -39,8 +39,9 @@ mapfile -t projects < <(yq ea -N 'select(.kind == "AppProject" and .metadata.nam
 # 1. On, and one account per project.
 [ "$(yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "argocd-cm") | .data["application.sync.impersonation.enabled"]' "$argocd")" = true ] ||
   problem 'argocd-cm: application.sync.impersonation.enabled is not "true"'
-got="$(yq ea -N 'select(.kind == "AppProject") | .metadata.name as $p | .spec.destinationServiceAccounts[]? |
-  $p + " " + .server + " " + .namespace + " " + .defaultServiceAccount' "$@" | LC_ALL=C sort)"
+# shellcheck disable=SC2016 # jq's own syntax
+got="$(yq ea -N -o=json -I=0 'select(.kind == "AppProject")' "$@" |
+  jq -r '.metadata.name as $p | .spec.destinationServiceAccounts[]? | "\($p) \(.server) \(.namespace) \(.defaultServiceAccount)"' | LC_ALL=C sort)"
 want="$(for p in "${projects[@]}"; do echo "$p https://kubernetes.default.svc * argocd:argocd-sync-$p"; done | LC_ALL=C sort)"
 differ "each AppProject's destinationServiceAccounts" "$want" "$got"
 
@@ -64,31 +65,36 @@ want="$(for p in "${projects[@]}"; do
   fi
 done | LC_ALL=C sort)"
 differ "the sync accounts, their roles and bindings in Argo CD's chart" "$want" "$got"
-mapfile -t files < <(awk '$2 !~ /^\+/ {print $2}' "$list" | LC_ALL=C sort -u)
-[ "${#files[@]}" -gt 0 ] || problem "no rendered file in $list"
-missing="$(for f in "${files[@]}"; do [ -s "$f" ] || echo "$f"; done | paste -sd, -)"
-[ -z "$missing" ] || problem "rendered files missing or empty: $missing"
-others="$(yq ea -N 'select((.kind == "RoleBinding" or .kind == "ClusterRoleBinding") and
-  ([.subjects[]? | select((.name // "") | test("^argocd-sync-"))] | length > 0)) | .kind + " " + .metadata.name' "${files[@]}" | LC_ALL=C sort -u | paste -sd, -)"
+# Every object of every render, as one JSON line each with its project: a List's items one by one, as Argo CD
+# applies them, and Helm's tests left out (Argo CD runs none).
+while read -r p f; do
+  [ -n "$p" ] || continue
+  if [ "$f" = +namespaces ]; then
+    printf '{"p":"%s","o":{"apiVersion":"v1","kind":"Namespace","metadata":{"name":""}}}\n' "$p"
+    continue
+  fi
+  [ -s "$f" ] || { problem "project $p: rendered file missing or empty: $f"; continue; }
+  # shellcheck disable=SC2016 # jq's own syntax
+  yq ea -N -o=json -I=0 'select(.kind != null)' "$f" | jq -c --arg p "$p" '(if .kind == "List" then .items[] else . end) |
+    select(((.metadata.annotations["helm.sh/hook"] // "") | test("test")) | not) | {p: $p, o: .}'
+done <"$list" >"$tmp/objects.json"
+[ -s "$tmp/objects.json" ] || problem "no rendered object in $list"
+yq ea -N -o=json -I=0 'select(.kind != null)' "$argocd" | jq -c '{p: "", o: .}' >"$tmp/argocd.json"
+# shellcheck disable=SC2016 # jq's own syntax
+others="$(jq -r '.o | select((.kind == "RoleBinding" or .kind == "ClusterRoleBinding") and
+  ([.subjects[]? | select((.name // "") | test("^argocd-sync-"))] | length > 0)) | "\(.kind) \(.metadata.name)"' "$tmp/objects.json" | LC_ALL=C sort -u | paste -sd, -)"
 [ -z "$others" ] || problem "a render binds a sync account: $others"
-users="$(yq ea -N 'select([.. | select(tag == "!!map" and has("serviceAccountName")) | .serviceAccountName | select(tag == "!!str")] |
-  any_c(test("^argocd-sync-"))) | .kind + " " + .metadata.name' "$argocd" "${files[@]}" | LC_ALL=C sort -u | paste -sd, -)"
+# shellcheck disable=SC2016 # jq's own syntax
+users="$(jq -r '.o | select([.. | objects | .serviceAccountName? | strings] | any(test("^argocd-sync-"))) | "\(.kind) \(.metadata.name)"' \
+  "$tmp/argocd.json" "$tmp/objects.json" | LC_ALL=C sort -u | paste -sd, -)"
 [ -z "$users" ] || problem "a workload runs as a sync account: $users"
 
 # 3. The rules, against the renders. Each object a project's Applications sync, as group/plural (a kind's plural:
 #    lower case, y to ies, s, x, ch and sh take es, IngressClassParams is its own).
-while read -r p f; do
-  [ -n "$p" ] || continue
-  if [ "$f" = +namespaces ]; then
-    printf '{"p":"%s","v":"v1","k":"Namespace","n":"","rk":"","rn":""}\n' "$p"
-    continue
-  fi
-  P="$p" yq ea -N -o=json -I=0 'select(.kind != null and ((.metadata.annotations["helm.sh/hook"] // "") | test("test") | not)) |
-    {"p": strenv(P), "v": .apiVersion, "k": .kind, "n": (.metadata.name // ""), "rk": (.roleRef.kind // ""), "rn": (.roleRef.name // "")}' "$f"
-done <"$list" >"$tmp/objects.json"
 yq ea -N -o=json -I=0 'select((.kind == "Role" or .kind == "ClusterRole") and ((.metadata.name // "") | test("^argocd-sync-")))' "$argocd" >"$tmp/roles.json"
 # shellcheck disable=SC2016 # jq's own syntax
 jq -n -r --slurpfile objects "$tmp/objects.json" --slurpfile roles "$tmp/roles.json" '
+  ($objects | map({p, v: .o.apiVersion, k: .o.kind, n: (.o.metadata.name // ""), rk: (.o.roleRef.kind // ""), rn: (.o.roleRef.name // "")})) as $objects |
   def plural: ascii_downcase | if . == "ingressclassparams" then . elif test("y$") then sub("y$"; "ies")
     elif test("(s|x|ch|sh)$") then . + "es" else . + "s" end;
   def group: if (.v | contains("/")) then (.v | split("/")[0]) else "" end;

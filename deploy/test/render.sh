@@ -1057,15 +1057,53 @@ assert_shown "deploy/platform/teardown-trigger: the script's tests (deploy/test/
 # kinds that project's renders hold (deploy/test/sync-accounts.sh). The renders, by project: each environment's
 # add-ons by their appProject (and the namespace Argo CD creates for one), its services (rarebit; a preview's,
 # previews), a preview's base (previews-base), and deploy/argocd/apps (root).
+# An add-on's chart is rendered again here as Argo CD renders it on a running cluster: with its crds/ folder (which
+# helm template leaves out), and with the API versions of every CRD the environment's add-ons bring, so a template
+# that checks for one (.Capabilities) renders too. Each chart is pulled once.
+sync_charts="$tmp/sync-charts"
+mkdir -p "$sync_charts"
+sync_chart() { # sync_chart <add-on file> <out> [helm template args...]: the chart as Argo CD renders it
+  local f=$1 out=$2 name repo version dir try from
+  shift 2
+  name="$(yq '.chart.name' "$f")" repo="$(yq '.chart.repoURL' "$f")" version="$(yq '.chart.version' "$f")"
+  dir="$sync_charts/$name-$version"
+  from=("$name" --repo "$repo")
+  [[ $repo == https://* ]] || from=("oci://$repo/$name")
+  for try in 1 2 3; do
+    [ -d "$dir/$name" ] && break
+    rm -rf "$dir" && helm pull "${from[@]}" --version "$version" --untar -d "$dir" >"$out.err" 2>&1 && break
+    [ "$try" = 3 ] || sleep $((try * 5))
+  done
+  [ -d "$dir/$name" ] || return 1
+  helm template "$(yq '.addon' "$f")" "$dir/$name" --kube-version 1.37.0 -n "$(yq '.namespace' "$f")" --include-crds \
+    -f "$root/deploy/platform/$(yq '.addon' "$f")/values.yaml" "$@" >"$out" 2>"$out.err"
+}
 sync_list="$tmp/sync-projects.txt"
 for env in "${environments[@]}"; do
+  # First every chart with its CRDs, then again with the API versions they and the folders' CRDs serve.
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] && [ "$(yq 'has("chart")' "$f")" = true ] || continue
+    sync_chart "$f" "$tmp/crds_${env}_$(yq '.addon' "$f").yaml" ||
+      bad "$env/$(yq '.addon' "$f"): its chart renders with its CRDs: $(grep -m1 -v '^$' "$tmp/crds_${env}_$(yq '.addon' "$f").yaml.err")"
+  done
+  served=()
+  # shellcheck disable=SC2016 # jq's own syntax
+  mapfile -t served < <(cat "$tmp"/crds_"${env}"_*.yaml "$tmp"/folder_"${env}"_*.yaml 2>/dev/null | yq ea -N -o=json -I=0 'select(.kind == "CustomResourceDefinition")' |
+    jq -r '.spec as $s | $s.versions[] | select(.served) | "--api-versions=\($s.group)/\(.name)/\($s.names.kind)"' | LC_ALL=C sort -u)
   for f in "$envs/$env"/platform/*.yaml; do
     [ -e "$f" ] || continue
     addon="$(yq '.addon' "$f")"
     project="$(yq '.appProject' "$f")"
-    for out in "$tmp/addon_${env}_$addon.yaml" "$tmp/folder_${env}_$addon.yaml"; do
-      [ -e "$out" ] && echo "$project $out"
-    done
+    if [ "$(yq 'has("chart")' "$f")" = true ]; then
+      out="$tmp/sync_${env}_$addon.yaml"
+      if sync_chart "$f" "$out" "${served[@]}"; then
+        echo "$project $out"
+      else
+        bad "$env/$addon: its chart renders with the cluster's CRDs served: $(grep -m1 -v '^$' "$out.err")"
+      fi
+    elif [ -e "$tmp/folder_${env}_$addon.yaml" ]; then
+      echo "$project $tmp/folder_${env}_$addon.yaml"
+    fi
     [ "$(yq '.createNamespace' "$f")" = true ] && echo "$project +namespaces"
   done
   for svc in "${services[@]}"; do
