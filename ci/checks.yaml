@@ -45,6 +45,8 @@ checks:
     # The render test checks the ExternalSecrets read the alerting and teardown trigger parameters named there
     # (ADRs 0110, 0118)
     - infra/live/_global/shared.hcl
+    # The render test renders and validates against the Kubernetes version prod's cluster runs (#72)
+    - infra/live/prod/eks/terragrunt.hcl
     # The render test checks the teardown trigger runs on the workflow's own schedule (ADR 0118)
     - .github/workflows/teardown.yml
     # The render test checks the teardown trigger runs the game's own runtime image (ADR 0118)
