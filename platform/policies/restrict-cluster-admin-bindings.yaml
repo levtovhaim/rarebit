@@ -1,0 +1,47 @@
+# No new binding to the cluster-admin ClusterRole, cluster-wide or in a namespace (ADR 0157). cluster-admin is every
+# permission there is: a binding to it, made by a chart, an add-on or by hand, would outrank every other guard here
+# (the AppProjects, the fences, the other policies). The only bindings allowed are the ones the platform itself makes,
+# each matched by its name and its exact subjects, so a changed subject on one of them is refused like a new binding:
+#   - cluster-admin            Kubernetes' own, to the system:masters group (the API server recreates it at start);
+#   - eks:addon-cluster-admin  EKS's, to the user that installs its managed add-ons (EKS);
+#   - kubeadm:cluster-admins   kubeadm's, to the group of kind's admin kubeconfig (kind).
+# Kyverno doesn't see kube-system or its own namespace (its resource filters and webhook selector): make deploy refuses
+# any rendered binding to cluster-admin, those namespaces included (deploy/test/render.sh).
+# Audit first (ADR 0054): Deny once its reports show no failure on kind and prod.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: restrict-cluster-admin-bindings
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [clusterrolebindings, rolebindings]
+  # Only bindings to cluster-admin reach the policy: a RoleBinding can name the ClusterRole too.
+  matchConditions:
+    - name: binds-cluster-admin
+      expression: object.roleRef.kind == "ClusterRole" && object.roleRef.name == "cluster-admin"
+  variables:
+    # Each subject as kind:name. The allowed ones are a User or a Group, which have no namespace.
+    - name: subjects
+      expression: >-
+        has(object.subjects) ? object.subjects.map(s, s.kind + ":" + s.name) : []
+    - name: allowed
+      expression: >-
+        object.kind == "ClusterRoleBinding" && (
+          (object.metadata.name == "cluster-admin" && variables.subjects == ["Group:system:masters"]) ||
+          (object.metadata.name == "eks:addon-cluster-admin" && variables.subjects == ["User:eks:addon-manager"]) ||
+          (object.metadata.name == "kubeadm:cluster-admins" && variables.subjects == ["Group:kubeadm:cluster-admins"]))
+  validations:
+    - expression: variables.allowed
+      messageExpression: >-
+        "no binding to cluster-admin (" + object.kind + " " + object.metadata.name + "): bind a role with only the
+        permissions needed (ADR 0157)"
