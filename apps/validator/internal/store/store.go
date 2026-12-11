@@ -93,6 +93,11 @@ func Connect(ctx context.Context, url string) (*pgx.Conn, error) {
 	return pgx.ConnectConfig(ctx, cfg)
 }
 
+// User is the database role the pool connects as, from the URL (not the password).
+func (s *Store) User() string {
+	return s.pool.Config().ConnConfig.User
+}
+
 // Close waits for borrowed connections to come back, then closes them all.
 func (s *Store) Close() {
 	s.pool.Close()

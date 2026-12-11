@@ -42,6 +42,9 @@ const (
 	readyTimeout   = time.Second
 	migrateTimeout = 5 * time.Minute
 	closeTimeout   = 3 * time.Second
+	// roleWait bounds the wait for the reader role, out of migrateTimeout: CloudNativePG creates it within
+	// seconds of the database accepting connections.
+	roleWait = 2 * time.Minute
 )
 
 func main() {
@@ -99,6 +102,8 @@ func serve(ctx context.Context, stopSignals func(), cfg config.Config, log *slog
 	if err != nil {
 		return err
 	}
+	// The role it reads as: the read-only one in every environment (ADR 0155), never migrate's owner.
+	log.Info("database pool", "db_user", db.User(), "max_conns", cfg.DBMaxConns)
 	// After Run, in-flight requests are done with their connections. Closing the pool waits for
 	// pgx to finish closing broken connections (up to 15 s against an unresponsive server), and
 	// the process exits right after anyway, so don't let it eat the pod's grace period.
@@ -162,6 +167,15 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 		_ = conn.Close(closeCtx)
 	}()
 
+	if cfg.ReaderRole != "" {
+		err := migrate.WaitForRole(ctx, conn, cfg.ReaderRole, roleWait, func(next time.Duration) {
+			log.Warn("the reader role doesn't exist yet; trying again", "role", cfg.ReaderRole, "in", next.String())
+		})
+		if err != nil {
+			return err
+		}
+	}
+
 	unlock, err := migrate.Lock(ctx, conn)
 	if err != nil {
 		return err
@@ -171,6 +185,12 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 	if err != nil {
 		return err
 	}
+	// The role serve connects as reads every table the migrations made, and changes none (ADR 0155).
+	if cfg.ReaderRole != "" {
+		if err := migrate.GrantReader(ctx, conn, cfg.ReaderRole); err != nil {
+			return fmt.Errorf("grant the reader role: %w", err)
+		}
+	}
 	var load content.Result
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		load, err = content.Apply(ctx, tx, set)
@@ -179,7 +199,7 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 	if err != nil {
 		return fmt.Errorf("load the word lists: %w", err)
 	}
-	log.Info("migrate done", "migrations_applied", applied, "content_changed", load.Changed,
+	log.Info("migrate done", "migrations_applied", applied, "content_changed", load.Changed, "reader_role", cfg.ReaderRole,
 		"key_version", content.ThisBuild().Key(), "key_sets_pruned", load.Pruned,
 		"categories", len(set.Categories), "words", set.Words, "content_sha256", set.SHA256)
 	return nil

@@ -108,7 +108,8 @@ Environment variables, all checked at startup; the process exits with every prob
 
 | Variable | Default | Notes |
 |---|---|---|
-| `DATABASE_URL` | required | `postgres://user:pass@host:5432/db?sslmode=verify-full`; its format is checked at startup. In Kubernetes it comes from a Secret: `serve` should use a read-only role, `migrate` the owner role (ADR 0014). |
+| `DATABASE_URL` | required | `postgres://user:pass@host:5432/db?sslmode=verify-full`; its format is checked at startup. In Kubernetes it comes from a Secret: `serve` connects as the read-only role `validator` (`rarebit-pg-validator`), `migrate` as the database's owner (`rarebit-pg-app`) (ADR 0155). `serve` logs the role it connected as (`database pool`, `db_user`). |
+| `VALIDATOR_READER_ROLE` | empty | `migrate` only: the role `serve` connects as. `migrate` waits up to 2 minutes for it to exist, then grants it `SELECT` on the tables it owns, now and later ones, and checks it can't write (ADR 0155). Empty: no grants, for a database where `serve` and `migrate` share a role. |
 | `VALIDATOR_ADDR` | `:8080` | listen address |
 | `VALIDATOR_DATA_DIR` | `/data` | `migrate` only: the directory that holds `categories/` |
 | `VALIDATOR_MIGRATE_DB_WAIT` | `10m` | `migrate` only: how long it waits for the database to accept connections (0–30m), trying again after 1 s, 2 s, 4 s … then every 10 s. A wrong password or database name fails at once. On a fresh cluster the Job starts before Postgres exists; waiting inside one pod keeps the Job's retries for real failures |
@@ -152,6 +153,7 @@ A second SIGTERM ends the process at once.
 3. Applies the migrations in `internal/migrate/migrations/` that aren't applied yet, each in its own transaction. A migration edited after it was applied stops the run: add a new one instead. A migration waits at most 5 s for a table lock.
 4. Replaces this build's key set in one transaction, so `serve` keeps answering from the old lists until it commits. A category whose file was removed is retired, not deleted: it's no longer served, its row stays for the tables that reference it, its lists leave every key set, and restoring the file brings it back. When the latest load had the same files and wrote this build's set, it changes nothing.
 5. Keeps the three most recently loaded key sets and removes older ones in the same transaction (`key_sets_pruned` in the `migrate done` line).
+6. With `VALIDATOR_READER_ROLE` set, grants that role `SELECT` on every table and view in `public` that its own role owns, revokes anything else on them, and sets default privileges so tables a later migration adds are readable too. Then it checks the role can read every one of them and can write none, nor create a table: a role that is a superuser or a member of a role that can write stops the run (`reader_role` in the `migrate done` line; ADR 0155). Tables someone else made by hand are left alone.
 
 **Key sets (ADR 0152).** An entry's keys depend on the build of `hebrew-normalize` that computed them, so the lists are stored once per build: `word_lists` and `words` carry a `key_version`, `<normalizer>+unicode-<unicode>` (`0.1.0+unicode-16.0.0` today), and `key_sets` names each stored set and the load that wrote it. `migrate` writes only its own build's set; `serve` reads only its own build's set, and is ready only once it exists. During a rollout that changes the library, the old pods keep answering with their own keys while the new ones use theirs, so no answer is normalized by one build and looked up among another's keys. Categories are shared: they follow the latest load.
 
@@ -175,7 +177,8 @@ The Postgres tests cover:
 - the bots' words: only the letter's entries of a live category, at most the limit, each once, in an order that varies between calls, and each a valid exact answer;
 - retiring and restoring a category;
 - key sets per build: a set stays while another build loads, each store reads only its own, a build with no set isn't ready, and loads keep the newest three; migration 0002 on lists an older image loaded, and a rollback to such an image;
-- recovery after a database stall: a proxy that accepts connections and never answers, then forwards again.
+- recovery after a database stall: a proxy that accepts connections and never answers, then forwards again;
+- the read-only role (ADR 0155): `migrate` waits for it, then `serve` connected as it reads everything it needs (readiness, categories, every kind of lookup, the bots' words, a table a later migration adds) and every write is refused (insert, update, delete, truncate, create, alter, drop); a grant made by hand goes at the next run, tables someone else owns are left alone, and a role that can write (the owner, a member of it, `pg_write_all_data`, a superuser) stops the run.
 
 The server's unit tests include load shedding: with every slot taken, each API route answers 503 `busy` with `Retry-After: 1` and `Connection: close` while the runtime endpoints still answer, and with real requests held in the database, the next one is shed at once and the slots serve again once they finish.
 
@@ -184,9 +187,10 @@ The binary is `apps/validator/build/validator`. It links the C++ library statica
 Run it locally against a database:
 
 ```bash
-export DATABASE_URL='postgres://postgres:<password>@127.0.0.1:5432/postgres?sslmode=disable' VALIDATOR_DATA_DIR=data
-apps/validator/build/validator migrate
-apps/validator/build/validator serve
+DATABASE_URL='postgres://app:<password>@127.0.0.1:5432/app?sslmode=disable' VALIDATOR_DATA_DIR=data \
+  VALIDATOR_READER_ROLE=validator apps/validator/build/validator migrate     # as the owner; grants the reader
+DATABASE_URL='postgres://validator:<password>@127.0.0.1:5432/app?sslmode=disable' \
+  apps/validator/build/validator serve                                      # as the read-only role
 curl -s -X POST localhost:8080/v1/validate -d '{"category":"country","letter":"י","answer":"ישראל"}'
 ```
 
@@ -211,8 +215,9 @@ The smoke test runs the image as Kubernetes will: `--read-only`, every capabilit
 - the image: a numeric non-root user (65532), no shell, no world-writable, setuid or setgid files, at most 45 MB unpacked (42 MB today, about 16 MB compressed);
 - `version` prints the same SHA as the image's revision label;
 - `check-ready` fails when nothing is serving;
-- `migrate` loads the word lists from the image, and a rerun changes nothing;
-- `serve` gets ready, validates an answer and lists the playable categories, and `check-ready` succeeds inside the container;
+- `migrate`, as the database's owner, loads the word lists from the image and grants the read-only role, and a rerun changes nothing;
+- the read-only role can't delete a word;
+- `serve`, as the read-only role, gets ready (and logs that role), validates an answer and lists the playable categories, and `check-ready` succeeds inside the container;
 - SIGTERM drains and exits 0.
 
 It runs on Linux and in WSL. The JSON body goes to curl as bytes on stdin, so it also works where arguments get re-encoded (Git Bash).
