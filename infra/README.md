@@ -11,6 +11,9 @@ infra/
 │   ├── state-bootstrap/     the S3 bucket for Terraform state
 │   │   ├── examples/basic/  the module with plain terraform (plan only)
 │   │   └── tests/           terraform test, AWS mocked
+│   ├── audit-trail/         the account's CloudTrail trail: management events, and reads and writes of state (ADR 0158)
+│   │   ├── examples/basic/  the module with plain terraform (plan only)
+│   │   └── tests/           terraform test, AWS mocked
 │   ├── dns/                 the domain players open: its hosted zone and certificate (ADR 0125)
 │   │   ├── examples/basic/  the module with plain terraform (plan only)
 │   │   └── tests/           terraform test, AWS mocked
@@ -26,6 +29,7 @@ infra/
         ├── env.hcl
         ├── shared.hcl       names more than one unit needs: repositories, CI roles, private state units (ADR 0039)
         ├── bootstrap/       unit: the state bucket
+        ├── audit/           unit: the audit trail and its log bucket ([runbook](../docs/runbooks/audit-trail.md))
         ├── cost-alerts/     unit: the budgets and the anomaly monitor, planned locally only ([runbook](../docs/runbooks/cost-alerts.md))
         ├── dns/             unit: the domain's zone and certificate, empty until a domain is set ([runbook](../docs/runbooks/eks.md#the-domain))
         ├── ecr/             unit: the image registries ([runbook](../docs/runbooks/ecr.md))
@@ -75,7 +79,7 @@ The state bucket's unit is special the first time: its state starts in a local f
 
 - `make infra` runs with no AWS credentials at all, so nothing can reach AWS:
   - for every module, `init -lockfile=readonly`, `validate`, `terraform test` against a mocked AWS provider, and its example's `validate`;
-  - for every unit, the generated provider and backend are validated with a placeholder account ID and no backend, and the unit must refuse an empty account ID.
+  - for every unit, the generated provider and backend are validated with a placeholder account ID and no backend, and the unit must refuse an empty account ID and wait 10 minutes for the state lock on apply, destroy and import.
 
   It needs network access the first time, to download the provider.
 - `make check` (the pre-commit hooks): `terraform fmt`, `terragrunt hcl format`, tflint (the `terraform` rules, all of them, and the AWS ruleset), `trivy config` with the checks built into the pinned Trivy (every severity fails; an accepted finding gets a `#trivy:ignore:<ID>` comment with its reason) and terraform-docs (each module README's inputs and outputs table is up to date). The first run downloads the tflint AWS ruleset from GitHub.

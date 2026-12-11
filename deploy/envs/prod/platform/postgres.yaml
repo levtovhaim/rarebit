@@ -7,3 +7,9 @@ namespace: rarebit
 appProject: rarebit-platform
 createNamespace: false
 manifests: deploy/platform/postgres
+# The read-only role's password is random at each render (deploy/platform/postgres/templates/validator-secret.yaml,
+# ADR 0155): the one made when Argo CD created the Secret stays, as CloudNativePG set it on the role.
+ignoreDifferences:
+  - kind: Secret
+    name: rarebit-pg-validator
+    jsonPointers: [/data]

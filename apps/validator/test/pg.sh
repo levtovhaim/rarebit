@@ -33,3 +33,23 @@ pg_start() {
 pg_port() {
   docker port "$1" 5432/tcp | head -n1 | sed 's/.*://'
 }
+
+#   pg_roles <name>
+#
+# Makes the roles the validator runs as, the same as each environment's Postgres has them (ADR 0155): app, the
+# owner of the database app (migrate connects as it), and validator, a plain login role (serve). Sets
+# PG_APP_PASSWORD and PG_VALIDATOR_PASSWORD; like PG_PASSWORD, they go to the container by name, and psql reads
+# them from its environment (\getenv), so no command line holds them.
+pg_roles() {
+  local name="$1"
+  PG_APP_PASSWORD="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  PG_VALIDATOR_PASSWORD="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  APP_PW="$PG_APP_PASSWORD" VALIDATOR_PW="$PG_VALIDATOR_PASSWORD" docker exec -i -e APP_PW -e VALIDATOR_PW "$name" \
+    psql -q --no-psqlrc -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
+\getenv app_pw APP_PW
+\getenv validator_pw VALIDATOR_PW
+CREATE ROLE app LOGIN PASSWORD :'app_pw';
+CREATE DATABASE app OWNER app;
+CREATE ROLE validator LOGIN PASSWORD :'validator_pw';
+SQL
+}

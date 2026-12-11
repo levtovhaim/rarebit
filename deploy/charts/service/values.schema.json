@@ -140,14 +140,14 @@
       "required": ["registry", "repository", "tag"],
       "properties": {
         "registry": {
-          "description": "Docker Hub for an upstream image; empty for ours, which take global.registry (the environment's ECR, or kind's local registry)",
+          "description": "ECR Public for an upstream image (ADR 0153: never Docker Hub); empty for ours, which take global.registry (the environment's ECR, or kind's local registry)",
           "type": "string",
-          "pattern": "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001|docker\\.io)?$"
+          "pattern": "^([0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com|localhost:5001|public\\.ecr\\.aws)?$"
         },
         "repository": {
           "description": "One of our repositories (main or PR), or an upstream image we run",
           "type": "string",
-          "pattern": "^(rarebit/(pr/)?[a-z0-9-]+|library/redis)$"
+          "pattern": "^(rarebit/(pr/)?[a-z0-9-]+|docker/library/redis)$"
         },
         "tag": {
           "description": "<tag>@sha256:<digest>: never a tag alone, never latest",

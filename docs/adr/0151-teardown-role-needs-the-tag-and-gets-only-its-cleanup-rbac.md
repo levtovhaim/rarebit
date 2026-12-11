@@ -40,6 +40,7 @@ Supersedes in part [0109](0109-teardown-role-scoped-by-name-in-iam-and-by-tag-fo
   - **rarebit:** delete the kinds `env.sh` deletes (the `rarebit` project's list), clear a ScaledObject's finalizers, create a Postgres `Backup`, delete the Postgres cluster `rarebit-pg` by name, read claims;
   - **logging:** delete Loki's StatefulSet by name and its claims;
   - **argocd:** scale the two controllers it stops, by name, and watch their pods. Nothing else: no Secret anywhere.
+- **The project `teardown` syncs as its own account, `argocd-sync-teardown`** ([ADR 0156](0156-each-argo-cd-project-syncs-as-its-own-account.md)): the sync verbs on the four RBAC kinds, and `bind` and `escalate` on roles named `rarebit-teardown` only, since its Roles grant what the account itself doesn't hold.
 - **The gitops unit's destroy runs no Helm uninstall.** `env.sh down` first takes the unit's `helm_release` resources out of its state (`terragrunt run -- state rm`, addresses read from the state in S3, so a rerun finds none and goes on); the destroy then deletes only the SSM parameters, and Argo CD goes with the cluster. The uninstall deleted nothing the cluster's deletion doesn't: the controllers are already stopped, the root Application has no finalizer, and nothing of Argo CD's is in AWS.
 - **`deploy/test/render.sh` holds the RBAC to what it must cover and to nothing else.** It checks that:
   - the group matches the access entry's;
@@ -74,6 +75,7 @@ Supersedes in part [0109](0109-teardown-role-scoped-by-name-in-iam-and-by-tag-fo
   - **apply `_global/github-oidc` while prod is down.** A NAT group created before the network change has no tags, so the new policy would refuse to delete it. The next `up` creates the tagged group;
   - **if the `teardown-access` add-on never synced** (Argo CD broken during an `up`), the role gets `Forbidden` and the nightly run fails like any other: the failure issue opens, and a person runs `plat env down` with their own admin entry;
   - **an `up` on a cluster whose `down` stopped after the releases left the state** fails at the gitops unit: Helm finds the releases still installed. Run the `down` again first (the runbook says so);
+  - **whoever changes `deploy/platform/teardown-access` in git changes what the teardown may do in the cluster,** through that account's `escalate`. Code owners review the folder, and `make deploy` holds its rules to `env.sh`'s calls;
   - **a few rights are wider than their one use:** a PersistentVolume patch, a ScaledObject patch and the network interface exception reach any object of their kind in reach. None reads a Secret or starts anything.
 - **Follow-ups:** the network interface exception keyed on the CNI's tag, once a live interface shows it; a ValidatingAdmissionPolicy that limits the PersistentVolume and ScaledObject patches to what `env.sh` changes; `eks:UpdateClusterConfig` and `sqs:SetQueueAttributes` checked against what the destroy still needs.
 

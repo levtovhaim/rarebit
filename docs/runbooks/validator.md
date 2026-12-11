@@ -43,6 +43,8 @@ A ready pod whose `/v1/suggest` answers 503 `busy` or `timeout` (`validator_sugg
    - `the schema is at migration N and this binary needs M`: this image is newer than the schema; the migrate Job for this release didn't run or failed.
    - `no word lists loaded yet`: the schema exists but no content load finished.
    - `no word-list keys for this build's normalizer (<key version>)`: the lists were loaded, but by an image with another build of `native/hebrew-normalize`; this image's migrate hasn't run. In a rollout that changes the library, the new pods wait here while the old ones keep serving with their own keys: the rollout stalls instead of answering wrongly. Run this image's migrate Job (step 3).
+   - `permission denied for table schema_migrations` (or another table): the validator reads as the role `validator`, which only `migrate` grants (ADR 0155), and no migrate of an image that grants it has finished against this database: the Job failed, or the image predates the grant (only during the first rollout of the change, until its promotion). Step 3; a rerun of the Job grants it. `"db_user"` in the pod's `database pool` line says which role it connects as.
+   - `password authentication failed for user "validator"`: the role's password isn't the one in the Secret `rarebit-pg-validator`. CloudNativePG sets it from that Secret (`cnpg.io/reload`); its Cluster status lists a role it couldn't reconcile: `kubectl -n <namespace> get cluster rarebit-pg -o jsonpath='{.status.managedRolesStatus}'`.
    - `validation failed`, `suggestion failed`, `picking words failed` or `listing categories failed` (level ERROR): a request to `/v1/validate`, `/v1/suggest`, `/v1/words` or `/v1/categories` hit a Postgres error; the cause is in `err`.
 3. The migrate Job:
    ```bash
@@ -91,13 +93,25 @@ Match the error in the log:
 | `the database doesn't accept connections yet; trying again` (WARN), repeated | normal while Postgres starts: `migrate` waits up to `VALIDATOR_MIGRATE_DB_WAIT` (10 min) for it, without failing the Job's pod | none while Postgres is coming up; if it lasts, as for "not ready" above |
 | `the database didn't accept connections within 10m0s: failed to connect ...` | Postgres didn't come up within the wait | as for "not ready" above, then rerun the Job |
 | `failed to connect ...` with `password authentication failed` or `database "…" does not exist` | the wrong credentials or database name: `migrate` doesn't wait for these, since waiting won't fix them | fix the Secret that `DATABASE_URL` comes from, then rerun the Job |
+| `the reader role doesn't exist yet; trying again` (WARN), repeated | normal on a new cluster: CloudNativePG creates the role `validator` (its managed roles) a little after the database accepts connections, and `migrate` waits up to 2 minutes for it (ADR 0155) | none while the cluster comes up |
+| `grant the reader role: the reader role "validator" doesn't exist after 2m0s` | the operator didn't create the role: it isn't in the Cluster's `spec.managed.roles`, or the operator couldn't reconcile it | `kubectl -n <namespace> get cluster rarebit-pg -o jsonpath='{.status.managedRolesStatus}'` names the role and the error; fix `deploy/platform/postgres` (or `deploy/preview`) in a PR, then rerun the Job |
+| `grant the reader role: the reader role "validator" can still write …` | the role can do more than grants can take back: it has an attribute besides LOGIN (superuser, say), it's a member of any role (the owner or `pg_write_all_data`, even without INHERIT: `SET ROLE` still works), or a write was granted to `PUBLIC`. The line names which. `migrate` stopped before loading anything | find who changed it: `SELECT rolsuper, (SELECT array_agg(b.rolname) FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid WHERE m.member = r.oid) FROM pg_roles r WHERE rolname = 'validator';`. The managed role puts its own attributes back; a membership granted by hand goes with `REVOKE <role> FROM validator;` (state-changing). Then rerun the Job |
+| `grant the reader role: the reader role "validator" is the role migrate connects as` | `VALIDATOR_READER_ROLE` names the owner, or both Jobs got the same Secret | the Job's `DATABASE_URL` is `rarebit-pg-app`, the validator's is `rarebit-pg-validator` (`deploy/envs/<env>/validator*/values.yaml`); `make deploy` checks it |
+
+**Rotating the read-only role's password** (every step but the hashes changes state, rule 2). Argo CD caches each commit's rendered manifests, the random password included, so a Secret deleted while main hasn't moved comes back with the same password unless the render is refreshed first:
+1. Refresh the render: `kubectl -n argocd annotate application postgres argocd.argoproj.io/refresh=hard --overwrite` (a preview: its `pr-<n>-base` Application).
+2. Note the password's hash, never the value: `kubectl -n rarebit get secret rarebit-pg-validator -o jsonpath='{.data.password}' | sha256sum`.
+3. Delete the Secret (`kubectl -n rarebit delete secret rarebit-pg-validator`). Argo CD makes it again from the new render, and CloudNativePG sets its password on the role. Take the hash again: if it's the same, the old render was used, so go back to step 1.
+4. Restart the validator (`kubectl -n rarebit rollout restart deployment validator`): it reads `DATABASE_URL` only at start, so until then new connections fail while open ones keep working. Note the time.
+5. Once the new pods are ready, end the sessions opened before the restart, which a leaked password may hold: `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'validator' AND backend_start < '<the restart time>';`, as `postgres` on the primary.
 | `typo search cut at the candidate limit: entries after it can't match` (WARN, with `use`, `category`, `letter`, `limit`), and `validator_fuzzy_candidates_truncated_total{use="match"\|"suggest"}` rising | the entries of that category and first letter within one letter of the answer's length (`match`) or two (`suggest`) are more than `VALIDATOR_FUZZY_CANDIDATES`, so only the first ones alphabetically were compared: a typo of a later entry was reported `unknown` (it went to the room vote) or got no "did you mean …?". The word-list check keeps every letter of a category within the default (500), so with the default this means the deployed value is lower | compare the deployed `VALIDATOR_FUZZY_CANDIDATES` with `limit` in the log and with the words under that letter (`python data/tools/check_data.py --coverage`). A lowered value: put the default back (a PR to the values). Otherwise split the category into narrower ones, or raise the default in `apps/validator/internal/config/config.go` and rarebit-cli's `kFuzzyCandidates` together (a validator deploy). Nothing is lost meanwhile: votes settle the answers |
 
 Rerunning the migrate Job is always safe: applied migrations are skipped, and a content load does nothing when the latest load had the same files and wrote this image's key set.
 
 **State-changing commands:**
 - deleting and recreating a Job (`kubectl delete job <migrate-job>`, then a resync);
-- `pg_terminate_backend`;
+- deleting the Secret `rarebit-pg-validator`, and restarting the validator;
+- `pg_terminate_backend`, and `REVOKE`;
 - changing a secret in SSM.
 
 In a shared environment a human runs them or approves the exact command (CLAUDE.md → Rules, rule 2); in your own preview namespace you may run them yourself.
@@ -108,7 +122,8 @@ In a shared environment a human runs them or approves the exact command (CLAUDE.
 - a sample answer: `curl -s -X POST <service>/v1/validate -d '{"category":"country","letter":"י","answer":"ישראל"}'` → `"result":"valid"`;
 - the playable categories: `curl -s <service>/v1/categories` → a non-empty `categories` list;
 - the bots' words: `curl -s -X POST <service>/v1/words -d '{"category":"country","letter":"י","count":3}'` → up to 3 words in `words`;
-- the migrate Job log ends with `"msg":"migrate done"`, and a rerun shows `"migrations_applied":0,"content_changed":false`;
+- the migrate Job log ends with `"msg":"migrate done"` with `"reader_role":"validator"`, and a rerun shows `"migrations_applied":0,"content_changed":false`;
+- each validator pod logs `"msg":"database pool"` with `"db_user":"validator"`: it reads as the read-only role (ADR 0155);
 - after a content load, each pod's `/metrics` shows the new counts within a readiness period: `validator_words_loaded{category="…"}` per live category, the same value on every pod once the rollout ends. No series at all means no readiness check has succeeded since the pod started.
 
 ## Roll back or escalate

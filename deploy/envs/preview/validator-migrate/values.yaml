@@ -1,5 +1,6 @@
 # A preview (ADR 0081): migrate fills the preview's own Postgres (deploy/preview/templates/postgres.yaml) with the
-# pull request's schema and word lists. Its operator writes the connection URL into the Secret rarebit-pg-app.
+# pull request's schema and word lists. Its operator writes the owner's connection URL into the Secret
+# rarebit-pg-app: migrate alone connects as the owner, and grants the validator's role read access (ADR 0155).
 extraEnv:
   - name: DATABASE_URL
     valueFrom:

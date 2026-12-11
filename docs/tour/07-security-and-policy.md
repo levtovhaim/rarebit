@@ -8,8 +8,9 @@ Who can change what, and what stops them.
 
 - **No static cloud keys:** CI gets a short-lived AWS role through GitHub OIDC. There is one role per kind of job, and each trusts one exact subject and audience.
 - **No secrets in git:** the cluster's passwords and URLs are in SSM Parameter Store, and External Secrets copies them into the cluster.
-- **Supply chain:** actions are pinned by commit, images by digest, and tools by version. Dependency updates wait 7 days, except security fixes. Images are scanned before they're pushed ([ADR 0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md)).
-- **In the cluster:** services run non-root with a read-only root filesystem. [Five Kyverno policies](../../platform/policies/) report what breaks the golden path. Two native admission policies refuse writes: one fences previews, one KEDA's operator.
+- **Supply chain:** actions are pinned by commit, images by digest, and tools by version. Dependency updates wait 7 days, except security fixes. Images are scanned before they're pushed ([ADR 0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md)). The upstream Redis comes from ECR Public's mirror of the official images, not Docker Hub, and loads none of its bundled modules ([ADR 0153](../adr/0153-docker-official-images-from-ecr-public.md)).
+- **The database:** the validator answers players as a Postgres role that can only read; only its `migrate` Job connects as the tables' owner, and grants that role `SELECT`. CloudNativePG makes the role, and its password is random, made once by the chart and never in git or SSM ([ADR 0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md)).
+- **In the cluster:** services run non-root with a read-only root filesystem. [Six Kyverno policies](../../platform/policies/) report what breaks the golden path, one of them any new binding to `cluster-admin`, in every namespace. Two native admission policies refuse writes: one fences previews, one KEDA's operator.
 - **The game in public:** each client address has a limit on connection attempts, seats and rooms, counted in Redis so every game pod shares it. Redis refuses writes when full rather than drop a game ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)). The Ingress sends the game only its Socket.IO path, so its `/metrics` and probes stay private. In quick play, a room's vote counts one vote per client address and none from the address of the answer's author, so extra tabs can't decide it; the room keeps a salted hash of each seat's address, never the address ([ADR 0144](../adr/0144-quick-play-votes-count-once-per-address.md)).
 - **People and agents:** a command that changes infrastructure needs a person's decision ([ADR 0007](../adr/0007-infra-changes-by-human-approval.md)); the nightly teardown is the one that runs unattended. Agents run by `plat agents run` get no GitHub credential.
 
@@ -19,10 +20,13 @@ Who can change what, and what stops them.
 |---|---|---|
 | One OIDC role per kind of job | a pull request job can't take main's rights | [0038](../adr/0038-github-oidc-roles.md) |
 | Deny-only ECR repository policies | a pull request job can't push into a main repository | [0040](../adr/0040-ecr-repository-policies.md) |
+| Official images from ECR Public, Redis without modules | no Docker Hub limit shared through the NAT instance's one address on the game's path, and Redis runs only the code the game calls | [0153](../adr/0153-docker-official-images-from-ecr-public.md) |
 | Account ID out of git, private state units | the repository and its CI logs are public | [0035](../adr/0035-account-id-out-of-git.md), [0042](../adr/0042-private-state-units.md) |
 | Write-only secrets in SSM | no value in git, a plan or Terraform state | [0071](../adr/0071-secrets-from-ssm-through-external-secrets.md) |
 | No Actions cache | a job on a vendor's runner could poison what other runs restore | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
+| The validator reads as a read-only role | a bug or an injection in the code that serves players can't change or drop the word lists | [0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md) |
 | Kyverno audits first | a rule proves itself before it blocks | [0054](../adr/0054-policies-as-code-with-kyverno-audit-first.md) |
+| No binding to `cluster-admin` but the platform's own | one binding would outrank every other guard; `make deploy` covers the namespaces Kyverno doesn't see | [0157](../adr/0157-no-binding-to-cluster-admin.md) |
 | Native admission fences | a hard boundary, with no webhook to fail open | [0086](../adr/0086-a-native-admission-fence-for-previews.md), [0105](../adr/0105-keda-operator-fenced-by-a-native-admission-policy.md) |
 | NetworkPolicies enforced in prod | what kind enforces, prod enforces too | [0108](../adr/0108-prod-enforces-networkpolicies-with-the-vpc-cni.md) |
 | A scoped teardown role | an unattended job can't remove the account's other roles or anything untagged, and in the cluster it can't read the app's Secrets or exec into a pod | [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md), [0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md) |
@@ -35,17 +39,20 @@ Who can change what, and what stops them.
 |---|---|---|
 | CI can't assume its role | the push or plan step fails; running environments aren't affected | [CI and AWS: what it means](../runbooks/github-oidc.md#what-it-means) |
 | A pod in the app's namespace breaks a golden-path policy | it's admitted, reported and alerted on | [policy violations](../runbooks/policy-violations.md#policyviolation) |
+| The validator's role is missing, can write, or has the wrong password | migrate stops before the rollout, or the new pods stay unready while the old ones serve | [validator: diagnose](../runbooks/validator.md#diagnose-first-5-minutes) |
 | A preview's chart writes outside its preview | the sync is refused | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
 | KEDA's operator writes what it shouldn't | the write is refused | [autoscaling: fix](../runbooks/autoscaling.md#fix) |
 | The teardown is denied a call (`AccessDenied` in AWS, `Forbidden` in the cluster) | prod stays partly up | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 | One address opens rooms or takes seats past its limit | it's refused, and a warning fires after 10 minutes | [game: GameAddressLimited](../runbooks/game.md#gameaddresslimited) |
 | Redis fills up | it refuses writes: no room starts or moves on until keys expire, and a warning fires at 70 % | [game: GameRedisMemoryHigh](../runbooks/game.md#gameredismemoryhigh) |
+| ECR Public can't serve Redis's image | a Redis pod that must start waits in `ImagePullBackOff` and the game goes unready; running pods keep running | [ecr: Redis's image from ECR Public](../runbooks/ecr.md#rediss-image-from-ecr-public) |
 | A webhook URL or the agents' key leaks | replace it, or suspend the App | [alerts: fix](../runbooks/alerts.md#fix), [agents: fix](../runbooks/agents.md#fix) |
 
 ## Limits
 
 - Kyverno's policies audit; none is enforced yet (#82).
 - The app's own namespace has no NetworkPolicy (#72).
+- Grafana's images (Grafana, Loki, Alloy) still come from Docker Hub without an account, through the NAT instance's one address (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).
 - The teardown role can still remove two kinds of untagged resource in its region: network interfaces, and its own cluster's Pod Identity associations. In the cluster it can patch any PersistentVolume and any ScaledObject in `rarebit`, for the two changes `env.sh down` makes to them, but read no Secret ([ADR 0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md)).
 - Players reach the load balancer over plain HTTP until there's a domain and TLS (#45, [eks](../runbooks/eks.md#verify)).
@@ -58,5 +65,6 @@ Who can change what, and what stops them.
 - **What the plan role can't read:** IAM's policy simulator showed it refused contact, payment and invoice data, among others ([CI and AWS](../runbooks/github-oidc.md)).
 - **Teardown role:** the calls of a real teardown, replayed in the simulator, were allowed; the same calls on another environment's or an untagged resource were denied ([ADR 0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md)). Its narrower policy and cluster rights ([ADR 0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md)) are checked by the module's tests and `make deploy`, and wait for the next teardown run.
 - **NetworkPolicy on kind:** Alertmanager's refused a game pod and admitted Grafana ([alerts runbook](../runbooks/alerts.md)). In prod, the runbook checks it after each `up` ([eks: verify](../runbooks/eks.md#verify)).
+- **The read-only role:** the integration tests connect as it and read all the validator serves, while each write (insert, update, delete, truncate, create, alter, drop) is refused; migrate refuses a role that can do more than read: the owner, a member of it (even without INHERIT), `pg_write_all_data`, a superuser, a role with CREATEDB, or a column write granted to every role ([ADR 0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md)).
 - **Per-address limits:** the integration tests, on two game pods sharing one Redis, refuse an address past each limit on both pods and admit it again after the window ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)).
 - **Agents, live on 2026-12-02:** the off switch stopped a running session in 17 seconds. Fetching a page, reading the machine's cloud config, `curl` and `git push` were denied. A commit to protected paths wasn't published ([agents runbook](../runbooks/agents.md)).

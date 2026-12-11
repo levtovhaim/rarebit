@@ -495,6 +495,19 @@ if [ -n "$forget" ] && [ -n "$gitops_d" ] && [ "$((forget + 1))" = "$gitops_d" ]
   [ "$(grep -cE '^ *forget_releases$' "$here/env.sh")" = 1 ]; then
   ok
 else bad "down: forget_releases isn't the line before the gitops unit's destroy (lines $forget $gitops_d)"; fi
+# In up: every unit's lock is checked first, before the images and before the first apply. Terraform would wait
+# up to 10 minutes for a lock (-lock-timeout in infra/live/root.hcl) and then stop without the command that
+# releases it.
+up_fn="$(line_of 'up() {')"
+# shellcheck disable=SC2016 # the line as it reads in env.sh, not expanded
+up_locks="$(line_of '  for unit in network eks gitops; do check_lock "$unit"; done')"
+up_images="$(line_of '  step "Images"')"
+up_network="$(line_of '  tg network apply')"
+if [ -n "$up_fn" ] && [ -n "$up_locks" ] && [ -n "$up_images" ] && [ -n "$up_network" ] &&
+  [ "$up_fn" -lt "$up_locks" ] && [ "$up_locks" -lt "$up_images" ] && [ "$up_images" -lt "$up_network" ] &&
+  [ "$(grep -cE '^ *tg [a-z]+ apply' "$here/env.sh")" = 3 ]; then
+  ok
+else bad "up: every unit's lock isn't checked before its images and its applies (lines $up_fn $up_locks $up_images $up_network)"; fi
 
 # state_url reads where Terragrunt writes: infra/live/root.hcl's bucket and key, for the units under infra/live/prod.
 root="$here/../infra/live/root.hcl"
@@ -507,5 +520,5 @@ if grep -qE '^  region += "eu-central-1"$' "$root" && grep -qxF 'region=eu-centr
   ok
 else bad "state_url and infra/live/root.hcl disagree on where a prod unit's state is"; fi
 
-echo "platform/env.sh point_domain and unpoint_domain, the logs' volume, a down run again and the releases it forgets: $pass passed, $fail failed"
+echo "platform/env.sh point_domain and unpoint_domain, the logs' volume, a down run again, the releases it forgets and the locks up checks: $pass passed, $fail failed"
 [ "$fail" = 0 ]

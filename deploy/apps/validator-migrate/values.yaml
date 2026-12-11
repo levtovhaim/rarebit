@@ -1,7 +1,8 @@
 # validator migrate: applies the schema migrations and loads the word lists shipped in the image
 # (/data/categories, ADR 0018), then exits (ADR 0014). Each different pod template (a new image, a new variable) is a new Job.
 # DATABASE_URL is the environment's (deploy/envs/<env>/validator-migrate/values.yaml, extraEnv): a
-# secretKeyRef to the database's Secret. Its image tag is always the validator's (deploy/test/render.sh).
+# secretKeyRef to the owner's login, rarebit-pg-app, which only this Job uses. Its image tag is always the
+# validator's (deploy/test/render.sh).
 mode: job
 owner: haimlevtov # catalog/validator.yaml
 tier: "1"
@@ -11,6 +12,10 @@ args: [migrate]
 env:
   - name: GOMEMLIMIT
     value: 200MiB
+  # The role the validator serves as (CloudNativePG's managed role in each environment's Postgres): after the
+  # migrations, migrate grants it read access to the tables, and to the ones later migrations add (ADR 0155).
+  - name: VALIDATOR_READER_ROLE
+    value: validator
 resources:
   requests:
     cpu: 50m

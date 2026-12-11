@@ -26,6 +26,8 @@ How a change gets from a pull request to a cluster.
 | A hostname per preview | previews share no browser storage or origin | [0080](../adr/0080-a-hostname-per-preview.md) |
 | A native admission fence | a pull request's chart can't reach outside its preview | [0086](../adr/0086-a-native-admission-fence-for-previews.md) |
 | A chart's generated certificate is made once | a new render can't split a webhook's CA from its key | [0124](../adr/0124-argo-cd-keeps-the-certificate-a-chart-makes-at-render-time.md) |
+| Each project syncs as its own account | the API server, not only Argo CD, keeps each project to its kinds | [0156](../adr/0156-each-argo-cd-project-syncs-as-its-own-account.md) |
+| Argo CD's own network policies, both ways | no pod in the cluster reaches its UI; its pods reach only DNS, the API and public HTTPS | [0160](../adr/0160-argo-cd-reached-only-by-port-forward.md) |
 
 ## From pull request to prod
 
@@ -56,13 +58,15 @@ The promotion pull request may change only `image-tags.yaml` files. `ci-ok` runs
 | A bad release | revert its commit with a pull request; Argo CD rolls back | [previews: fix](../runbooks/previews.md#fix) |
 | A sync uses up its retries | it stays failed until someone starts it again | [kind runbook](../runbooks/kind.md) |
 | A service's folder is removed from git | its workloads keep running until someone deletes them | [ADR 0058](../adr/0058-services-keep-their-workloads-when-their-application-goes.md) |
+| A sync needs a kind its project's account lacks | that project's Applications fail with `Forbidden`, naming `argocd-sync-<project>`; the others keep syncing | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
+| Argo CD can't reach git, a chart repository or GitHub's API | syncs or preview comments fail with `i/o timeout`: a path its NetworkPolicies miss | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 | kind's ECR token expires (12 hours) | new previews can't pull until `make kind-up` runs again | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
 | An add-on's webhook certificate split across two renders (2026-12-08) | the API server refuses the webhook; for the ALB controller, the game's pods never reach the ALB (503, the page stays on "connecting") | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 
 ## Limits
 
 - Previews in AWS wait for a domain, so GitHub-hosted runners can't reach them ([ADR 0080](../adr/0080-a-hostname-per-preview.md)).
-- Argo CD's only login is its admin user, reached by port-forward ([ADR 0070](../adr/0070-terraform-bootstraps-argo-cd-then-stops.md)).
+- Argo CD's only login is its admin user, reached only by port-forward until SSO ([ADR 0160](../adr/0160-argo-cd-reached-only-by-port-forward.md)).
 
 ## Proof
 

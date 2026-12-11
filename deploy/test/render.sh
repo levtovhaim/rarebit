@@ -134,6 +134,15 @@ for svc in "${services[@]}"; do
 done
 mapfile -t environments < <([ -d "$envs" ] && find "$envs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
 
+# The folder the Redis image's entrypoint loads modules from: every .so in it, none when it's empty (#72).
+redis_modules=/usr/local/lib/redis/modules
+# no_redis_modules <container>: a yq expression, on a pod spec, that is true when that container mounts an
+# emptyDir, read-only, over that folder
+no_redis_modules() {
+  # shellcheck disable=SC2016 # yq's own $v, not a shell expansion
+  printf '(%s | .volumeMounts[] | select(.mountPath == "%s" and .readOnly == true) | .name) as $v | [.volumes[] | select(.name == $v and has("emptyDir"))] | length == 1' "$1" "$redis_modules"
+}
+
 # --- Part 1: lint, render, schemas, image tags --------------------------------------------------------
 # kind runs the minor prod runs, so what passes here against prod's version is what kind's API server takes too
 mapfile -t kind_minors < <(grep -oE 'kindest/node:v1[.][0-9]+' "$root/deploy/kind/cluster.yaml" | sed 's/.*:v//' | sort -u)
@@ -321,6 +330,42 @@ for env in "${environments[@]}"; do
     yq ea -e '[select(.kind == "Cluster") | ((.spec.backup.barmanObjectStore.serverName != .spec.externalClusters[0].barmanObjectStore.serverName)
       and (.spec.bootstrap.recovery.source == .spec.externalClusters[0].name))] + [select(.kind == "ScheduledBackup") | .spec.immediate] | [length == 2, all] | all' "$out"
 done
+# The role the validator reads as (ADR 0155), in each environment's Postgres and in a preview's: CloudNativePG's
+# one managed role, a plain login with no other attribute, its password in the Secret rarebit-pg-validator. That
+# Secret is random at each render, so Argo CD must keep the first one (ignoreDifferences on its /data).
+reader_role() { # reader_role <id> <manifests file>
+  assert "$1: one managed role, validator: a plain login whose password is in rarebit-pg-validator" \
+    test "$(yq ea -N -o=json -I=0 'select(.kind == "Cluster") | .spec.managed.roles | map(del(.comment))' "$2")" = \
+    '[{"name":"validator","ensure":"present","login":true,"passwordSecret":{"name":"rarebit-pg-validator"}}]'
+}
+reader_login() { # reader_login <id> <manifests file> <namespace>
+  local sel='select(.kind == "Secret" and .metadata.name == "rarebit-pg-validator")' user pw uri
+  assert "$1: one Secret rarebit-pg-validator, basic-auth, watched by CloudNativePG (cnpg.io/reload)" \
+    test "$(yq ea -N "[$sel] | length" "$2"),$(yq ea -N "$sel | .type" "$2"),$(yq ea -N "$sel | .metadata.labels[\"cnpg.io/reload\"]" "$2")" = \
+    "1,kubernetes.io/basic-auth,true"
+  user="$(yq ea -N "$sel | .data.username | @base64d" "$2")"
+  pw="$(yq ea -N "$sel | .data.password | @base64d" "$2")"
+  uri="$(yq ea -N "$sel | .data.uri | @base64d" "$2")"
+  # The values are a render's own random ones, never a cluster's: a failure shows none of them.
+  # shellcheck disable=SC2016 # the inner bash's own $1 to $4, not this shell's
+  assert "$1: its login is validator, a random password, and the URL to the database app on rarebit-pg-rw.$3" \
+    bash -c '[ "$1" = validator ] && [[ $2 =~ ^[A-Za-z0-9]{48}$ ]] && [ "$3" = "postgresql://validator:$2@rarebit-pg-rw.$4:5432/app" ]' \
+    _ "$user" "$pw" "$uri" "$3"
+}
+reader_kept() { # reader_kept <id> <file> <yq path to the ignoreDifferences list>
+  assert "$1: Argo CD keeps the first rarebit-pg-validator (ignoreDifferences on its /data)" \
+    yq ea -e "[$3[] | select(.kind == \"Secret\" and .name == \"rarebit-pg-validator\" and ((.jsonPointers | join(\",\")) == \"/data\"))] | length == 1" "$2"
+}
+reader_envs=0
+for env in "${environments[@]}"; do
+  out="$tmp/folder_${env}_postgres.yaml"
+  [ -e "$out" ] || continue
+  reader_envs=$((reader_envs + 1))
+  reader_role "$env/postgres" "$out"
+  reader_login "$env/postgres" "$out" rarebit
+  reader_kept "$env/platform/postgres.yaml" "$envs/$env/platform/postgres.yaml" '.ignoreDifferences'
+done
+assert "the read-only role was checked in each environment's Postgres ($reader_envs)" test "$reader_envs" -ge 2
 # A ServiceMonitor's kind comes from the Prometheus Operator's CRDs (ADR 0053): only an environment that runs
 # kube-prometheus-stack has one. The chart renders one only where the cluster serves the kind, so elsewhere
 # the check renders as if it did: what it tests is that no other environment's values ask for one.
@@ -473,6 +518,55 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   [ -e "$out" ] || continue
   unguarded="$(yq ea -N 'select(.kind == "CustomResourceDefinition") | select((.metadata.annotations["argocd.argoproj.io/sync-options"] // "") | test("(^|,)Prune=false(,|$)") | not) | .metadata.name' "$out")"
   assert "kyverno: every CRD it renders carries Prune=false${unguarded:+ (not: $(tr '\n' ' ' <<<"$unguarded"))}" test -z "$unguarded"
+done
+# A ValidatingPolicy that scans in the background reports only on kinds Kyverno's reports controller may get, list
+# and watch; for any other, Kyverno marks the policy not ready (RBACPermissionsGranted false) and Argo CD shows the
+# policies app Degraded, with no report at all. Its roles are the ClusterRoles bound to its account plus those its
+# aggregated ClusterRole selects, as rendered; the one role the render can't show is Kubernetes' own `view`, which
+# it is bound to as well and which covers pods. Every kind each background policy matches must be in them.
+for out in "$tmp"/addon_*_kyverno.yaml; do
+  [ -e "$out" ] || continue
+  env="${out#"$tmp"/addon_}"; env="${env%_kyverno.yaml}"
+  bound="$(yq e -N 'select(.kind == "ClusterRoleBinding") | select(.subjects[]?.name == "kyverno-reports-controller") | .roleRef.name' "$out" | sort -u)"
+  # The aggregated ClusterRole takes in every ClusterRole whose labels hold all of one of its selectors.
+  selectors="$(yq e -N 'select(.kind == "ClusterRole" and .metadata.name == "kyverno:reports-controller") | .aggregationRule.clusterRoleSelectors[] | .matchLabels | to_entries | map(.key + "=" + .value) | join(" ")' "$out")"
+  labelled="$(yq e -N 'select(.kind == "ClusterRole") | .metadata.name + " " + ((.metadata.labels // {}) | to_entries | map(.key + "=" + .value) | join(" "))' "$out")"
+  roles="$bound"
+  while read -r -a sel_kv; do
+    [ "${#sel_kv[@]}" -gt 0 ] || continue
+    while read -r crole clabels; do
+      all=1
+      for kv in "${sel_kv[@]}"; do [[ " $clabels " == *" $kv "* ]] || { all=0; break; }; done
+      [ "$all" = 0 ] || roles+=$'\n'"$crole"
+    done <<<"$labelled"
+  done <<<"$selectors"
+  # One line per granted group/resource: "<group> <resource> <verbs>", the core group written "core".
+  granted="$(
+    while IFS= read -r role; do
+      [ -n "$role" ] || continue
+      # shellcheck disable=SC2016 # yq's own variables
+      ROLE="$role" yq e -N 'select(.kind == "ClusterRole" and .metadata.name == strenv(ROLE)) | .rules[]? | .apiGroups[] as $g | .resources[] as $r | ($g | sub("^$"; "core")) + " " + $r + " " + (.verbs | join(","))' "$out"
+    done < <(sort -u <<<"$roles")
+  )"
+  uncovered=""
+  for pol in "$root"/platform/policies/*.yaml; do
+    [ "$(yq '.kind' "$pol")" = ValidatingPolicy ] || continue
+    [ "$(yq '.spec.evaluation.background.enabled // true' "$pol")" = true ] || continue
+    # shellcheck disable=SC2016 # yq's own variables
+    while read -r g r; do
+      [ -n "$r" ] || continue
+      if [ "$g $r" = "core pods" ] && grep -qx view <<<"$bound"; then continue; fi
+      ok=0
+      while read -r gg rr verbs; do
+        [ "$gg" = "$g" ] || [ "$gg" = '*' ] || continue
+        [ "$rr" = "$r" ] || [ "$rr" = '*' ] || continue
+        if [[ ",$verbs," == *,\*,* ]] || { [[ ",$verbs," == *,get,* ]] && [[ ",$verbs," == *,list,* ]] && [[ ",$verbs," == *,watch,* ]]; }; then ok=1; break; fi
+      done <<<"$granted"
+      [ "$ok" = 1 ] || uncovered+="$(basename "$pol" .yaml):$g/$r "
+    done < <(yq -N '.spec.matchConstraints.resourceRules[] | .apiGroups[] as $g | .resources[] as $r | ($g | sub("^$"; "core")) + " " + $r' "$pol")
+  done
+  assert "$env/kyverno: its reports controller may get, list and watch every kind a background policy matches${uncovered:+ (not: $uncovered)}" \
+    test -n "$bound" -a -n "$granted" -a -z "$uncovered"
 done
 # KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
 # HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
@@ -742,9 +836,11 @@ assert "platform/policies/preview-fence.yaml: Deny, failing closed, on namespace
     [select(.kind == "ValidatingAdmissionPolicy") | ((.metadata.name == "preview-fence") and (.spec.failurePolicy == "Fail") and
       (.spec.matchConstraints.namespaceSelector.matchExpressions[0].key == "rarebit/preview") and
       ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"))] | [length == 2, all] | all' "$fence"
-assert "platform/policies/preview-fence.yaml: what Argo CD's application controller writes" \
+# With sync impersonation on (ADR 0156), a sync's writes carry its project's account, not the controller's: the fence
+# must name the two preview projects' accounts too, or it would stop checking previews without a word.
+assert "platform/policies/preview-fence.yaml: what Argo CD writes, as its controller or as the two preview projects' accounts" \
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.matchConditions[].expression] | any_c(. ==
-    "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\"")' "$fence"
+    "request.userInfo.username in [\"system:serviceaccount:argocd:argocd-application-controller\", \"system:serviceaccount:argocd:argocd-sync-previews\", \"system:serviceaccount:argocd:argocd-sync-previews-base\"]")' "$fence"
 # Namespaced objects only, twice over: Kubernetes ignores a namespace selector for cluster-scoped objects, so a rule
 # without this matches every CRD and ClusterRole Argo CD writes, in any cluster, and refuses them, its own update
 # included (seen on kind, 2026-12-01).
@@ -772,6 +868,29 @@ assert "platform/policies/keda-operator-fence.yaml: no namespace or object selec
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | (.spec.matchConstraints.namespaceSelector == null) and (.spec.matchConstraints.objectSelector == null)' "$kfence"
 assert "platform/policies/keda-operator-fence.yaml: no Jobs, own objects only, metadata, the APIService's spec, the webhooks" \
   test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$kfence")" = 5
+# No binding to cluster-admin (ADR 0157): every ClusterRoleBinding and RoleBinding, in any namespace, created or
+# updated, whose role is the cluster-admin ClusterRole, and only the platform's own three, each with its exact
+# subjects. A narrower match, another allowed binding or a looser subject check would let one through quietly.
+cpol="$policies/restrict-cluster-admin-bindings.yaml"
+cpol_rules="$(yq -N '.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + " " + (.apiVersions | join(",")) + " " +
+  (.resources | sort | join(",")) + " " + (.operations | sort | join(","))' "$cpol")"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: create and update of every ClusterRoleBinding and RoleBinding (${cpol_rules//$'\n'/; })" \
+  test "$cpol_rules" = "rbac.authorization.k8s.io v1 clusterrolebindings,rolebindings CREATE,UPDATE"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: no namespace or object selector, checked in the background too" \
+  yq -e '.kind == "ValidatingPolicy" and .spec.matchConstraints.namespaceSelector == null and .spec.matchConstraints.objectSelector == null and
+    .spec.evaluation.background.enabled == true' "$cpol"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: it matches every binding to the cluster-admin ClusterRole, and no other" \
+  yq -e '(.spec.matchConditions | length) == 1 and .spec.matchConditions[0].expression == "object.roleRef.kind == \"ClusterRole\" && object.roleRef.name == \"cluster-admin\""' "$cpol"
+cpol_allowed="$(yq '.spec.variables[] | select(.name == "allowed") | .expression' "$cpol" | grep -oE 'object[.]metadata[.]name == "[^"]+" && variables[.]subjects == \[[^]]*\]' | sort | tr '\n' ';')"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: only the platform's three bindings, each with its exact subjects (${cpol_allowed:-none})" \
+  test "$cpol_allowed" = 'object.metadata.name == "cluster-admin" && variables.subjects == ["Group:system:masters"];object.metadata.name == "eks:addon-cluster-admin" && variables.subjects == ["User:eks:addon-manager"];object.metadata.name == "kubeadm:cluster-admins" && variables.subjects == ["Group:kubeadm:cluster-admins"];'
+# shellcheck disable=SC2016 # yq's own variable
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: three allowed bindings in all, ClusterRoleBindings only, and one rule that is the list" \
+  yq -e '(.spec.variables[] | select(.name == "allowed") | .expression) as $e | (
+    ($e | test("^object[.]kind == \"ClusterRoleBinding\" && [(]")) and
+    ([$e | match("object[.]metadata[.]name"; "g")] | length) == 3 and
+    (.spec.validations | length) == 1 and .spec.validations[0].expression == "variables.allowed" and
+    ((.spec.validationActions | join(",")) == "Audit" or (.spec.validationActions | join(",")) == "Deny"))' "$cpol"
 
 # Argo CD's own chart and manifests (deploy/argocd, ADR 0051). Each bootstrap (kind's, infra/modules/gitops) installs the
 # chart deploy/argocd/chart.yaml pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.
@@ -792,6 +911,12 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
   assert "argo-cd $argocd_version: every image pinned by digest${unpinned:+ (not: $(tr '\n' ' ' <<<"$unpinned"))}" test -z "$unpinned"
   outside="$(yq ea -N '.metadata.namespace | select(. != null)' "$argocd_out" | sort -u | grep -vx argocd)"
   assert "argo-cd $argocd_version: everything in argocd${outside:+ (in: $(tr '\n' ' ' <<<"$outside"))}" test -z "$outside"
+  # Argo CD's cache runs the game's Redis image, from ECR Public, and loads none of its modules either (ADR 0153)
+  argo_redis='select(.kind == "Deployment" and .metadata.name == "argocd-redis") | .spec.template.spec'
+  assert "argo-cd $argocd_version: its Redis is the official image from ECR Public, not Docker Hub (ADR 0153)" \
+    test "$(yq ea "$argo_redis | .containers[] | select(.name == \"redis\") | .image" "$argocd_out" | grep -cE '^public[.]ecr[.]aws/docker/library/redis:')" = 1
+  assert "argo-cd $argocd_version: its Redis loads none of its image's modules" \
+    test "$(yq ea "$argo_redis | $(no_redis_modules '.containers[] | select(.name == "redis")')" "$argocd_out")" = true
   mkdir -p "$tmp/schemas/argoproj.io"
   for kind in Application ApplicationSet AppProject; do
     yq ea -N -o=json "select(.kind == \"CustomResourceDefinition\" and .spec.names.kind == \"$kind\") | .spec.versions[] | select(.name == \"v1alpha1\") | .schema.openAPIV3Schema" "$argocd_out" |
@@ -803,6 +928,47 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
     kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
     -schema-location "$tmp/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     "$root/deploy/argocd/root.yaml" "$root"/deploy/argocd/apps/*.yaml
+  # Argo CD's network (ADR 0160): its own policies, both ways, from extraObjects in deploy/argocd/values.yaml. Each
+  # one as a line: name, types, the pods it selects (app.kubernetes.io/name, "ALL" for every pod, "?" for a selector
+  # it can't read), then each rule's peers and ports. The list is the policy: a rule added, widened or dropped fails.
+  # shellcheck disable=SC2016 # jq's own variables
+  argocd_np='def names: if (. // {}) == {} then "ALL"
+      elif has("matchExpressions") then ([.matchExpressions[] | select(.key == "app.kubernetes.io/name" and .operator == "In") | .values[]] | sort | join("+")) +
+        (if ((.matchExpressions | length) != 1) or has("matchLabels") then "?" else "" end)
+      else (.matchLabels["app.kubernetes.io/name"] // "?") + (if (.matchLabels | length) != 1 then "?" else "" end) end;
+    def peer: if has("ipBlock") then .ipBlock.cidr + (if .ipBlock.except then " except " + (.ipBlock.except | sort | join(",")) else "" end)
+      elif has("namespaceSelector") then (.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] // "?") + "/" +
+        ((.podSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(","))
+      else (.podSelector | names) end;
+    def peers($p): if (($p // []) | length) == 0 then "ANY" else ($p | map(peer) | join(" | ")) end;
+    def ports: if ((. // []) | length) == 0 then "all" else (map((.protocol // "TCP") + "/" + (.port | tostring)) | sort | join(",")) end;
+    ([.metadata.name + " [" + (.spec.policyTypes | sort | join(",")) + "] " + (.spec.podSelector | names)] +
+      [.spec.ingress[]? | "in from " + peers(.from) + " @ " + (.ports | ports)] +
+      [.spec.egress[]? | "out to " + peers(.to) + " @ " + (.ports | ports)]) | join("; ")'
+  argocd_nps="$(yq ea -N -o=json -I=0 'select(.kind == "NetworkPolicy")' "$argocd_out" | jq -r "$argocd_np" | LC_ALL=C sort)"
+  assert_shown "argo-cd $argocd_version: Argo CD's NetworkPolicies are exactly ADR 0160's" diff <(cat <<'POLICIES'
+argocd-deny-all [Egress,Ingress] ALL
+argocd-dns [Egress] ALL; out to kube-system/k8s-app=kube-dns @ TCP/53,UDP/53
+argocd-kubernetes-api [Egress] argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-redis-secret-init+argocd-server; out to 10.0.0.0/8 | 172.16.0.0/12 | 192.168.0.0/16 @ TCP/443,TCP/6443
+argocd-public-https [Egress] argocd-applicationset-controller+argocd-notifications-controller+argocd-repo-server; out to 0.0.0.0/0 except 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16 @ TCP/443
+argocd-redis [Ingress] argocd-redis; in from argocd-application-controller+argocd-repo-server+argocd-server @ TCP/6379
+argocd-redis-clients [Egress] argocd-application-controller+argocd-repo-server+argocd-server; out to argocd-redis @ TCP/6379
+argocd-repo-server [Ingress] argocd-repo-server; in from argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-server @ TCP/8081
+argocd-repo-server-clients [Egress] argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-server; out to argocd-repo-server @ TCP/8081
+POLICIES
+  ) <(printf '%s\n' "$argocd_nps")
+  # The UI and API server takes no connection from inside the cluster: a policy that selects it (or every pod) has no
+  # ingress rule. kubectl port-forward doesn't pass through NetworkPolicy, so it stays the way in.
+  to_server="$(grep -E '^[^ ]+ \[[^]]*\] ([^;]*[+ ])?(argocd-server|ALL)(\+[^;]*)?;.*in from' <<<"$argocd_nps" | cut -d' ' -f1 | paste -sd, -)"
+  assert "argo-cd $argocd_version: no policy lets anything in the cluster reach the UI and API server${to_server:+ (does: $to_server)}" test -z "$to_server"
+  # Every name a policy selects or admits is a pod the chart renders: after a chart upgrade renames one, its rule
+  # would match nothing, and the component would lose its traffic or keep a peer it shouldn't.
+  argocd_pods="$(yq ea -N 'select(.kind == "Deployment" or .kind == "StatefulSet" or .kind == "Job") | .spec.template.metadata.labels["app.kubernetes.io/name"]' "$argocd_out" | sort -u)"
+  argocd_named="$(grep -oE 'argocd-[a-z-]+' <<<"$(cut -d' ' -f3- <<<"$argocd_nps")" | sort -u)"
+  unknown="$(comm -13 <(printf '%s\n' "$argocd_pods") <(printf '%s\n' "$argocd_named") | paste -sd, -)"
+  assert "argo-cd $argocd_version: every component the policies name is a pod the chart renders${unknown:+ (not: $unknown)}" test -z "$unknown"
+  unnamed="$(comm -23 <(printf '%s\n' "$argocd_pods") <(printf '%s\n' "$argocd_named") | paste -sd, -)"
+  assert "argo-cd $argocd_version: every pod the chart renders is named by a policy${unnamed:+ (not: $unnamed)}" test -z "$unnamed"
 else
   bad "argo-cd ${argocd_version:-(no version in deploy/argocd/chart.yaml)} from ${argocd_repo:-(no repository in deploy/argocd/chart.yaml)} renders: $(grep -m1 -v '^$' "$argocd_out.err" 2>/dev/null)"
 fi
@@ -949,6 +1115,10 @@ if preview_render >"$preview_out" 2>"$preview_out.err"; then
     test "$(yq ea -N 'select(.kind == "Cluster") | .spec.imageName' "$preview_out")" = "$(yq '.image' "$root/deploy/platform/postgres/values.yaml")"
   assert "deploy/preview: Redis's password is a Secret, not a value in git" \
     pq 'select(.kind == "Secret" and .metadata.name == "redis") | .data.password | length > 40'
+  reader_role deploy/preview "$preview_out"
+  reader_login deploy/preview "$preview_out" pr-12
+  reader_kept "previews.yaml: the base" "$root/deploy/argocd/apps/previews.yaml" \
+    'select(.kind == "ApplicationSet" and .spec.template.spec.project == "previews-base") | .spec.template.spec.ignoreDifferences'
 else
   bad "deploy/preview renders: $(grep -m1 -v '^$' "$preview_out.err")"
 fi
@@ -1000,8 +1170,17 @@ group="$(sed -n 's/^ *kubernetes_groups *= *\["\([a-z0-9-]*\)"\]$/\1/p' "$root/i
 assert "infra/modules/eks: the teardown's access entry puts it in one Kubernetes group (${group:-none})" \
   test -n "$group" -a "$(wc -l <<<"$group")" = 1
 # Only these files give the group rights: no other manifest, chart's values or policy names it (this check does).
-elsewhere="$(grep -rlE "(^|[^a-z0-9-])$group([^a-z0-9-]|\$)" "$root/deploy" "$root/platform/policies" | grep -v -e "^$ta/" -e "^$root/deploy/test/render.sh$" | sed "s|^$root/||" | paste -sd' ' -)"
+# Argo CD's values name it once, as the roles of that name its sync account may bind and escalate (ADR 0156;
+# deploy/test/sync-accounts.sh checks that rule against these files), and nowhere else.
+elsewhere="$(grep -rlE "(^|[^a-z0-9-])$group([^a-z0-9-]|\$)" "$root/deploy" "$root/platform/policies" |
+  grep -v -e "^$ta/" -e "^$root/deploy/test/render.sh$" -e "^$root/deploy/argocd/values.yaml$" | sed "s|^$root/||" | paste -sd' ' -)"
 assert "the group $group is named only in deploy/platform/teardown-access${elsewhere:+ (also: $elsewhere)}" test -n "$group" -a -z "$elsewhere"
+in_values="$(grep -cE "(^|[^a-z0-9-])$group([^a-z0-9-]|\$)" "$root/deploy/argocd/values.yaml")"
+# shellcheck disable=SC2016 # yq's own $g
+sync_names="$(g="$group" yq -o=json -I0 '[.extraObjects[] | select(.kind == "ClusterRole" and .metadata.name == "argocd-sync-teardown") |
+  .rules[] | select(.resourceNames // [] | contains([strenv(g)])) | {"verbs": .verbs, "resourceNames": .resourceNames}]' "$root/deploy/argocd/values.yaml")"
+assert "deploy/argocd/values.yaml names $group once, as what argocd-sync-teardown binds and escalates (${in_values} lines: $sync_names)" \
+  test "$in_values" = 1 -a "$sync_names" = "[{\"verbs\":[\"bind\",\"escalate\"],\"resourceNames\":[\"$group\"]}]"
 roles="$(yq e -N 'select(.kind != null) | (.metadata.namespace // "-") + " " + .kind + "/" + .metadata.name + (if has("roleRef") then " -> " +
   .roleRef.kind + "/" + .roleRef.name + " for " + (.subjects | map(.kind + "/" + .name) | join(",")) else "" end)' "$ta"/*.yaml | sort | paste -sd';' -)"
 want_roles="- ClusterRole/rarebit-teardown;- ClusterRoleBinding/rarebit-teardown -> ClusterRole/rarebit-teardown for Group/$group"
@@ -1152,6 +1331,70 @@ assert "the global parameters' fence is bound and denies (platform/policies/glob
 yq '.data["dispatch.mjs"]' "$trigger/script.yaml" >"$tmp/dispatch.mjs"
 assert_shown "deploy/platform/teardown-trigger: the script's tests (deploy/test/teardown-trigger.test.mjs)" \
   env SCRIPT="$tmp/dispatch.mjs" node --test "$here/teardown-trigger.test.mjs"
+
+# Argo CD's sync accounts (ADR 0156): each project syncs as its own ServiceAccount, whose role holds exactly the
+# kinds that project's renders hold (deploy/test/sync-accounts.sh). The renders, by project: each environment's
+# add-ons by their appProject (and the namespace Argo CD creates for one), its services (rarebit; a preview's,
+# previews), a preview's base (previews-base), and deploy/argocd/apps (root).
+# An add-on's chart is rendered again here as Argo CD renders it on a running cluster: with its crds/ folder (which
+# helm template leaves out), and with the API versions of every CRD the environment's add-ons bring, so a template
+# that checks for one (.Capabilities) renders too. Each chart is pulled once.
+sync_charts="$tmp/sync-charts"
+mkdir -p "$sync_charts"
+sync_chart() { # sync_chart <add-on file> <out> [helm template args...]: the chart as Argo CD renders it
+  local f=$1 out=$2 name repo version dir try from
+  shift 2
+  name="$(yq '.chart.name' "$f")" repo="$(yq '.chart.repoURL' "$f")" version="$(yq '.chart.version' "$f")"
+  dir="$sync_charts/$name-$version"
+  from=("$name" --repo "$repo")
+  [[ $repo == https://* ]] || from=("oci://$repo/$name")
+  for try in 1 2 3; do
+    [ -d "$dir/$name" ] && break
+    rm -rf "$dir" && helm pull "${from[@]}" --version "$version" --untar -d "$dir" >"$out.err" 2>&1 && break
+    [ "$try" = 3 ] || sleep $((try * 5))
+  done
+  [ -d "$dir/$name" ] || return 1
+  helm template "$(yq '.addon' "$f")" "$dir/$name" --kube-version 1.37.0 -n "$(yq '.namespace' "$f")" --include-crds \
+    -f "$root/deploy/platform/$(yq '.addon' "$f")/values.yaml" "$@" >"$out" 2>"$out.err"
+}
+sync_list="$tmp/sync-projects.txt"
+for env in "${environments[@]}"; do
+  # First every chart with its CRDs, then again with the API versions they and the folders' CRDs serve.
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] && [ "$(yq 'has("chart")' "$f")" = true ] || continue
+    sync_chart "$f" "$tmp/crds_${env}_$(yq '.addon' "$f").yaml" ||
+      bad "$env/$(yq '.addon' "$f"): its chart renders with its CRDs: $(grep -m1 -v '^$' "$tmp/crds_${env}_$(yq '.addon' "$f").yaml.err")"
+  done
+  served=()
+  # shellcheck disable=SC2016 # jq's own syntax
+  mapfile -t served < <(cat "$tmp"/crds_"${env}"_*.yaml "$tmp"/folder_"${env}"_*.yaml 2>/dev/null | yq ea -N -o=json -I=0 'select(.kind == "CustomResourceDefinition")' |
+    jq -r '.spec as $s | $s.versions[] | select(.served) | "--api-versions=\($s.group)/\(.name)/\($s.names.kind)"' | LC_ALL=C sort -u)
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] || continue
+    addon="$(yq '.addon' "$f")"
+    project="$(yq '.appProject' "$f")"
+    if [ "$(yq 'has("chart")' "$f")" = true ]; then
+      out="$tmp/sync_${env}_$addon.yaml"
+      if sync_chart "$f" "$out" "${served[@]}"; then
+        echo "$project $out"
+      else
+        bad "$env/$addon: its chart renders with the cluster's CRDs served: $(grep -m1 -v '^$' "$out.err")"
+      fi
+    elif [ -e "$tmp/folder_${env}_$addon.yaml" ]; then
+      echo "$project $tmp/folder_${env}_$addon.yaml"
+    fi
+    [ "$(yq '.createNamespace' "$f")" = true ] && echo "$project +namespaces"
+  done
+  for svc in "${services[@]}"; do
+    out="$tmp/${env}_${svc}.yaml"
+    [ -e "$out" ] || continue
+    if [ "$env" = preview ]; then echo "previews $out"; else echo "rarebit $out"; fi
+  done
+done >"$sync_list"
+echo "previews-base $preview_out" >>"$sync_list"
+for f in "$root"/deploy/argocd/apps/*.yaml; do echo "root $f"; done >>"$sync_list"
+assert_shown "deploy/argocd: each project syncs as its own account, with exactly the kinds its renders hold (deploy/test/sync-accounts.sh)" \
+  bash "$here/sync-accounts.sh" "$argocd_out" "$sync_list" "$projects" "$root/deploy/argocd/root.yaml"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'
@@ -1386,6 +1629,12 @@ if has redis; then
   cap_ok=false
   if [ -n "$cap_mb" ] && [ -n "$limit_mi" ] && [ $((cap_mb * 10)) -le $((limit_mi * 7)) ]; then cap_ok=true; fi
   assert "redis: a memory cap (${cap_mb:-none} MB) of at most 70% of its memory limit (${limit_mi:-?} Mi)" test "$cap_ok" = true
+  # The Docker Official Image from its mirror on ECR Public, never Docker Hub (ADR 0153), and none of the
+  # image's bundled modules loaded (#72)
+  assert "redis: the official image from ECR Public, not Docker Hub (ADR 0153)" \
+    test "$(timing redis '.containers[0].image' | grep -cE '^public[.]ecr[.]aws/docker/library/redis:')" = 1
+  assert "redis: loads none of its image's modules (an empty, read-only emptyDir over $redis_modules)" \
+    test "$(timing redis "$(no_redis_modules '.containers[0]')")" = true
 else
   bad "redis didn't render, so it wasn't checked"
 fi
@@ -1405,6 +1654,22 @@ for id in "${renders[@]}"; do
   assert "$id: the Job's deadline (${deadline} s) outlasts the database wait and migrate's timeout (${wait:-?} + ${run:-?} s)" \
     bash -c "[ -n '$wait' ] && [ -n '$run' ] && [[ '$deadline' =~ ^[0-9]+\$ ]] && [ '$deadline' -gt $((${wait:-0} + ${run:-0})) ]"
 done
+# The validator reads as its own read-only role, and migrate, as the owner, grants that role (ADR 0155): in each
+# environment, the validator's DATABASE_URL is the role's login and migrate's the owner's.
+login_envs=0
+for env in "${environments[@]}"; do
+  v="$tmp/${env}_validator.yaml" m="$tmp/${env}_validator-migrate.yaml"
+  [ -e "$v" ] && [ -e "$m" ] || continue
+  login_envs=$((login_envs + 1))
+  assert "$env/validator: DATABASE_URL is the read-only role's login (rarebit-pg-validator, uri)" \
+    test "$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "DATABASE_URL") |
+      .valueFrom.secretKeyRef | (.name + "/" + .key)' "$v")" = rarebit-pg-validator/uri
+  assert "$env/validator-migrate: DATABASE_URL is the owner's login (rarebit-pg-app, uri), and it grants the role validator" \
+    test "$(yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "DATABASE_URL" or .name == "VALIDATOR_READER_ROLE") |
+      (.name + "=" + (.value // (.valueFrom.secretKeyRef | (.name + "/" + .key))))' "$m" | sort | paste -sd, -)" = \
+    "DATABASE_URL=rarebit-pg-app/uri,VALIDATOR_READER_ROLE=validator"
+done
+assert "the validator's and migrate's logins were checked in each environment ($login_envs)" test "$login_envs" -ge 3
 
 # --- Part 4: the schema refuses ------------------------------------------------------------------------
 # refuse <name> <service> <helm args...>: the render must fail
@@ -1417,6 +1682,7 @@ refuse "a tag without a digest" redis --set-string image.tag=8.10.3-alpine
 refuse "latest" redis --set-string "image.tag=latest@sha256:$zeros"
 refuse "a short digest" redis --set-string "image.tag=8.10.3@sha256:0000"
 refuse "another registry" redis --set image.registry=ghcr.io
+refuse "Docker Hub (its anonymous pull limits, ADR 0153)" redis --set image.registry=docker.io
 refuse "another repository" game --set image.repository=someone/game
 refuse "no owner" redis --set owner=
 refuse "a tier the catalog doesn't have" redis --set-string tier=4
@@ -1457,6 +1723,21 @@ refuse "another service in the cluster as the Prometheus" game "${keda[@]}" --se
 refuse "a maximum below the minimum" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set autoscaling.minReplicas=4 --set autoscaling.maxReplicas=2
 refuse "autoscaling a Job" validator-migrate "${keda[@]}" --set autoscaling.metric=x
 refuse "autoscaling with Recreate (it stops every pod KEDA started)" redis "${keda[@]}" --set autoscaling.metric=x
+
+# No render binds cluster-admin (ADR 0157): every service, add-on, folder, preview and Argo CD's own chart, in every
+# namespace. Kyverno's policy refuses it in the cluster, but Kyverno doesn't see kube-system or its own namespace.
+bound="" scanned=0
+while IFS= read -r -d '' f; do
+  scanned=$((scanned + 1))
+  if ! hits="$(yq ea -N 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") |
+    select(.roleRef.kind == "ClusterRole" and .roleRef.name == "cluster-admin") | .kind + "/" + .metadata.name' "$f")"; then
+    bound+="${f##*/} (unreadable) "
+    continue
+  fi
+  [ -n "$hits" ] && bound+="${f##*/}: $(tr '\n' ' ' <<<"$hits")"
+done < <(find "$tmp" -maxdepth 1 -name '*.yaml' -print0)
+assert "every render: read the services', the add-ons' and Argo CD's ($scanned files)" test "$scanned" -ge 20 -a -e "$tmp/argocd.yaml"
+assert "every render: no binding to cluster-admin${bound:+ (in: $bound)}" test -z "$bound"
 
 # --- Part 5: the chart's own tests, ct lint and kube-linter (ADR 0057) --------------------------------
 # helm-unittest: every branch of each template, from the sample values in the chart's ci/ folder
