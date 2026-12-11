@@ -1,6 +1,6 @@
 # Schemas for kubeconform
 
-`deploy/test/render.sh` validates rendered manifests with kubeconform. Its default schemas cover Kubernetes' own kinds; a custom resource we write needs its schema here, at `<group>/<kind>_<version>.json`.
+`deploy/test/render.sh` validates rendered manifests with kubeconform, against the schemas of prod's Kubernetes version (`kubernetes_version` in `infra/live/prod/eks/terragrunt.hcl`, as `<minor>.0`). Its default schemas cover Kubernetes' own kinds; a custom resource we write needs its schema here, at `<group>/<kind>_<version>.json`.
 
 | File | Validates | From |
 |---|---|---|
