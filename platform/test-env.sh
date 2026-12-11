@@ -434,7 +434,8 @@ else bad "down: a lock checked late, a destroy that skips destroy_unit, or out o
 # down's forget_releases (ADR 0151): the gitops unit's Helm releases leave its state before its destroy, so no Helm
 # uninstall runs, which would need Argo CD's Secrets. Only the releases its state lists, by their addresses; nothing
 # when it lists none (a run cut off after this step) or the state can't be read; in CI, Terraform's output goes to a
-# file only, and a failure stops the down. Run with units_case's stubs, from a copy of the unit's folder.
+# file only, and a failure stops the down. Run with units_case's stubs, from a copy of the unit's folder. Each case
+# sets CI itself, empty or true: GitHub's runners set CI=true for every step, make check's included.
 forget_in_repo() {
   mkdir -p "$tmp/repo/infra/live/prod/gitops"
   cd "$tmp/repo" || return 1
@@ -456,25 +457,25 @@ releases='{"version":4,"resources":[{"mode":"data","type":"aws_eks_cluster","nam
 ssm_only='{"version":4,"resources":[{"mode":"managed","type":"aws_ssm_parameter","name":"this","instances":[]}]}'
 no_objects
 put state-gitops "$releases"
-out="$(units_case forget_in_repo)"
+out="$(CI='' units_case forget_in_repo)"
 if is status=0 && is "terragrunt in infra/live/prod/gitops: run -- state rm helm_release.argocd helm_release.bootstrap" &&
   has 'the gitops unit forgets helm_release.argocd helm_release.bootstrap' && lacks '^tg '; then
   ok
 else bad "the gitops unit's releases leave its state: $out"; fi
 no_objects
 put state-gitops '{"version":4,"resources":[{"mode":"managed","module":"module.argo","type":"helm_release","name":"this","instances":[]}]}'
-out="$(units_case forget_in_repo)"
+out="$(CI='' units_case forget_in_repo)"
 if is status=0 && is "terragrunt in infra/live/prod/gitops: run -- state rm module.argo.helm_release.this"; then
   ok
 else bad "a release in a module leaves the state by its full address: $out"; fi
 for state in "$ssm_only" "$empty" "$data_only" 'not a state'; do
   no_objects
   put state-gitops "$state"
-  out="$(units_case forget_in_repo)"
+  out="$(CI='' units_case forget_in_repo)"
   if is status=0 && lacks '^terragrunt' && lacks forgets; then ok; else bad "no release, nothing to forget (state '$state'): $out"; fi
 done
 no_objects
-out="$(units_case forget_in_repo)"
+out="$(CI='' units_case forget_in_repo)"
 if is status=0 && lacks '^terragrunt'; then ok; else bad "a state it can't read is left to the destroy: $out"; fi
 no_objects
 put state-gitops "$releases"
@@ -487,7 +488,7 @@ out="$(CI=true RM_FAILS=1 units_case forget_in_repo)"
 if is status=2 && has 'terragrunt state rm failed in gitops' && has 'Error: Error acquiring the state lock' && lacks '^Removed'; then
   ok
 else bad "in CI, a failed state rm stops the down, with Terraform's error: $out"; fi
-out="$(RM_FAILS=1 units_case forget_in_repo)"
+out="$(CI='' RM_FAILS=1 units_case forget_in_repo)"
 if is status=2 && has 'terragrunt state rm failed in gitops'; then ok; else bad "a failed state rm stops the down: $out"; fi
 # In down: directly before the gitops unit's destroy, which runs only in the in-cluster part.
 forget="$(line_of "    forget_releases")"
