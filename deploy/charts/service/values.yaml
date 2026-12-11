@@ -17,7 +17,7 @@ global:
   domain: ""
 
 image:
-  # Set only for an upstream image (docker.io); ours take global.registry.
+  # Set only for an upstream image (public.ecr.aws, ADR 0153); ours take global.registry.
   registry: ""
   repository: ""
   # <tag>@sha256:<digest>. The digest is required, so a tag can never point at another image; our

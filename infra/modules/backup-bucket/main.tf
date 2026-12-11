@@ -2,7 +2,8 @@
 # per environment and per cluster generation (ADR 0073). The environments come and go every day; this
 # bucket stays, so their data survives a teardown.
 
-# No S3 server access logs, as for the state bucket (ADR 0032): CloudTrail data events are issue #58.
+# No S3 server access logs, as for the state bucket (ADR 0032). The account's trail records this bucket's
+# settings changes (management events) but not its objects: data events are for the state bucket only (ADR 0158).
 #trivy:ignore:AWS-0089
 resource "aws_s3_bucket" "backups" {
   bucket = var.bucket_name

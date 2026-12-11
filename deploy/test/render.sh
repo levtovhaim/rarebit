@@ -134,6 +134,15 @@ for svc in "${services[@]}"; do
 done
 mapfile -t environments < <([ -d "$envs" ] && find "$envs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
 
+# The folder the Redis image's entrypoint loads modules from: every .so in it, none when it's empty (#72).
+redis_modules=/usr/local/lib/redis/modules
+# no_redis_modules <container>: a yq expression, on a pod spec, that is true when that container mounts an
+# emptyDir, read-only, over that folder
+no_redis_modules() {
+  # shellcheck disable=SC2016 # yq's own $v, not a shell expansion
+  printf '(%s | .volumeMounts[] | select(.mountPath == "%s" and .readOnly == true) | .name) as $v | [.volumes[] | select(.name == $v and has("emptyDir"))] | length == 1' "$1" "$redis_modules"
+}
+
 # --- Part 1: lint, render, schemas, image tags --------------------------------------------------------
 # kind runs the minor prod runs, so what passes here against prod's version is what kind's API server takes too
 mapfile -t kind_minors < <(grep -oE 'kindest/node:v1[.][0-9]+' "$root/deploy/kind/cluster.yaml" | sed 's/.*:v//' | sort -u)
@@ -510,6 +519,55 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   unguarded="$(yq ea -N 'select(.kind == "CustomResourceDefinition") | select((.metadata.annotations["argocd.argoproj.io/sync-options"] // "") | test("(^|,)Prune=false(,|$)") | not) | .metadata.name' "$out")"
   assert "kyverno: every CRD it renders carries Prune=false${unguarded:+ (not: $(tr '\n' ' ' <<<"$unguarded"))}" test -z "$unguarded"
 done
+# A ValidatingPolicy that scans in the background reports only on kinds Kyverno's reports controller may get, list
+# and watch; for any other, Kyverno marks the policy not ready (RBACPermissionsGranted false) and Argo CD shows the
+# policies app Degraded, with no report at all. Its roles are the ClusterRoles bound to its account plus those its
+# aggregated ClusterRole selects, as rendered; the one role the render can't show is Kubernetes' own `view`, which
+# it is bound to as well and which covers pods. Every kind each background policy matches must be in them.
+for out in "$tmp"/addon_*_kyverno.yaml; do
+  [ -e "$out" ] || continue
+  env="${out#"$tmp"/addon_}"; env="${env%_kyverno.yaml}"
+  bound="$(yq e -N 'select(.kind == "ClusterRoleBinding") | select(.subjects[]?.name == "kyverno-reports-controller") | .roleRef.name' "$out" | sort -u)"
+  # The aggregated ClusterRole takes in every ClusterRole whose labels hold all of one of its selectors.
+  selectors="$(yq e -N 'select(.kind == "ClusterRole" and .metadata.name == "kyverno:reports-controller") | .aggregationRule.clusterRoleSelectors[] | .matchLabels | to_entries | map(.key + "=" + .value) | join(" ")' "$out")"
+  labelled="$(yq e -N 'select(.kind == "ClusterRole") | .metadata.name + " " + ((.metadata.labels // {}) | to_entries | map(.key + "=" + .value) | join(" "))' "$out")"
+  roles="$bound"
+  while read -r -a sel_kv; do
+    [ "${#sel_kv[@]}" -gt 0 ] || continue
+    while read -r crole clabels; do
+      all=1
+      for kv in "${sel_kv[@]}"; do [[ " $clabels " == *" $kv "* ]] || { all=0; break; }; done
+      [ "$all" = 0 ] || roles+=$'\n'"$crole"
+    done <<<"$labelled"
+  done <<<"$selectors"
+  # One line per granted group/resource: "<group> <resource> <verbs>", the core group written "core".
+  granted="$(
+    while IFS= read -r role; do
+      [ -n "$role" ] || continue
+      # shellcheck disable=SC2016 # yq's own variables
+      ROLE="$role" yq e -N 'select(.kind == "ClusterRole" and .metadata.name == strenv(ROLE)) | .rules[]? | .apiGroups[] as $g | .resources[] as $r | ($g | sub("^$"; "core")) + " " + $r + " " + (.verbs | join(","))' "$out"
+    done < <(sort -u <<<"$roles")
+  )"
+  uncovered=""
+  for pol in "$root"/platform/policies/*.yaml; do
+    [ "$(yq '.kind' "$pol")" = ValidatingPolicy ] || continue
+    [ "$(yq '.spec.evaluation.background.enabled // true' "$pol")" = true ] || continue
+    # shellcheck disable=SC2016 # yq's own variables
+    while read -r g r; do
+      [ -n "$r" ] || continue
+      if [ "$g $r" = "core pods" ] && grep -qx view <<<"$bound"; then continue; fi
+      ok=0
+      while read -r gg rr verbs; do
+        [ "$gg" = "$g" ] || [ "$gg" = '*' ] || continue
+        [ "$rr" = "$r" ] || [ "$rr" = '*' ] || continue
+        if [[ ",$verbs," == *,\*,* ]] || { [[ ",$verbs," == *,get,* ]] && [[ ",$verbs," == *,list,* ]] && [[ ",$verbs," == *,watch,* ]]; }; then ok=1; break; fi
+      done <<<"$granted"
+      [ "$ok" = 1 ] || uncovered+="$(basename "$pol" .yaml):$g/$r "
+    done < <(yq -N '.spec.matchConstraints.resourceRules[] | .apiGroups[] as $g | .resources[] as $r | ($g | sub("^$"; "core")) + " " + $r' "$pol")
+  done
+  assert "$env/kyverno: its reports controller may get, list and watch every kind a background policy matches${uncovered:+ (not: $uncovered)}" \
+    test -n "$bound" -a -n "$granted" -a -z "$uncovered"
+done
 # KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
 # HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
 # read of the API server's client CA. Anything else of KEDA's there would land in the cluster's own namespace.
@@ -853,6 +911,12 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
   assert "argo-cd $argocd_version: every image pinned by digest${unpinned:+ (not: $(tr '\n' ' ' <<<"$unpinned"))}" test -z "$unpinned"
   outside="$(yq ea -N '.metadata.namespace | select(. != null)' "$argocd_out" | sort -u | grep -vx argocd)"
   assert "argo-cd $argocd_version: everything in argocd${outside:+ (in: $(tr '\n' ' ' <<<"$outside"))}" test -z "$outside"
+  # Argo CD's cache runs the game's Redis image, from ECR Public, and loads none of its modules either (ADR 0153)
+  argo_redis='select(.kind == "Deployment" and .metadata.name == "argocd-redis") | .spec.template.spec'
+  assert "argo-cd $argocd_version: its Redis is the official image from ECR Public, not Docker Hub (ADR 0153)" \
+    test "$(yq ea "$argo_redis | .containers[] | select(.name == \"redis\") | .image" "$argocd_out" | grep -cE '^public[.]ecr[.]aws/docker/library/redis:')" = 1
+  assert "argo-cd $argocd_version: its Redis loads none of its image's modules" \
+    test "$(yq ea "$argo_redis | $(no_redis_modules '.containers[] | select(.name == "redis")')" "$argocd_out")" = true
   mkdir -p "$tmp/schemas/argoproj.io"
   for kind in Application ApplicationSet AppProject; do
     yq ea -N -o=json "select(.kind == \"CustomResourceDefinition\" and .spec.names.kind == \"$kind\") | .spec.versions[] | select(.name == \"v1alpha1\") | .schema.openAPIV3Schema" "$argocd_out" |
@@ -1449,6 +1513,12 @@ if has redis; then
   cap_ok=false
   if [ -n "$cap_mb" ] && [ -n "$limit_mi" ] && [ $((cap_mb * 10)) -le $((limit_mi * 7)) ]; then cap_ok=true; fi
   assert "redis: a memory cap (${cap_mb:-none} MB) of at most 70% of its memory limit (${limit_mi:-?} Mi)" test "$cap_ok" = true
+  # The Docker Official Image from its mirror on ECR Public, never Docker Hub (ADR 0153), and none of the
+  # image's bundled modules loaded (#72)
+  assert "redis: the official image from ECR Public, not Docker Hub (ADR 0153)" \
+    test "$(timing redis '.containers[0].image' | grep -cE '^public[.]ecr[.]aws/docker/library/redis:')" = 1
+  assert "redis: loads none of its image's modules (an empty, read-only emptyDir over $redis_modules)" \
+    test "$(timing redis "$(no_redis_modules '.containers[0]')")" = true
 else
   bad "redis didn't render, so it wasn't checked"
 fi
@@ -1496,6 +1566,7 @@ refuse "a tag without a digest" redis --set-string image.tag=8.10.3-alpine
 refuse "latest" redis --set-string "image.tag=latest@sha256:$zeros"
 refuse "a short digest" redis --set-string "image.tag=8.10.3@sha256:0000"
 refuse "another registry" redis --set image.registry=ghcr.io
+refuse "Docker Hub (its anonymous pull limits, ADR 0153)" redis --set image.registry=docker.io
 refuse "another repository" game --set image.repository=someone/game
 refuse "no owner" redis --set owner=
 refuse "a tier the catalog doesn't have" redis --set-string tier=4

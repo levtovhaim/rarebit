@@ -2,9 +2,9 @@
 # conditional writes: a `<key>.tflock` object next to each state file, so there's no DynamoDB table.
 
 # No S3 server access logs: they need a second bucket (which would need its own logging), and S3
-# delivers them best-effort. Reads and writes of state will be audited with CloudTrail data events
-# instead (issue #58); until then nothing records them. Changes to the bucket's own settings are
-# already in CloudTrail's management events (ADR 0032).
+# delivers them best-effort. Reads and writes of state are audited with CloudTrail data events
+# instead: the account's trail records every object-level call on this bucket, and its management
+# events the changes to the bucket's own settings (infra/modules/audit-trail, ADRs 0032, 0158).
 #trivy:ignore:AWS-0089
 resource "aws_s3_bucket" "state" {
   bucket = var.bucket_name
