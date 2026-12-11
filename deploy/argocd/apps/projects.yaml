@@ -225,8 +225,9 @@ spec:
     - group: monitoring.coreos.com
       kind: ServiceMonitor # their own metrics, for Prometheus
 ---
-# What the platform puts into the app namespace: the namespace itself, the Postgres cluster and its scheduled
-# backup, and the Secrets External Secrets copies from SSM (prod), nothing else.
+# What the platform puts into the app namespace: the namespace itself, the Postgres cluster, its scheduled backup
+# and the read-only role's login Secret (ADR 0155), and the Secrets External Secrets copies from SSM (prod), nothing
+# else.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -249,6 +250,8 @@ spec:
       kind: Cluster
     - group: postgresql.cnpg.io
       kind: ScheduledBackup # prod (ADR 0073)
+    - group: ""
+      kind: Secret # rarebit-pg-validator, the read-only role's login (ADR 0155)
     - group: external-secrets.io
       kind: ExternalSecret # prod (ADR 0071)
 ---

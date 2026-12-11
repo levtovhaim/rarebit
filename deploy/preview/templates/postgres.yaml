@@ -1,7 +1,8 @@
 # The preview's own Postgres: one small CloudNativePG instance in its namespace, with no backups. Its operator
-# writes the Secret rarebit-pg-app, whose uri key is the validator's DATABASE_URL, as in every environment
-# (deploy/envs/preview/validator); the migrate Job fills it from the pull request's word lists. It goes with the
-# namespace: unlike the environments' cluster (deploy/platform/postgres), nothing here guards it from deletion.
+# writes the Secret rarebit-pg-app, the owner's login, whose uri key is the migrate Job's DATABASE_URL, as in every
+# environment (deploy/envs/preview/validator-migrate); the Job fills it from the pull request's word lists. The
+# validator reads as the role validator (ADR 0155), with rarebit-pg-validator (validator-secret.yaml). It goes with
+# the namespace: unlike the environments' cluster (deploy/platform/postgres), nothing here guards it from deletion.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -23,6 +24,15 @@ spec:
     initdb:
       database: app
       owner: app
+  # The role the validator reads as, the same as the environments' (deploy/platform/postgres, ADR 0155)
+  managed:
+    roles:
+      - name: validator
+        ensure: present
+        comment: validator serve, read-only (ADR 0155)
+        login: true
+        passwordSecret:
+          name: rarebit-pg-validator
   postgresql:
     parameters:
       # Within the small memory limit below; Postgres's default is 128MB

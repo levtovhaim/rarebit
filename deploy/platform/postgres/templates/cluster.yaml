@@ -1,6 +1,7 @@
 # The validator's Postgres: one CloudNativePG instance on an EBS volume (catalog/postgres.yaml). The
-# operator creates the Secret rarebit-pg-app, whose `uri` key is the validator's DATABASE_URL
-# (deploy/envs/<env>/validator).
+# operator creates the Secret rarebit-pg-app, the owner's login, whose `uri` key is `validator migrate`'s
+# DATABASE_URL (deploy/envs/<env>/validator-migrate); `validator serve` logs in as the read-only role below,
+# with rarebit-pg-validator (validator-secret.yaml, ADR 0155).
 #
 # With backup set (prod, ADR 0073), it archives its WAL continuously and takes base backups
 # (scheduledbackup.yaml) to its own generation's folder in S3, with the Pod Identity role CloudNativePG's
@@ -46,6 +47,18 @@ spec:
       database: app
       owner: app
   {{- end }}
+  # The role `validator serve` connects as (ADR 0155): it logs in, and nothing else. Its password comes from the
+  # Secret rarebit-pg-validator (validator-secret.yaml), and what it may read from `validator migrate`, which owns
+  # the tables and grants it SELECT on them. The operator brings the role back to this spec whenever it drifts,
+  # and sets the password again on a new cluster, a restored one included.
+  managed:
+    roles:
+      - name: validator
+        ensure: present
+        comment: validator serve, read-only (ADR 0155)
+        login: true
+        passwordSecret:
+          name: rarebit-pg-validator
   {{- with .Values.restore }}
   externalClusters:
     - name: previous-generation

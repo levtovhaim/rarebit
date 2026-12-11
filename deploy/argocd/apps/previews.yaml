@@ -75,11 +75,15 @@ spec:
             number: '{{ .number }}'
             origin: '{{ or (index .metadata.annotations "rarebit/preview-origin") (fail "the cluster Secret has no rarebit/preview-origin annotation") | replace "*" (printf "pr-%v" .number) }}'
             ingressClassName: '{{ or (index .metadata.annotations "rarebit/preview-ingress-class") (fail "the cluster Secret has no rarebit/preview-ingress-class annotation") }}'
-      # Redis's password is random at each render (deploy/preview/templates/redis-secret.yaml): the one made when
-      # the Secret was created stays.
+      # Redis's password and the validator role's login are random at each render
+      # (deploy/preview/templates/redis-secret.yaml, validator-secret.yaml): the ones made when each Secret was
+      # created stay.
       ignoreDifferences:
         - kind: Secret
           name: redis
+          jsonPointers: [/data]
+        - kind: Secret
+          name: rarebit-pg-validator
           jsonPointers: [/data]
       syncPolicy:
         automated:

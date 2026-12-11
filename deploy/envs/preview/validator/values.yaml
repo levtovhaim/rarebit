@@ -1,9 +1,10 @@
-# A preview (ADR 0081): one validator, on the preview's own Postgres (deploy/preview/templates/postgres.yaml).
-# Its operator writes the connection URL, password included, into the Secret rarebit-pg-app.
+# A preview (ADR 0081): one validator, on the preview's own Postgres (deploy/preview/templates/postgres.yaml). It
+# reads as the role validator, which can only read (ADR 0155): its connection URL, password included, is in the
+# Secret rarebit-pg-validator (deploy/preview/templates/validator-secret.yaml).
 replicas: 1
 extraEnv:
   - name: DATABASE_URL
     valueFrom:
       secretKeyRef:
-        name: rarebit-pg-app
+        name: rarebit-pg-validator
         key: uri
