@@ -1,6 +1,6 @@
 # 0014. Run schema migrations and the word-list load from the validator binary, as a Job
 
-- **Status:** accepted; the content load rewriting every key, and the normalizer skew during rollouts, superseded by ADR 0152 (word-list keys per normalizer build)
+- **Status:** accepted; the content load rewriting every key, and the normalizer skew during rollouts, superseded by ADR 0152 (word-list keys per normalizer build), and which tables the read-only role may read by ADR 0155 (the validator reads as its own read-only role)
 - **Date:** 2026-11-24
 - **Deciders:** platform owner
 

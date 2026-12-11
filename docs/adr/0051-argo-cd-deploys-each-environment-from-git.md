@@ -1,6 +1,6 @@
 # 0051. Argo CD deploys each environment from git: an app-of-apps with two ApplicationSets, which read each cluster's own settings from its Argo CD cluster Secret
 
-- **Status:** accepted; the migrate Job retrying until Postgres answers superseded by ADR 0056 (migrate waits for its database itself), and prune removing a whole service by ADR 0058 (the services keep their workloads when their Application goes)
+- **Status:** accepted; the migrate Job retrying until Postgres answers superseded by ADR 0056 (migrate waits for its database itself), and prune removing a whole service by ADR 0058 (the services keep their workloads when their Application goes), and what the `rarebit-platform` project deploys by ADR 0155 (a Secret, the validator's read-only login)
 - **Date:** 2026-11-29
 - **Deciders:** platform owner
 
