@@ -57,7 +57,7 @@ Prometheus ──rules (deploy/platform/alerts)──> Alertmanager ──> Slac
                                                     └──Watchdog, every 1-2 min──> heartbeat check (a Secret) ──email when it stops
 SSM /rarebit/global/alerting/* ──External Secrets (prod only)──> the two Secrets in monitoring
 KEDA ──sum(game_players_connected) from Prometheus──> HPA ──> game replicas (2 to 4 on kind, 2 to 6 in prod)
-Kyverno ──audit pods in rarebit──> PolicyReports
+Kyverno ──audit pods in rarebit, and bindings to cluster-admin in every namespace (ADR 0157)──> PolicyReports
 Alloy ──pod logs of game, validator, migrate (Kubernetes API)──> Loki (24 h, its own volume) <──query── Grafana
 ```
 
