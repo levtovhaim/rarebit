@@ -13,6 +13,7 @@ import { LEGAL, LEGAL_HASH } from "./legal";
 import { locale } from "./locale";
 import { basePath, hasNonCodeCharacters, joinLink, normalizeCode } from "./location";
 import { canModerate, isMuted, isReported, shownAnswer, shownName } from "./moderation";
+import type { Notice } from "./notice";
 import { isFinalResults } from "./phase";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
 import { Qr } from "./Qr";
@@ -840,10 +841,20 @@ export function Lost(props: ScreenProps) {
   );
 }
 
-export function Reconnecting(props: ScreenProps) {
+/** The line the reconnect notice shows (src/notice.ts): why the connection went, then that it's back. */
+export function noticeText(notice: Notice): string {
+  if (notice.reason === "draining") return notice.back ? T.serverSwitched : T.serverSwitching;
+  return notice.back ? T.reconnected : T.reconnecting;
+}
+
+/**
+ * The notice at the top while the connection is being restored, and for the rest of its minimum after
+ * (src/notice.ts). Its way out stays for all that time: it covers the screen's own.
+ */
+export function Reconnecting(props: ScreenProps & { notice: Notice }) {
   return (
     <div className="banner" role="status">
-      <span>{props.state.reconnectReason === "draining" ? T.serverSwitching : T.reconnecting}</span>
+      <span>{noticeText(props.notice)}</span>
       {/* Mid-game, leaving gives up the seat for good: askLeave asks first. */}
       <button className="button button-quiet" onClick={props.askLeave}>
         {T.backHome}

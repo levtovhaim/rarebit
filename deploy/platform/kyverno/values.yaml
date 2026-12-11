@@ -84,6 +84,16 @@ reportsController:
       argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
   image:
     tag: v1.20.0@sha256:f54e3cc106fadb1a615d0ec11c42f741f51d3580a5f70dfbe7bd7ec58864ef03
+  # A policy that scans in the background reports only on kinds this controller may get, list and watch: without
+  # them Kyverno marks it not ready (RBACPermissionsGranted false) and Argo CD shows the policies app Degraded.
+  # The chart grants these three verbs on each kind listed. make deploy checks every background policy's kinds
+  # against this controller's rendered roles (deploy/test/render.sh).
+  rbac:
+    clusterRole:
+      extraResources:
+        # restrict-cluster-admin-bindings (ADR 0157)
+        - apiGroups: [rbac.authorization.k8s.io]
+          resources: [clusterrolebindings, rolebindings]
   resources:
     requests:
       cpu: 20m

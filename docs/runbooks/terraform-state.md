@@ -137,4 +137,4 @@ If the bucket was lost, so is every other unit's state. Run the bootstrap above,
 - `make infra` runs with no AWS credentials, so a test can't reach AWS.
 - Every command that locks waits up to 10 minutes for the lock (`-lock-timeout=10m` in `infra/live/root.hcl`, issue #62), so two runs of a unit that meet go one after the other instead of the second failing. `platform/env.sh up` and `down` check every prod unit's lock before they change anything and stop at once with the `force-unlock` command, since a run that was cut off leaves its lock behind (postmortem 2026-12-10).
 - Pull request plans run as `gha-tf-plan` with `-lock=false` (ADR 0038): read-only everywhere, no writes at all, so a pull request can't delete or plant a lock. Applies take the lock and wait for it (`-lock-timeout`, issue #62).
-- Reads and writes of state audited with CloudTrail data events (issue #58).
+- Reads and writes of state audited with CloudTrail data events, kept a year: who, from where, when ([runbook](audit-trail.md), ADR 0158).

@@ -195,6 +195,10 @@ export const he = {
     rematchStarted: "המשחק החוזר כבר התחיל בלעדיכם. אפשר לפתוח משחק חדש.",
     reconnecting: "החיבור נפל. מתחברים מחדש…",
     serverSwitching: "השרת מתחלף. מתחברים מחדש…",
+    // The same notice once the connection is back, for the rest of its time on screen (src/notice.ts). About
+    // as long as the line it replaces, so the notice keeps its height.
+    reconnected: "החיבור חזר. אפשר להמשיך.",
+    serverSwitched: "השרת הוחלף. אפשר להמשיך.",
     lostTitle: "אי אפשר לחזור לחדר",
     lostBody: "אולי המשחק נגמר, או שהחדר נסגר.",
     backHome: "לדף הבית",

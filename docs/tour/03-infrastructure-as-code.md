@@ -12,10 +12,10 @@ The AWS account is Terraform modules, applied by a thin Terragrunt layer. A pers
 
 | Units | What they hold | Lifetime |
 |---|---|---|
-| `_global` | state bucket, ECR repositories, CI roles, cost alerts, backup bucket, alert destinations | always |
+| `_global` | state bucket, ECR repositories, CI roles, cost alerts, backup bucket, alert destinations, audit trail | always |
 | `prod/network` → `eks` → `gitops` | VPC, EKS cluster, Argo CD and the root Application | one work session |
 
-- **State** is in one S3 bucket with native locking and versioning.
+- **State** is in one S3 bucket with native locking and versioning. The account's CloudTrail trail records every read and write of it, with the caller, kept a year.
 - **The account ID** comes from the environment, never from git. Every unit refuses any other account.
 - **CI** reaches AWS with GitHub OIDC, one role per kind of job. There are no stored keys.
 - **Terraform stops at Argo CD.** Everything else in the cluster comes from git ([`platform/env.sh`](../../platform/env.sh) runs the order).
@@ -31,6 +31,7 @@ The AWS account is Terraform modules, applied by a thin Terragrunt layer. A pers
 | Terragrunt's destroy never runs in `_global` | [0037](../adr/0037-no-terragrunt-destroy-in-global.md) |
 | CI roles trusted by exact token claims | [0038](../adr/0038-github-oidc-roles.md) |
 | Units with personal data are private from pull request plans | [0042](../adr/0042-private-state-units.md) |
+| One audit trail, with data events for the state bucket only | [0158](../adr/0158-one-audit-trail-with-data-events-for-the-state-bucket-only.md) |
 | A NAT instance instead of a NAT Gateway | [0046](../adr/0046-vpc-with-a-nat-instance.md) |
 | The cluster's shape, with its API open only to the operator | [0047](../adr/0047-eks-cluster-shape.md) |
 | Plans and cost estimates as pull request comments | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md) |
