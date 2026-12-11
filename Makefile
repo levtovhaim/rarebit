@@ -57,7 +57,7 @@ infra: ## Check infra/ with no AWS credentials: validate and test each module (A
 			init -backend=false -input=false -lockfile=readonly -no-color >/dev/null; \
 		RAREBIT_AWS_ACCOUNT_ID=000000000000 terragrunt run --working-dir "$$u" --no-auto-init -- validate -no-color >/dev/null; \
 		lock="$$(RAREBIT_AWS_ACCOUNT_ID=000000000000 terragrunt render --working-dir "$$u" --format json \
-			| jq -c '[.terraform.extra_arguments.lock_timeout | .arguments, ((["apply","destroy","import"] - .commands) == [])]')"; \
+			| jq -c '[(.terraform.extra_arguments.lock_timeout // {}) | .arguments, ((["apply","destroy","import"] - (.commands // [])) == [])]')"; \
 		[ "$$lock" = '[["-lock-timeout=10m"],true]' ] || { \
 			echo "make infra: $$u doesn't wait 10 minutes for the state lock on apply, destroy and import (lock_timeout in infra/live/root.hcl): $$lock" >&2; exit 1; }; \
 		echo "$$u: valid, refuses an empty account ID, waits 10 minutes for the state lock"; \
