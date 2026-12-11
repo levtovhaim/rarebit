@@ -742,9 +742,11 @@ assert "platform/policies/preview-fence.yaml: Deny, failing closed, on namespace
     [select(.kind == "ValidatingAdmissionPolicy") | ((.metadata.name == "preview-fence") and (.spec.failurePolicy == "Fail") and
       (.spec.matchConstraints.namespaceSelector.matchExpressions[0].key == "rarebit/preview") and
       ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"))] | [length == 2, all] | all' "$fence"
-assert "platform/policies/preview-fence.yaml: what Argo CD's application controller writes" \
+# With sync impersonation on (ADR 0156), a sync's writes carry its project's account, not the controller's: the fence
+# must name the two preview projects' accounts too, or it would stop checking previews without a word.
+assert "platform/policies/preview-fence.yaml: what Argo CD writes, as its controller or as the two preview projects' accounts" \
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.matchConditions[].expression] | any_c(. ==
-    "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\"")' "$fence"
+    "request.userInfo.username in [\"system:serviceaccount:argocd:argocd-application-controller\", \"system:serviceaccount:argocd:argocd-sync-previews\", \"system:serviceaccount:argocd:argocd-sync-previews-base\"]")' "$fence"
 # Namespaced objects only, twice over: Kubernetes ignores a namespace selector for cluster-scoped objects, so a rule
 # without this matches every CRD and ClusterRole Argo CD writes, in any cluster, and refuses them, its own update
 # included (seen on kind, 2026-12-01).
@@ -1109,6 +1111,70 @@ assert "the global parameters' fence is bound and denies (platform/policies/glob
 yq '.data["dispatch.mjs"]' "$trigger/script.yaml" >"$tmp/dispatch.mjs"
 assert_shown "deploy/platform/teardown-trigger: the script's tests (deploy/test/teardown-trigger.test.mjs)" \
   env SCRIPT="$tmp/dispatch.mjs" node --test "$here/teardown-trigger.test.mjs"
+
+# Argo CD's sync accounts (ADR 0156): each project syncs as its own ServiceAccount, whose role holds exactly the
+# kinds that project's renders hold (deploy/test/sync-accounts.sh). The renders, by project: each environment's
+# add-ons by their appProject (and the namespace Argo CD creates for one), its services (rarebit; a preview's,
+# previews), a preview's base (previews-base), and deploy/argocd/apps (root).
+# An add-on's chart is rendered again here as Argo CD renders it on a running cluster: with its crds/ folder (which
+# helm template leaves out), and with the API versions of every CRD the environment's add-ons bring, so a template
+# that checks for one (.Capabilities) renders too. Each chart is pulled once.
+sync_charts="$tmp/sync-charts"
+mkdir -p "$sync_charts"
+sync_chart() { # sync_chart <add-on file> <out> [helm template args...]: the chart as Argo CD renders it
+  local f=$1 out=$2 name repo version dir try from
+  shift 2
+  name="$(yq '.chart.name' "$f")" repo="$(yq '.chart.repoURL' "$f")" version="$(yq '.chart.version' "$f")"
+  dir="$sync_charts/$name-$version"
+  from=("$name" --repo "$repo")
+  [[ $repo == https://* ]] || from=("oci://$repo/$name")
+  for try in 1 2 3; do
+    [ -d "$dir/$name" ] && break
+    rm -rf "$dir" && helm pull "${from[@]}" --version "$version" --untar -d "$dir" >"$out.err" 2>&1 && break
+    [ "$try" = 3 ] || sleep $((try * 5))
+  done
+  [ -d "$dir/$name" ] || return 1
+  helm template "$(yq '.addon' "$f")" "$dir/$name" --kube-version 1.37.0 -n "$(yq '.namespace' "$f")" --include-crds \
+    -f "$root/deploy/platform/$(yq '.addon' "$f")/values.yaml" "$@" >"$out" 2>"$out.err"
+}
+sync_list="$tmp/sync-projects.txt"
+for env in "${environments[@]}"; do
+  # First every chart with its CRDs, then again with the API versions they and the folders' CRDs serve.
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] && [ "$(yq 'has("chart")' "$f")" = true ] || continue
+    sync_chart "$f" "$tmp/crds_${env}_$(yq '.addon' "$f").yaml" ||
+      bad "$env/$(yq '.addon' "$f"): its chart renders with its CRDs: $(grep -m1 -v '^$' "$tmp/crds_${env}_$(yq '.addon' "$f").yaml.err")"
+  done
+  served=()
+  # shellcheck disable=SC2016 # jq's own syntax
+  mapfile -t served < <(cat "$tmp"/crds_"${env}"_*.yaml "$tmp"/folder_"${env}"_*.yaml 2>/dev/null | yq ea -N -o=json -I=0 'select(.kind == "CustomResourceDefinition")' |
+    jq -r '.spec as $s | $s.versions[] | select(.served) | "--api-versions=\($s.group)/\(.name)/\($s.names.kind)"' | LC_ALL=C sort -u)
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] || continue
+    addon="$(yq '.addon' "$f")"
+    project="$(yq '.appProject' "$f")"
+    if [ "$(yq 'has("chart")' "$f")" = true ]; then
+      out="$tmp/sync_${env}_$addon.yaml"
+      if sync_chart "$f" "$out" "${served[@]}"; then
+        echo "$project $out"
+      else
+        bad "$env/$addon: its chart renders with the cluster's CRDs served: $(grep -m1 -v '^$' "$out.err")"
+      fi
+    elif [ -e "$tmp/folder_${env}_$addon.yaml" ]; then
+      echo "$project $tmp/folder_${env}_$addon.yaml"
+    fi
+    [ "$(yq '.createNamespace' "$f")" = true ] && echo "$project +namespaces"
+  done
+  for svc in "${services[@]}"; do
+    out="$tmp/${env}_${svc}.yaml"
+    [ -e "$out" ] || continue
+    if [ "$env" = preview ]; then echo "previews $out"; else echo "rarebit $out"; fi
+  done
+done >"$sync_list"
+echo "previews-base $preview_out" >>"$sync_list"
+for f in "$root"/deploy/argocd/apps/*.yaml; do echo "root $f"; done >>"$sync_list"
+assert_shown "deploy/argocd: each project syncs as its own account, with exactly the kinds its renders hold (deploy/test/sync-accounts.sh)" \
+  bash "$here/sync-accounts.sh" "$argocd_out" "$sync_list" "$projects" "$root/deploy/argocd/root.yaml"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'

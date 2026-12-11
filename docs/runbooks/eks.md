@@ -156,6 +156,17 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```
 
   If a sync or a preview comment fails with `i/o timeout`, see Roll back or escalate.
+- **Argo CD's sync accounts** (ADR 0156): each project syncs as its own account. Each line, then what it must show:
+
+  ```bash
+  kubectl -n argocd get configmap argocd-cm -o jsonpath='{.data.application\.sync\.impersonation\.enabled}{"\n"}'   # true
+  kubectl -n argocd get serviceaccounts -o name | grep -c argocd-sync-   # 10: one per project but default
+  kubectl -n argocd get applications              # every one Synced and Healthy, as its project's account
+  kubectl auth can-i create clusterrolebindings --as=system:serviceaccount:argocd:argocd-sync-rarebit   # no
+  kubectl auth can-i create deployments -n rarebit --as=system:serviceaccount:argocd:argocd-sync-rarebit   # yes
+  ```
+
+  If a sync fails with `Forbidden` and names `argocd-sync-<project>`, see Roll back or escalate.
 - **NetworkPolicies are enforced** (ADR 0108). Each line, then what it must show:
 
   ```bash
@@ -410,6 +421,9 @@ The order matters. The LB controller made the ALB, its target groups and securit
 - **Argo CD can't reach something** (ADR 0160): a sync fails with `dial tcp …: i/o timeout` or `context deadline exceeded` in the repo server's or a controller's log (`kubectl -n argocd logs deploy/argocd-repo-server --since=15m`), or a preview gets no comment. Its NetworkPolicies miss that path.
   - **Fix:** add the rule to `extraObjects` in `deploy/argocd/values.yaml` and to the list `deploy/test/render.sh` checks, then `make kind-up` to prove it. It reaches prod at the next `up`, or when you apply `infra/live/prod/gitops` (rule 2).
   - **Stopgap** (a write in prod: a person runs it, rule 2): `kubectl -n argocd delete networkpolicy --all`. Every policy has to go: `argocd-dns` alone still closes every pod's egress. The next bootstrap puts them back.
+- **A sync is Forbidden for its project's account** (ADR 0156): an Application stays OutOfSync, and its sync's message says `… is forbidden: User "system:serviceaccount:argocd:argocd-sync-<project>" cannot …`. That project's role lacks a kind, or a role's name for bind or escalate. Other projects keep syncing.
+  - **Fix:** add it to that project's role in `extraObjects` of `deploy/argocd/values.yaml`. `make deploy` (`deploy/test/sync-accounts.sh`) names what each project's renders hold and its role lacks, then `make kind-up` proves it. It reaches prod at the next `up`, or when you apply `infra/live/prod/gitops` (rule 2).
+  - **Stopgap** (a write in prod: a person runs it, rule 2): `kubectl -n argocd patch configmap argocd-cm --type merge -p '{"data":{"application.sync.impersonation.enabled":"false"}}'`. Every project then syncs as the controller again, at its next retry (or `argocd app sync`). The next bootstrap turns impersonation back on.
 - **A destroy stuck on the VPC:** find what's left with `aws ec2 describe-network-interfaces --filters Name=vpc-id,Values=<vpc>`. It's usually an ALB's, a Karpenter instance's or the NAT instance's interface. Delete its owner, not the interface, then destroy again.
 - **The nightly teardown failed half way:** its run's log names the step; prod is partly down and may still bill. Run `bash platform/env.sh down` from your machine, which picks up where it stopped.
   - **To find out why:** the log prints Terraform's first error lines. A call the teardown role was refused shows in CloudTrail under the run's session name: `aws cloudtrail lookup-events --lookup-attributes AttributeKey=Username,AttributeValue=gha-<run id>-teardown --start-time <when the step began>`, then look for `"errorCode": "AccessDenied"`. A call EKS makes on the role's behalf shows `invokedBy: AWS Internal`.
