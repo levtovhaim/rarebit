@@ -2,7 +2,7 @@
 locals {
   # The services CI builds an image of (apps/<name>/Dockerfile; ci/test-changed-checks.sh checks each one is
   # here). plat new-service --repositories-only adds a new one, before its Dockerfile exists (ADR 0102).
-  image_services = ["validator", "game", "web", "bots"]
+  image_services = ["validator", "game", "web", "bots", "ingest"]
 
   # Their image repositories, name => kind: rarebit/<name> for main's images, rarebit/pr/<name> for pull
   # requests' (ADR 0036). The ecr unit creates them; the github-oidc unit gives the CI roles push rights on them.
