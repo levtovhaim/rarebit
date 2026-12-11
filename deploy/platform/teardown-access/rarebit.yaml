@@ -30,9 +30,11 @@ rules:
   - apiGroups: [monitoring.coreos.com]
     resources: [servicemonitors]
     verbs: [get, list, watch, delete]
-  # Postgres: the last backup (one new Backup object), then the cluster itself
+  # Postgres: the last backup (one new Backup object), then the cluster itself, by its name (a list or watch is
+  # allowed only with a field selector on that name, which kubectl's wait uses)
   - apiGroups: [postgresql.cnpg.io]
     resources: [clusters]
+    resourceNames: [rarebit-pg]
     verbs: [get, list, watch, delete]
   - apiGroups: [postgresql.cnpg.io]
     resources: [backups]

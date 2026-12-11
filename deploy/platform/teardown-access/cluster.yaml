@@ -1,9 +1,9 @@
-# The nightly teardown's rights in the cluster (ADR 0151): what platform/env.sh down does with kubectl, and what
-# the gitops unit's destroy does through Helm, for the Kubernetes group its EKS access entry puts it in
-# (infra/modules/eks), and nothing more. It reads no Secret outside argocd (deploy/platform/teardown-access/argocd.yaml)
-# and has no exec, port-forward, proxy, impersonation, escalation or token rights. deploy/test/render.sh checks these
-# files against env.sh's list of kinds and against what the Argo CD chart and the bootstrap render.
-# This file: what it does cluster-wide.
+# The nightly teardown's rights in the cluster (ADR 0151): what platform/env.sh down does with kubectl, for the
+# Kubernetes group its EKS access entry puts it in (infra/modules/eks), and nothing more. The gitops unit's destroy
+# runs no Helm uninstall (env.sh takes the releases out of its state first): Argo CD goes with the cluster. It reads
+# no Secret anywhere, and has no exec, port-forward, proxy, impersonation, escalation or token rights.
+# deploy/test/render.sh checks these files against the calls env.sh down makes, both ways: each call is allowed, and
+# each right is one a call uses, by name where the call names its object. This file: what it does cluster-wide.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -33,12 +33,6 @@ rules:
   - apiGroups: [karpenter.k8s.aws]
     resources: [ec2nodeclasses]
     verbs: [get, list, watch, delete]
-  # Helm's uninstall of Argo CD (the gitops unit's destroy): the chart's cluster-wide objects. Its CRDs carry
-  # helm.sh/resource-policy: keep, so Helm leaves them.
-  - apiGroups: [rbac.authorization.k8s.io]
-    resources: [clusterroles, clusterrolebindings]
-    resourceNames: [argocd-application-controller, argocd-server]
-    verbs: [get, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

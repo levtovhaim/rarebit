@@ -4,7 +4,8 @@
 # Secret carries, stops when Argo CD never gets there, and checks every value before AWS sees it; it writes the
 # PRIMARY failover record and down's unpoint_domain deletes it, never the standby page's SECONDARY (ADR 0161). down
 # deletes the logs' volume and waits for it (ADR 0139), and a down run again after it was cut off goes on from where
-# it stopped (postmortem 2026-12-10). Nothing here reaches a cluster or AWS.
+# it stopped (postmortem 2026-12-10); before the gitops unit's destroy it takes Argo CD's Helm releases out of the
+# unit's state, so no Helm uninstall runs (ADR 0151). Nothing here reaches a cluster or AWS.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -430,6 +431,68 @@ if [ -n "$locks" ] && [ -n "$cluster" ] && [ -n "$gitops_d" ] && [ -n "$eks_d" ]
   ok
 else bad "down: a lock checked late, a destroy that skips destroy_unit, or out of order (lines $locks $cluster $gitops_d $eks_d $network_d)"; fi
 
+# down's forget_releases (ADR 0151): the gitops unit's Helm releases leave its state before its destroy, so no Helm
+# uninstall runs, which would need Argo CD's Secrets. Only the releases its state lists, by their addresses; nothing
+# when it lists none (a run cut off after this step) or the state can't be read; in CI, Terraform's output goes to a
+# file only, and a failure stops the down. Run with units_case's stubs, from a copy of the unit's folder.
+forget_in_repo() {
+  mkdir -p "$tmp/repo/infra/live/prod/gitops"
+  cd "$tmp/repo" || return 1
+  RUNNER_TEMP="$tmp"
+  terragrunt() {
+    echo "terragrunt in ${PWD#"$tmp/repo/"}: $*" >>"$tmp/log"
+    echo "Removed helm_release.argocd"
+    [ -z "${RM_FAILS:-}" ] || {
+      echo "18:20:10.211 STDERR terraform: Error: Error acquiring the state lock" >&2
+      return 1
+    }
+  }
+  forget_releases
+}
+releases='{"version":4,"resources":[{"mode":"data","type":"aws_eks_cluster","name":"this","instances":[]},{"mode":"managed","type":"aws_ssm_parameter","name":"this","instances":[]},{"mode":"managed","type":"helm_release","name":"argocd","instances":[]},{"mode":"managed","type":"helm_release","name":"bootstrap","instances":[]}]}'
+ssm_only='{"version":4,"resources":[{"mode":"managed","type":"aws_ssm_parameter","name":"this","instances":[]}]}'
+no_objects
+put state-gitops "$releases"
+out="$(units_case forget_in_repo)"
+if is status=0 && is "terragrunt in infra/live/prod/gitops: run -- state rm helm_release.argocd helm_release.bootstrap" &&
+  has 'the gitops unit forgets helm_release.argocd helm_release.bootstrap' && lacks '^tg '; then
+  ok
+else bad "the gitops unit's releases leave its state: $out"; fi
+no_objects
+put state-gitops '{"version":4,"resources":[{"mode":"managed","module":"module.argo","type":"helm_release","name":"this","instances":[]}]}'
+out="$(units_case forget_in_repo)"
+if is status=0 && is "terragrunt in infra/live/prod/gitops: run -- state rm module.argo.helm_release.this"; then
+  ok
+else bad "a release in a module leaves the state by its full address: $out"; fi
+for state in "$ssm_only" "$empty" "$data_only" 'not a state'; do
+  no_objects
+  put state-gitops "$state"
+  out="$(units_case forget_in_repo)"
+  if is status=0 && lacks '^terragrunt' && lacks forgets; then ok; else bad "no release, nothing to forget (state '$state'): $out"; fi
+done
+no_objects
+out="$(units_case forget_in_repo)"
+if is status=0 && lacks '^terragrunt'; then ok; else bad "a state it can't read is left to the destroy: $out"; fi
+no_objects
+put state-gitops "$releases"
+out="$(CI=true units_case forget_in_repo)"
+if is status=0 && is "terragrunt in infra/live/prod/gitops: run -- state rm -no-color helm_release.argocd helm_release.bootstrap" &&
+  lacks '^Removed' && grep -qx 'Removed helm_release.argocd' "$tmp/terragrunt-gitops-state-rm.log"; then
+  ok
+else bad "in CI, Terraform's output goes to a file only: $out"; fi
+out="$(CI=true RM_FAILS=1 units_case forget_in_repo)"
+if is status=2 && has 'terragrunt state rm failed in gitops' && has 'Error: Error acquiring the state lock' && lacks '^Removed'; then
+  ok
+else bad "in CI, a failed state rm stops the down, with Terraform's error: $out"; fi
+out="$(RM_FAILS=1 units_case forget_in_repo)"
+if is status=2 && has 'terragrunt state rm failed in gitops'; then ok; else bad "a failed state rm stops the down: $out"; fi
+# In down: directly before the gitops unit's destroy, which runs only in the in-cluster part.
+forget="$(line_of "    forget_releases")"
+if [ -n "$forget" ] && [ -n "$gitops_d" ] && [ "$((forget + 1))" = "$gitops_d" ] &&
+  [ "$(grep -cE '^ *forget_releases$' "$here/env.sh")" = 1 ]; then
+  ok
+else bad "down: forget_releases isn't the line before the gitops unit's destroy (lines $forget $gitops_d)"; fi
+
 # state_url reads where Terragrunt writes: infra/live/root.hcl's bucket and key, for the units under infra/live/prod.
 root="$here/../infra/live/root.hcl"
 if grep -qE '^  region += "eu-central-1"$' "$root" && grep -qxF 'region=eu-central-1' "$here/env.sh" &&
@@ -441,5 +504,5 @@ if grep -qE '^  region += "eu-central-1"$' "$root" && grep -qxF 'region=eu-centr
   ok
 else bad "state_url and infra/live/root.hcl disagree on where a prod unit's state is"; fi
 
-echo "platform/env.sh point_domain and unpoint_domain, the logs' volume and a down run again: $pass passed, $fail failed"
+echo "platform/env.sh point_domain and unpoint_domain, the logs' volume, a down run again and the releases it forgets: $pass passed, $fail failed"
 [ "$fail" = 0 ]

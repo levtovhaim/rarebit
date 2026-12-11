@@ -47,7 +47,7 @@ Who can change what, and what stops them.
 - Kyverno's policies audit; none is enforced yet (#82).
 - The app's own namespace has no NetworkPolicy (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).
-- The teardown role can still remove two kinds of untagged resource in its region: network interfaces, and its own cluster's Pod Identity associations. In the cluster it can read Argo CD's own Secrets, where Helm keeps its release records ([ADR 0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md)).
+- The teardown role can still remove two kinds of untagged resource in its region: network interfaces, and its own cluster's Pod Identity associations. In the cluster it can patch any PersistentVolume and any ScaledObject in `rarebit`, for the two changes `env.sh down` makes to them, but read no Secret ([ADR 0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md)).
 - Players reach the load balancer over plain HTTP until there's a domain and TLS (#45, [eks](../runbooks/eks.md#verify)).
 - The game's limits are per address: many addresses at once (a botnet) meet only Redis's cap; there's no WAF ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)).
 - Some of the agents' sandbox controls haven't been tried in a live session ([agents runbook](../runbooks/agents.md)).

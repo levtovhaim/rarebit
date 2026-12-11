@@ -944,17 +944,28 @@ assert "docs/runbooks/eks.md: the manual teardown deletes every kind the rarebit
 
 # The nightly teardown's rights in the cluster (ADR 0151): the RBAC in deploy/platform/teardown-access, for the
 # Kubernetes group the teardown role's EKS access entry puts it in (infra/modules/eks), instead of cluster admin. It
-# must allow every call platform/env.sh down makes and every delete the gitops unit's destroy makes through Helm, or
-# the nightly teardown stops half way with prod still billing; and nothing else that matters: no Secret outside
-# argocd, no exec, attach, port-forward, proxy, impersonation, escalation, token or node rights, no wildcard.
+# must allow every call platform/env.sh down makes, or the nightly teardown stops half way with prod still billing;
+# and nothing more: no Secret anywhere (Argo CD's say what it deploys, and from where), no exec, attach, port-forward,
+# proxy, impersonation, escalation, token or node rights, no wildcard. The gitops unit's destroy runs no Helm
+# uninstall (env.sh's forget_releases), so of Argo CD it needs only its two controllers stopped.
 ta="$root/deploy/platform/teardown-access"
 users="$(yq e -N 'select(.appProject == "teardown") | (filename | sub(".*/deploy/envs/"; "")) + " in " + .namespace' "$envs"/*/platform/*.yaml | sort | paste -sd, -)"
 assert "the teardown project's one add-on is prod's teardown-access, in argocd (${users:-none})" \
   test "$users" = "prod/platform/teardown-access.yaml in argocd"
+# The add-on is this folder of plain manifests and nothing else: no chart (the values Argo CD's cluster Secret may
+# carry for an add-on would reach it), no Kustomize, no other file Argo CD would apply.
+assert "deploy/envs/prod/platform/teardown-access.yaml: the folder deploy/platform/teardown-access, nothing more" \
+  test "$(yq -o=json -I0 '.' "$envs/prod/platform/teardown-access.yaml")" = '{"addon":"teardown-access","namespace":"argocd","appProject":"teardown","createNamespace":false,"manifests":"deploy/platform/teardown-access"}'
+ta_files="$(cd "$ta" && find . -mindepth 1 | sort | paste -sd' ' -)"
+assert "deploy/platform/teardown-access: its four manifests and no other file ($ta_files)" \
+  test "$ta_files" = "./argocd.yaml ./cluster.yaml ./logging.yaml ./rarebit.yaml"
 project_lists_kinds "prod/teardown-access" teardown "$ta"/*.yaml
 group="$(sed -n 's/^ *kubernetes_groups *= *\["\([a-z0-9-]*\)"\]$/\1/p' "$root/infra/modules/eks/main.tf")"
 assert "infra/modules/eks: the teardown's access entry puts it in one Kubernetes group (${group:-none})" \
   test -n "$group" -a "$(wc -l <<<"$group")" = 1
+# Only these files give the group rights: no other manifest, chart's values or policy names it (this check does).
+elsewhere="$(grep -rlE "(^|[^a-z0-9-])$group([^a-z0-9-]|\$)" "$root/deploy" "$root/platform/policies" | grep -v -e "^$ta/" -e "^$root/deploy/test/render.sh$" | sed "s|^$root/||" | paste -sd' ' -)"
+assert "the group $group is named only in deploy/platform/teardown-access${elsewhere:+ (also: $elsewhere)}" test -n "$group" -a -z "$elsewhere"
 roles="$(yq e -N 'select(.kind != null) | (.metadata.namespace // "-") + " " + .kind + "/" + .metadata.name + (if has("roleRef") then " -> " +
   .roleRef.kind + "/" + .roleRef.name + " for " + (.subjects | map(.kind + "/" + .name) | join(",")) else "" end)' "$ta"/*.yaml | sort | paste -sd';' -)"
 want_roles="- ClusterRole/rarebit-teardown;- ClusterRoleBinding/rarebit-teardown -> ClusterRole/rarebit-teardown for Group/$group"
@@ -963,28 +974,43 @@ for ns in argocd logging rarebit; do
 done
 assert "teardown-access: one ClusterRole and a Role in argocd, logging and rarebit, each bound to the group $group alone (${roles:-none})" \
   test "$roles" = "$want_roles"
+# Each object exactly as the checks below read it: a name (and a namespace) without labels or annotations (a
+# ClusterRole aggregates other roles' rules by label), no aggregationRule, and rules of apiGroups, resources, verbs
+# and resourceNames only: no nonResourceURLs, and a resourceNames that is never empty (an empty list allows every
+# name) and holds only object names (no "*", no ""; yq would read "*" in a comparison as a wildcard).
+misshapen="$(yq e -N 'select(.kind != null) | select((
+  (((.metadata | keys | sort | join(",")) == "name") or ((.metadata | keys | sort | join(",")) == "name,namespace")) and
+  ((((.kind == "Role") or (.kind == "ClusterRole")) and ((keys | sort | join(",")) == "apiVersion,kind,metadata,rules") and
+    ((.rules | length) > 0) and (.rules | all_c(
+      (((keys - ["apiGroups", "resources", "resourceNames", "verbs"]) | length) == 0) and has("apiGroups") and has("resources") and
+      has("verbs") and ((has("resourceNames") | not) or (((.resourceNames | length) > 0) and (.resourceNames | all_c(test("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")))))))) or
+   (((.kind == "RoleBinding") or (.kind == "ClusterRoleBinding")) and ((keys | sort | join(",")) == "apiVersion,kind,metadata,roleRef,subjects")))
+  ) | not) | .kind + "/" + .metadata.name' "$ta"/*.yaml | paste -sd' ' -)"
+assert "teardown-access: each object has a plain name, and each rule only groups, resources, verbs and named objects${misshapen:+ (not: $misshapen)}" \
+  test -z "$misshapen"
 # grants: one line per grant, "<namespace, or - cluster-wide> <group>/<resource> <verb> <names, or *>" (yq e, one
 # document at a time: yq ea pairs every document's fields with every other's)
 grants="$(yq e -N 'select(.kind == "Role" or .kind == "ClusterRole") | (.metadata.namespace // "-") as $ns | .rules[] |
   (.resourceNames // ["*"] | join(",")) as $names | .apiGroups[] as $g | .resources[] as $res | .verbs[] as $v |
   $ns + " " + $g + "/" + $res + " " + $v + " " + $names' "$ta"/*.yaml | sort)"
-# grants_to <namespace or -> <group/resource> <verb> <name>: a grant allows that verb on that object
+# grants_to <namespace or -> <group/resource> <verb> <name, or any>: a grant allows that verb on that object (any:
+# on every object, which only a grant without names does)
 grants_to() { awk -v ns="$1" -v r="$2" -v v="$3" -v n="$4" \
   '$1 == ns && $2 == r && $3 == v && ($4 == "*" || index("," $4 ",", "," n ",")) { found = 1 } END { exit !found }' <<<"$grants"; }
 # plural <Kind>: its resource, as the API names it
 plural() { local k="${1,,}"; case "$k" in *y) echo "${k%y}ies" ;; *s) echo "${k}es" ;; *) echo "${k}s" ;; esac; }
 risky="$(awk '$3 ~ /^(\*|escalate|bind|impersonate|deletecollection)$/ || $2 ~ /^\*\// || $2 ~ /\/\*$/ ||
-  $2 ~ /^\/(nodes|nodes\/.*|pods\/.*|services\/proxy|serviceaccounts\/token)$/ || ($2 == "/pods" && $3 !~ /^(get|list|watch)$/) ||
-  ($2 == "/secrets" && $1 != "argocd") || ($3 == "create" && $2 != "postgresql.cnpg.io/backups") ||
-  ($3 ~ /^(update|patch)$/ && $2 !~ /^(\/persistentvolumes|keda\.sh\/scaledobjects|apps\/(deployments|statefulsets)\/scale|\/secrets)$/)' <<<"$grants")"
-assert "teardown-access: no wildcard, escalation, impersonation, exec, port-forward, proxy, token or node right; Secrets in argocd only; it creates only a Postgres Backup and changes only volumes, ScaledObjects, two scales and Helm's records${risky:+ (has: $(tr '\n' ';' <<<"$risky"))}" \
+  $2 ~ /^\/(nodes|nodes\/.*|pods\/.*|services\/proxy|serviceaccounts\/token|secrets)$/ || ($2 == "/pods" && $3 !~ /^(get|list|watch)$/) ||
+  ($3 == "create" && $2 != "postgresql.cnpg.io/backups") ||
+  ($3 ~ /^(update|patch)$/ && $2 !~ /^(\/persistentvolumes|keda\.sh\/scaledobjects|apps\/(deployments|statefulsets)\/scale)$/)' <<<"$grants")"
+assert "teardown-access: no wildcard, escalation, impersonation, exec, port-forward, proxy, token, node or Secret right; it creates only a Postgres Backup and changes only volumes, ScaledObjects and two scales${risky:+ (has: $(tr '\n' ';' <<<"$risky"))}" \
   test -n "$grants" -a -z "$risky"
 # What env.sh down does (its calls, with their names taken from it where it names them). need records each call,
 # so that every grant can be checked against them after.
 missing=""
 needed=""
 need() {
-  needed+="$1 $2 $3"$'\n'
+  needed+="$1 $2 $3 $4"$'\n'
   grants_to "$@" || missing+="${missing:+; }$*"
 }
 while IFS=/ read -r g k; do
@@ -1008,37 +1034,17 @@ done < <(grep -oE 'kc -n argocd scale (statefulset|deployment) [a-z0-9-]+' "$roo
 for v in list watch; do need argocd /pods "$v" any; done
 for v in get list watch delete; do need logging apps/statefulsets "$v" loki; need logging /persistentvolumeclaims "$v" any; done
 assert "teardown-access: it allows every call platform/env.sh down makes in the cluster${missing:+ (not: $missing)}" test -z "$missing"
-# What Helm's uninstall of the gitops unit's two releases does: list, update and delete their records (Secrets in
-# argocd), then delete every object of each release and wait for it to go. The argocd release is the chart as
-# rendered above, but its hooks and what it keeps (its CRDs); rarebit-bootstrap is root.yaml and the cluster Secret.
-cluster_secret="$(sed -n 's/^ *name *= *"\([a-z0-9-]*\)"$/\1/p' "$root/infra/modules/gitops/main.tf" | head -n1)"
-helm_objects="$({
-  yq e -N 'select(.kind != null and (.metadata.annotations["helm.sh/hook"] // "") == "" and (.metadata.annotations["helm.sh/resource-policy"] // "") != "keep") |
-    (.metadata.namespace // "-") + " " + .apiVersion + " " + .kind + " " + .metadata.name' "$argocd_out" 2>/dev/null
-  yq e -N 'select(.kind != null) | "argocd " + .apiVersion + " " + .kind + " " + .metadata.name' "$root/deploy/argocd/root.yaml"
-  echo "argocd v1 Secret $cluster_secret"
-} | while read -r ns api kind name; do
-  g=""
-  [[ $api == */* ]] && g="${api%/*}"
-  echo "$ns $g/$(plural "$kind") $name"
-done | sort -u)"
-missing=""
-for v in get list update delete; do need argocd /secrets "$v" any; done
-while read -r ns r name; do
-  for v in get delete; do need "$ns" "$r" "$v" "$name"; done
-done <<<"$helm_objects"
-assert "teardown-access: Helm can uninstall argocd and rarebit-bootstrap ($(grep -c . <<<"$helm_objects") objects)${missing:+ (not: $missing)}" \
-  test "$(grep -c . <<<"$helm_objects")" -gt 40 -a -z "$missing"
-# And it deletes by name nothing else: a name left over after the chart drops an object is a right nobody uses.
-named="$(awk '$3 == "delete" && $4 != "*" { n = split($4, a, ","); for (i = 1; i <= n; i++) print $1 " " $2 " " a[i] }' <<<"$grants" | sort -u)"
-stale="$(comm -23 <(printf '%s\n' "$named") <(printf '%s\n' "$helm_objects"))"
-assert "teardown-access: each object it may delete by name is one of those releases'${stale:+ (not: $(tr '\n' ';' <<<"$stale"))}" \
-  test -n "$named" -a -z "$stale"
-# And it allows no call that env.sh down and Helm's uninstall don't make: each grant's namespace, resource and verb
-# is one of theirs.
-unused="$(comm -23 <(awk '{ print $1 " " $2 " " $3 }' <<<"$grants" | sort -u) <(grep . <<<"$needed" | sort -u))"
-assert "teardown-access: each right it grants is one env.sh down or Helm's uninstall uses${unused:+ (not: $(tr '\n' ';' <<<"$unused"))}" \
-  test -n "$needed" -a -z "$unused"
+# And it grants nothing those calls don't use: each grant's namespace, resource and verb is a call's, and where the
+# calls name their objects, the grant names those objects only (a grant without names would reach every other).
+extra="$(awk 'NR == FNR { k = $1 " " $2 " " $3; used[k] = 1; if ($4 == "any") every[k] = 1; else names[k] = names[k] "," $4 ","; next }
+  { k = $1 " " $2 " " $3
+    if (!(k in used)) { print $0; next }
+    if (k in every) next
+    if ($4 == "*") { print $0 " (every name)"; next }
+    n = split($4, a, ","); for (i = 1; i <= n; i++) if (!index(names[k], "," a[i] ",")) print k " " a[i] }' \
+  <(grep . <<<"$needed" | sort -u) <(grep . <<<"$grants"))"
+assert "teardown-access: each right it grants is one env.sh down uses, by name where it names the object${extra:+ (not: $(tr '\n' ';' <<<"$extra"))}" \
+  test -n "$needed" -a -z "$extra"
 
 # Where alerts go (ADR 0110) and the teardown trigger's App (ADR 0118): the parameters infra/live/_global/shared.hcl
 # names are the ones the _global/alerting and _global/teardown-trigger units write and prod's External Secrets role

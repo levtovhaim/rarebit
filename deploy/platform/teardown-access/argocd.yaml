@@ -1,68 +1,35 @@
-# The nightly teardown's rights in Argo CD's namespace (ADR 0151; cluster.yaml says what these files are). env.sh
-# stops Argo CD's two controllers first, so nothing puts back what it deletes; then the gitops unit's destroy
-# uninstalls the two Helm releases, argocd and rarebit-bootstrap (infra/modules/gitops), as this group.
+# The nightly teardown's rights in Argo CD's namespace (ADR 0151; cluster.yaml says what these files are): env.sh
+# stops Argo CD's two controllers first, so nothing puts back what it deletes, and that is all it does here. Argo CD
+# itself goes with the cluster: env.sh takes the gitops unit's two Helm releases out of its state before the unit's
+# destroy, so no Helm uninstall runs, and nothing here reads or changes a Secret (Argo CD's repository and cluster
+# Secrets say what it deploys, and from where).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: rarebit-teardown
   namespace: argocd
 rules:
-  # env.sh: the two controllers to zero (kubectl reads each object, below, then patches its scale), then waits
-  # for their pods to go
+  # The two controllers to zero: kubectl reads each object, then patches its scale
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [argocd-application-controller]
+    verbs: [get]
   - apiGroups: [apps]
     resources: [statefulsets/scale]
     resourceNames: [argocd-application-controller]
     verbs: [patch]
   - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [argocd-applicationset-controller]
+    verbs: [get]
+  - apiGroups: [apps]
     resources: [deployments/scale]
     resourceNames: [argocd-applicationset-controller]
     verbs: [patch]
+  # Then it waits for their pods to go
   - apiGroups: [""]
     resources: [pods]
     verbs: [list, watch]
-  # Helm keeps each release's record in a Secret here (sh.helm.release.v1.<release>.v<n>): it lists them by label,
-  # marks the release as uninstalling and deletes them, so Secrets here are the one kind it reads in full. The
-  # chart's own Secrets (argocd-secret, argocd-repo-karpenter) and the bootstrap's cluster Secret (in-cluster) are
-  # among them. Exposure: Argo CD's own Secrets, in this namespace only (ADR 0151).
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [get, list, update, delete]
-  # Helm's uninstall of the argo-cd chart (deploy/argocd/chart.yaml, deploy/argocd/values.yaml): it deletes every
-  # object of the release by name and waits until each is gone. render.sh checks these names against the chart.
-  - apiGroups: [apps]
-    resources: [deployments]
-    resourceNames: [argocd-applicationset-controller, argocd-notifications-controller, argocd-redis, argocd-repo-server, argocd-server]
-    verbs: [get, delete]
-  - apiGroups: [apps]
-    resources: [statefulsets]
-    resourceNames: [argocd-application-controller]
-    verbs: [get, delete]
-  - apiGroups: [""]
-    resources: [configmaps]
-    resourceNames: [argocd-cm, argocd-cmd-params-cm, argocd-gpg-keys-cm, argocd-notifications-cm, argocd-rbac-cm, argocd-redis-health-configmap, argocd-ssh-known-hosts-cm, argocd-tls-certs-cm]
-    verbs: [get, delete]
-  - apiGroups: [""]
-    resources: [services]
-    resourceNames: [argocd-application-controller, argocd-applicationset-controller, argocd-redis, argocd-repo-server, argocd-server]
-    verbs: [get, delete]
-  - apiGroups: [""]
-    resources: [serviceaccounts]
-    resourceNames: [argocd-application-controller, argocd-applicationset-controller, argocd-notifications-controller, argocd-repo-server, argocd-server]
-    verbs: [get, delete]
-  - apiGroups: [networking.k8s.io]
-    resources: [networkpolicies]
-    resourceNames: [argocd-application-controller, argocd-default-deny, argocd-notifications-controller, argocd-redis, argocd-repo-server, argocd-server]
-    verbs: [get, delete]
-  - apiGroups: [rbac.authorization.k8s.io]
-    resources: [roles, rolebindings]
-    resourceNames: [argocd-application-controller, argocd-applicationset-controller, argocd-notifications-controller, argocd-repo-server, argocd-server]
-    verbs: [get, delete]
-  # Helm's uninstall of rarebit-bootstrap: the root AppProject and Application (deploy/argocd/root.yaml), and the
-  # cluster Secret (above). With the controllers stopped, deleting the root leaves what it made in place.
-  - apiGroups: [argoproj.io]
-    resources: [appprojects, applications]
-    resourceNames: [root]
-    verbs: [get, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
