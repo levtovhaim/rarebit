@@ -23,7 +23,12 @@ export function roomFromSearch(search: string): string | null {
   return ROOM_CODE.test(code) ? code : null;
 }
 
-/** A room code as typed: upper case, without spaces or dashes. */
+/** A room code as typed: English letters in upper case and digits only, so a Hebrew layout's letters never get in. */
 export function normalizeCode(input: string): string {
-  return input.toUpperCase().replace(/[\s-]/g, "").slice(0, 6);
+  return input.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+}
+
+/** Whether the typed text had characters a code can't have (a Hebrew keyboard's letters, say); spaces and dashes are fine. */
+export function hasNonCodeCharacters(input: string): boolean {
+  return /[^A-Za-z0-9\s-]/.test(input);
 }
