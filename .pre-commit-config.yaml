@@ -125,7 +125,7 @@ repos:
         name: platform/env.sh tests (point_domain, ADR 0125)
         entry: bash platform/test-env.sh
         language: system
-        files: ^platform/(env|test-env)\.sh$
+        files: ^(platform/(env|test-env)\.sh|infra/live/root\.hcl)$
         pass_filenames: false
       - id: word-lists
         name: word lists (data/categories)
