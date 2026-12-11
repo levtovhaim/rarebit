@@ -62,7 +62,7 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | `down --yes` fails at the leak check: `Postgres's volume … is kept on purpose` | The last backup failed and this generation had none: its data is only on that EBS volume (2 GiB, cents a month). Don't delete it. On the next `up`, before Argo CD's first sync of `postgres`, make a PersistentVolume for it and a claim `rarebit-pg-1` bound to it, and bootstrap the cluster from that volume, or start a throwaway Postgres on it and `pg_dump` the data. Ask for help: there's no script for it yet |
 | `plat doctor`: `teardown env` fails | GitHub's environment `teardown` is missing, or admits other branches than main: any branch's workflow could then take the teardown role. Bring up, step 0 |
 | `env.sh down` stops at `still there` (the ALB, target groups, security groups, a volume, an instance) | The controllers didn't delete them in time. Check their logs, then delete them by hand (Tear down, step 3) and run again |
-| A down that was cut off part way (a power loss, a closed terminal, a crash) | Run the same command again: it goes on from where the last run stopped. It reads each unit's state from S3 and skips a unit whose state lists no managed resource (Terragrunt itself refuses a unit whose dependency has no outputs any more: postmortem 2026-12-10). If it stops at `prod/<unit> is locked since …`, the dead run left its lock: make sure no other up or down is running, a teardown in CI included, then run the `force-unlock` command it prints (rule 2; `docs/runbooks/terraform-state.md` → A stuck lock) and the down again |
+| An up or down that was cut off part way (a power loss, a closed terminal, a crash) | Run the same command again: an up applies what is still missing, and a down goes on from where the last run stopped. It reads each unit's state from S3 and skips a unit whose state lists no managed resource (Terragrunt itself refuses a unit whose dependency has no outputs any more: postmortem 2026-12-10). If it stops at `prod/<unit> is locked since …`, the dead run left its lock: make sure no other up or down is running, a teardown in CI included, then run the `force-unlock` command it prints (rule 2; `docs/runbooks/terraform-state.md` → A stuck lock) and the same command again. Both check every unit's lock before they change anything; Terraform itself would wait 10 minutes for a lock (`-lock-timeout` in `infra/live/root.hcl`) |
 | `terragrunt destroy` in `eks` fails: `DeleteConflict` on the Karpenter node role | Karpenter's instance profile is still attached: `kubectl delete ec2nodeclasses --all` didn't finish before the cluster went. `aws iam list-instance-profiles-for-role --role-name rarebit-prod-karpenter-node`, then remove the role from it and delete it (rule 2) |
 | `terragrunt destroy` in `network` hangs on the VPC | Something a controller created is still there: an ALB, a target group, a security group, a Karpenter instance's network interface (Tear down, step 3) |
 | The page loads but the game says it can't connect | `ALLOWED_ORIGINS` doesn't match the page's origin: the ConfigMap `game-origin` (Bring up, step 4) |
@@ -145,12 +145,34 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
 - **Where alerts go:** `kubectl -n monitoring get externalsecret alertmanager-slack alertmanager-heartbeat` both `SecretSynced` (or `SecretDeleted` while a parameter doesn't exist), the heartbeat check "up" within a few minutes, and a test alert in Slack (`docs/runbooks/alerts.md` → Verify).
 - **Grafana:** `kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80`, then http://127.0.0.1:8092 as `admin`, with `aws ssm get-parameter --name /rarebit/prod/grafana-admin-password --with-decryption --query Parameter.Value --output text`.
 - **Argo CD:** `kubectl -n argocd port-forward svc/argocd-server 8091:80`, then http://127.0.0.1:8091 as `admin` (`argocd-initial-admin-secret`).
+- **Argo CD's network** (ADR 0160): its eight policies, and nothing else reaching its server. Each line, then what it must show:
+
+  ```bash
+  kubectl -n argocd get networkpolicies -o name   # argocd-deny-all, -dns, -kubernetes-api, -public-https, -redis, -redis-clients, -repo-server, -repo-server-clients: none of the chart's
+  kubectl -n argocd get applications              # every one Synced and Healthy: the repo server reached git and the charts, the controller the API
+  kubectl -n argocd logs deploy/argocd-repo-server --since=15m | grep -c 'i/o timeout'   # 0
+  # A pod elsewhere in the cluster, refused by the server (a port-forward, above, still opens the login page):
+  kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://argocd-server.argocd/healthz',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # TimeoutError
+  ```
+
+  If a sync or a preview comment fails with `i/o timeout`, see Roll back or escalate.
+- **Argo CD's sync accounts** (ADR 0156): each project syncs as its own account. Each line, then what it must show:
+
+  ```bash
+  kubectl -n argocd get configmap argocd-cm -o jsonpath='{.data.application\.sync\.impersonation\.enabled}{"\n"}'   # true
+  kubectl -n argocd get serviceaccounts -o name | grep -c argocd-sync-   # 10: one per project but default
+  kubectl -n argocd get applications              # every one Synced and Healthy, as its project's account
+  kubectl auth can-i create clusterrolebindings --as=system:serviceaccount:argocd:argocd-sync-rarebit   # no
+  kubectl auth can-i create deployments -n rarebit --as=system:serviceaccount:argocd:argocd-sync-rarebit   # yes
+  ```
+
+  If a sync fails with `Forbidden` and names `argocd-sync-<project>`, see Roll back or escalate.
 - **NetworkPolicies are enforced** (ADR 0108). Each line, then what it must show:
 
   ```bash
   kubectl get nodes -o wide                    # KERNEL-VERSION 5.10 or later on every node
   kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'   # aws-node aws-eks-nodeagent
-  kubectl get networkpolicies -A               # 8: Alertmanager's, Argo CD's six and the teardown trigger's
+  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Loki's, Alloy's and the teardown trigger's
   kubectl get policyendpoints -A               # one or more per NetworkPolicy: the policies reached the nodes
   # A pod no policy admits, refused (the request times out; before enforcement it printed 200):
   kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://kube-prometheus-stack-alertmanager.monitoring:9093/-/ready',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # TimeoutError
@@ -158,7 +180,7 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   kubectl -n monitoring exec deploy/kube-prometheus-stack-grafana -c grafana-sc-dashboard -- python -c "import urllib.request;print(urllib.request.urlopen('http://kube-prometheus-stack-alertmanager:9093/-/ready',timeout=5).status)"   # 200
   # Prometheus, admitted (Watchdog arrives only through Prometheus):
   kubectl -n monitoring exec alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool --alertmanager.url=http://localhost:9093 alert query alertname=Watchdog   # one Watchdog
-  # The paths no policy selects, still open: KEDA's metrics API (the API server calls it), the game's scaler, Argo CD's components
+  # The paths no policy selects, still open: KEDA's metrics API (the API server calls it), the game's scaler
   kubectl get apiservice v1beta1.external.metrics.k8s.io   # AVAILABLE True
   kubectl -n rarebit get scaledobject game                 # READY True
   kubectl -n argocd get applications                       # every one Synced and Healthy
@@ -396,6 +418,12 @@ The order matters. The LB controller made the ALB, its target groups and securit
        ```
 
     Within a minute the target group shows the game's pods `healthy`, and the handshake prints `101`.
+- **Argo CD can't reach something** (ADR 0160): a sync fails with `dial tcp …: i/o timeout` or `context deadline exceeded` in the repo server's or a controller's log (`kubectl -n argocd logs deploy/argocd-repo-server --since=15m`), or a preview gets no comment. Its NetworkPolicies miss that path.
+  - **Fix:** add the rule to `extraObjects` in `deploy/argocd/values.yaml` and to the list `deploy/test/render.sh` checks, then `make kind-up` to prove it. It reaches prod at the next `up`, or when you apply `infra/live/prod/gitops` (rule 2).
+  - **Stopgap** (a write in prod: a person runs it, rule 2): `kubectl -n argocd delete networkpolicy --all`. Every policy has to go: `argocd-dns` alone still closes every pod's egress. The next bootstrap puts them back.
+- **A sync is Forbidden for its project's account** (ADR 0156): an Application stays OutOfSync, and its sync's message says `… is forbidden: User "system:serviceaccount:argocd:argocd-sync-<project>" cannot …`. That project's role lacks a kind, or a role's name for bind or escalate. Other projects keep syncing.
+  - **Fix:** add it to that project's role in `extraObjects` of `deploy/argocd/values.yaml`. `make deploy` (`deploy/test/sync-accounts.sh`) names what each project's renders hold and its role lacks, then `make kind-up` proves it. It reaches prod at the next `up`, or when you apply `infra/live/prod/gitops` (rule 2).
+  - **Stopgap** (a write in prod: a person runs it, rule 2): `kubectl -n argocd patch configmap argocd-cm --type merge -p '{"data":{"application.sync.impersonation.enabled":"false"}}'`. Every project then syncs as the controller again, at its next retry (or `argocd app sync`). The next bootstrap turns impersonation back on.
 - **A destroy stuck on the VPC:** find what's left with `aws ec2 describe-network-interfaces --filters Name=vpc-id,Values=<vpc>`. It's usually an ALB's, a Karpenter instance's or the NAT instance's interface. Delete its owner, not the interface, then destroy again.
 - **The nightly teardown failed half way:** its run's log names the step; prod is partly down and may still bill. Run `bash platform/env.sh down` from your machine, which picks up where it stopped.
   - **To find out why:** the log prints Terraform's first error lines. A call the teardown role was refused shows in CloudTrail under the run's session name: `aws cloudtrail lookup-events --lookup-attributes AttributeKey=Username,AttributeValue=gha-<run id>-teardown --start-time <when the step began>`, then look for `"errorCode": "AccessDenied"`. A call EKS makes on the role's behalf shows `invokedBy: AWS Internal`.

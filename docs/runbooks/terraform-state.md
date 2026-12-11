@@ -9,7 +9,7 @@
 
 | Error | What's wrong |
 |---|---|
-| `Error acquiring the state lock` | Another plan or apply holds the unit's lock, or a crashed one left it behind. Plans take the lock too. The lock is the object `<unit path>/terraform.tfstate.tflock` in the state bucket. |
+| `Error acquiring the state lock` | Another plan or apply holds the unit's lock, or a crashed one left it behind. Plans take the lock too. The lock is the object `<unit path>/terraform.tfstate.tflock` in the state bucket. Every command that locks waits up to 10 minutes for it first (`-lock-timeout=10m` in `infra/live/root.hcl`), so a run that sits at `Acquiring state lock` is waiting, and this error means the lock stayed taken for those 10 minutes. |
 | `AWS account ID not allowed` | The active credentials belong to another account than `RAREBIT_AWS_ACCOUNT_ID`. The provider stopped before doing anything. |
 | `Error in function call` on `get_env` or `regex` with `RAREBIT_AWS_ACCOUNT_ID` | The variable is unset, empty or not 12 digits ([infra/README.md](../../infra/README.md) → Setup). |
 | `Early exit in terragrunt unit … due to exclude block with no_run = true`, exit 0 | Expected for `destroy` in a `_global` unit: Terragrunt's destroy command skips the account's foundation (ADR 0037). Nothing was destroyed. |
@@ -135,5 +135,6 @@ If the bucket was lost, so is every other unit's state. Run the bootstrap above,
 - `allowed_account_ids` in every unit's provider and backend, from an account ID that must be exactly 12 digits (ADRs 0033, 0035).
 - Terragrunt's destroy command skips every `_global` unit, also in `run --all` (ADR 0037); `make infra` checks it.
 - `make infra` runs with no AWS credentials, so a test can't reach AWS.
+- Every command that locks waits up to 10 minutes for the lock (`-lock-timeout=10m` in `infra/live/root.hcl`, issue #62), so two runs of a unit that meet go one after the other instead of the second failing. `platform/env.sh up` and `down` check every prod unit's lock before they change anything and stop at once with the `force-unlock` command, since a run that was cut off leaves its lock behind (postmortem 2026-12-10).
 - Pull request plans run as `gha-tf-plan` with `-lock=false` (ADR 0038): read-only everywhere, no writes at all, so a pull request can't delete or plant a lock. Applies take the lock and wait for it (`-lock-timeout`, issue #62).
 - Reads and writes of state audited with CloudTrail data events, kept a year: who, from where, when ([runbook](audit-trail.md), ADR 0158).

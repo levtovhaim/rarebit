@@ -79,7 +79,7 @@ The state bucket's unit is special the first time: its state starts in a local f
 
 - `make infra` runs with no AWS credentials at all, so nothing can reach AWS:
   - for every module, `init -lockfile=readonly`, `validate`, `terraform test` against a mocked AWS provider, and its example's `validate`;
-  - for every unit, the generated provider and backend are validated with a placeholder account ID and no backend, and the unit must refuse an empty account ID.
+  - for every unit, the generated provider and backend are validated with a placeholder account ID and no backend, and the unit must refuse an empty account ID and wait 10 minutes for the state lock on apply, destroy and import.
 
   It needs network access the first time, to download the provider.
 - `make check` (the pre-commit hooks): `terraform fmt`, `terragrunt hcl format`, tflint (the `terraform` rules, all of them, and the AWS ruleset), `trivy config` with the checks built into the pinned Trivy (every severity fails; an accepted finding gets a `#trivy:ignore:<ID>` comment with its reason) and terraform-docs (each module README's inputs and outputs table is up to date). The first run downloads the tflint AWS ruleset from GitHub.
