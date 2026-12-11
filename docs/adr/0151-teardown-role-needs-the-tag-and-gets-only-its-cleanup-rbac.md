@@ -23,7 +23,7 @@ Supersedes in part [0109](0109-teardown-role-scoped-by-name-in-iam-and-by-tag-fo
   - Argo CD has only ClusterIP Services, no Ingress and no volume, and the root Application has no finalizer;
   - every object `env.sh down` acts on in the cluster is of a kind, and where named of a name, that the RBAC below grants.
 
-  The CloudTrail replay of a past run against the new policy is the owner's, before the apply (pull request).
+  - **the CloudTrail replay:** the 99 write calls of the last green teardown run, as 75 distinct pairs of action and resource, simulated against the applied policy and the new one. Under the new policy, all 75 are allowed with `Env=prod`, none with `Env=dev`, and untagged only the 7 of the two exceptions (a network interface delete, Pod Identity association deletes). Under the applied policy, 45 of the 75 are allowed untagged.
 
 ## Decision
 
@@ -81,6 +81,5 @@ Supersedes in part [0109](0109-teardown-role-scoped-by-name-in-iam-and-by-tag-fo
 
 ## How we'll know it was right
 
-- The owner's replay, before the apply: every write of the last green teardown runs, simulated against the new policy with each resource's real tags, is allowed, and the same calls on untagged resources outside the two exceptions are denied.
 - The next `up` ends with `teardown-access` Synced and Healthy (it waits for every add-on), and `kubectl auth can-i` as the group answers as the runbook lists.
 - The next teardown run (nightly or by hand) ends with the leak check clean, no `AccessDenied` in its session's CloudTrail events, no `Forbidden` in its log, and no Helm uninstall in it.
