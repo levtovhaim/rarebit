@@ -66,6 +66,13 @@ services:
     # The data lives in the image's anonymous volume: `make down` removes it with the stack.
     environment:
       POSTGRES_PASSWORD: ${RAREBIT_PG_PASSWORD:?run make up, which generates it}
+      # The two roles our services connect as, made at the database's first start (postgres-roles.sh, ADR 0155):
+      # migrate as the owner, app; the validator as validator, which can only read. Not required here, so that
+      # `make down` still works with a compose/.env from before them; make up and postgres-roles.sh refuse an empty one.
+      RAREBIT_PG_APP_PASSWORD: ${RAREBIT_PG_APP_PASSWORD}
+      RAREBIT_PG_VALIDATOR_PASSWORD: ${RAREBIT_PG_VALIDATOR_PASSWORD}
+    volumes:
+      - ./postgres-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
     restart: unless-stopped
     # Over TCP, not the socket: on its first start the image runs a socket-only server to
     # initialize, then restarts; only the real server listens on 127.0.0.1.
@@ -82,8 +89,11 @@ services:
     image: rarebit-validator:dev
     pull_policy: never
     command: ["migrate"]
+    # As the database's owner, as in the cluster: it applies the schema, then grants the validator's role read
+    # access (ADR 0155).
     environment:
-      DATABASE_URL: postgres://postgres:${RAREBIT_PG_PASSWORD}@postgres:5432/postgres?sslmode=disable
+      DATABASE_URL: postgres://app:${RAREBIT_PG_APP_PASSWORD}@postgres:5432/app?sslmode=disable
+      VALIDATOR_READER_ROLE: validator
     # A one-shot job: it loads the schema and the word lists, then exits 0.
     restart: "no"
     depends_on:
@@ -95,8 +105,9 @@ services:
     image: rarebit-validator:dev
     pull_policy: never
     command: ["serve"]
+    # As validator, which can only read (ADR 0155).
     environment:
-      DATABASE_URL: postgres://postgres:${RAREBIT_PG_PASSWORD}@postgres:5432/postgres?sslmode=disable
+      DATABASE_URL: postgres://validator:${RAREBIT_PG_VALIDATOR_PASSWORD}@postgres:5432/app?sslmode=disable
       VALIDATOR_DRAIN_DELAY: 2s
     stop_grace_period: 30s
     restart: unless-stopped
