@@ -21,6 +21,9 @@ locals {
   # Postgres's backups (_global/backups, ADR 0073). Named here so the units that write to it (prod's
   # cluster and its bootstrap) build the name the same way, without reading that unit's state.
   backup_bucket = "rarebit-backups-${local.account_id}-${local.region}"
+  # The standby page's files (_global/standby-page, ADR 0161). Named here so the CI roles' unit can let pull
+  # request plans read them (they're public once served) without reading that unit's state.
+  standby_bucket = "rarebit-standby-${local.account_id}-${local.region}"
 
   # Who owns the infrastructure, in the service catalog's owner format (catalog/README.md).
   owner = "user:haimlevtov"

@@ -27,9 +27,10 @@ Prod is an EKS 1.37 cluster in eu-central-1 (Frankfurt). It exists only while it
 | One backup folder per cluster generation | a new cluster restores the last one and never writes over it | [0073](../adr/0073-postgres-backups-by-cluster-generation.md) |
 | Nightly teardown from CI | a forgotten cluster stops billing | [0075](../adr/0075-nightly-teardown-from-ci.md), [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
 | One domain value, HTTPS on the ALB | a link that stays the same every day, TLS where it ends, and one value to set; the zone and certificate outlive prod, and `env.sh up` points the record at each new ALB | [0125](../adr/0125-the-game-on-its-own-domain-over-https.md) |
+| A standby page while prod is down | the domain always answers: Route 53 fails over from the ALB to a page on CloudFront and a private bucket, which costs nothing by the hour; `up` writes the PRIMARY record, `down` deletes it | [0161](../adr/0161-a-standby-page-on-the-domain-while-prod-is-down.md) |
 | Prod starts that teardown itself | GitHub's schedule created 3 of about 49 scheduled runs; a CronJob in the cluster runs while prod is up | [0118](../adr/0118-prod-starts-its-own-nightly-teardown.md) |
 | An alert if prod is still up in the morning | a teardown that never started says nothing; prod's own Prometheus can tell, at no cost, exactly while it exists | [0135](../adr/0135-an-alert-when-prod-is-still-up-in-the-morning.md) |
-| A demo, not an always-on product | prod costs only the hours someone uses it; between sessions the game's address answers nothing, and the README says so | [0143](../adr/0143-rarebit-is-a-demo.md) |
+| A demo, not an always-on product | prod costs only the hours someone uses it; between sessions the game's address shows the standby page (ADR 0161), and the README says so | [0143](../adr/0143-rarebit-is-a-demo.md) |
 
 ## Teardown
 
@@ -45,7 +46,8 @@ flowchart TD
   svc --> backup["Postgres: one last backup to S3"]
   backup --> pg["Delete Postgres and its volume"]
   pg --> nodes["Delete Karpenter's NodePools; wait for its instances"]
-  nodes --> tf["Terraform destroy: Argo CD, cluster, network"]
+  nodes --> dns["Delete the domain's record to the ALB: the standby page answers"]
+  dns --> tf["Terraform destroy: Argo CD, cluster, network"]
   tf --> leak{"Leak check: anything left that bills?"}
   leak -->|no| done["Done; Postgres waits in S3"]
   leak -->|yes| fail["The run fails and names it"]
@@ -64,6 +66,7 @@ flowchart TD
 | A teardown stops half way | prod may still bill; run `down` again | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 | No teardown ran last night | `ProdUpOvernight` posts to Slack between 05:00 and 09:00 UTC | [eks: ProdUpOvernight](../runbooks/eks.md#produpovernight) |
 | The domain's certificate isn't issued | `up` stops at `gitops`, before the cluster names the domain | [eks: the domain](../runbooks/eks.md#the-domain) |
+| A target group of the ALB has no healthy target | the whole domain shows the standby page until one is healthy again | [eks: the domain](../runbooks/eks.md#the-domain) |
 
 The first run of `teardown.yml` stopped at one EKS add-on. Deleting it made EKS change a Pod Identity association with the role's rights, which the role doesn't have ([postmortem](../postmortems/2026-12-01-teardown-stops-at-the-ebs-add-on.md)).
 

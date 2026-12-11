@@ -28,7 +28,7 @@
 - Data pipeline: game → Redis Stream → ingest worker → Postgres (answers partitioned by month, with retention) → `rarity` job → a versioned rarity table, which the game reads through a cache.
 - Runtime: AWS EKS in eu-central-1 (Frankfurt), with:
   - Karpenter spot nodes
-  - one shared ALB (AWS Load Balancer Controller, IngressGroup), on HTTPS once the project's domain is set (Route 53, ACM; ADR 0125)
+  - one shared ALB (AWS Load Balancer Controller, IngressGroup), on HTTPS once the project's domain is set (Route 53, ACM; ADR 0125); while prod is down or unhealthy, the domain fails over to a static standby page (CloudFront and a private S3 bucket, `_global/standby-page`; ADR 0161)
   - CloudNativePG and Redis
   - External Secrets (SSM Parameter Store)
   - kube-prometheus-stack, Kyverno, KEDA

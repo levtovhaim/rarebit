@@ -208,10 +208,95 @@ run "the_plan_role_reads_configuration_and_writes_nothing" {
   assert {
     condition = anytrue([
       for s in jsondecode(aws_iam_role_policy.this["tf_plan"].policy).Statement :
-      s.Effect == "Deny" && s.Action == "s3:GetObject*" && try(s.NotResource, "") == "arn:aws:s3:::test-tfstate/*"
+      s.Effect == "Deny" && s.Action == "s3:GetObject*" && try(s.NotResource, []) == ["arn:aws:s3:::test-tfstate/*"]
     ])
     error_message = "The tf_plan role reads objects only in the state bucket."
   }
+}
+
+# ADR 0161: a plan refreshes the standby page's files, which anyone can read once served; no other bucket opens.
+run "the_plan_role_reads_the_public_pages_files_too" {
+  command = plan
+
+  variables {
+    public_content_buckets = ["test-standby"]
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["tf_plan"].policy).Statement :
+      s.Effect == "Deny" && s.Action == "s3:GetObject*" && try(s.NotResource, []) == ["arn:aws:s3:::test-tfstate/*", "arn:aws:s3:::test-standby/*"]
+    ])
+    error_message = "The tf_plan role reads objects in the state bucket and the public page's bucket only."
+  }
+}
+
+run "refuses_the_state_bucket_as_public_content" {
+  command = plan
+
+  variables {
+    public_content_buckets = ["test-tfstate"]
+  }
+
+  expect_failures = [var.public_content_buckets]
+}
+
+# ADR 0161: once the load balancer is gone, env.sh down deletes the domain's A record to it. The teardown role may
+# delete exactly that: no create or upsert, no other name or type, and no request without the keys.
+run "the_teardown_role_deletes_only_the_domains_a_records" {
+  command = plan
+
+  variables {
+    teardown_domain = "example.com"
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : s
+      if anytrue([for a in flatten([s.Action]) : startswith(a, "route53:")])
+      ] == [{
+        Sid      = "RemoveTheDomainsRecordToProd"
+        Effect   = "Allow"
+        Action   = "route53:ChangeResourceRecordSets"
+        Resource = "arn:aws:route53:::hostedzone/*"
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = ["example.com"]
+            "route53:ChangeResourceRecordSetsRecordTypes"           = ["A"]
+            "route53:ChangeResourceRecordSetsActions"               = ["DELETE"]
+          }
+          Null = {
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = "false"
+            "route53:ChangeResourceRecordSetsRecordTypes"           = "false"
+            "route53:ChangeResourceRecordSetsActions"               = "false"
+          }
+        }
+    }]
+    error_message = "The teardown role's one Route 53 right: DELETE of the domain's A records, every key present (Null false: ForAllValues alone passes a request without them)."
+  }
+}
+
+run "the_teardown_role_has_no_route53_rights_without_a_domain" {
+  command = plan
+
+  assert {
+    condition = !anytrue(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : [
+        for a in flatten([s.Action]) : startswith(a, "route53:") if s.Effect == "Allow"
+      ]
+    ]))
+    error_message = "No domain, no Route 53 rights for the teardown role."
+  }
+}
+
+run "refuses_a_teardown_domain_with_a_trailing_dot" {
+  command = plan
+
+  variables {
+    teardown_domain = "example.com."
+  }
+
+  expect_failures = [var.teardown_domain]
 }
 
 run "the_teardown_role_only_removes_what_its_environment_tags_as_its_own" {

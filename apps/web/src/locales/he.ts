@@ -92,6 +92,8 @@ export const he = {
     quickplayHint: "לשחק עם מי שמחכה עכשיו",
     joinTitle: "יש לכם קוד?",
     codeLabel: "קוד חדר",
+    /** Shown in place of joinTitle after a key a code can't have, such as a Hebrew letter. */
+    codeLatinOnly: "הקוד באנגלית ובספרות",
     join: "הצטרפות",
     roomCode: "קוד החדר",
     scanToJoin: "סורקים ומצטרפים",
