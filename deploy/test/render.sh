@@ -129,6 +129,7 @@ redis_modules=/usr/local/lib/redis/modules
 # no_redis_modules <container>: a yq expression, on a pod spec, that is true when that container mounts an
 # emptyDir, read-only, over that folder
 no_redis_modules() {
+  # shellcheck disable=SC2016 # yq's own $v, not a shell expansion
   printf '(%s | .volumeMounts[] | select(.mountPath == "%s" and .readOnly == true) | .name) as $v | [.volumes[] | select(.name == $v and has("emptyDir"))] | length == 1' "$1" "$redis_modules"
 }
 
