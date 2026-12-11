@@ -33,4 +33,7 @@ inputs = {
   pr_repositories        = [for name, kind in local.shared.ecr_repositories : name if kind == "pr"]
   state_bucket           = include.root.locals.state_bucket
   private_state_prefixes = local.private_state_units
+  # The standby page (ADR 0161): pull request plans read its files, the teardown deletes the domain's record to prod
+  public_content_buckets = [include.root.locals.standby_bucket]
+  teardown_domain        = local.shared.domain
 }
