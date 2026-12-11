@@ -487,12 +487,12 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   selectors="$(yq e -N 'select(.kind == "ClusterRole" and .metadata.name == "kyverno:reports-controller") | .aggregationRule.clusterRoleSelectors[] | .matchLabels | to_entries | map(.key + "=" + .value) | join(" ")' "$out")"
   labelled="$(yq e -N 'select(.kind == "ClusterRole") | .metadata.name + " " + ((.metadata.labels // {}) | to_entries | map(.key + "=" + .value) | join(" "))' "$out")"
   roles="$bound"
-  while read -r -a want; do
-    [ "${#want[@]}" -gt 0 ] || continue
-    while read -r name labels; do
+  while read -r -a sel_kv; do
+    [ "${#sel_kv[@]}" -gt 0 ] || continue
+    while read -r crole clabels; do
       all=1
-      for kv in "${want[@]}"; do [[ " $labels " == *" $kv "* ]] || { all=0; break; }; done
-      [ "$all" = 0 ] || roles+=$'\n'"$name"
+      for kv in "${sel_kv[@]}"; do [[ " $clabels " == *" $kv "* ]] || { all=0; break; }; done
+      [ "$all" = 0 ] || roles+=$'\n'"$crole"
     done <<<"$labelled"
   done <<<"$selectors"
   # One line per granted group/resource: "<group> <resource> <verbs>", the core group written "core".
