@@ -142,11 +142,15 @@ locals {
   cluster_reads = ["eks:DescribeAccessEntry", "eks:DescribeCluster", "eks:ListAccessEntries"]
   bucket_denies = [
     {
-      # Objects in any bucket but the state bucket: backups and data stay out of reach.
-      Sid         = "NoObjectsButState"
-      Effect      = "Deny"
-      Action      = "s3:GetObject*"
-      NotResource = "arn:aws:s3:::${var.state_bucket}/*"
+      # Objects in any bucket but the state bucket and those whose files anyone can read anyway (the standby
+      # page's, ADR 0161: a plan refreshes them): backups and data stay out of reach.
+      Sid    = "NoObjectsButState"
+      Effect = "Deny"
+      Action = "s3:GetObject*"
+      NotResource = concat(
+        ["arn:aws:s3:::${var.state_bucket}/*"],
+        [for b in var.public_content_buckets : "arn:aws:s3:::${b}/*"],
+      )
     },
     {
       Sid       = "OnlyThisAccountsBuckets"
@@ -363,6 +367,30 @@ locals {
             }
           },
         ],
+        # Once the load balancer is gone, env.sh down deletes the domain's A record to it, so the standby page
+        # answers alone (ADR 0161). Deletes of that one name and type only: never a create or a change, so never
+        # the domain to anywhere else. Route 53 has no key for the set identifier, so the standby page's own
+        # SECONDARY is within reach too: env.sh never deletes it, and its unit's next plan would show it missing.
+        # Records carry no tags, and Route 53 is global: the conditions name the record instead.
+        # Null: with a key missing from the request, ForAllValues would match nothing and pass.
+        var.teardown_domain == "" ? [] : [{
+          Sid      = "RemoveTheDomainsRecordToProd"
+          Effect   = "Allow"
+          Action   = "route53:ChangeResourceRecordSets"
+          Resource = "arn:aws:route53:::hostedzone/*"
+          Condition = {
+            "ForAllValues:StringEquals" = {
+              "route53:ChangeResourceRecordSetsNormalizedRecordNames" = [var.teardown_domain]
+              "route53:ChangeResourceRecordSetsRecordTypes"           = ["A"]
+              "route53:ChangeResourceRecordSetsActions"               = ["DELETE"]
+            }
+            Null = {
+              "route53:ChangeResourceRecordSetsNormalizedRecordNames" = "false"
+              "route53:ChangeResourceRecordSetsRecordTypes"           = "false"
+              "route53:ChangeResourceRecordSetsActions"               = "false"
+            }
+          }
+        }],
       )
     })
   }

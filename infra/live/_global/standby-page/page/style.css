@@ -1,0 +1,200 @@
+/* The standby page (ADR 0161): the game's squared notebook (apps/web/src/styles.css), with the paper game
+   drawn on it. System fonts only: the page loads nothing but itself and this file. */
+:root {
+  --paper: #fbfcfe;
+  --grid: #c7d6ec;
+  --graphite: #26282c;
+  --graphite-soft: #565b66;
+  --ink: #2340b8;
+  --red: #c8102e;
+  --marker: #ffe14d;
+  --square: 24px;
+  --margin: 40px;
+  --text: "Segoe UI", "Noto Sans Hebrew", "Arial Hebrew", Arial, system-ui, sans-serif;
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background-color: var(--paper);
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: var(--square) var(--square);
+  color: var(--graphite);
+  font-family: var(--text);
+  font-size: 17px;
+  line-height: var(--square);
+  -webkit-text-size-adjust: 100%;
+}
+
+/* The notebook's margin: a red line at the start side (the right, in Hebrew). */
+body::before {
+  content: "";
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: calc(var(--margin) - 8px);
+  width: 2px;
+  background: color-mix(in srgb, var(--red) 45%, transparent);
+  pointer-events: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Every line sits on the grid: text in multiples of one square. */
+.sheet {
+  max-width: 34rem;
+  padding-block: calc(var(--square) * 2) calc(var(--square) * 3);
+  padding-inline: calc(var(--margin) + 8px) calc(var(--square) * 0.75);
+}
+
+.brand {
+  margin: 0 0 var(--square);
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+h1 {
+  margin: 0 0 var(--square);
+  font-size: 34px;
+  font-weight: 800;
+  line-height: calc(var(--square) * 2);
+  letter-spacing: -0.015em;
+}
+
+.lead {
+  margin: 0 0 var(--square);
+  font-size: 19px;
+}
+
+.hint {
+  margin: 0;
+  color: var(--graphite-soft);
+}
+
+/* ---- The paper game: the one thing on the page that's drawn ------------------------------------------ */
+
+.paper {
+  margin-block-start: calc(var(--square) * 3);
+}
+
+h2 {
+  margin: 0 0 var(--square);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  background: color-mix(in srgb, var(--paper) 55%, transparent);
+}
+
+caption {
+  caption-side: bottom;
+  padding-block-start: calc(var(--square) / 2);
+  color: var(--graphite-soft);
+  font-size: 14px;
+  text-align: start;
+}
+
+th,
+td {
+  height: calc(var(--square) * 2);
+  padding: 0 4px;
+  border: 1.5px solid var(--graphite);
+  text-align: center;
+  vertical-align: middle;
+}
+
+thead th {
+  height: var(--square);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+/* The letter column: narrower, the round's letter circled in red pen. */
+th:first-child {
+  width: 15%;
+}
+
+.letter {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 2px solid var(--red);
+  border-radius: 50%;
+  color: var(--red);
+  font-size: 20px;
+  font-weight: 800;
+  transform: rotate(-4deg);
+}
+
+/* The answers, in ballpoint ink, each written a little crooked. */
+.filled td {
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.filled td:nth-child(2) {
+  transform: rotate(-1.5deg);
+}
+
+.filled td:nth-child(3) {
+  transform: rotate(1deg);
+}
+
+.filled td:nth-child(4) {
+  transform: rotate(-0.5deg);
+}
+
+.filled td:nth-child(5) {
+  transform: rotate(1.5deg);
+}
+
+/* The rare answer, under a highlighter stroke. */
+mark {
+  padding: 0 3px;
+  background: linear-gradient(transparent 30%, var(--marker) 30%, var(--marker) 88%, transparent 88%);
+  color: inherit;
+}
+
+.note {
+  margin: var(--square) 0 0;
+  color: var(--red);
+  font-weight: 700;
+}
+
+@media (min-width: 640px) {
+  .sheet {
+    padding-block-start: calc(var(--square) * 4);
+    padding-inline-start: calc(var(--margin) + var(--square));
+  }
+
+  h1 {
+    font-size: 44px;
+  }
+}

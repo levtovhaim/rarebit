@@ -798,6 +798,44 @@ h2.lead {
   color: var(--graphite-soft);
 }
 
+/* ---- The home while the phone's keyboard is up ---------------------------------------------- */
+
+/* The keyboard takes half the screen or more, and the field the player is typing in must stay in view with
+   the buttons that come after it. So the home stacks from the top and stops there: the tagline and how a game
+   goes step aside (they were in view before the field was tapped, and come back when the keyboard closes),
+   the heading gets smaller, the buttons drop their second lines, and the buttons leave the sticky bottom of
+   the screen, where on a screen this short they would cover the field. On Android the page is already only
+   the part above the keyboard (interactive-widget=resizes-content); iOS keeps the screen's height under the
+   keyboard, which is why the sheet doesn't stretch to it. src/viewport.ts tells when the keyboard is up. */
+.sheet-typing {
+  min-height: 0;
+  grid-template-rows: auto auto auto;
+  gap: 10px;
+  padding-block: 8px;
+}
+
+.sheet-typing .sheet-body {
+  gap: 10px;
+}
+
+.sheet-typing .wordmark {
+  font-size: 34px;
+}
+
+.sheet-typing .wordmark small,
+.sheet-typing .lead,
+.sheet-typing .howto-title,
+.sheet-typing .howto,
+.sheet-typing .choice small {
+  display: none;
+}
+
+.sheet-typing .thumb {
+  position: static;
+  padding-block: 0;
+  background: none;
+}
+
 /* ---- A round fits the screen above the keyboard (ADR 0145) -------------------------------- */
 
 /* The sheet is the visible part of the screen: its height and top follow the visual viewport (src/viewport.ts),
