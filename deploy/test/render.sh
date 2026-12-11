@@ -772,6 +772,29 @@ assert "platform/policies/keda-operator-fence.yaml: no namespace or object selec
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | (.spec.matchConstraints.namespaceSelector == null) and (.spec.matchConstraints.objectSelector == null)' "$kfence"
 assert "platform/policies/keda-operator-fence.yaml: no Jobs, own objects only, metadata, the APIService's spec, the webhooks" \
   test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$kfence")" = 5
+# No binding to cluster-admin (ADR 0157): every ClusterRoleBinding and RoleBinding, in any namespace, created or
+# updated, whose role is the cluster-admin ClusterRole, and only the platform's own three, each with its exact
+# subjects. A narrower match, another allowed binding or a looser subject check would let one through quietly.
+cpol="$policies/restrict-cluster-admin-bindings.yaml"
+cpol_rules="$(yq -N '.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + " " + (.apiVersions | join(",")) + " " +
+  (.resources | sort | join(",")) + " " + (.operations | sort | join(","))' "$cpol")"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: create and update of every ClusterRoleBinding and RoleBinding (${cpol_rules//$'\n'/; })" \
+  test "$cpol_rules" = "rbac.authorization.k8s.io v1 clusterrolebindings,rolebindings CREATE,UPDATE"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: no namespace or object selector, checked in the background too" \
+  yq -e '.kind == "ValidatingPolicy" and .spec.matchConstraints.namespaceSelector == null and .spec.matchConstraints.objectSelector == null and
+    .spec.evaluation.background.enabled == true' "$cpol"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: it matches every binding to the cluster-admin ClusterRole, and no other" \
+  yq -e '(.spec.matchConditions | length) == 1 and .spec.matchConditions[0].expression == "object.roleRef.kind == \"ClusterRole\" && object.roleRef.name == \"cluster-admin\""' "$cpol"
+cpol_allowed="$(yq '.spec.variables[] | select(.name == "allowed") | .expression' "$cpol" | grep -oE 'object[.]metadata[.]name == "[^"]+" && variables[.]subjects == \[[^]]*\]' | sort | tr '\n' ';')"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: only the platform's three bindings, each with its exact subjects (${cpol_allowed:-none})" \
+  test "$cpol_allowed" = 'object.metadata.name == "cluster-admin" && variables.subjects == ["Group:system:masters"];object.metadata.name == "eks:addon-cluster-admin" && variables.subjects == ["User:eks:addon-manager"];object.metadata.name == "kubeadm:cluster-admins" && variables.subjects == ["Group:kubeadm:cluster-admins"];'
+# shellcheck disable=SC2016 # yq's own variable
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: three allowed bindings in all, ClusterRoleBindings only, and one rule that is the list" \
+  yq -e '(.spec.variables[] | select(.name == "allowed") | .expression) as $e | (
+    ($e | test("^object[.]kind == \"ClusterRoleBinding\" && [(]")) and
+    ([$e | match("object[.]metadata[.]name"; "g")] | length) == 3 and
+    (.spec.validations | length) == 1 and .spec.validations[0].expression == "variables.allowed" and
+    ((.spec.validationActions | join(",")) == "Audit" or (.spec.validationActions | join(",")) == "Deny"))' "$cpol"
 
 # Argo CD's own chart and manifests (deploy/argocd, ADR 0051). Each bootstrap (kind's, infra/modules/gitops) installs the
 # chart deploy/argocd/chart.yaml pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.
@@ -1350,6 +1373,21 @@ refuse "another service in the cluster as the Prometheus" game "${keda[@]}" --se
 refuse "a maximum below the minimum" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set autoscaling.minReplicas=4 --set autoscaling.maxReplicas=2
 refuse "autoscaling a Job" validator-migrate "${keda[@]}" --set autoscaling.metric=x
 refuse "autoscaling with Recreate (it stops every pod KEDA started)" redis "${keda[@]}" --set autoscaling.metric=x
+
+# No render binds cluster-admin (ADR 0157): every service, add-on, folder, preview and Argo CD's own chart, in every
+# namespace. Kyverno's policy refuses it in the cluster, but Kyverno doesn't see kube-system or its own namespace.
+bound="" scanned=0
+while IFS= read -r -d '' f; do
+  scanned=$((scanned + 1))
+  if ! hits="$(yq ea -N 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") |
+    select(.roleRef.kind == "ClusterRole" and .roleRef.name == "cluster-admin") | .kind + "/" + .metadata.name' "$f")"; then
+    bound+="${f##*/} (unreadable) "
+    continue
+  fi
+  [ -n "$hits" ] && bound+="${f##*/}: $(tr '\n' ' ' <<<"$hits")"
+done < <(find "$tmp" -maxdepth 1 -name '*.yaml' -print0)
+assert "every render: read the services', the add-ons' and Argo CD's ($scanned files)" test "$scanned" -ge 20 -a -e "$tmp/argocd.yaml"
+assert "every render: no binding to cluster-admin${bound:+ (in: $bound)}" test -z "$bound"
 
 # --- Part 5: the chart's own tests, ct lint and kube-linter (ADR 0057) --------------------------------
 # helm-unittest: every branch of each template, from the sample values in the chart's ci/ folder
