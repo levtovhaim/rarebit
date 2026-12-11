@@ -1,9 +1,0 @@
-# Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #415 runs
-# this commit, with these images (ADR 0082).
-preview:
-  sha: cc2096dadba900c50ac12e1919005867e0229b7b
-  images:
-    bots: pr-415-cc2096d@sha256:8822c98ba0d3ffae7a656a20777d9a02a33e8c27cf62d9f2f0d279bb27e56378
-    game: pr-415-cc2096d@sha256:cd3b9c0c1a5014f36774729069d3261414d735baf724f753f629dc3544dd92d7
-    validator: pr-415-cc2096d@sha256:abcaea98af570c1df312146a80c6ea8cbc932708015b7807b852bb72fb239de5
-    web: pr-415-cc2096d@sha256:999432365cbcc51814c1b684dd7da7e14aec43588bd7c6ca0f2324bf99aa355c
