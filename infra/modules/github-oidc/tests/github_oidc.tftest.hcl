@@ -563,7 +563,7 @@ run "the_teardown_role_follows_its_environments_name" {
       contains(s.Resource, "arn:aws:eks:eu-central-1:000000000000:cluster/rarebit-dev") &&
       contains(s.Resource, "arn:aws:eks:eu-central-1:000000000000:nodegroup/rarebit-dev/*") &&
       s.Condition.StringEquals["aws:ResourceTag/Env"] == "dev"
-    ]) && anytrue([
+      ]) && anytrue([
       for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
       try(s.Sid, "") == "RemoveItsClustersAddonAssociations" &&
       s.Resource == "arn:aws:eks:eu-central-1:000000000000:podidentityassociation/rarebit-dev/*"

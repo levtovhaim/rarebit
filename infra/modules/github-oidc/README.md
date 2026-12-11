@@ -93,7 +93,7 @@ inputs = {
 | teardown\_domain | The domain players open (ADR 0125): the teardown role may delete its A records, the record env.sh up writes to the load balancer, once the load balancer is gone (ADR 0161). Empty: no Route 53 rights. | `string` | `""` | no |
 | teardown\_env | The environment the teardown role takes down: the Env tag it may remove, and its units' state folder (infra/live/<env>). | `string` | `"prod"` | no |
 | teardown\_github\_environment | The GitHub environment whose jobs may take the teardown role. Its deployment rule (a repository setting) must admit main only. | `string` | `"teardown"` | no |
-| teardown\_name | The name the environment's resources are called by (infra/live/<env>'s name input, e.g. rarebit-prod): the teardown role may remove only the IAM roles, policies and instance profiles named <name>-..., and Karpenter's instance profiles for the cluster of that name. | `string` | `"rarebit-prod"` | no |
+| teardown\_name | The name the environment's resources are called by (infra/live/<env>'s name input, e.g. rarebit-prod): the teardown role may remove only the IAM roles, policies and instance profiles named <name>-..., and Karpenter's instance profiles for the cluster of that name; in EKS, only that cluster and its node groups, add-ons, access entries and Pod Identity associations. | `string` | `"rarebit-prod"` | no |
 
 ## Outputs
 

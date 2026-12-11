@@ -62,6 +62,7 @@ module "network" {
 | [aws_subnet.public](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/subnet) | resource |
 | [aws_vpc.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/vpc) | resource |
 | [aws_vpc_endpoint.s3](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/vpc_endpoint) | resource |
+| [aws_default_tags.current](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/default_tags) | data source |
 | [aws_region.current](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/region) | data source |
 
 ## Inputs
