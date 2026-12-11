@@ -706,9 +706,11 @@ assert "platform/policies/preview-fence.yaml: Deny, failing closed, on namespace
     [select(.kind == "ValidatingAdmissionPolicy") | ((.metadata.name == "preview-fence") and (.spec.failurePolicy == "Fail") and
       (.spec.matchConstraints.namespaceSelector.matchExpressions[0].key == "rarebit/preview") and
       ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"))] | [length == 2, all] | all' "$fence"
-assert "platform/policies/preview-fence.yaml: what Argo CD's application controller writes" \
+# With sync impersonation on (ADR 0156), a sync's writes carry its project's account, not the controller's: the fence
+# must name the two preview projects' accounts too, or it would stop checking previews without a word.
+assert "platform/policies/preview-fence.yaml: what Argo CD writes, as its controller or as the two preview projects' accounts" \
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.matchConditions[].expression] | any_c(. ==
-    "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\"")' "$fence"
+    "request.userInfo.username in [\"system:serviceaccount:argocd:argocd-application-controller\", \"system:serviceaccount:argocd:argocd-sync-previews\", \"system:serviceaccount:argocd:argocd-sync-previews-base\"]")' "$fence"
 # Namespaced objects only, twice over: Kubernetes ignores a namespace selector for cluster-scoped objects, so a rule
 # without this matches every CRD and ClusterRole Argo CD writes, in any cluster, and refuses them, its own update
 # included (seen on kind, 2026-12-01).
@@ -1050,6 +1052,32 @@ assert "the global parameters' fence is bound and denies (platform/policies/glob
 yq '.data["dispatch.mjs"]' "$trigger/script.yaml" >"$tmp/dispatch.mjs"
 assert_shown "deploy/platform/teardown-trigger: the script's tests (deploy/test/teardown-trigger.test.mjs)" \
   env SCRIPT="$tmp/dispatch.mjs" node --test "$here/teardown-trigger.test.mjs"
+
+# Argo CD's sync accounts (ADR 0156): each project syncs as its own ServiceAccount, whose role holds exactly the
+# kinds that project's renders hold (deploy/test/sync-accounts.sh). The renders, by project: each environment's
+# add-ons by their appProject (and the namespace Argo CD creates for one), its services (rarebit; a preview's,
+# previews), a preview's base (previews-base), and deploy/argocd/apps (root).
+sync_list="$tmp/sync-projects.txt"
+for env in "${environments[@]}"; do
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] || continue
+    addon="$(yq '.addon' "$f")"
+    project="$(yq '.appProject' "$f")"
+    for out in "$tmp/addon_${env}_$addon.yaml" "$tmp/folder_${env}_$addon.yaml"; do
+      [ -e "$out" ] && echo "$project $out"
+    done
+    [ "$(yq '.createNamespace' "$f")" = true ] && echo "$project +namespaces"
+  done
+  for svc in "${services[@]}"; do
+    out="$tmp/${env}_${svc}.yaml"
+    [ -e "$out" ] || continue
+    if [ "$env" = preview ]; then echo "previews $out"; else echo "rarebit $out"; fi
+  done
+done >"$sync_list"
+echo "previews-base $preview_out" >>"$sync_list"
+for f in "$root"/deploy/argocd/apps/*.yaml; do echo "root $f"; done >>"$sync_list"
+assert_shown "deploy/argocd: each project syncs as its own account, with exactly the kinds its renders hold (deploy/test/sync-accounts.sh)" \
+  bash "$here/sync-accounts.sh" "$argocd_out" "$sync_list" "$projects" "$root/deploy/argocd/root.yaml"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'
