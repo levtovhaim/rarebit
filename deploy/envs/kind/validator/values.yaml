@@ -1,10 +1,11 @@
-# The database: the CloudNativePG cluster rarebit-pg, the same as in prod (deploy/platform/postgres/templates/cluster.yaml). Its
-# operator writes the connection URL, password included, into the Secret rarebit-pg-app.
+# The database: the CloudNativePG cluster rarebit-pg, the same as in prod (deploy/platform/postgres/templates/cluster.yaml).
+# The validator reads as the role validator, which can only read (ADR 0155): its connection URL, password included,
+# is in the Secret rarebit-pg-validator. The owner's login, rarebit-pg-app, is the migrate Job's alone.
 extraEnv:
   - name: DATABASE_URL
     valueFrom:
       secretKeyRef:
-        name: rarebit-pg-app
+        name: rarebit-pg-validator
         key: uri
 
 # Prometheus scrapes /metrics here (kube-prometheus-stack on kind, ADR 0053).

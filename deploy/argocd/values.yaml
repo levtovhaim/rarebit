@@ -661,6 +661,10 @@ extraObjects:
       - apiGroups: [external-secrets.io]
         resources: [externalsecrets]
         verbs: [get, list, watch, create, update, patch, delete]
+      # The validator's Postgres login, made once by the postgres add-on (ADR 0155)
+      - apiGroups: [""]
+        resources: [secrets]
+        verbs: [get, list, watch, create, update, patch, delete]
   - apiVersion: rbac.authorization.k8s.io/v1
     kind: ClusterRoleBinding
     metadata:

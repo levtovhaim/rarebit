@@ -38,6 +38,11 @@ func TestLoadRejects(t *testing.T) {
 		{"in flight not a number", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_MAX_IN_FLIGHT": "many"}, "VALIDATOR_MAX_IN_FLIGHT"},
 		// Fewer requests than connections would shed load while connections sit idle.
 		{"in flight below the pool", map[string]string{"DATABASE_URL": "postgres://x", "DB_MAX_CONNS": "20", "VALIDATOR_MAX_IN_FLIGHT": "10"}, "below DB_MAX_CONNS 20"},
+		// The name goes into GRANT statements, which can't take it as a parameter: only names that need no quoting.
+		{"reader role with a quote", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": `validator"; DROP TABLE words; --`}, "VALIDATOR_READER_ROLE"},
+		{"reader role in capitals", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": "Validator"}, "lowercase Postgres role name"},
+		{"reader role starting with a digit", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": "1reader"}, "VALIDATOR_READER_ROLE"},
+		{"reader role too long", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": strings.Repeat("r", 64)}, "at most 63"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -46,6 +51,15 @@ func TestLoadRejects(t *testing.T) {
 				t.Errorf("Load() error = %v, want it to mention %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadReaderRole(t *testing.T) {
+	for _, role := range []string{"", "validator", "_reader", strings.Repeat("r", 63), "reader_2"} {
+		c, err := Load(env(map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": role}))
+		if err != nil || c.ReaderRole != role {
+			t.Errorf("VALIDATOR_READER_ROLE %q: got %q, %v", role, c.ReaderRole, err)
+		}
 	}
 }
 

@@ -210,11 +210,17 @@ COMPOSE := docker compose -f compose/compose.yaml
 RAREBIT_PORT ?= 8080
 export RAREBIT_PORT
 
-# The stack's Postgres password is random and kept in compose/.env (git-ignored; compose reads it)
-# for as long as the stack exists, so a second `make up` reuses it. `make down` removes it with
-# the database.
+# The stack's Postgres passwords are random and kept in compose/.env (git-ignored; compose reads it)
+# for as long as the stack exists, so a second `make up` reuses them. `make down` removes them with
+# the database. Three of them: the superuser's, the owner's (migrate) and the read-only role's (the
+# validator, ADR 0155). A compose/.env from before the last two belongs to a database without those
+# roles, so make up stops and asks for make down first.
+PG_PASSWORDS := RAREBIT_PG_PASSWORD RAREBIT_PG_APP_PASSWORD RAREBIT_PG_VALIDATOR_PASSWORD
 up: validator-image game-image web-image ## Start the local stack (compose/compose.yaml) and wait until it's healthy
-	test -f compose/.env || printf 'RAREBIT_PG_PASSWORD=%s\n' "$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" > compose/.env
+	test -f compose/.env || for v in $(PG_PASSWORDS); do \
+		printf '%s=%s\n' "$$v" "$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; done > compose/.env
+	for v in $(PG_PASSWORDS); do grep -Eq "^$$v=[0-9a-f]{32}$$" compose/.env || \
+		{ echo "up: compose/.env has no $$v (a stack from before it): make down, then make up" >&2; exit 1; }; done
 	$(COMPOSE) up -d --wait --wait-timeout 180
 	@echo "up: http://127.0.0.1:$(RAREBIT_PORT) (make smoke plays a game through it; make down removes it all)"
 
