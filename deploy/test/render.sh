@@ -302,6 +302,7 @@ reader_login() { # reader_login <id> <manifests file> <namespace>
   pw="$(yq ea -N "$sel | .data.password | @base64d" "$2")"
   uri="$(yq ea -N "$sel | .data.uri | @base64d" "$2")"
   # The values are a render's own random ones, never a cluster's: a failure shows none of them.
+  # shellcheck disable=SC2016 # the inner bash's own $1 to $4, not this shell's
   assert "$1: its login is validator, a random password, and the URL to the database app on rarebit-pg-rw.$3" \
     bash -c '[ "$1" = validator ] && [[ $2 =~ ^[A-Za-z0-9]{48}$ ]] && [ "$3" = "postgresql://validator:$2@rarebit-pg-rw.$4:5432/app" ]' \
     _ "$user" "$pw" "$uri" "$3"
