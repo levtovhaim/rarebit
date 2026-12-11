@@ -1,9 +1,9 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #418 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: ba920d0c8fc4452e2336b371a9e671cf621eed71
+  sha: f8524025cbcd74ea93be7985eede3cf0c0e852f2
   images:
-    bots: pr-418-ba920d0@sha256:5c2380cde4075e3c1d08930890b24a9240fb327d4cf952c7c44cfccfbca97c8c
-    game: pr-418-ba920d0@sha256:d62528456636946a4c6ac80246e1827e3e328d9544308441efc7c27d7d5b9c58
-    validator: pr-418-ba920d0@sha256:c5a11b6e18709744aae5fad7835bc8f3b5dab720d2ef63036775699929cff942
-    web: pr-418-ba920d0@sha256:c4a7857e84ecbb4d2ff03d8be6e81f5d660099fff039f7ba02493dba8b91caca
+    bots: pr-418-f852402@sha256:5221a810015a015fa78d2d708493b481edeaf4aae40dc122be85f452115d51c7
+    game: pr-418-f852402@sha256:f0fbe3260fb715800d2b39917dd75e4a8a297a1a6c2ebe389b33cb4656fe07d9
+    validator: pr-418-f852402@sha256:3928ca8ddd8ae3bec35d9dcc6daa5ad69c83165a0ba939771298c193f09962dc
+    web: pr-418-f852402@sha256:3ab8dda4a5cc839bd7eae11bfe55ddf2ac5cd7543a7a3500e01d149d25036d7b
