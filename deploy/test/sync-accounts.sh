@@ -10,7 +10,8 @@
 #      a Role in argocd, where root's Applications go; every other project's a ClusterRole. No token is mounted,
 #      no workload runs as one, and nothing else binds one.
 #   3. Each role's rules: no wildcard, no URL. The verbs a sync uses (get, list, watch, create, update, patch,
-#      delete) on exactly the kinds that project's renders hold, Helm's hooks included, tests not (Argo CD runs
+#      delete) on exactly the kinds that project's renders hold (render.sh renders each chart as Argo CD does: with its
+#      crds/ folder, and the environment's CRDs served), Helm's hooks included, tests not (Argo CD runs
 #      none). bind and escalate only by name, on exactly the roles those renders make (escalate) and refer to
 #      (bind): RBAC checks escalate against the name a request carries, which a server-side apply always does.
 #      Only platform's are on any name: its add-ons make the cluster's controllers' roles, too many to list.
