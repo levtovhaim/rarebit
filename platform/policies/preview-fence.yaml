@@ -8,8 +8,9 @@
 #   - a workload's pods carry no cnpg.io/ label, which the network policy lets out to the Kubernetes API's ports,
 #     and run only the pull request's images from ECR or Redis, each by digest.
 # Native, not Kyverno (ADR 0054): it runs inside the API server, so it can't fail open with a webhook. It sees only
-# what Argo CD's application controller writes into a namespace: the pods a Deployment starts and what CloudNativePG
-# makes are the controllers' own, and cluster-scoped objects (the Namespace itself included) are never matched.
+# what Argo CD writes into a namespace, as its application controller or as the previews' sync accounts it acts as
+# (ADR 0156): the pods a Deployment starts and what CloudNativePG makes are the controllers' own, and cluster-scoped
+# objects (the Namespace itself included) are never matched.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -35,8 +36,12 @@ spec:
     # failurePolicy Fail an error refuses), so has() first.
     - name: in-a-namespace
       expression: has(request.namespace) && request.namespace != ""
+    # Argo CD's controller, or the accounts it syncs the two preview projects as (deploy/argocd/values.yaml): with
+    # impersonation on, a sync's writes carry the account's name, not the controller's.
     - name: written-by-argo-cd
-      expression: request.userInfo.username == "system:serviceaccount:argocd:argocd-application-controller"
+      expression: >-
+        request.userInfo.username in ["system:serviceaccount:argocd:argocd-application-controller",
+        "system:serviceaccount:argocd:argocd-sync-previews", "system:serviceaccount:argocd:argocd-sync-previews-base"]
   variables:
     # The Application that owns the object: the part of Argo CD's tracking annotation before the first colon
     - name: app
@@ -65,7 +70,7 @@ spec:
         variables.template == null ||
         (variables.template.spec.containers +
           (has(variables.template.spec.initContainers) ? variables.template.spec.initContainers : []))
-        .all(c, c.image.matches("^([0-9]{12}[.]dkr[.]ecr[.][a-z0-9-]+[.]amazonaws[.]com/rarebit/pr/[a-z0-9-]+|docker[.]io/library/redis):[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$"))
+        .all(c, c.image.matches("^([0-9]{12}[.]dkr[.]ecr[.][a-z0-9-]+[.]amazonaws[.]com/rarebit/pr/[a-z0-9-]+|(docker[.]io|public[.]ecr[.]aws/docker)/library/redis):[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$"))
       message: a preview runs its pull request's images from ECR (rarebit/pr/) or Redis, each by digest
 ---
 apiVersion: admissionregistration.k8s.io/v1
