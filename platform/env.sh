@@ -118,7 +118,7 @@ check_lock() {
   [[ $created =~ ^[0-9][0-9T:.Z+-]+$ ]] || created="an unknown time"
   die "prod/$1 is locked since $created (it's $(date -u +%Y-%m-%dT%H:%M:%SZ) now). A run may still hold it: another up or down, or the teardown in CI (gh run list --workflow teardown.yml). Only if none is running, a run that was cut off left it: release it with
   cd infra/live/prod/$1 && terragrunt run -- force-unlock -force $id
-then run the same command again (runbook eks.md: a down that was cut off)"
+then run the same command again (runbook eks.md: an up or down that was cut off)"
 }
 
 # destroy_unit <unit>: stops at a lock, skips a unit that's already destroyed (without Terragrunt: see
@@ -378,6 +378,13 @@ unpoint_domain() {
 }
 
 up() {
+  # A lock on any unit stops the up at once, as in down: Terraform would wait up to 10 minutes for it
+  # (-lock-timeout in infra/live/root.hcl) and then stop without saying how to release one that a run that
+  # was cut off left behind.
+  step "No unit is locked"
+  local unit
+  for unit in network eks gitops; do check_lock "$unit"; done
+
   # Before anything bills: every image prod pins must be in ECR, or the rollouts wait for nothing.
   step "Images"
   # Every service in deploy/apps that runs one of our images (ci/services.sh, ADR 0102). A new service has no

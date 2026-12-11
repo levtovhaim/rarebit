@@ -56,6 +56,11 @@ spec:
       namespace: external-secrets
     - server: https://kubernetes.default.svc
       namespace: teardown-trigger # prod starts its own nightly teardown (prod, ADR 0118)
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-platform
   clusterResourceWhitelist:
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition
@@ -96,6 +101,11 @@ spec:
       namespace: karpenter
     - server: https://kubernetes.default.svc
       namespace: kube-system
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-karpenter
   clusterResourceWhitelist:
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition
@@ -148,6 +158,11 @@ spec:
       namespace: kube-system
     - server: https://kubernetes.default.svc
       namespace: rarebit
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-keda
   clusterResourceWhitelist:
     - group: apiextensions.k8s.io
       kind: CustomResourceDefinition
@@ -200,6 +215,11 @@ spec:
       namespace: logging
     - server: https://kubernetes.default.svc
       namespace: rarebit
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-logging
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace # its own, which Argo CD creates (CreateNamespace)
@@ -242,6 +262,11 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: rarebit
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-rarebit-platform
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace
@@ -272,6 +297,11 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: kyverno
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-policies
   clusterResourceWhitelist:
     - group: policies.kyverno.io
       kind: ValidatingPolicy
@@ -299,6 +329,11 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: rarebit
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-rarebit
   # Nothing cluster-wide, and only the kinds the shared chart renders (deploy/charts/service).
   clusterResourceWhitelist: []
   namespaceResourceWhitelist:
@@ -339,6 +374,11 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: pr-*
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-previews-base
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace
@@ -374,6 +414,11 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: pr-*
+  # The account its syncs run as, once impersonation is on (ADR 0156, deploy/argocd/values.yaml)
+  destinationServiceAccounts:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+      defaultServiceAccount: argocd:argocd-sync-previews
   clusterResourceWhitelist: []
   namespaceResourceWhitelist:
     - group: apps

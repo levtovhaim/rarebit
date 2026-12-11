@@ -45,6 +45,16 @@ for tool in helm kubeconform yq jq ct kube-linter untt promtool amtool; do
   command -v "$tool" >/dev/null || { echo "render.sh: needs $tool (mise install)" >&2; exit 2; }
 done
 
+# The Kubernetes version every render and every schema check takes: prod's EKS version (infra/live/prod/eks), as
+# its minor plus ".0" (the API is the same across a minor's patch releases), so a manifest that only a newer API
+# server would accept fails here, not at sync (#72). kind runs the same minor (deploy/kind/cluster.yaml, checked in
+# Part 1).
+kube_minor="$(sed -n 's/^[[:space:]]*kubernetes_version[[:space:]]*=[[:space:]]*"\(1[.][0-9][0-9]*\)".*/\1/p' "$root/infra/live/prod/eks/terragrunt.hcl")"
+[[ $kube_minor =~ ^1[.][0-9]+$ ]] || { echo "render.sh: no kubernetes_version in infra/live/prod/eks/terragrunt.hcl" >&2; exit 2; }
+kube_version="$kube_minor.0"
+# kconform <kubeconform args...>: kubeconform with that version's schemas, not the newest published ones
+kconform() { kubeconform -kubernetes-version "$kube_version" "$@"; }
+
 # What a render needs and git doesn't hold: the registry's host (it holds the account ID, ADR 0035),
 # and, for deploy/apps alone, an image tag (an environment's image-tags.yaml holds the real one).
 fake_registry=000000000000.dkr.ecr.eu-central-1.amazonaws.com
@@ -93,8 +103,8 @@ render() {
   fi
   # Our images' registry, as the services ApplicationSet passes it (global.registry, ADR 0070)
   ours "$svc" && sets+=(--set "global.registry=$fake_registry")
-  # The cluster's Kubernetes version (deploy/kind/cluster.yaml, ADR 0047), for templates that check it
-  helm template "$svc" "$chart" --kube-version 1.37.0 "${files[@]}" "${sets[@]}" "$@"
+  # The cluster's Kubernetes version (kube_version, above), for templates that check it
+  helm template "$svc" "$chart" --kube-version "$kube_version" "${files[@]}" "${sets[@]}" "$@"
 }
 
 # render_folder <env> <add-on file>: a folder add-on's manifests, as Argo CD applies them. A folder with a
@@ -105,7 +115,7 @@ render_folder() {
   dir="$root/$(yq '.manifests' "$2")"
   if [ -f "$dir/Chart.yaml" ]; then
     [ "$env" != kind ] && [ -f "$here/values-$(yq '.addon' "$2").yaml" ] && args+=(-f "$here/values-$(yq '.addon' "$2").yaml")
-    helm template "$(yq '.addon' "$2")" "$dir" --kube-version 1.37.0 -n "$(yq '.namespace' "$2")" "${args[@]}"
+    helm template "$(yq '.addon' "$2")" "$dir" --kube-version "$kube_version" -n "$(yq '.namespace' "$2")" "${args[@]}"
   else
     local m
     for m in "$dir"/*.yaml; do printf -- '---\n'; cat "$m"; done
@@ -125,6 +135,32 @@ done
 mapfile -t environments < <([ -d "$envs" ] && find "$envs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
 
 # --- Part 1: lint, render, schemas, image tags --------------------------------------------------------
+# kind runs the minor prod runs, so what passes here against prod's version is what kind's API server takes too
+mapfile -t kind_minors < <(grep -oE 'kindest/node:v1[.][0-9]+' "$root/deploy/kind/cluster.yaml" | sed 's/.*:v//' | sort -u)
+assert "deploy/kind/cluster.yaml: every node runs Kubernetes $kube_minor, prod's version (found: ${kind_minors[*]:-none})" \
+  test "${kind_minors[*]:-}" = "$kube_minor"
+# The schemas are the cluster's: a Pod with a container field that Kubernetes added after 1.37 (hostCgroupNamespace,
+# in the newest published schemas) is refused. When prod moves to a version that has it, pick a newer field again
+# (diff that version's pod-v1.json with master's in yannh/kubernetes-json-schema).
+cat >"$tmp/newer-field.yaml" <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: newer-field
+spec:
+  containers:
+    - name: app
+      image: example.invalid/app@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      hostCgroupNamespace: false
+EOF
+# refuses_newer_field: kconform, as every check here runs it, refuses that Pod, and for that field
+refuses_newer_field() {
+  local out
+  out="$(kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" "$tmp/newer-field.yaml" 2>&1)" && return 1
+  grep -q hostCgroupNamespace <<<"$out"
+}
+assert "kubeconform checks against Kubernetes $kube_version: it refuses a field only a newer version has" refuses_newer_field
+
 assert "helm lint --strict (with the game's values)" \
   helm lint --strict "$chart" -f "$apps/game/values.yaml" --set "global.registry=$fake_registry" --set-string "image.tag=$fake_tag"
 
@@ -135,7 +171,7 @@ check_render() {
   if render "$svc" "$env" >"$out" 2>"$out.err"; then
     pass=$((pass + 1))
     renders+=("$id")
-    assert "$id passes kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$out"
+    assert "$id passes kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$out"
   else
     bad "$id renders: $(grep -m1 -v '^$' "$out.err")"
   fi
@@ -208,7 +244,7 @@ for env in "${environments[@]}"; do
       # rendered first, as Argo CD renders it, with the values a bootstrap writes for it (render_folder).
       out="$tmp/folder_${env}_$addon.yaml"
       if render_folder "$env" "$f" >"$out" 2>"$out.err"; then
-        assert "$id: its manifests pass kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
+        assert "$id: its manifests pass kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
           -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
           -skip postgresql.cnpg.io/v1/Cluster,external-secrets.io/v1/ClusterSecretStore "$out"
       else
@@ -401,7 +437,7 @@ helm_fetch() { # helm_fetch <out> <release> <chart> <repository> <version> <name
   local try from=("$3" --repo "$4")
   [[ $4 == https://* ]] || from=("oci://$4/$3")
   for try in 1 2 3; do
-    helm template "$2" "${from[@]}" --version "$5" --kube-version 1.37.0 -n "$6" -f "$7" >"$1" 2>"$1.err" && return 0
+    helm template "$2" "${from[@]}" --version "$5" --kube-version "$kube_version" -n "$6" -f "$7" >"$1" 2>"$1.err" && return 0
     [ "$try" = 3 ] || sleep $((try * 5))
   done
   return 1
@@ -742,9 +778,11 @@ assert "platform/policies/preview-fence.yaml: Deny, failing closed, on namespace
     [select(.kind == "ValidatingAdmissionPolicy") | ((.metadata.name == "preview-fence") and (.spec.failurePolicy == "Fail") and
       (.spec.matchConstraints.namespaceSelector.matchExpressions[0].key == "rarebit/preview") and
       ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"))] | [length == 2, all] | all' "$fence"
-assert "platform/policies/preview-fence.yaml: what Argo CD's application controller writes" \
+# With sync impersonation on (ADR 0156), a sync's writes carry its project's account, not the controller's: the fence
+# must name the two preview projects' accounts too, or it would stop checking previews without a word.
+assert "platform/policies/preview-fence.yaml: what Argo CD writes, as its controller or as the two preview projects' accounts" \
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.matchConditions[].expression] | any_c(. ==
-    "request.userInfo.username == \"system:serviceaccount:argocd:argocd-application-controller\"")' "$fence"
+    "request.userInfo.username in [\"system:serviceaccount:argocd:argocd-application-controller\", \"system:serviceaccount:argocd:argocd-sync-previews\", \"system:serviceaccount:argocd:argocd-sync-previews-base\"]")' "$fence"
 # Namespaced objects only, twice over: Kubernetes ignores a namespace selector for cluster-scoped objects, so a rule
 # without this matches every CRD and ClusterRole Argo CD writes, in any cluster, and refuses them, its own update
 # included (seen on kind, 2026-12-01).
@@ -772,6 +810,29 @@ assert "platform/policies/keda-operator-fence.yaml: no namespace or object selec
   yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | (.spec.matchConstraints.namespaceSelector == null) and (.spec.matchConstraints.objectSelector == null)' "$kfence"
 assert "platform/policies/keda-operator-fence.yaml: no Jobs, own objects only, metadata, the APIService's spec, the webhooks" \
   test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$kfence")" = 5
+# No binding to cluster-admin (ADR 0157): every ClusterRoleBinding and RoleBinding, in any namespace, created or
+# updated, whose role is the cluster-admin ClusterRole, and only the platform's own three, each with its exact
+# subjects. A narrower match, another allowed binding or a looser subject check would let one through quietly.
+cpol="$policies/restrict-cluster-admin-bindings.yaml"
+cpol_rules="$(yq -N '.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + " " + (.apiVersions | join(",")) + " " +
+  (.resources | sort | join(",")) + " " + (.operations | sort | join(","))' "$cpol")"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: create and update of every ClusterRoleBinding and RoleBinding (${cpol_rules//$'\n'/; })" \
+  test "$cpol_rules" = "rbac.authorization.k8s.io v1 clusterrolebindings,rolebindings CREATE,UPDATE"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: no namespace or object selector, checked in the background too" \
+  yq -e '.kind == "ValidatingPolicy" and .spec.matchConstraints.namespaceSelector == null and .spec.matchConstraints.objectSelector == null and
+    .spec.evaluation.background.enabled == true' "$cpol"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: it matches every binding to the cluster-admin ClusterRole, and no other" \
+  yq -e '(.spec.matchConditions | length) == 1 and .spec.matchConditions[0].expression == "object.roleRef.kind == \"ClusterRole\" && object.roleRef.name == \"cluster-admin\""' "$cpol"
+cpol_allowed="$(yq '.spec.variables[] | select(.name == "allowed") | .expression' "$cpol" | grep -oE 'object[.]metadata[.]name == "[^"]+" && variables[.]subjects == \[[^]]*\]' | sort | tr '\n' ';')"
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: only the platform's three bindings, each with its exact subjects (${cpol_allowed:-none})" \
+  test "$cpol_allowed" = 'object.metadata.name == "cluster-admin" && variables.subjects == ["Group:system:masters"];object.metadata.name == "eks:addon-cluster-admin" && variables.subjects == ["User:eks:addon-manager"];object.metadata.name == "kubeadm:cluster-admins" && variables.subjects == ["Group:kubeadm:cluster-admins"];'
+# shellcheck disable=SC2016 # yq's own variable
+assert "platform/policies/restrict-cluster-admin-bindings.yaml: three allowed bindings in all, ClusterRoleBindings only, and one rule that is the list" \
+  yq -e '(.spec.variables[] | select(.name == "allowed") | .expression) as $e | (
+    ($e | test("^object[.]kind == \"ClusterRoleBinding\" && [(]")) and
+    ([$e | match("object[.]metadata[.]name"; "g")] | length) == 3 and
+    (.spec.validations | length) == 1 and .spec.validations[0].expression == "variables.allowed" and
+    ((.spec.validationActions | join(",")) == "Audit" or (.spec.validationActions | join(",")) == "Deny"))' "$cpol"
 
 # Argo CD's own chart and manifests (deploy/argocd, ADR 0051). Each bootstrap (kind's, infra/modules/gitops) installs the
 # chart deploy/argocd/chart.yaml pins, and applies root.yaml; Argo CD syncs deploy/argocd/apps after that.
@@ -800,9 +861,50 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
         then . + {additionalProperties: false} else . end)' >"$tmp/schemas/argoproj.io/${kind,,}_v1alpha1.json"
   done
   assert_shown "deploy/argocd: root.yaml and apps/ pass kubeconform, with Argo CD's own schemas" \
-    kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
+    kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
     -schema-location "$tmp/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     "$root/deploy/argocd/root.yaml" "$root"/deploy/argocd/apps/*.yaml
+  # Argo CD's network (ADR 0160): its own policies, both ways, from extraObjects in deploy/argocd/values.yaml. Each
+  # one as a line: name, types, the pods it selects (app.kubernetes.io/name, "ALL" for every pod, "?" for a selector
+  # it can't read), then each rule's peers and ports. The list is the policy: a rule added, widened or dropped fails.
+  # shellcheck disable=SC2016 # jq's own variables
+  argocd_np='def names: if (. // {}) == {} then "ALL"
+      elif has("matchExpressions") then ([.matchExpressions[] | select(.key == "app.kubernetes.io/name" and .operator == "In") | .values[]] | sort | join("+")) +
+        (if ((.matchExpressions | length) != 1) or has("matchLabels") then "?" else "" end)
+      else (.matchLabels["app.kubernetes.io/name"] // "?") + (if (.matchLabels | length) != 1 then "?" else "" end) end;
+    def peer: if has("ipBlock") then .ipBlock.cidr + (if .ipBlock.except then " except " + (.ipBlock.except | sort | join(",")) else "" end)
+      elif has("namespaceSelector") then (.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] // "?") + "/" +
+        ((.podSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(","))
+      else (.podSelector | names) end;
+    def peers($p): if (($p // []) | length) == 0 then "ANY" else ($p | map(peer) | join(" | ")) end;
+    def ports: if ((. // []) | length) == 0 then "all" else (map((.protocol // "TCP") + "/" + (.port | tostring)) | sort | join(",")) end;
+    ([.metadata.name + " [" + (.spec.policyTypes | sort | join(",")) + "] " + (.spec.podSelector | names)] +
+      [.spec.ingress[]? | "in from " + peers(.from) + " @ " + (.ports | ports)] +
+      [.spec.egress[]? | "out to " + peers(.to) + " @ " + (.ports | ports)]) | join("; ")'
+  argocd_nps="$(yq ea -N -o=json -I=0 'select(.kind == "NetworkPolicy")' "$argocd_out" | jq -r "$argocd_np" | LC_ALL=C sort)"
+  assert_shown "argo-cd $argocd_version: Argo CD's NetworkPolicies are exactly ADR 0160's" diff <(cat <<'POLICIES'
+argocd-deny-all [Egress,Ingress] ALL
+argocd-dns [Egress] ALL; out to kube-system/k8s-app=kube-dns @ TCP/53,UDP/53
+argocd-kubernetes-api [Egress] argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-redis-secret-init+argocd-server; out to 10.0.0.0/8 | 172.16.0.0/12 | 192.168.0.0/16 @ TCP/443,TCP/6443
+argocd-public-https [Egress] argocd-applicationset-controller+argocd-notifications-controller+argocd-repo-server; out to 0.0.0.0/0 except 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16 @ TCP/443
+argocd-redis [Ingress] argocd-redis; in from argocd-application-controller+argocd-repo-server+argocd-server @ TCP/6379
+argocd-redis-clients [Egress] argocd-application-controller+argocd-repo-server+argocd-server; out to argocd-redis @ TCP/6379
+argocd-repo-server [Ingress] argocd-repo-server; in from argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-server @ TCP/8081
+argocd-repo-server-clients [Egress] argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-server; out to argocd-repo-server @ TCP/8081
+POLICIES
+  ) <(printf '%s\n' "$argocd_nps")
+  # The UI and API server takes no connection from inside the cluster: a policy that selects it (or every pod) has no
+  # ingress rule. kubectl port-forward doesn't pass through NetworkPolicy, so it stays the way in.
+  to_server="$(grep -E '^[^ ]+ \[[^]]*\] ([^;]*[+ ])?(argocd-server|ALL)(\+[^;]*)?;.*in from' <<<"$argocd_nps" | cut -d' ' -f1 | paste -sd, -)"
+  assert "argo-cd $argocd_version: no policy lets anything in the cluster reach the UI and API server${to_server:+ (does: $to_server)}" test -z "$to_server"
+  # Every name a policy selects or admits is a pod the chart renders: after a chart upgrade renames one, its rule
+  # would match nothing, and the component would lose its traffic or keep a peer it shouldn't.
+  argocd_pods="$(yq ea -N 'select(.kind == "Deployment" or .kind == "StatefulSet" or .kind == "Job") | .spec.template.metadata.labels["app.kubernetes.io/name"]' "$argocd_out" | sort -u)"
+  argocd_named="$(grep -oE 'argocd-[a-z-]+' <<<"$(cut -d' ' -f3- <<<"$argocd_nps")" | sort -u)"
+  unknown="$(comm -13 <(printf '%s\n' "$argocd_pods") <(printf '%s\n' "$argocd_named") | paste -sd, -)"
+  assert "argo-cd $argocd_version: every component the policies name is a pod the chart renders${unknown:+ (not: $unknown)}" test -z "$unknown"
+  unnamed="$(comm -23 <(printf '%s\n' "$argocd_pods") <(printf '%s\n' "$argocd_named") | paste -sd, -)"
+  assert "argo-cd $argocd_version: every pod the chart renders is named by a policy${unnamed:+ (not: $unnamed)}" test -z "$unnamed"
 else
   bad "argo-cd ${argocd_version:-(no version in deploy/argocd/chart.yaml)} from ${argocd_repo:-(no repository in deploy/argocd/chart.yaml)} renders: $(grep -m1 -v '^$' "$argocd_out.err" 2>/dev/null)"
 fi
@@ -912,7 +1014,7 @@ preview_chart="$root/deploy/preview"
 preview_render() { # preview_render [namespace] [helm args...]
   local ns=${1:-pr-12}
   shift || true
-  helm template preview "$preview_chart" --kube-version 1.37.0 -n "$ns" --set-string number=12 \
+  helm template preview "$preview_chart" --kube-version "$kube_version" -n "$ns" --set-string number=12 \
     --set-string origin=http://pr-12.preview.localhost:8090 "$@"
 }
 assert "deploy/preview: helm lint --strict" helm lint --strict "$preview_chart" --set-string number=12 --set-string origin=http://pr-12.preview.localhost:8090
@@ -920,7 +1022,7 @@ preview_out="$tmp/preview-base.yaml"
 if preview_render >"$preview_out" 2>"$preview_out.err"; then
   pass=$((pass + 1))
   pq() { yq ea -e "$1" "$preview_out" >/dev/null 2>&1; }
-  assert "deploy/preview passes kubeconform" kubeconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
+  assert "deploy/preview passes kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
     -skip postgresql.cnpg.io/v1/Cluster "$preview_out"
   assert "deploy/preview: namespace pr-12, restricted Pod Security enforced" \
     pq 'select(.kind == "Namespace") | ((.metadata.name == "pr-12") and (.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"))'
@@ -1049,6 +1151,70 @@ assert "the global parameters' fence is bound and denies (platform/policies/glob
 yq '.data["dispatch.mjs"]' "$trigger/script.yaml" >"$tmp/dispatch.mjs"
 assert_shown "deploy/platform/teardown-trigger: the script's tests (deploy/test/teardown-trigger.test.mjs)" \
   env SCRIPT="$tmp/dispatch.mjs" node --test "$here/teardown-trigger.test.mjs"
+
+# Argo CD's sync accounts (ADR 0156): each project syncs as its own ServiceAccount, whose role holds exactly the
+# kinds that project's renders hold (deploy/test/sync-accounts.sh). The renders, by project: each environment's
+# add-ons by their appProject (and the namespace Argo CD creates for one), its services (rarebit; a preview's,
+# previews), a preview's base (previews-base), and deploy/argocd/apps (root).
+# An add-on's chart is rendered again here as Argo CD renders it on a running cluster: with its crds/ folder (which
+# helm template leaves out), and with the API versions of every CRD the environment's add-ons bring, so a template
+# that checks for one (.Capabilities) renders too. Each chart is pulled once.
+sync_charts="$tmp/sync-charts"
+mkdir -p "$sync_charts"
+sync_chart() { # sync_chart <add-on file> <out> [helm template args...]: the chart as Argo CD renders it
+  local f=$1 out=$2 name repo version dir try from
+  shift 2
+  name="$(yq '.chart.name' "$f")" repo="$(yq '.chart.repoURL' "$f")" version="$(yq '.chart.version' "$f")"
+  dir="$sync_charts/$name-$version"
+  from=("$name" --repo "$repo")
+  [[ $repo == https://* ]] || from=("oci://$repo/$name")
+  for try in 1 2 3; do
+    [ -d "$dir/$name" ] && break
+    rm -rf "$dir" && helm pull "${from[@]}" --version "$version" --untar -d "$dir" >"$out.err" 2>&1 && break
+    [ "$try" = 3 ] || sleep $((try * 5))
+  done
+  [ -d "$dir/$name" ] || return 1
+  helm template "$(yq '.addon' "$f")" "$dir/$name" --kube-version 1.37.0 -n "$(yq '.namespace' "$f")" --include-crds \
+    -f "$root/deploy/platform/$(yq '.addon' "$f")/values.yaml" "$@" >"$out" 2>"$out.err"
+}
+sync_list="$tmp/sync-projects.txt"
+for env in "${environments[@]}"; do
+  # First every chart with its CRDs, then again with the API versions they and the folders' CRDs serve.
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] && [ "$(yq 'has("chart")' "$f")" = true ] || continue
+    sync_chart "$f" "$tmp/crds_${env}_$(yq '.addon' "$f").yaml" ||
+      bad "$env/$(yq '.addon' "$f"): its chart renders with its CRDs: $(grep -m1 -v '^$' "$tmp/crds_${env}_$(yq '.addon' "$f").yaml.err")"
+  done
+  served=()
+  # shellcheck disable=SC2016 # jq's own syntax
+  mapfile -t served < <(cat "$tmp"/crds_"${env}"_*.yaml "$tmp"/folder_"${env}"_*.yaml 2>/dev/null | yq ea -N -o=json -I=0 'select(.kind == "CustomResourceDefinition")' |
+    jq -r '.spec as $s | $s.versions[] | select(.served) | "--api-versions=\($s.group)/\(.name)/\($s.names.kind)"' | LC_ALL=C sort -u)
+  for f in "$envs/$env"/platform/*.yaml; do
+    [ -e "$f" ] || continue
+    addon="$(yq '.addon' "$f")"
+    project="$(yq '.appProject' "$f")"
+    if [ "$(yq 'has("chart")' "$f")" = true ]; then
+      out="$tmp/sync_${env}_$addon.yaml"
+      if sync_chart "$f" "$out" "${served[@]}"; then
+        echo "$project $out"
+      else
+        bad "$env/$addon: its chart renders with the cluster's CRDs served: $(grep -m1 -v '^$' "$out.err")"
+      fi
+    elif [ -e "$tmp/folder_${env}_$addon.yaml" ]; then
+      echo "$project $tmp/folder_${env}_$addon.yaml"
+    fi
+    [ "$(yq '.createNamespace' "$f")" = true ] && echo "$project +namespaces"
+  done
+  for svc in "${services[@]}"; do
+    out="$tmp/${env}_${svc}.yaml"
+    [ -e "$out" ] || continue
+    if [ "$env" = preview ]; then echo "previews $out"; else echo "rarebit $out"; fi
+  done
+done >"$sync_list"
+echo "previews-base $preview_out" >>"$sync_list"
+for f in "$root"/deploy/argocd/apps/*.yaml; do echo "root $f"; done >>"$sync_list"
+assert_shown "deploy/argocd: each project syncs as its own account, with exactly the kinds its renders hold (deploy/test/sync-accounts.sh)" \
+  bash "$here/sync-accounts.sh" "$argocd_out" "$sync_list" "$projects" "$root/deploy/argocd/root.yaml"
 
 # --- Part 2: every workload, and the one load balancer ------------------------------------------------
 pod='select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec'
@@ -1370,6 +1536,21 @@ refuse "another service in the cluster as the Prometheus" game "${keda[@]}" --se
 refuse "a maximum below the minimum" game "${keda[@]}" --set autoscaling.metric=game_players_connected --set autoscaling.minReplicas=4 --set autoscaling.maxReplicas=2
 refuse "autoscaling a Job" validator-migrate "${keda[@]}" --set autoscaling.metric=x
 refuse "autoscaling with Recreate (it stops every pod KEDA started)" redis "${keda[@]}" --set autoscaling.metric=x
+
+# No render binds cluster-admin (ADR 0157): every service, add-on, folder, preview and Argo CD's own chart, in every
+# namespace. Kyverno's policy refuses it in the cluster, but Kyverno doesn't see kube-system or its own namespace.
+bound="" scanned=0
+while IFS= read -r -d '' f; do
+  scanned=$((scanned + 1))
+  if ! hits="$(yq ea -N 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") |
+    select(.roleRef.kind == "ClusterRole" and .roleRef.name == "cluster-admin") | .kind + "/" + .metadata.name' "$f")"; then
+    bound+="${f##*/} (unreadable) "
+    continue
+  fi
+  [ -n "$hits" ] && bound+="${f##*/}: $(tr '\n' ' ' <<<"$hits")"
+done < <(find "$tmp" -maxdepth 1 -name '*.yaml' -print0)
+assert "every render: read the services', the add-ons' and Argo CD's ($scanned files)" test "$scanned" -ge 20 -a -e "$tmp/argocd.yaml"
+assert "every render: no binding to cluster-admin${bound:+ (in: $bound)}" test -z "$bound"
 
 # --- Part 5: the chart's own tests, ct lint and kube-linter (ADR 0057) --------------------------------
 # helm-unittest: every branch of each template, from the sample values in the chart's ci/ folder
