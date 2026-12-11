@@ -1,6 +1,6 @@
 // The screens. Each renders from the room snapshot (and the few things the reducer adds); none
 // keeps game state of its own beyond what's being typed.
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import { canAskForBots, isBot } from "./bots";
 import { remainingMs } from "./clock";
@@ -11,7 +11,7 @@ import { deleteBack, typeAt, useTouchScreen, usesGameKeyboard, type Edit, type K
 import { lastPerson, ranking } from "./leave";
 import { LEGAL, LEGAL_HASH } from "./legal";
 import { locale } from "./locale";
-import { basePath, joinLink, normalizeCode } from "./location";
+import { basePath, hasNonCodeCharacters, joinLink, normalizeCode } from "./location";
 import { canModerate, isMuted, isReported, shownAnswer, shownName } from "./moderation";
 import { isFinalResults } from "./phase";
 import { MAX_PLAYERS, MIN_PRIVATE_PLAYERS, ROOM_CODE, type PublicPlayer, type RoomSnapshot } from "./protocol";
@@ -21,7 +21,7 @@ import { loadKeyboardChoice, loadNickname, saveKeyboardChoice, saveNickname } fr
 import { browserWays, copyFromInput, shareLink, type Shared } from "./share";
 import { me, type State } from "./store";
 import { Timer, useNow } from "./Timer";
-import { useViewportVars } from "./viewport";
+import { useKeyboardUp, useViewportVars } from "./viewport";
 
 interface ScreenProps {
   state: State;
@@ -72,6 +72,8 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
   const [code, setCode] = useState(props.prefillCode ?? "");
   const [busy, setBusy] = useState(false);
   const [tried, setTried] = useState(false);
+  // The last key in the code field was one a code can't have (a Hebrew letter, say): the line above the field says so.
+  const [codeNote, setCodeNote] = useState(false);
   const nicknameInput = useRef<HTMLInputElement>(null);
   const nick = cleanNickname(nickname);
   const nickOk = NICKNAME.test(nick);
@@ -79,6 +81,10 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
   // Enabled unless offline or a request is running: a tap with a bad nickname explains it.
   const can = online && !busy;
   const showRule = (tried || nickname !== "") && !nickOk;
+  const codeReady = ROOM_CODE.test(code);
+  // The phone's own keyboard is up: the home keeps the field and the buttons after it in view (styles.css).
+  const touch = useTouchScreen();
+  const typing = useKeyboardUp() && touch;
 
   async function act(fn: () => Promise<void>) {
     if (!nickOk) {
@@ -96,11 +102,24 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
   }
   function onJoin(e: FormEvent) {
     e.preventDefault();
-    if (can && ROOM_CODE.test(code)) void act(() => props.conn.join(code, nick));
+    if (can && codeReady) void act(() => props.conn.join(code, nick));
+  }
+  // Enter in the nickname field takes the next step: with a room code ready (a join link, or typed first) it
+  // joins; without one the choice comes next, so on a touchscreen it closes the keyboard to show all three.
+  function onNicknameKey(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    if (codeReady) {
+      if (can) void act(() => props.conn.join(code, nick));
+    } else if (!nickOk) {
+      setTried(true);
+    } else if (touch) {
+      e.currentTarget.blur();
+    }
   }
 
   return (
-    <main className="sheet">
+    <main className={typing ? "sheet sheet-typing" : "sheet"}>
       <header className="sheet-head">
         <a className="quiet-link" href={LEGAL_HASH}>
           {LEGAL.link}
@@ -130,8 +149,14 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
             onChange={(e) => setNickname(e.target.value)}
             placeholder={T.nicknamePlaceholder}
             maxLength={16}
+            // A nickname may be Latin: once there's text, it takes the direction of its first letter.
+            dir={nickname === "" ? undefined : "auto"}
             autoComplete="nickname"
-            enterKeyHint="done"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            enterKeyHint={codeReady ? "go" : "done"}
+            onKeyDown={onNicknameKey}
             aria-invalid={showRule}
             aria-describedby="nickname-rule"
           />
@@ -150,7 +175,10 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
           <span>{busy ? T.working : T.quickplay}</span>
           <small>{T.quickplayHint}</small>
         </button>
-        <div className="rule">{T.joinTitle}</div>
+        {/* The note takes the heading's line, so the home's height doesn't change while the keyboard is up. */}
+        <div id="code-note" className={codeNote ? "rule verdict-bad" : "rule"} aria-live="polite">
+          {codeNote ? T.codeLatinOnly : T.joinTitle}
+        </div>
         <form className="row" onSubmit={onJoin}>
           <label className="sr-only" htmlFor="code">
             {T.codeLabel}
@@ -162,14 +190,20 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
             className="input input-code grow"
             dir="ltr"
             value={code}
-            onChange={(e) => setCode(normalizeCode(e.target.value))}
+            onChange={(e) => {
+              setCode(normalizeCode(e.target.value));
+              setCodeNote(hasNonCodeCharacters(e.target.value));
+            }}
             placeholder={T.codePlaceholder}
             autoCapitalize="characters"
             autoComplete="off"
+            autoCorrect="off"
             spellCheck={false}
             enterKeyHint="go"
+            aria-invalid={codeNote}
+            aria-describedby={codeNote ? "code-note" : undefined}
           />
-          <button className="button button-paper" type="submit" disabled={!can || !ROOM_CODE.test(code)}>
+          <button className="button button-paper" type="submit" disabled={!can || !codeReady}>
             {busy ? T.working : T.join}
           </button>
         </form>
