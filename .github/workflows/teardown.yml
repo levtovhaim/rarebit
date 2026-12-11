@@ -97,7 +97,7 @@ jobs:
         if: steps.when.outputs.run == 'true'
         uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository] (#68)
         with:
-          tools: terraform terragrunt kubectl
+          tools: terraform terragrunt kubectl jq
           github-token: ${{ github.token }}
 
       - name: Take the teardown role
