@@ -12,7 +12,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --exclude=**/*.integration.test.ts",
-    "test:integration": "vitest run test/game.integration.test.ts",
+    "test:integration": "vitest run --no-file-parallelism test/game.integration.test.ts test/redis-failover.integration.test.ts",
     "start": "node dist/main.js"
   },
   "dependencies": {

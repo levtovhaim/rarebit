@@ -10,11 +10,18 @@
   - 25 deadline entries for rooms that no longer exist: the sweep removed them and the next game started on time;
   - a drain: readiness 503 at once, `server:draining` at once to the connections without a seat and to the players in rooms after the drain delay (ADR 0149).
 
+  And 2026-12-12, in the integration tests (`apps/game/test/redis-failover.integration.test.ts`, ADR 0163):
+  - Redis failed over to its replica mid-round (the replica promoted, the old primary made a replica of it, the address moved): both pods replaced their connections at their first refused write (`game_redis_reconnects_total{reason="readonly"}`), were ready again, and the game finished on the new primary;
+  - every packet to Redis dropped, connections kept open: an event got its reply after 1 s, the connections were replaced after 3.1 s (`reason="timeout"`); with Redis hanging for 5 s, new connections included, the pods were ready again 5.3 s after it answered, and the game finished;
+  - every client paused for 10 s (`CLIENT PAUSE ALL`), then let go: the pods replaced their connections, and afterwards Redis had exactly their six, each broadcast delivered once;
+  - a pod's event loop blocked for 1.2 s six times in a row: no connection replaced;
+  - the publishing connection on one Redis and the subscribing one on another: replaced within a probe (`reason="split"`).
+
 ## What it means
 
 - `/readyz` is 503 when:
   - the pod is draining (SIGTERM; expected during rollouts);
-  - or one of its three Redis connections is down, or a write to Redis didn't succeed within 1 s (a read-only replica after a failover fails it too). A pod that isn't ready also refuses new WebSocket connections.
+  - or one of its three Redis connections is down (while the pod replaces them after a failover or a hang, too: ADR 0163), or a write to Redis didn't succeed within 1 s (a read-only replica after a failover fails it too). A pod that isn't ready also refuses new WebSocket connections.
 - Rounds stall when no pod advances them:
   - no game pod has a working Redis connection;
   - or every pod is draining;
@@ -46,6 +53,8 @@
    ```
    Log lines (`msg`) and what they point at:
    - `redis error`, `sweep failed`, `couldn't publish to other pods`, `clock sync failed`: Redis is down, unreachable or failing over. Check Redis and NetworkPolicies.
+   - `replacing the redis connections` (with `reason` and `wait_ms`): the pod closes its three Redis connections and opens them again (ADR 0163). `readonly`: a write went to a replica (a failover); `timeout`: two checks in a row got no answer within 1 s, or a connection hung in its handshake for 3 s; `split`: the publishing and subscribing connections reach different servers. Once after a failover is expected. Again and again, with `wait_ms` growing (to 5000 for `readonly`, 30000 otherwise): the address still leads to a replica, or Redis still hangs ([Fix](#fix)). `redis answers again: keeping the connections` (info): a replacement that waited its turn found the connections working again and kept them. `redis connection check failed`: a check failed another way, usually a connection that dropped (node-redis reconnects it).
+   - `redis may evict keys when full, ending games` (with `maxmemory_policy`): this Redis may drop a game's keys; set `maxmemory-policy noeviction` on it (ADR 0130). `couldn't read redis's maxmemory-policy`: `CONFIG GET` is refused there (a managed Redis); check its policy another way. Both are logged once per finding, at a connection.
    - `advancing the room failed` (with `room_id`): one room's transition failed; another sweep retries it after the lease (15 s).
    - `no verdict from the validator: the room votes on the answer` (its `why`: `timeout`, `connection`, `status` with the `status`, `unreadable`), `no categories from the validator; trying again`: the validator, see [its runbook](validator.md) and [below](#the-validator-is-slow-or-refusing).
    - `the validator keeps failing: answers go to the vote without asking it`: this pod's circuit breaker opened (ADR 0128); `the validator answers again` when it closes.
@@ -60,6 +69,7 @@
 4. One room: `redis-cli GET rb:room:<CODE>`. It's JSON: `phase`, `round`, `deadline` (epoch ms, Redis's clock), `notice`, the players; an ended room's `rematch` is the new game with the same players: its code and who moved (ADR 0123). In a game with bots, each bot is a player with `"bot":true`, and `botAnswers` holds the running round's planned answers with that round's number (ADR 0127).
 5. Metrics (PromQL):
    - `sum(rate(game_redis_errors_total[5m]))` rising;
+   - `sum by (reason) (increase(game_redis_reconnects_total[15m]))`: how often pods replaced their Redis connections, and why (ADR 0163);
    - `min(game_draining) == 1`: every pod is draining;
    - `sum(rate(game_answers_total{result=~"accepted|rejected"}[5m]))` spiking: the validator is out and everything goes to the vote.
    - `max(game_validator_circuit_open) == 1`, or `sum by (reason) (rate(game_validator_calls_refused_total[5m])) > 0`: pods aren't asking the validator ([below](#the-validator-is-slow-or-refusing)).
@@ -161,7 +171,8 @@ Some rooms' phase ended more than 15 s ago and no pod has moved them on, for 5 m
 |---|---|
 | Redis full (`OOM command not allowed when used memory > 'maxmemory'` in the game's log, every pod unready) | Find what fills it and stop it ([GameRedisMemoryHigh](#gameredismemoryhigh)). By itself it recovers as keys expire: lobbies within `LOBBY_TTL_SECONDS` (10 minutes), but stuck games only within `ROOM_TTL_SECONDS` (2 hours). Faster, state-changing (rule 2: a human runs it or approves the exact command): give Redis room for the moment, `redis-cli CONFIG SET maxmemory 180mb` (still under its 256 Mi limit; the next Redis restart, which ends every game anyway, goes back to 160 MB), so writes and the pods' readiness checks pass again; then fix the cause by pull request. Deleting keys by hand ends games: a last resort. |
 | Redis down | Restore Redis (its own runbook). The game reconnects by itself, with backoff of up to 2 s; rooms resume from their keys. Without Redis persistence, a restart has lost every running game: players get `not_found` on resume and start a new one. |
-| Redis failed over to a replica | Readiness fails while the pods' connections still point at the old primary; they reconnect through the Service. If they don't within a minute, restart the game pods (`kubectl rollout restart deploy/game`: state-changing). |
+| Redis failed over to a replica (`replacing the redis connections` with `reason: readonly`) | Nothing, when the Service now leads to the new primary: each pod replaces its connections at its first refused write, and is ready again within seconds (ADR 0163, tested 2026-12-12). A pod that keeps logging it, every 5 s (`wait_ms` 5000), reaches a replica through the address: fix where the Service or DNS name points (the failover itself). Restarting the game pods doesn't help, they reach the same address. |
+| Redis hangs: a node lost its network, a rule drops packets, Redis is frozen (`replacing the redis connections` with `reason: timeout`, events answered `unavailable`) | Each pod replaces its connections within 2–4 s, then retries from 1 s up to every 30 s while Redis doesn't answer, unready meanwhile. Once Redis answers it's ready again within seconds: a replacement waiting its turn checks first, and keeps connections that work again. Find what drops the packets: Redis's pod and node (`kubectl -n <namespace> get pod -l app.kubernetes.io/name=redis -o wide`, the node's conditions), NetworkPolicies. A frozen Redis that doesn't come back: restart it (state-changing; it ends every game, as Redis down). |
 | Every game pod draining or crash-looping | Check the rollout (`kubectl rollout status deploy/game`) and the logs for `invalid configuration` (the message lists each problem, minus values). |
 | A room stuck with a lease held by a dead pod | Wait 15 s: the lease expires and another pod takes it. If it doesn't, check that some pod is ready. |
 | Validator down | Fix the validator; nothing to do in the game. Each pod's circuit breaker sends answers to the vote without asking it, and closes by itself on the first good probe (ADR 0128). |
@@ -199,4 +210,4 @@ That ends the game for its players, so it's state-changing: in a shared environm
 - The alerts above (ADR 0100), rooms past their deadline included (`GameRoomsOverdue`, on `game_rooms_overdue`).
 - The test arena kills game pods during play on every preview.
 - Per-address limits on connections, seats and rooms, counted across the pods (ADR 0130), and `GameRedisMemoryHigh` well before Redis is full.
-- Redis with `maxmemory-policy noeviction` and a `maxmemory` cap (ADR 0130); persistence and a replica are follow-ups (ADR 0019).
+- Redis with `maxmemory-policy noeviction` and a `maxmemory` cap (ADR 0130), and the game warns when it isn't. Pods that notice a failover, a hung connection or a split themselves, and replace their connections (ADR 0163). Redis keeps nothing on disk (ADR 0163); a replica with automatic failover is a follow-up.

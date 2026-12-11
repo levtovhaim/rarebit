@@ -1,8 +1,8 @@
 # Redis for the game's rooms, timers and fan-out (ADR 0019), the same image the local stack uses.
 # One replica, nothing saved to disk: a restart loses the rooms in play, and players start new ones.
 # It needs a password (the Secret redis, docs/runbooks/eks.md): its image turns protected mode off.
-# Its memory cap and eviction policy are ADR 0130 (make deploy checks both). Failover and persistence
-# are #30 and #31; NetworkPolicies are #72.
+# Its memory cap and eviction policy are ADR 0130 (make deploy checks both). Nothing on disk, and how the game
+# handles a failover, are ADR 0163; a replica that takes over is its follow-up. NetworkPolicies are #72.
 owner: haimlevtov # catalog/redis.yaml
 tier: "1"
 # The Docker Official Image, from its mirror on ECR Public (ADR 0153): the same index, by the same digest, as

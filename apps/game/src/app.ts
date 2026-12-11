@@ -13,6 +13,7 @@ import { createEngine, GRACE_MS } from "./engine.js";
 import { clientAddress, createLimits } from "./limits.js";
 import type { Logger } from "./log.js";
 import { createMetrics, ROOM_OVERDUE_SECONDS } from "./metrics.js";
+import { REDIS_CONNECT_TIMEOUT_MS, redisReconnectDelay, superviseRedis } from "./redis.js";
 import { attachSockets, moveSeatless } from "./socket.js";
 import { createStore, type Redis } from "./store.js";
 import { createValidatorClient, type ValidatorClient } from "./validator.js";
@@ -47,22 +48,38 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
   const now = () => Date.now() + clockOffset;
 
   // Each connection is named (CLIENT SETNAME), so CLIENT LIST shows which pod and role holds it.
-  const redis: Redis = createClient({
+  const rawRedis: Redis = createClient({
     url: config.REDIS_URL,
     name: `rarebit-game:${podId}`,
     // RESP2, as the Socket.IO Redis adapter expects (node-redis 6 defaults to RESP3).
     RESP: 2,
     // Fail commands at once while disconnected instead of queueing them behind a dead socket.
     disableOfflineQueue: true,
-    pingInterval: 10_000,
-    socket: { connectTimeout: 2000, reconnectStrategy: (retries: number) => Math.min(200 * (retries + 1), 2000) },
+    // No pingInterval: the probe (redis.ts) checks all three connections every second, and node-redis's ping stops
+    // at the first one that doesn't come back (ADR 0163).
+    socket: { connectTimeout: REDIS_CONNECT_TIMEOUT_MS, reconnectStrategy: redisReconnectDelay },
   });
-  const sub = redis.duplicate({ name: `rarebit-game:${podId}:sub` });
+  const sub = rawRedis.duplicate({ name: `rarebit-game:${podId}:sub` });
   // The adapter publishes without handling a failure; while Redis reconnects that would be an
   // unhandled rejection, which ends a Node process. Its own client, with publish errors counted.
-  const pub = redis.duplicate({ name: `rarebit-game:${podId}:pub` });
-  const clients = [redis, sub, pub];
-  const redisUp = () => started && !closed && clients.every((c) => c.isReady);
+  const pub = rawRedis.duplicate({ name: `rarebit-game:${podId}:pub` });
+  const clients = [rawRedis, sub, pub];
+  // The three, kept on a Redis that answers and takes writes (ADR 0163): `redis` is the command connection behind
+  // a 1 s deadline per call, and a failover or a hung connection replaces all three.
+  const connections = superviseRedis(
+    { command: rawRedis, sub, pub },
+    {
+      podId,
+      log,
+      onReconnect: (reason) => metrics.redisReconnectsTotal.inc({ reason }),
+      onError: (err) => {
+        metrics.redisErrorsTotal.inc();
+        log.warn({ err: String(err) }, "redis connection check failed");
+      },
+    },
+  );
+  const redis = connections.command;
+  const redisUp = () => started && !closed && connections.isUp();
 
   const http = createServer();
   // Slow or idle clients can't hold HTTP sockets open (WebSockets leave HTTP after the upgrade).
@@ -288,7 +305,7 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
   async function sweep() {
     // Only the command connection is needed: with pub/sub down, this pod's own players still get
     // the events, and the others catch up with room:sync. A stalled room helps nobody.
-    if (!started || closed || !redis.isReady || draining || sweeping) return;
+    if (!started || closed || !connections.commandUp() || draining || sweeping) return;
     sweeping = true;
     try {
       const t = now();
@@ -303,7 +320,16 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
       for (const code of due) {
         if (inFlight.has(code)) continue;
         const work = (async () => {
-          if (!(await store.claim(code, podId, LEASE_MS, t))) return;
+          let claimed: boolean;
+          try {
+            claimed = await store.claim(code, podId, LEASE_MS, t);
+          } catch (err) {
+            // A claim that timed out may still have taken the lease and pushed the room's deadline 15 s ahead: give
+            // both back if so, so the room waits for the next sweep, not for the lease (ADR 0163).
+            await store.unclaim(code, podId).catch(() => {});
+            throw err;
+          }
+          if (!claimed) return;
           try {
             await engine.advance(code);
           } finally {
@@ -331,7 +357,7 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
     timers.clear();
     await Promise.race([Promise.allSettled([...inFlight.values()]), sleep(IN_FLIGHT_WAIT_MS)]);
     await new Promise<void>((resolve) => io.close(() => resolve()));
-    await Promise.allSettled(clients.map((c) => c.close()));
+    await connections.close();
   }
 
   return {
@@ -342,7 +368,7 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
       await new Promise<void>((resolve) => http.listen(port, resolve));
       const bound = (http.address() as AddressInfo).port;
       log.info({ port: bound, pod: podId }, "listening");
-      await Promise.all(clients.map((c) => c.connect()));
+      await connections.start();
       await syncClock();
       io.adapter(createAdapter(pub, sub));
       started = true;

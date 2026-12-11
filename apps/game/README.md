@@ -116,7 +116,7 @@ Error codes:
 | Endpoint | Meaning |
 |---|---|
 | `GET /healthz` | Liveness: the process serves HTTP. It never checks Redis. |
-| `GET /readyz` | 200 when all three Redis connections are up and a write succeeds within 1 s (a write also fails on a read-only replica after a failover); 503 while draining or otherwise. New WebSocket connections are refused while it isn't ready. |
+| `GET /readyz` | 200 when all three Redis connections are up and a write succeeds within 1 s (a write also fails on a read-only replica after a failover); 503 while draining or otherwise, the time it replaces its Redis connections included ([Redis connections](#redis-connections)). New WebSocket connections are refused while it isn't ready. |
 | `GET /metrics` | Prometheus |
 | `GET /version` | `{ "version": "<sha7>", "node": "v26..." }` |
 
@@ -157,7 +157,8 @@ They answer at these exact paths only, on the port players reach; any other path
 | `game_matchmaking_queue_length` | | players in the open quick-play room |
 | `game_filter_blocked_total` | `field` | `nickname` or `answer` |
 | `game_ws_disconnects_total` | `reason` | Socket.IO's disconnect reasons |
-| `game_redis_errors_total` | | Redis client errors and failed Redis operations (a rate limit that couldn't be checked included) |
+| `game_redis_errors_total` | | Redis client errors and failed Redis operations (a rate limit that couldn't be checked, and a connection check that failed, included) |
+| `game_redis_reconnects_total` | `reason` | Times this pod replaced its three Redis connections (ADR 0163): `readonly` (a write refused by a replica, after a failover), `split` (the publisher and the subscriber reach different servers), `timeout` (two checks in a row without an answer, or a handshake hung for 3 s) |
 | `game_redis_memory_used_bytes` | | Redis's `used_memory`, read at each scrape (0 when it can't be read) |
 | `game_redis_memory_max_bytes` | | Redis's `maxmemory` (0: no cap); at the cap Redis refuses writes (ADR 0130) |
 | `game_rooms_created_total` | `type` | rooms opened: `private` (`room:create`, a rematch's room included) or `public` (quick play) |
@@ -242,7 +243,17 @@ All keys start with `rb:`, with no per-environment prefix (environments get a Re
 - **Rate limits:** one counter per limit and client address, `rb:limit:<limit>:<address>` (`src/limits.ts`), which expires with its window.
 - **Memory:** a room's keys expire `LOBBY_TTL_SECONDS` after its last change before the game starts and after it ends, `ROOM_TTL_SECONDS` during it; plus the stream and the rate-limit counters.
 
-The Redis it runs on must use `maxmemory-policy noeviction`, with a `maxmemory` cap (ADR 0130): an evicted room key ends a game, so a full Redis refuses writes instead. Then no room can be created or advanced, and `/readyz` fails on its write (`GameRedisMemoryHigh` warns at 70%). Memory comes back as keys expire: lobbies within `LOBBY_TTL_SECONDS`, games that can no longer move within `ROOM_TTL_SECONDS`. Without persistence, a Redis restart ends every running game (players get `not_found` on resume).
+The Redis it runs on must use `maxmemory-policy noeviction`, with a `maxmemory` cap (ADR 0130): an evicted room key ends a game, so a full Redis refuses writes instead. Then no room can be created or advanced, and `/readyz` fails on its write (`GameRedisMemoryHigh` warns at 70%). Memory comes back as keys expire: lobbies within `LOBBY_TTL_SECONDS`, games that can no longer move within `ROOM_TTL_SECONDS`. The game reads the policy (`CONFIG GET maxmemory-policy`) each time its command connection connects, and logs a warning, once per finding, when it isn't `noeviction` or can't be read (a managed Redis may refuse `CONFIG`); it starts anyway.
+
+Redis keeps nothing on disk (ADR 0163): a Redis restart ends every running game (players get `not_found` on resume) and loses the answer events the pipeline hasn't read yet.
+
+## Redis connections
+
+Each pod holds three connections, all named for `CLIENT LIST` (`rarebit-game:<pod>`, `...:sub`, `...:pub`): commands, and the Socket.IO adapter's subscriber and publisher. node-redis reconnects one whose socket breaks, with a backoff of up to 2 s. What it doesn't notice, `src/redis.ts` does (ADR 0163):
+- **Every command has a 1 s deadline.** One still unanswered fails, and the event's reply says `unavailable` (clients resend).
+- **A probe every second:** `SET rb:ready:<pod>` on the command connection, then a message on `rb:probe:<pod>` from the publisher, which this pod's subscriber must get back, each step within 1 s.
+- **A refused write (`READONLY`: Redis failed over, and this connection reaches the old primary, now a replica), a probe message no subscriber of this pod got (the publisher and the subscriber on different servers), two probes in a row that didn't answer within 1 s, or a handshake that hasn't finished 3 s after its TCP connection came up** replaces all three: the same client objects, closed and opened again, so the adapter keeps its rooms and node-redis resubscribes its channels. A connection node-redis was still connecting stays closed 2.5 s first, until its own connect loop has stopped. At once the first time; within a minute of the last time, after 1 s, doubling up to 30 s (5 s after a refused write); one that waited checks once more, and keeps connections that work again. Readiness fails from the decision until the new connections are ready, and the sweep stops (except for a split); liveness never fails. Each time logs `replacing the redis connections` and counts in `game_redis_reconnects_total`.
+- **A deadline counts only after the I/O that arrived meanwhile is read,** so a stall of the process itself (a garbage collection) doesn't fail commands Redis already answered.
 
 ## Shutdown
 

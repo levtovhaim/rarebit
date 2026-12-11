@@ -10,7 +10,8 @@
 //   rb:quickplay:open         the code of the public room new quick-play players join
 //   rb:rooms:<type>           sorted set: room code by last activity (for the active-rooms gauge)
 //   rb:categories             the last playable-category list any pod fetched
-//   rb:ready:<pod>            written by each readiness check
+//   rb:ready:<pod>            written by each readiness check and each connection probe (redis.ts)
+//   rb:probe:<pod>            a pub/sub channel: the connection probe publishes to its own pod (redis.ts, ADR 0163)
 //   rb:answers                stream of scored answers, for the data pipeline: written with each round's result (ADR 0148)
 // A room's keys expire after LOBBY_TTL_SECONDS until its game starts (and once it ends), and
 // after ROOM_TTL_SECONDS during the game, counted from the last change. The sorted sets are
@@ -176,6 +177,18 @@ local raw = redis.call('GET', KEYS[1])
 if not raw then redis.call('ZREM', KEYS[2], ARGV[1]) return 0 end
 local d = cjson.decode(raw).deadline
 if d == nil or d == cjson.null then redis.call('ZREM', KEYS[2], ARGV[1]) else redis.call('ZADD', KEYS[2], d, ARGV[1]) end
+return 1`;
+
+// After a claim whose reply never came (ADR 0163): if the lease is the caller's after all, gives it back and puts the
+// room's real deadline back (SETTLE), so the room waits for the next sweep, not for the lease. Another pod's lease,
+// and the deadline that pod pushed back, are left alone.
+const UNCLAIM = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('DEL', KEYS[1])
+local raw = redis.call('GET', KEYS[2])
+if not raw then redis.call('ZREM', KEYS[3], ARGV[2]) return 1 end
+local d = cjson.decode(raw).deadline
+if d == nil or d == cjson.null then redis.call('ZREM', KEYS[3], ARGV[2]) else redis.call('ZADD', KEYS[3], d, ARGV[2]) end
 return 1`;
 
 // Records one report (ADR 0134): 1 the first time a reporter reports a player in the room, 0 after.
@@ -394,6 +407,11 @@ export function createStore(redis: Redis, opts: StoreOptions) {
 
     async release(code: string, owner: string): Promise<void> {
       await redis.eval(DEL_IF, { keys: [`rb:lease:${code}`], arguments: [owner] });
+    },
+
+    /** Gives back a lease `owner` may hold after a claim that failed (no reply), with the room's real deadline. */
+    async unclaim(code: string, owner: string): Promise<void> {
+      await redis.eval(UNCLAIM, { keys: [`rb:lease:${code}`, roomKey(code), DEADLINES], arguments: [owner, code] });
     },
 
     async openQuickplayRoom(): Promise<string | null> {
