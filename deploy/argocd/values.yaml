@@ -11,13 +11,10 @@ global:
     tag: v3.6.3@sha256:f2e45010dbd6aeff01b845d212b436b2d8e7f44d90d437274906c2ab21e59e0d
   logging:
     format: json # JSON logs to stdout, like every service (CLAUDE.md rule 7)
-  # The chart's NetworkPolicies: each component accepts only the traffic it needs.
+  # Not the chart's NetworkPolicies: they cover ingress only, and the UI and API server's admits any pod in the
+  # cluster. Ours are in extraObjects, below (ADR 0160).
   networkPolicy:
-    create: true
-    # And a default-deny for everything else coming in: the repo server and Redis take connections only
-    # from Argo CD's own components. The UI and API server's own policy still allows any source (the chart
-    # has no setting for it); it's reached through kubectl port-forward, and SSO comes before prod (#78).
-    defaultDenyIngress: true
+    create: false
 
 configs:
   # Karpenter's chart is only in an OCI registry: Argo CD treats a repoURL without a scheme as OCI Helm
@@ -54,7 +51,8 @@ redis:
     limits:
       memory: 128Mi
 
-# No SSO: the admin user, its password in argocd-initial-admin-secret.
+# No SSO: the admin user, its password in argocd-initial-admin-secret, reached only through kubectl port-forward
+# by whoever already administers the cluster (ADR 0160).
 dex:
   enabled: false
 
@@ -146,3 +144,199 @@ applicationSet:
       memory: 64Mi
     limits:
       memory: 256Mi
+
+# Argo CD's network (ADR 0160). Every pod in argocd is denied everything, both ways, except what the policies below
+# allow. Nothing in the cluster may connect to the UI and API server: it's reached only through kubectl
+# port-forward, which the kubelet opens inside the pod and no NetworkPolicy sees. The kubelet's probes come from
+# the node, which the cluster's network policy agent always admits.
+#   - DNS: every pod, to the cluster's DNS.
+#   - The Kubernetes API (443 behind its Service, 6443 on kind's node): the controller, the server, the two
+#     controllers that watch Applications, and the chart's Redis password Job (a Helm hook, run on every upgrade).
+#     The API server's addresses are private (its Service's and its endpoints'), so private ranges only.
+#   - Public HTTPS, and nothing private: the repo server (git and Helm charts), the ApplicationSet controller
+#     (the pull requests that make previews) and notifications (the previews' comments), all on GitHub's API or
+#     the chart repositories.
+#   - Redis: from the controller, the server and the repo server. The repo server: from the controller, the server
+#     and the two controllers.
+extraObjects:
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: argocd-deny-all
+      namespace: argocd
+    spec:
+      podSelector: {}
+      policyTypes: [Ingress, Egress]
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: argocd-dns
+      namespace: argocd
+    spec:
+      podSelector: {}
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+          ports:
+            - port: 53
+              protocol: UDP
+            - port: 53
+              protocol: TCP
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: argocd-kubernetes-api
+      namespace: argocd
+    spec:
+      podSelector:
+        matchExpressions:
+          - key: app.kubernetes.io/name
+            operator: In
+            values:
+              - argocd-application-controller
+              - argocd-applicationset-controller
+              - argocd-notifications-controller
+              - argocd-redis-secret-init
+              - argocd-server
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - ipBlock:
+                cidr: 10.0.0.0/8
+            - ipBlock:
+                cidr: 172.16.0.0/12
+            - ipBlock:
+                cidr: 192.168.0.0/16
+          ports:
+            - port: 443
+              protocol: TCP
+            - port: 6443
+              protocol: TCP
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: argocd-public-https
+      namespace: argocd
+    spec:
+      podSelector:
+        matchExpressions:
+          - key: app.kubernetes.io/name
+            operator: In
+            values:
+              - argocd-applicationset-controller
+              - argocd-notifications-controller
+              - argocd-repo-server
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except:
+                  - 10.0.0.0/8
+                  - 100.64.0.0/10
+                  - 169.254.0.0/16
+                  - 172.16.0.0/12
+                  - 192.168.0.0/16
+          ports:
+            - port: 443
+              protocol: TCP
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: argocd-redis
+      namespace: argocd
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: argocd-redis
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - podSelector:
+                matchExpressions:
+                  - key: app.kubernetes.io/name
+                    operator: In
+                    values:
+                      - argocd-application-controller
+                      - argocd-repo-server
+                      - argocd-server
+          ports:
+            - port: 6379
+              protocol: TCP
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: argocd-redis-clients
+      namespace: argocd
+    spec:
+      podSelector:
+        matchExpressions:
+          - key: app.kubernetes.io/name
+            operator: In
+            values:
+              - argocd-application-controller
+              - argocd-repo-server
+              - argocd-server
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: argocd-redis
+          ports:
+            - port: 6379
+              protocol: TCP
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: argocd-repo-server
+      namespace: argocd
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: argocd-repo-server
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - podSelector:
+                matchExpressions:
+                  - key: app.kubernetes.io/name
+                    operator: In
+                    values:
+                      - argocd-application-controller
+                      - argocd-applicationset-controller
+                      - argocd-notifications-controller
+                      - argocd-server
+          ports:
+            - port: 8081
+              protocol: TCP
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: argocd-repo-server-clients
+      namespace: argocd
+    spec:
+      podSelector:
+        matchExpressions:
+          - key: app.kubernetes.io/name
+            operator: In
+            values:
+              - argocd-application-controller
+              - argocd-applicationset-controller
+              - argocd-notifications-controller
+              - argocd-server
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: argocd-repo-server
+          ports:
+            - port: 8081
+              protocol: TCP

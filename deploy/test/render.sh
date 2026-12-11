@@ -826,6 +826,47 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
     kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
     -schema-location "$tmp/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     "$root/deploy/argocd/root.yaml" "$root"/deploy/argocd/apps/*.yaml
+  # Argo CD's network (ADR 0160): its own policies, both ways, from extraObjects in deploy/argocd/values.yaml. Each
+  # one as a line: name, types, the pods it selects (app.kubernetes.io/name, "ALL" for every pod, "?" for a selector
+  # it can't read), then each rule's peers and ports. The list is the policy: a rule added, widened or dropped fails.
+  # shellcheck disable=SC2016 # jq's own variables
+  argocd_np='def names: if (. // {}) == {} then "ALL"
+      elif has("matchExpressions") then ([.matchExpressions[] | select(.key == "app.kubernetes.io/name" and .operator == "In") | .values[]] | sort | join("+")) +
+        (if ((.matchExpressions | length) != 1) or has("matchLabels") then "?" else "" end)
+      else (.matchLabels["app.kubernetes.io/name"] // "?") + (if (.matchLabels | length) != 1 then "?" else "" end) end;
+    def peer: if has("ipBlock") then .ipBlock.cidr + (if .ipBlock.except then " except " + (.ipBlock.except | sort | join(",")) else "" end)
+      elif has("namespaceSelector") then (.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] // "?") + "/" +
+        ((.podSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(","))
+      else (.podSelector | names) end;
+    def peers($p): if (($p // []) | length) == 0 then "ANY" else ($p | map(peer) | join(" | ")) end;
+    def ports: if ((. // []) | length) == 0 then "all" else (map((.protocol // "TCP") + "/" + (.port | tostring)) | sort | join(",")) end;
+    ([.metadata.name + " [" + (.spec.policyTypes | sort | join(",")) + "] " + (.spec.podSelector | names)] +
+      [.spec.ingress[]? | "in from " + peers(.from) + " @ " + (.ports | ports)] +
+      [.spec.egress[]? | "out to " + peers(.to) + " @ " + (.ports | ports)]) | join("; ")'
+  argocd_nps="$(yq ea -N -o=json -I=0 'select(.kind == "NetworkPolicy")' "$argocd_out" | jq -r "$argocd_np" | LC_ALL=C sort)"
+  assert_shown "argo-cd $argocd_version: Argo CD's NetworkPolicies are exactly ADR 0160's" diff <(cat <<'POLICIES'
+argocd-deny-all [Egress,Ingress] ALL
+argocd-dns [Egress] ALL; out to kube-system/k8s-app=kube-dns @ TCP/53,UDP/53
+argocd-kubernetes-api [Egress] argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-redis-secret-init+argocd-server; out to 10.0.0.0/8 | 172.16.0.0/12 | 192.168.0.0/16 @ TCP/443,TCP/6443
+argocd-public-https [Egress] argocd-applicationset-controller+argocd-notifications-controller+argocd-repo-server; out to 0.0.0.0/0 except 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16 @ TCP/443
+argocd-redis [Ingress] argocd-redis; in from argocd-application-controller+argocd-repo-server+argocd-server @ TCP/6379
+argocd-redis-clients [Egress] argocd-application-controller+argocd-repo-server+argocd-server; out to argocd-redis @ TCP/6379
+argocd-repo-server [Ingress] argocd-repo-server; in from argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-server @ TCP/8081
+argocd-repo-server-clients [Egress] argocd-application-controller+argocd-applicationset-controller+argocd-notifications-controller+argocd-server; out to argocd-repo-server @ TCP/8081
+POLICIES
+  ) <(printf '%s\n' "$argocd_nps")
+  # The UI and API server takes no connection from inside the cluster: a policy that selects it (or every pod) has no
+  # ingress rule. kubectl port-forward doesn't pass through NetworkPolicy, so it stays the way in.
+  to_server="$(grep -E '^[^ ]+ \[[^]]*\] ([^;]*[+ ])?(argocd-server|ALL)(\+[^;]*)?;.*in from' <<<"$argocd_nps" | cut -d' ' -f1 | paste -sd, -)"
+  assert "argo-cd $argocd_version: no policy lets anything in the cluster reach the UI and API server${to_server:+ (does: $to_server)}" test -z "$to_server"
+  # Every name a policy selects or admits is a pod the chart renders: after a chart upgrade renames one, its rule
+  # would match nothing, and the component would lose its traffic or keep a peer it shouldn't.
+  argocd_pods="$(yq ea -N 'select(.kind == "Deployment" or .kind == "StatefulSet" or .kind == "Job") | .spec.template.metadata.labels["app.kubernetes.io/name"]' "$argocd_out" | sort -u)"
+  argocd_named="$(grep -oE 'argocd-[a-z-]+' <<<"$(cut -d' ' -f3- <<<"$argocd_nps")" | sort -u)"
+  unknown="$(comm -13 <(printf '%s\n' "$argocd_pods") <(printf '%s\n' "$argocd_named") | paste -sd, -)"
+  assert "argo-cd $argocd_version: every component the policies name is a pod the chart renders${unknown:+ (not: $unknown)}" test -z "$unknown"
+  unnamed="$(comm -23 <(printf '%s\n' "$argocd_pods") <(printf '%s\n' "$argocd_named") | paste -sd, -)"
+  assert "argo-cd $argocd_version: every pod the chart renders is named by a policy${unnamed:+ (not: $unnamed)}" test -z "$unnamed"
 else
   bad "argo-cd ${argocd_version:-(no version in deploy/argocd/chart.yaml)} from ${argocd_repo:-(no repository in deploy/argocd/chart.yaml)} renders: $(grep -m1 -v '^$' "$argocd_out.err" 2>/dev/null)"
 fi
