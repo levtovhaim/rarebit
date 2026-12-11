@@ -2,12 +2,14 @@
 # One replica, nothing saved to disk: a restart loses the rooms in play, and players start new ones.
 # It needs a password (the Secret redis, docs/runbooks/eks.md): its image turns protected mode off.
 # Its memory cap and eviction policy are ADR 0130 (make deploy checks both). Failover and persistence
-# are #30 and #31; NetworkPolicies and pulling it through ECR are #72.
+# are #30 and #31; NetworkPolicies are #72.
 owner: haimlevtov # catalog/redis.yaml
 tier: "1"
+# The Docker Official Image, from its mirror on ECR Public (ADR 0153): the same index, by the same digest, as
+# Docker Hub's, without Docker Hub's limits on anonymous pulls through the NAT instance's one address.
 image:
-  registry: docker.io
-  repository: library/redis
+  registry: public.ecr.aws
+  repository: docker/library/redis
   tag: 8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
 replicas: 1
 # Never two Redis pods side by side: the game would split its rooms between them.
@@ -43,10 +45,19 @@ volumes:
   - name: data
     emptyDir:
       sizeLimit: 64Mi
+  # The image's entrypoint loads every module in /usr/local/lib/redis/modules (RedisBloom, RediSearch,
+  # RedisTimeSeries, RedisJSON), and none when that folder is empty. The game uses none of them (#72): an empty,
+  # read-only folder over it keeps their commands, threads and memory out of Redis.
+  - name: no-modules
+    emptyDir:
+      sizeLimit: 1Mi
 volumeMounts:
   - name: data
     mountPath: /data
     readOnly: false
+  - name: no-modules
+    mountPath: /usr/local/lib/redis/modules
+    readOnly: true
 # The memory request equals the limit: under memory pressure the kubelet evicts Redis last.
 resources:
   requests:

@@ -134,6 +134,15 @@ for svc in "${services[@]}"; do
 done
 mapfile -t environments < <([ -d "$envs" ] && find "$envs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
 
+# The folder the Redis image's entrypoint loads modules from: every .so in it, none when it's empty (#72).
+redis_modules=/usr/local/lib/redis/modules
+# no_redis_modules <container>: a yq expression, on a pod spec, that is true when that container mounts an
+# emptyDir, read-only, over that folder
+no_redis_modules() {
+  # shellcheck disable=SC2016 # yq's own $v, not a shell expansion
+  printf '(%s | .volumeMounts[] | select(.mountPath == "%s" and .readOnly == true) | .name) as $v | [.volumes[] | select(.name == $v and has("emptyDir"))] | length == 1' "$1" "$redis_modules"
+}
+
 # --- Part 1: lint, render, schemas, image tags --------------------------------------------------------
 # kind runs the minor prod runs, so what passes here against prod's version is what kind's API server takes too
 mapfile -t kind_minors < <(grep -oE 'kindest/node:v1[.][0-9]+' "$root/deploy/kind/cluster.yaml" | sed 's/.*:v//' | sort -u)
@@ -866,6 +875,12 @@ if [[ $argocd_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $argocd_repo ]] &&
   assert "argo-cd $argocd_version: every image pinned by digest${unpinned:+ (not: $(tr '\n' ' ' <<<"$unpinned"))}" test -z "$unpinned"
   outside="$(yq ea -N '.metadata.namespace | select(. != null)' "$argocd_out" | sort -u | grep -vx argocd)"
   assert "argo-cd $argocd_version: everything in argocd${outside:+ (in: $(tr '\n' ' ' <<<"$outside"))}" test -z "$outside"
+  # Argo CD's cache runs the game's Redis image, from ECR Public, and loads none of its modules either (ADR 0153)
+  argo_redis='select(.kind == "Deployment" and .metadata.name == "argocd-redis") | .spec.template.spec'
+  assert "argo-cd $argocd_version: its Redis is the official image from ECR Public, not Docker Hub (ADR 0153)" \
+    test "$(yq ea "$argo_redis | .containers[] | select(.name == \"redis\") | .image" "$argocd_out" | grep -cE '^public[.]ecr[.]aws/docker/library/redis:')" = 1
+  assert "argo-cd $argocd_version: its Redis loads none of its image's modules" \
+    test "$(yq ea "$argo_redis | $(no_redis_modules '.containers[] | select(.name == "redis")')" "$argocd_out")" = true
   mkdir -p "$tmp/schemas/argoproj.io"
   for kind in Application ApplicationSet AppProject; do
     yq ea -N -o=json "select(.kind == \"CustomResourceDefinition\" and .spec.names.kind == \"$kind\") | .spec.versions[] | select(.name == \"v1alpha1\") | .schema.openAPIV3Schema" "$argocd_out" |
@@ -1458,6 +1473,12 @@ if has redis; then
   cap_ok=false
   if [ -n "$cap_mb" ] && [ -n "$limit_mi" ] && [ $((cap_mb * 10)) -le $((limit_mi * 7)) ]; then cap_ok=true; fi
   assert "redis: a memory cap (${cap_mb:-none} MB) of at most 70% of its memory limit (${limit_mi:-?} Mi)" test "$cap_ok" = true
+  # The Docker Official Image from its mirror on ECR Public, never Docker Hub (ADR 0153), and none of the
+  # image's bundled modules loaded (#72)
+  assert "redis: the official image from ECR Public, not Docker Hub (ADR 0153)" \
+    test "$(timing redis '.containers[0].image' | grep -cE '^public[.]ecr[.]aws/docker/library/redis:')" = 1
+  assert "redis: loads none of its image's modules (an empty, read-only emptyDir over $redis_modules)" \
+    test "$(timing redis "$(no_redis_modules '.containers[0]')")" = true
 else
   bad "redis didn't render, so it wasn't checked"
 fi
@@ -1489,6 +1510,7 @@ refuse "a tag without a digest" redis --set-string image.tag=8.10.3-alpine
 refuse "latest" redis --set-string "image.tag=latest@sha256:$zeros"
 refuse "a short digest" redis --set-string "image.tag=8.10.3@sha256:0000"
 refuse "another registry" redis --set image.registry=ghcr.io
+refuse "Docker Hub (its anonymous pull limits, ADR 0153)" redis --set image.registry=docker.io
 refuse "another repository" game --set image.repository=someone/game
 refuse "no owner" redis --set owner=
 refuse "a tier the catalog doesn't have" redis --set-string tier=4
