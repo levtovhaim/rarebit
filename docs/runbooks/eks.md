@@ -6,7 +6,8 @@
   - from git, through Argo CD: the add-ons in `deploy/envs/prod/platform` and the services in `deploy/apps` with `deploy/envs/prod`;
   - `infra/live/_global/backups`, where Postgres waits while prod is down (ADR 0073);
   - `infra/live/_global/alerting`, where Alertmanager's notifications go: the Slack webhook and the heartbeat check, read by External Secrets on every up (ADR 0110);
-  - `infra/live/_global/dns`, the domain players open, if it has one: its hosted zone and certificate (ADR 0125, The domain).
+  - `infra/live/_global/dns`, the domain players open, if it has one: its hosted zone and certificate (ADR 0125, The domain);
+  - `infra/live/_global/standby-page`, what the domain shows while prod is down (ADR 0161, The domain → The standby page).
 - **Severity:** page while players are on it, ticket otherwise
 - **Last fired on purpose:** 2026-11-27, by hand with Helm (before Argo CD): the game played on a phone and by the bots, and torn down with a clean leak check. On Argo CD: see the sprint's pull request. `ProdUpOvernight`: only in its unit tests (`deploy/test/alerts/teardown.test.yaml`); firing it for real means leaving prod up overnight, a few dollars.
 
@@ -61,6 +62,7 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 | `down --yes` fails at the leak check: `Postgres's volume … is kept on purpose` | The last backup failed and this generation had none: its data is only on that EBS volume (2 GiB, cents a month). Don't delete it. On the next `up`, before Argo CD's first sync of `postgres`, make a PersistentVolume for it and a claim `rarebit-pg-1` bound to it, and bootstrap the cluster from that volume, or start a throwaway Postgres on it and `pg_dump` the data. Ask for help: there's no script for it yet |
 | `plat doctor`: `teardown env` fails | GitHub's environment `teardown` is missing, or admits other branches than main: any branch's workflow could then take the teardown role. Bring up, step 0 |
 | `env.sh down` stops at `still there` (the ALB, target groups, security groups, a volume, an instance) | The controllers didn't delete them in time. Check their logs, then delete them by hand (Tear down, step 3) and run again |
+| A down that was cut off part way (a power loss, a closed terminal, a crash) | Run the same command again: it goes on from where the last run stopped. It reads each unit's state from S3 and skips a unit whose state lists no managed resource (Terragrunt itself refuses a unit whose dependency has no outputs any more: postmortem 2026-12-10). If it stops at `prod/<unit> is locked since …`, the dead run left its lock: make sure no other up or down is running, a teardown in CI included, then run the `force-unlock` command it prints (rule 2; `docs/runbooks/terraform-state.md` → A stuck lock) and the down again |
 | `terragrunt destroy` in `eks` fails: `DeleteConflict` on the Karpenter node role | Karpenter's instance profile is still attached: `kubectl delete ec2nodeclasses --all` didn't finish before the cluster went. `aws iam list-instance-profiles-for-role --role-name rarebit-prod-karpenter-node`, then remove the role from it and delete it (rule 2) |
 | `terragrunt destroy` in `network` hangs on the VPC | Something a controller created is still there: an ALB, a target group, a security group, a Karpenter instance's network interface (Tear down, step 3) |
 | The page loads but the game says it can't connect | `ALLOWED_ORIGINS` doesn't match the page's origin: the ConfigMap `game-origin` (Bring up, step 4) |
@@ -247,7 +249,54 @@ Players open `https://<domain>` once prod has one (ADR 0125); without one, the A
 
 **Right after the move,** some resolvers still answer the registrar's old (parking) address until its TTL runs out, minutes to hours. Because `.app` and HSTS force HTTPS, the browser doesn't show the parking page; it fails at TLS instead: Firefox shows `SSL_ERROR_UNRECOGNIZED_NAME_ALERT`, Chrome a certificate error. Compare `nslookup <domain> 1.1.1.1` and `nslookup <domain> 8.8.8.8` with the ALB's addresses. Cloudflare (Firefox's default DNS over HTTPS) and Google let anyone drop their copy: https://one.one.one.one/purge-cache/ and https://dns.google/cache (record type A). Then clear the browser's own DNS cache: `about:networking#dns` in Firefox, `chrome://net-internals/#dns` in Chrome or Edge.
 
-**Between a `down` and the next `up`,** the domain's record points at the ALB that was deleted: the domain answers nothing, and players get "can't reach this site". No one else can get that name (AWS's, with a random part), and `up` points it at the new ALB.
+**Between a `down` and the next `up`,** the domain shows the standby page (ADR 0161): a static Hebrew page that says the game will be back, served by CloudFront from a private bucket (`_global/standby-page`). The domain's A records are a failover pair: the SECONDARY to the page is Terraform's, and the PRIMARY to the ALB is `env.sh`'s. `up` writes the PRIMARY (set `prod`) with `EvaluateTargetHealth`, so the page shows until the game's targets are healthy, and `down` deletes it once the ALB is gone. Only the SECONDARY is left, and Route 53 answers with it.
+
+### The standby page
+
+Set it up once, by a person (rule 2), after `_global/dns`. It costs nothing by the hour: CloudFront's free tier, cents of S3 (`docs/cost.md`).
+
+1. **The old simple record goes first.** Before ADR 0161, `up` wrote a simple A record to the ALB, and a simple record and failover records can't share a name and type, so the unit's apply would fail on it. With prod down, `down` deletes it and nothing else: every unit is already destroyed, so it only checks the locks and the leftovers. In WSL, from the repo root, after `aws login --profile rarebit`:
+
+   ```bash
+   bash platform/env.sh down --yes   # "deleted <domain>'s record to prod", "prod is down"
+   ```
+
+   An `up` deletes it too, in the batch that writes the PRIMARY. By hand instead: print the record, then delete it with exactly what was printed:
+
+   ```bash
+   zone="$(aws route53 list-hosted-zones-by-name --dns-name <domain>. --max-items 5 --query "HostedZones[?Name=='<domain>.' && Config.PrivateZone==\`false\`] | [0].Id" --output text)"
+   aws route53 list-resource-record-sets --hosted-zone-id "$zone" --query "ResourceRecordSets[?Name=='<domain>.' && Type=='A']"
+   aws route53 change-resource-record-sets --hosted-zone-id "$zone" \
+     --change-batch '{"Changes":[{"Action":"DELETE","ResourceRecordSet":<the record printed above>}]}'
+   ```
+
+2. **The CI roles, then the page.** `_global/github-oidc` gives the nightly teardown the right to delete the domain's A records, and lets pull request plans read the page's files:
+
+   ```bash
+   cd infra/live/_global/github-oidc && terragrunt apply && cd -   # 2 to change: the tf_plan and teardown roles' inline policies
+   cd infra/live/_global/standby-page && terragrunt apply && cd -  # 15 to add; 5 to 10 min, most of it CloudFront deploying
+   ```
+
+   The apply waits for the page's certificate (us-east-1) to be issued: minutes, through the validation record that is normally already in the zone.
+
+3. **Check it, read-only:**
+
+   ```bash
+   dig +short <domain>                      # CloudFront's addresses while prod is down (not the ALB's)
+   curl -sI https://<domain>                # HTTP/2 200; via: … (CloudFront); cache-control: no-store; strict-transport-security: max-age=86400
+   curl -s https://<domain>/any/path | grep -c 'lang="he"'   # 1: every path shows the page
+   ```
+
+**Changing the page:** edit `infra/live/_global/standby-page/page/`, look at it locally (any static server), and apply the unit. The edge keeps each file 5 minutes, so it shows everywhere within 5 minutes; sooner with `aws cloudfront create-invalidation --distribution-id <terragrunt output distribution_id> --paths '/*'` (rule 2).
+
+**The domain shows the page while prod is up:** Route 53 finds the ALB unhealthy. That happens when any of its target groups has no healthy target, and AWS also counts a target group with no targets at all. Look at each one; the domain comes back by itself within a minute of the targets turning healthy:
+
+```bash
+aws elbv2 describe-target-groups --query "TargetGroups[?starts_with(TargetGroupName, 'k8s-')].[TargetGroupName,TargetGroupArn]" --output text
+aws elbv2 describe-target-health --target-group-arn <arn>   # at least one "healthy" in each group
+```
+
+Right after an `up`, a browser may keep the page for a minute or so: DNS answers live 60 seconds, and a browser reuses its open connection to CloudFront. A new tab, or a wait, is enough.
 
 **HSTS** starts at one day (`max-age=86400`, #45): browsers that visited refuse plain HTTP to the domain for a day. Raise it in `deploy/charts/service/templates/ingress.yaml` once the domain has settled; `includeSubDomains` once the domain's other names are known, and never `preload` without a decision (it can't be taken back quickly).
 
@@ -303,12 +352,21 @@ The order matters. The LB controller made the ALB, its target groups and securit
 
    By hand, only if one is stuck: `aws elbv2 delete-load-balancer --load-balancer-arn <arn>`, then the target groups, then the security groups; `aws ec2 terminate-instances --instance-ids <id>` for a Karpenter instance. Each deletes something: a person runs it (rule 2).
 
+   **The domain** (ADR 0161): with the ALB gone, `env.sh down` deletes the domain's PRIMARY record to it, so the standby page answers alone. If that fails, `down` warns and goes on: prod still goes down. Delete it by hand later, as in The domain → The standby page, step 1 (the record with `"Failover": "PRIMARY"`). Until then players may get an error instead of the page, because AWS doesn't document how Route 53 treats an alias to a deleted ALB. In CI the teardown role may delete only the domain's A records; a "not authorized" there means `_global/github-oidc` hasn't been applied since ADR 0161.
+
 4. **Terraform, in reverse:**
 
    ```bash
    cd infra/live/prod/gitops && terragrunt destroy && cd -
    cd infra/live/prod/eks && terragrunt destroy && cd -
    cd infra/live/prod/network && terragrunt destroy && cd -
+   ```
+
+   If one fails with `… is a dependency of … but detected no outputs`, the unit it depends on is already destroyed, or its destroy was cut off. Count what the unit's own state still lists, read-only: `0` means it's destroyed too, so skip it and go on with the next one:
+
+   ```bash
+   aws s3 cp "s3://rarebit-tfstate-$RAREBIT_AWS_ACCOUNT_ID-eu-central-1/prod/<unit>/terraform.tfstate" - |
+     jq '[.resources[] | select(.mode == "managed")] | length'
    ```
 
 5. **Leak check.** `bash platform/env.sh status` lists everything that bills by the hour: every line must be `none`. If one isn't:

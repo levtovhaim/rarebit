@@ -139,11 +139,33 @@ variable "private_state_prefixes" {
 }
 
 variable "state_bucket" {
-  description = "The Terraform state bucket: the only bucket whose objects the tf_plan role may read (each unit's state, except those in private_state_prefixes)."
+  description = "The Terraform state bucket: the tf_plan role may read its objects (each unit's state, except those in private_state_prefixes), and only those of public_content_buckets besides."
   type        = string
 
   validation {
     condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.state_bucket))
     error_message = "Use an S3 bucket name: 3-63 characters, lowercase letters, digits, dots and hyphens."
+  }
+}
+
+variable "public_content_buckets" {
+  description = "Buckets whose files anyone can read once served (the standby page's, ADR 0161): the tf_plan role may read their objects too, which a plan refreshes."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for b in var.public_content_buckets : can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", b)) && b != var.state_bucket])
+    error_message = "Use S3 bucket names (no wildcard), never the state bucket's."
+  }
+}
+
+variable "teardown_domain" {
+  description = "The domain players open (ADR 0125): the teardown role may delete its A records, the record env.sh up writes to the load balancer, once the load balancer is gone (ADR 0161). Empty: no Route 53 rights."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.teardown_domain == "" || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", var.teardown_domain))
+    error_message = "teardown_domain is a lowercase name like example.com (Route 53's normalized form: no trailing dot, no wildcard), or empty."
   }
 }
