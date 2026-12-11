@@ -4,6 +4,7 @@ import { GameConnection } from "./connection";
 import { costsTheSeat } from "./leave";
 import { useLegalPage } from "./legal";
 import { basePath, roomFromSearch, socketPath } from "./location";
+import { useReconnectNotice } from "./notice";
 import { screenKey, screenOf, useScreenFocus } from "./screen";
 import { End, Home, LeaveDialog, Legal, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
 import { loadModeration, loadSeat, saveModeration, saveSeat } from "./session";
@@ -26,6 +27,8 @@ export function App() {
   // closes by itself once leaving would cost nothing (the game ended) or the seat is gone.
   const [askingToLeave, setAskingToLeave] = useState(false);
   const stake = costsTheSeat(state.seat ? state.room : null);
+  // The notice while the connection is being restored, kept up long enough to read (src/notice.ts).
+  const notice = useReconnectNotice(state);
   useEffect(() => saveModeration(state.moderation), [state.moderation]);
   useEffect(() => {
     if (!stake) setAskingToLeave(false);
@@ -75,7 +78,7 @@ export function App() {
 
   return (
     <>
-      {state.connection === "reconnecting" && state.seat ? <Reconnecting {...props} /> : null}
+      {notice ? <Reconnecting {...props} notice={notice} /> : null}
       {screen}
       <LeaveDialog {...props} open={askingToLeave && stake} onClose={() => setAskingToLeave(false)} />
     </>
