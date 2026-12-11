@@ -1,0 +1,31 @@
+# The nightly teardown's rights in the logging namespace (ADR 0151; cluster.yaml says what these files are): it
+# deletes Loki's StatefulSet and its claims, so the volume goes while the EBS CSI driver still runs (ADR 0139).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rarebit-teardown
+  namespace: logging
+rules:
+  # Loki's StatefulSet, by its name (kubectl's wait lists and watches with a field selector on it); its claims,
+  # whatever their names
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [loki]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rarebit-teardown
+  namespace: logging
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rarebit-teardown
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: rarebit-teardown

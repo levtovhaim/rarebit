@@ -1,0 +1,46 @@
+# The nightly teardown's rights in Argo CD's namespace (ADR 0151; cluster.yaml says what these files are): env.sh
+# stops Argo CD's two controllers first, so nothing puts back what it deletes, and that is all it does here. Argo CD
+# itself goes with the cluster: env.sh takes the gitops unit's two Helm releases out of its state before the unit's
+# destroy, so no Helm uninstall runs, and nothing here reads or changes a Secret (Argo CD's repository and cluster
+# Secrets say what it deploys, and from where).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rarebit-teardown
+  namespace: argocd
+rules:
+  # The two controllers to zero: kubectl reads each object, then patches its scale
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [argocd-application-controller]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [statefulsets/scale]
+    resourceNames: [argocd-application-controller]
+    verbs: [patch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [argocd-applicationset-controller]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [argocd-applicationset-controller]
+    verbs: [patch]
+  # Then it waits for their pods to go
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rarebit-teardown
+  namespace: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rarebit-teardown
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: rarebit-teardown

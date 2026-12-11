@@ -817,3 +817,36 @@ extraObjects:
       - kind: ServiceAccount
         name: argocd-sync-previews
         namespace: argocd
+  # teardown (ADR 0151): the nightly teardown's RBAC, prod only. Its Roles and ClusterRole grant what the account
+  # itself doesn't hold (volume patches, deletes in the app namespace), so it escalates and binds them, by their
+  # one name.
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: argocd-sync-teardown
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-teardown
+    rules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterrolebindings, clusterroles, rolebindings, roles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterroles, roles]
+        verbs: [bind, escalate]
+        resourceNames: [rarebit-teardown]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-teardown
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-teardown
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-teardown
+        namespace: argocd

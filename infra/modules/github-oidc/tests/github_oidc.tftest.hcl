@@ -345,13 +345,16 @@ run "the_teardown_role_only_removes_what_its_environment_tags_as_its_own" {
     error_message = "The teardown role reads no object but its environment's state (not the cost alerts' state, not a backup)."
   }
 
+  # ADR 0151: StringEquals, so a resource with no Env tag at all is refused, but for the two named
+  # exceptions (the run below pins them).
   assert {
     condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
       s.Effect == "Deny" || try(s.Sid, "") == "ItsEnvironmentsState" ||
-      try(s.Condition.StringEqualsIfExists["aws:ResourceTag/Env"], "") == "prod" || try(s.Condition.StringEquals["aws:ResourceTag/Env"], "") == "prod"
+      contains(["RemoveNetworkInterfacesItsNodesLeft", "RemoveItsClustersAddonAssociations"], try(s.Sid, "")) ||
+      (try(s.Condition.StringEquals["aws:ResourceTag/Env"], "") == "prod" && !contains(keys(try(s.Condition, {})), "StringEqualsIfExists"))
     ])
-    error_message = "Every removal is limited to resources tagged Env=prod (or, where IfExists, untagged ones inside them)."
+    error_message = "Every removal needs the Env=prod tag (StringEquals, not IfExists), but in the two named exceptions."
   }
 
   assert {
@@ -450,6 +453,90 @@ run "the_teardown_role_removes_the_network_only_when_its_tagged" {
   }
 }
 
+# ADR 0151: an untagged resource passed every removal but the network's and IAM's. Now only two kinds
+# may lack the tag, each in its own statement, for exactly the calls and resources that need it.
+run "the_teardown_role_needs_the_tag_but_in_two_narrow_exceptions" {
+  command = plan
+
+  assert {
+    condition = toset([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      s.Sid if contains(keys(try(s.Condition, {})), "StringEqualsIfExists")
+    ]) == toset(["RemoveNetworkInterfacesItsNodesLeft", "RemoveItsClustersAddonAssociations"])
+    error_message = "Only the two named exceptions use StringEqualsIfExists."
+  }
+
+  # The network interfaces the VPC CNI made: delete or detach one, in the region, nothing else.
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Sid, "") == "RemoveNetworkInterfacesItsNodesLeft" && s.Effect == "Allow" &&
+      s.Action == ["ec2:DeleteNetworkInterface", "ec2:DetachNetworkInterface"] &&
+      s.Resource == "arn:aws:ec2:eu-central-1:000000000000:network-interface/*" &&
+      s.Condition == {
+        StringEqualsIfExists = { "aws:ResourceTag/Env" = "prod" }
+        StringEquals         = { "aws:RequestedRegion" = "eu-central-1" }
+      }
+    ])
+    error_message = "The network interface exception allows only DeleteNetworkInterface and DetachNetworkInterface, on network interfaces in the region, refusing another environment's tag."
+  }
+
+  # The add-on's Pod Identity association: in the environment's cluster only.
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Sid, "") == "RemoveItsClustersAddonAssociations" && s.Effect == "Allow" &&
+      s.Action == ["eks:DeleteAddon", "eks:DeletePodIdentityAssociation"] &&
+      s.Resource == "arn:aws:eks:eu-central-1:000000000000:podidentityassociation/rarebit-prod/*" &&
+      s.Condition == {
+        StringEqualsIfExists = { "aws:ResourceTag/Env" = "prod" }
+        StringEquals         = { "aws:RequestedRegion" = "eu-central-1" }
+      }
+    ])
+    error_message = "The add-on association exception allows only DeleteAddon and DeletePodIdentityAssociation, on the Pod Identity associations of the environment's cluster, refusing another environment's tag."
+  }
+
+  # The NAT instance's group is emptied only if it's tagged: infra/modules/network tags it.
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Condition.StringEquals["aws:ResourceTag/Env"], "") == "prod" &&
+      !contains(keys(try(s.Condition, {})), "StringEqualsIfExists")
+      if s.Effect == "Allow" && anytrue([for a in flatten([s.Action]) : startswith(a, "autoscaling:")])
+    ])
+    error_message = "Every Auto Scaling call needs the Env=prod tag (StringEquals): an untagged group is refused."
+  }
+
+  # EKS by the cluster's name too: every EKS resource's ARN starts with its cluster's name.
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : [
+        for r in flatten([s.Resource]) :
+        r == "arn:aws:eks:eu-central-1:000000000000:cluster/rarebit-prod" ||
+        can(regex("^arn:aws:eks:eu-central-1:000000000000:(nodegroup|addon|access-entry|podidentityassociation)/rarebit-prod/\\*$", r))
+      ] if s.Effect == "Allow" && anytrue([for a in flatten([s.Action]) : startswith(a, "eks:")])
+    ]))
+    error_message = "Every EKS removal names the environment's cluster (rarebit-prod) in its resources, never *."
+  }
+
+  assert {
+    condition = length(distinct(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      [for a in flatten([s.Action]) : a if startswith(a, "eks:")] if s.Effect == "Allow"
+    ]))) == 7
+    error_message = "All seven EKS calls are still allowed (the destroy of prod/eks and the runner's API address need them)."
+  }
+
+  assert {
+    condition = length(flatten([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement : [
+        for a in flatten([s.Action]) : a if startswith(a, "eks:")
+      ] if s.Effect == "Allow" && s.Resource == "*"
+    ])) == 0
+    error_message = "No EKS call is allowed on every resource."
+  }
+}
+
 run "the_teardown_role_follows_its_environments_name" {
   command = plan
 
@@ -467,6 +554,21 @@ run "the_teardown_role_follows_its_environments_name" {
       s.Condition.StringEquals["aws:ResourceTag/Env"] == "dev"
     ])
     error_message = "The IAM removals follow teardown_name and teardown_env."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Sid, "") == "RemoveItsEnvironmentsCluster" &&
+      contains(s.Resource, "arn:aws:eks:eu-central-1:000000000000:cluster/rarebit-dev") &&
+      contains(s.Resource, "arn:aws:eks:eu-central-1:000000000000:nodegroup/rarebit-dev/*") &&
+      s.Condition.StringEquals["aws:ResourceTag/Env"] == "dev"
+      ]) && anytrue([
+      for s in jsondecode(aws_iam_role_policy.this["teardown"].policy).Statement :
+      try(s.Sid, "") == "RemoveItsClustersAddonAssociations" &&
+      s.Resource == "arn:aws:eks:eu-central-1:000000000000:podidentityassociation/rarebit-dev/*"
+    ])
+    error_message = "The EKS removals follow teardown_name and teardown_env."
   }
 }
 

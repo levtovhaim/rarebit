@@ -4,7 +4,8 @@
 # Secret carries, stops when Argo CD never gets there, and checks every value before AWS sees it; it writes the
 # PRIMARY failover record and down's unpoint_domain deletes it, never the standby page's SECONDARY (ADR 0161). down
 # deletes the logs' volume and waits for it (ADR 0139), and a down run again after it was cut off goes on from where
-# it stopped (postmortem 2026-12-10). Nothing here reaches a cluster or AWS.
+# it stopped (postmortem 2026-12-10); before the gitops unit's destroy it takes Argo CD's Helm releases out of the
+# unit's state, so no Helm uninstall runs (ADR 0151). Nothing here reaches a cluster or AWS.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -260,7 +261,8 @@ if [ -n "$alb_gone" ] && [ -n "$unpoint" ] && [ -n "$first_destroy" ] && [ "$alb
 else bad "down: unpoint_domain isn't called once, after the ALB is gone and before the destroys (lines $alb_gone $unpoint $first_destroy)"; fi
 
 # down deletes the logs' volume (ADR 0139): Loki's StatefulSet, then every claim in its namespace, each waited
-# for, and a failure stops it. KC_FAILS names the kubectl call that fails.
+# for, and a failure stops it. KC_FAILS names the kubectl call that fails. With no logging namespace there's
+# nothing to delete, and the teardown's role may not ask (ADR 0151): NS_ERROR is what reading it prints.
 logs_case() {
   : >"$tmp/log"
   # shellcheck disable=SC2034,SC2329
@@ -269,6 +271,10 @@ logs_case() {
     source "$tmp/lib.sh"
     kc() {
       echo "kc $*" >>"$tmp/log"
+      if [[ "$*" == "get namespace logging"* && -n "${NS_ERROR:-}" ]]; then
+        echo "$NS_ERROR" >&2
+        return 1
+      fi
       [[ "$*" != *"${KC_FAILS:-no such call}"* ]]
     }
     (
@@ -280,10 +286,14 @@ logs_case() {
   )
 }
 out="$(logs_case)"
-if [ "$(grep '^kc ' <<<"$out" | paste -sd'|' -)" = "kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m|kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m" ] &&
+if [ "$(grep '^kc ' <<<"$out" | paste -sd'|' -)" = "kc get namespace logging -o name|kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m|kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m" ] &&
   is finished; then ok; else bad "the logs: $out"; fi
 out="$(KC_FAILS="statefulset" logs_case)"
 if lacks '^finished' && lacks 'delete pvc'; then ok; else bad "the logs, the StatefulSet's delete fails: $out"; fi
+out="$(NS_ERROR='Error from server (NotFound): namespaces "logging" not found' logs_case)"
+if has "no logging namespace" && lacks 'delete ' && is finished; then ok; else bad "the logs, no logging namespace: $out"; fi
+out="$(NS_ERROR='Unable to connect to the server: dial tcp: i/o timeout' logs_case)"
+if has "couldn't read the logging namespace" && lacks 'delete ' && lacks '^finished'; then ok; else bad "the logs, the namespace can't be read: $out"; fi
 # In down, after the services and before the wait for every volume, which a kept Postgres volume skips: the logs'
 # volume has its own wait, so it never outlives the cluster.
 logs="$(line_of "    delete_logs")"
@@ -421,6 +431,71 @@ if [ -n "$locks" ] && [ -n "$cluster" ] && [ -n "$gitops_d" ] && [ -n "$eks_d" ]
   ok
 else bad "down: a lock checked late, a destroy that skips destroy_unit, or out of order (lines $locks $cluster $gitops_d $eks_d $network_d)"; fi
 
+# down's forget_releases (ADR 0151): the gitops unit's Helm releases leave its state before its destroy, so no Helm
+# uninstall runs, which would need Argo CD's Secrets. Only the releases its state lists, by their addresses; nothing
+# when it lists none (a run cut off after this step) or the state can't be read; in CI, Terraform's output goes to a
+# file only, and a failure stops the down. Run with units_case's stubs, from a copy of the unit's folder. Each case
+# sets CI itself, empty or true: GitHub's runners set CI=true for every step, make check's included.
+forget_in_repo() {
+  mkdir -p "$tmp/repo/infra/live/prod/gitops"
+  cd "$tmp/repo" || return 1
+  # RUNNER_TEMP and the stub are used by env.sh's forget_releases, which shellcheck can't follow into lib.sh.
+  # shellcheck disable=SC2034
+  RUNNER_TEMP="$tmp"
+  # shellcheck disable=SC2329
+  terragrunt() {
+    echo "terragrunt in ${PWD#"$tmp/repo/"}: $*" >>"$tmp/log"
+    echo "Removed helm_release.argocd"
+    [ -z "${RM_FAILS:-}" ] || {
+      echo "18:20:10.211 STDERR terraform: Error: Error acquiring the state lock" >&2
+      return 1
+    }
+  }
+  forget_releases
+}
+releases='{"version":4,"resources":[{"mode":"data","type":"aws_eks_cluster","name":"this","instances":[]},{"mode":"managed","type":"aws_ssm_parameter","name":"this","instances":[]},{"mode":"managed","type":"helm_release","name":"argocd","instances":[]},{"mode":"managed","type":"helm_release","name":"bootstrap","instances":[]}]}'
+ssm_only='{"version":4,"resources":[{"mode":"managed","type":"aws_ssm_parameter","name":"this","instances":[]}]}'
+no_objects
+put state-gitops "$releases"
+out="$(CI='' units_case forget_in_repo)"
+if is status=0 && is "terragrunt in infra/live/prod/gitops: run -- state rm helm_release.argocd helm_release.bootstrap" &&
+  has 'the gitops unit forgets helm_release.argocd helm_release.bootstrap' && lacks '^tg '; then
+  ok
+else bad "the gitops unit's releases leave its state: $out"; fi
+no_objects
+put state-gitops '{"version":4,"resources":[{"mode":"managed","module":"module.argo","type":"helm_release","name":"this","instances":[]}]}'
+out="$(CI='' units_case forget_in_repo)"
+if is status=0 && is "terragrunt in infra/live/prod/gitops: run -- state rm module.argo.helm_release.this"; then
+  ok
+else bad "a release in a module leaves the state by its full address: $out"; fi
+for state in "$ssm_only" "$empty" "$data_only" 'not a state'; do
+  no_objects
+  put state-gitops "$state"
+  out="$(CI='' units_case forget_in_repo)"
+  if is status=0 && lacks '^terragrunt' && lacks forgets; then ok; else bad "no release, nothing to forget (state '$state'): $out"; fi
+done
+no_objects
+out="$(CI='' units_case forget_in_repo)"
+if is status=0 && lacks '^terragrunt'; then ok; else bad "a state it can't read is left to the destroy: $out"; fi
+no_objects
+put state-gitops "$releases"
+out="$(CI=true units_case forget_in_repo)"
+if is status=0 && is "terragrunt in infra/live/prod/gitops: run -- state rm -no-color helm_release.argocd helm_release.bootstrap" &&
+  lacks '^Removed' && grep -qx 'Removed helm_release.argocd' "$tmp/terragrunt-gitops-state-rm.log"; then
+  ok
+else bad "in CI, Terraform's output goes to a file only: $out"; fi
+out="$(CI=true RM_FAILS=1 units_case forget_in_repo)"
+if is status=2 && has 'terragrunt state rm failed in gitops' && has 'Error: Error acquiring the state lock' && lacks '^Removed'; then
+  ok
+else bad "in CI, a failed state rm stops the down, with Terraform's error: $out"; fi
+out="$(CI='' RM_FAILS=1 units_case forget_in_repo)"
+if is status=2 && has 'terragrunt state rm failed in gitops'; then ok; else bad "a failed state rm stops the down: $out"; fi
+# In down: directly before the gitops unit's destroy, which runs only in the in-cluster part.
+forget="$(line_of "    forget_releases")"
+if [ -n "$forget" ] && [ -n "$gitops_d" ] && [ "$((forget + 1))" = "$gitops_d" ] &&
+  [ "$(grep -cE '^ *forget_releases$' "$here/env.sh")" = 1 ]; then
+  ok
+else bad "down: forget_releases isn't the line before the gitops unit's destroy (lines $forget $gitops_d)"; fi
 # In up: every unit's lock is checked first, before the images and before the first apply. Terraform would wait
 # up to 10 minutes for a lock (-lock-timeout in infra/live/root.hcl) and then stop without the command that
 # releases it.
@@ -446,5 +521,5 @@ if grep -qE '^  region += "eu-central-1"$' "$root" && grep -qxF 'region=eu-centr
   ok
 else bad "state_url and infra/live/root.hcl disagree on where a prod unit's state is"; fi
 
-echo "platform/env.sh point_domain and unpoint_domain, the logs' volume, a down run again and the locks up checks: $pass passed, $fail failed"
+echo "platform/env.sh point_domain and unpoint_domain, the logs' volume, a down run again, the releases it forgets and the locks up checks: $pass passed, $fail failed"
 [ "$fail" = 0 ]

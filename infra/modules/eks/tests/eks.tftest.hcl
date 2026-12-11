@@ -146,6 +146,32 @@ run "takes_the_teardown_role_from_the_ci_path" {
     condition     = output.karpenter_queue_name == "rarebit-test-karpenter"
     error_message = "Karpenter's queue name comes through."
   }
+
+  # ADR 0151: a Kubernetes group whose rights the RBAC in deploy/platform/teardown-access sets, not the
+  # cluster admin access policy (which reads every Secret).
+  assert {
+    condition     = length(local.teardown_access_entries) == 1 && local.teardown_access_entries.teardown.principal_arn == "arn:aws:iam::000000000000:role/ci/gha-teardown"
+    error_message = "The teardown role gets one access entry."
+  }
+
+  assert {
+    condition     = tolist(local.teardown_access_entries.teardown.kubernetes_groups) == tolist(["rarebit-teardown"])
+    error_message = "The teardown role is in the Kubernetes group rarebit-teardown (the RBAC in deploy/platform/teardown-access binds that group), and in no other."
+  }
+
+  assert {
+    condition     = length(try(local.teardown_access_entries.teardown.policy_associations, {})) == 0
+    error_message = "The teardown role's access entry has no EKS access policy: not cluster admin, not admin, edit or view."
+  }
+}
+
+run "gives_no_teardown_access_without_the_role" {
+  command = plan
+
+  assert {
+    condition     = length(local.teardown_access_entries) == 0
+    error_message = "No teardown role, no access entry for it."
+  }
 }
 
 run "refuses_a_teardown_role_outside_the_ci_path" {

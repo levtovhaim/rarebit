@@ -49,6 +49,8 @@ checks:
     - infra/live/prod/eks/terragrunt.hcl
     # The render test checks the teardown trigger runs on the workflow's own schedule (ADR 0118)
     - .github/workflows/teardown.yml
+    # The render test checks the teardown's RBAC binds the Kubernetes group its access entry names there (ADR 0151)
+    - infra/modules/eks/main.tf
     # The render test checks the teardown trigger runs the game's own runtime image (ADR 0118)
     - apps/game/Dockerfile
     # The render test checks each metric a dashboard queries is one these files register

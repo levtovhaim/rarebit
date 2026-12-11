@@ -5,13 +5,27 @@
 #
 # Every IAM role and policy here is named <name>-..., and everything carries the provider's tags: the
 # nightly teardown's role may delete only what's tagged with this environment, and in IAM only what's
-# also named <name>-... (ADRs 0075, 0109). A role or policy named otherwise would stop its destroy.
+# also named <name>-... (ADRs 0075, 0109, 0151). A role or policy named otherwise, or a resource without
+# the tag, would stop its destroy.
 
 # The provider's default_tags (root.hcl) don't reach launch templates' tag specifications or the
 # volumes the EBS CSI driver makes, so those take them explicitly (CLAUDE.md rule 6).
 data "aws_default_tags" "current" {}
 
 locals {
+  # The nightly teardown's access entry (ADR 0151): the Kubernetes group rarebit-teardown and no EKS
+  # access policy. What the group may do comes from the RBAC Argo CD deploys
+  # (deploy/platform/teardown-access): what platform/env.sh down does in the cluster, and no Secret
+  # outside Argo CD's namespace. No EKS access policy fits: the cluster admin one reads every Secret,
+  # the admin and edit ones read Secrets in their namespaces and reach nothing cluster-wide (volumes,
+  # Karpenter's node pools), and the view one deletes nothing.
+  teardown_access_entries = var.teardown_role_arn == null ? {} : {
+    teardown = {
+      principal_arn     = var.teardown_role_arn
+      kubernetes_groups = ["rarebit-teardown"]
+    }
+  }
+
   # The VPC CNI add-on's settings.
   vpc_cni_configuration = {
     # Prefix delegation: each network interface gets /28 prefixes, so a node runs far more pods than its
@@ -49,19 +63,9 @@ module "eks" {
   # no person's IAM name is written in git.
   authentication_mode                      = "API"
   enable_cluster_creator_admin_permissions = true
-  # And the nightly teardown's CI role (ADR 0075): it deletes the services and the nodes Karpenter made
-  # before the cluster goes, which takes the cluster's own API.
-  access_entries = var.teardown_role_arn == null ? {} : {
-    teardown = {
-      principal_arn = var.teardown_role_arn
-      policy_associations = {
-        admin = {
-          policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
-          access_scope = { type = "cluster" }
-        }
-      }
-    }
-  }
+  # And the nightly teardown's CI role (ADRs 0075, 0151): it deletes the services and the nodes Karpenter
+  # made before the cluster goes, which takes the cluster's own API.
+  access_entries = local.teardown_access_entries
 
   # Karpenter finds the security group for its nodes by this tag (deploy/platform/karpenter-nodes).
   node_security_group_tags = { "karpenter.sh/discovery" = var.name }

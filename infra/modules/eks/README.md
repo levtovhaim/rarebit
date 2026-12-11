@@ -80,7 +80,7 @@ module "eks" {
 | postgres\_cluster | The CloudNativePG cluster's name: CloudNativePG names its pods' service account after it (deploy/platform/postgres). | `string` | `"rarebit-pg"` | no |
 | postgres\_namespace | The namespace of the CloudNativePG cluster whose pods write the backups. | `string` | `"rarebit"` | no |
 | shared\_parameter\_arns | Parameters outside parameter\_path that External Secrets may read too, each by its exact ARN (no wildcard): ones no environment owns, like Alertmanager's destinations in \_global (ADR 0110). | `list(string)` | `[]` | no |
-| teardown\_role\_arn | The nightly teardown's CI role (infra/modules/github-oidc, ADR 0075), given cluster admin through an access entry, or null for none. | `string` | `null` | no |
+| teardown\_role\_arn | The nightly teardown's CI role (infra/modules/github-oidc, ADR 0075), given the Kubernetes group rarebit-teardown through an access entry (its rights: deploy/platform/teardown-access, ADR 0151), or null for none. | `string` | `null` | no |
 
 ## Outputs
 

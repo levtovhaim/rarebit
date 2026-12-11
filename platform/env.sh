@@ -133,6 +133,33 @@ destroy_unit() {
   tg "$1" destroy
 }
 
+# forget_releases: takes the gitops unit's Helm releases (Argo CD and the bootstrap) out of its state, so that its
+# destroy deletes only what it holds in AWS (the passwords in SSM) and runs no Helm uninstall. They go with the
+# cluster: the uninstall deleted nothing the cluster's own deletion doesn't (Argo CD's controllers are already
+# stopped, the root Application has no finalizer, and nothing of theirs is in AWS), and it needed Argo CD's
+# Secrets, which the nightly teardown's rights leave out (deploy/platform/teardown-access, ADR 0151). The addresses
+# come from the state in S3 (unit_destroyed says why), so a run cut off after this step finds none and goes on;
+# a state it can't read is left to the destroy, which says why. In CI the output goes to a file only, as tg's.
+forget_releases() {
+  local state releases=() log
+  state="$(aws s3 cp --only-show-errors "$(state_url gitops)" - 2>/dev/null)" || return 0
+  # (tr: Windows' jq ends its lines with CRLF)
+  mapfile -t releases < <(jq -r '.resources[]? | select(.mode == "managed" and .type == "helm_release") |
+    (if .module then .module + "." else "" end) + .type + "." + .name' <<<"$state" 2>/dev/null | tr -d '\r')
+  [ "${#releases[@]}" -gt 0 ] || return 0
+  echo "  the gitops unit forgets ${releases[*]}: they go with the cluster" >&2
+  if [ -n "${CI:-}" ]; then
+    log="${RUNNER_TEMP:-/tmp}/terragrunt-gitops-state-rm.log"
+    if ! (cd infra/live/prod/gitops && terragrunt run -- state rm -no-color "${releases[@]}") >"$log" 2>&1; then
+      grep -E -A4 '(^|terraform: )(│ )?Error: ' "$log" | head -n 20 >&2 || true
+      die "terragrunt state rm failed in gitops (the error's first lines are above)"
+    fi
+  else
+    (cd infra/live/prod/gitops && terragrunt run -- state rm "${releases[@]}") ||
+      die "terragrunt state rm failed in gitops"
+  fi
+}
+
 # What the LB controller made outside Terraform that still exists: the ALB, its target groups and its
 # security groups. Prints nothing when they're all gone. Each call checks its own exit status: errexit
 # doesn't apply inside a function called on the left of ||.
@@ -581,6 +608,15 @@ delete_scaledobjects() {
 # every claim of the logging namespace (Loki's only) covers a StatefulSet made without that policy. The logs go
 # with the volume, as the privacy notice says.
 delete_logs() {
+  local out
+  # No logging namespace (its add-on never synced): nothing to delete. The teardown's role has rights there only
+  # in a namespace that exists (deploy/platform/teardown-access, ADR 0151), so the delete itself would be refused.
+  # Any other error stops here: a claim left behind would keep its volume after the cluster goes.
+  if ! out="$(kc get namespace logging -o name 2>&1)"; then
+    [[ $out == *NotFound* ]] || die "couldn't read the logging namespace: $out"
+    echo "  no logging namespace: no logs to delete"
+    return 0
+  fi
   kc -n logging delete statefulset loki --ignore-not-found --wait --timeout=5m
   kc -n logging delete pvc --all --ignore-not-found --wait --timeout=5m
 }
@@ -613,11 +649,13 @@ down() {
     if cluster_answers; then
       incluster=1
     else
+      # kubectl's own error is just above: a timeout (the address), or Forbidden (the nightly teardown's rights,
+      # deploy/platform/teardown-access, ADR 0151).
       unit_destroyed gitops || gitops_destroyed=$?
       case "$gitops_destroyed" in
         0) echo "  kubectl can't get in, and the gitops unit is already destroyed, so the in-cluster cleanup ran: on to the cluster" >&2 ;;
         2) die "the cluster doesn't answer, and the gitops unit's state couldn't be read (no state, or no access to the bucket): is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)" ;;
-        *) die "the cluster doesn't answer, and the gitops unit isn't destroyed yet: is RAREBIT_ADMIN_CIDR still your address? (runbook: kubectl times out)" ;;
+        *) die "the cluster doesn't answer, and the gitops unit isn't destroyed yet: is RAREBIT_ADMIN_CIDR still your address, or, in the nightly teardown, did the add-on teardown-access sync? (runbook: kubectl times out; Forbidden from kubectl)" ;;
       esac
     fi
   fi
@@ -708,7 +746,8 @@ down() {
   }
 
   if [ "$incluster" = 1 ]; then
-    step "Argo CD and the bootstrap"
+    step "The gitops unit (Argo CD goes with the cluster)"
+    forget_releases
     destroy_unit gitops
   elif [ "$state" = NONE ]; then
     echo "no cluster: skipping the gitops unit (runbook: the cluster went before the gitops unit)" >&2

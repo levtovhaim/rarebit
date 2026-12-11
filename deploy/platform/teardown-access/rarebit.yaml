@@ -1,0 +1,59 @@
+# The nightly teardown's rights in the app namespace (ADR 0151; cluster.yaml says what these files are): it deletes
+# the services, kind by kind as env.sh's list names them (deploy/test/render.sh checks the two match), takes
+# Postgres's last backup and deletes the Postgres cluster. No Secret, no pod, no exec.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rarebit-teardown
+  namespace: rarebit
+rules:
+  # The services' objects (the shared chart's), ScaledObjects first. A ScaledObject KEDA doesn't release within 2
+  # minutes gets its finalizers cleared (patch).
+  - apiGroups: [keda.sh]
+    resources: [scaledobjects]
+    verbs: [get, list, watch, delete, patch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [services, serviceaccounts]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [monitoring.coreos.com]
+    resources: [servicemonitors]
+    verbs: [get, list, watch, delete]
+  # Postgres: the last backup (one new Backup object), then the cluster itself, by its name (a list or watch is
+  # allowed only with a field selector on that name, which kubectl's wait uses)
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters]
+    resourceNames: [rarebit-pg]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [backups]
+    verbs: [get, list, watch, create, delete]
+  # Which volume is Postgres's, to keep it when its data has no backup
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rarebit-teardown
+  namespace: rarebit
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rarebit-teardown
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: rarebit-teardown

@@ -227,6 +227,7 @@ cli deploy/argocd/apps/previews.yaml plat new-service's tests find where it adds
 cli infra/live/_global/shared.hcl plat new-service's tests find where it adds a service's image repositories
 deploy infra/live/_global/shared.hcl the render test checks the ExternalSecrets read its alerting parameters
 deploy apps/game/Dockerfile the render test checks the teardown trigger runs the game's runtime image
+deploy infra/modules/eks/main.tf the render test checks the teardown's RBAC binds the group its access entry names
 deploy apps/game/src/metrics.ts the render test checks the dashboards' game metrics are registered there
 deploy apps/validator/internal/server/server.go the render test checks the dashboards' validator metrics are registered there
 EOF
