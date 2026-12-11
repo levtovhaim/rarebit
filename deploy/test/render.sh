@@ -990,6 +990,7 @@ assert "teardown-access: each object has a plain name, and each rule only groups
   test -z "$misshapen"
 # grants: one line per grant, "<namespace, or - cluster-wide> <group>/<resource> <verb> <names, or *>" (yq e, one
 # document at a time: yq ea pairs every document's fields with every other's)
+# shellcheck disable=SC2016 # yq's own $ns, $names, $g, $res and $v, not shell expansions
 grants="$(yq e -N 'select(.kind == "Role" or .kind == "ClusterRole") | (.metadata.namespace // "-") as $ns | .rules[] |
   (.resourceNames // ["*"] | join(",")) as $names | .apiGroups[] as $g | .resources[] as $res | .verbs[] as $v |
   $ns + " " + $g + "/" + $res + " " + $v + " " + $names' "$ta"/*.yaml | sort)"
@@ -1021,10 +1022,12 @@ for v in get list watch delete; do need rarebit postgresql.cnpg.io/clusters "$v"
 for v in get list watch create delete; do need rarebit postgresql.cnpg.io/backups "$v" any; done
 need rarebit /persistentvolumeclaims list any
 for v in get list patch; do need - /persistentvolumes "$v" any; done
-for name in $(grep -oE 'kc get namespace [a-z0-9-]+' "$root/platform/env.sh" | cut -d' ' -f4 | sort -u); do need - /namespaces get "$name"; done
-for name in $(grep -oE '\]=[a-z0-9-]+\.[a-z0-9.-]+|kc get crd [a-z0-9-]+\.[a-z0-9.-]+' "$root/platform/env.sh" | sed -E 's/.*[= ]//' | sort -u); do
+while IFS= read -r name; do
+  need - /namespaces get "$name"
+done < <(grep -oE 'kc get namespace [a-z0-9-]+' "$root/platform/env.sh" | cut -d' ' -f4 | sort -u)
+while IFS= read -r name; do
   need - apiextensions.k8s.io/customresourcedefinitions get "$name"
-done
+done < <(grep -oE '\]=[a-z0-9-]+\.[a-z0-9.-]+|kc get crd [a-z0-9-]+\.[a-z0-9.-]+' "$root/platform/env.sh" | sed -E 's/.*[= ]//' | sort -u)
 for v in get list watch delete; do need - karpenter.sh/nodepools "$v" any; need - karpenter.k8s.aws/ec2nodeclasses "$v" any; done
 need - karpenter.sh/nodeclaims list any
 while read -r kind name; do

@@ -438,7 +438,10 @@ else bad "down: a lock checked late, a destroy that skips destroy_unit, or out o
 forget_in_repo() {
   mkdir -p "$tmp/repo/infra/live/prod/gitops"
   cd "$tmp/repo" || return 1
+  # RUNNER_TEMP and the stub are used by env.sh's forget_releases, which shellcheck can't follow into lib.sh.
+  # shellcheck disable=SC2034
   RUNNER_TEMP="$tmp"
+  # shellcheck disable=SC2329
   terragrunt() {
     echo "terragrunt in ${PWD#"$tmp/repo/"}: $*" >>"$tmp/log"
     echo "Removed helm_release.argocd"
