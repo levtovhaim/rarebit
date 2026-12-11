@@ -474,6 +474,55 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   unguarded="$(yq ea -N 'select(.kind == "CustomResourceDefinition") | select((.metadata.annotations["argocd.argoproj.io/sync-options"] // "") | test("(^|,)Prune=false(,|$)") | not) | .metadata.name' "$out")"
   assert "kyverno: every CRD it renders carries Prune=false${unguarded:+ (not: $(tr '\n' ' ' <<<"$unguarded"))}" test -z "$unguarded"
 done
+# A ValidatingPolicy that scans in the background reports only on kinds Kyverno's reports controller may get, list
+# and watch; for any other, Kyverno marks the policy not ready (RBACPermissionsGranted false) and Argo CD shows the
+# policies app Degraded, with no report at all. Its roles are the ClusterRoles bound to its account plus those its
+# aggregated ClusterRole selects, as rendered; the one role the render can't show is Kubernetes' own `view`, which
+# it is bound to as well and which covers pods. Every kind each background policy matches must be in them.
+for out in "$tmp"/addon_*_kyverno.yaml; do
+  [ -e "$out" ] || continue
+  env="${out#"$tmp"/addon_}"; env="${env%_kyverno.yaml}"
+  bound="$(yq e -N 'select(.kind == "ClusterRoleBinding") | select(.subjects[]?.name == "kyverno-reports-controller") | .roleRef.name' "$out" | sort -u)"
+  # The aggregated ClusterRole takes in every ClusterRole whose labels hold all of one of its selectors.
+  selectors="$(yq e -N 'select(.kind == "ClusterRole" and .metadata.name == "kyverno:reports-controller") | .aggregationRule.clusterRoleSelectors[] | .matchLabels | to_entries | map(.key + "=" + .value) | join(" ")' "$out")"
+  labelled="$(yq e -N 'select(.kind == "ClusterRole") | .metadata.name + " " + ((.metadata.labels // {}) | to_entries | map(.key + "=" + .value) | join(" "))' "$out")"
+  roles="$bound"
+  while read -r -a want; do
+    [ "${#want[@]}" -gt 0 ] || continue
+    while read -r name labels; do
+      all=1
+      for kv in "${want[@]}"; do [[ " $labels " == *" $kv "* ]] || { all=0; break; }; done
+      [ "$all" = 0 ] || roles+=$'\n'"$name"
+    done <<<"$labelled"
+  done <<<"$selectors"
+  # One line per granted group/resource: "<group> <resource> <verbs>", the core group written "core".
+  granted="$(
+    while IFS= read -r role; do
+      [ -n "$role" ] || continue
+      # shellcheck disable=SC2016 # yq's own variables
+      ROLE="$role" yq e -N 'select(.kind == "ClusterRole" and .metadata.name == strenv(ROLE)) | .rules[]? | .apiGroups[] as $g | .resources[] as $r | ($g | sub("^$"; "core")) + " " + $r + " " + (.verbs | join(","))' "$out"
+    done < <(sort -u <<<"$roles")
+  )"
+  uncovered=""
+  for pol in "$root"/platform/policies/*.yaml; do
+    [ "$(yq '.kind' "$pol")" = ValidatingPolicy ] || continue
+    [ "$(yq '.spec.evaluation.background.enabled // true' "$pol")" = true ] || continue
+    # shellcheck disable=SC2016 # yq's own variables
+    while read -r g r; do
+      [ -n "$r" ] || continue
+      if [ "$g $r" = "core pods" ] && grep -qx view <<<"$bound"; then continue; fi
+      ok=0
+      while read -r gg rr verbs; do
+        [ "$gg" = "$g" ] || [ "$gg" = '*' ] || continue
+        [ "$rr" = "$r" ] || [ "$rr" = '*' ] || continue
+        if [[ ",$verbs," == *,\*,* ]] || { [[ ",$verbs," == *,get,* ]] && [[ ",$verbs," == *,list,* ]] && [[ ",$verbs," == *,watch,* ]]; }; then ok=1; break; fi
+      done <<<"$granted"
+      [ "$ok" = 1 ] || uncovered+="$(basename "$pol" .yaml):$g/$r "
+    done < <(yq -N '.spec.matchConstraints.resourceRules[] | .apiGroups[] as $g | .resources[] as $r | ($g | sub("^$"; "core")) + " " + $r' "$pol")
+  done
+  assert "$env/kyverno: its reports controller may get, list and watch every kind a background policy matches${uncovered:+ (not: $uncovered)}" \
+    test -n "$bound" -a -n "$granted" -a -z "$uncovered"
+done
 # KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
 # HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
 # read of the API server's client CA. Anything else of KEDA's there would land in the cluster's own namespace.
