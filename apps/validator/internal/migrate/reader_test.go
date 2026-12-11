@@ -66,43 +66,61 @@ func TestGrantStatements(t *testing.T) {
 
 func TestReaderVerdict(t *testing.T) {
 	read := func(name string) tableAccess { return tableAccess{Name: name, Select: true} }
-	ok := schemaAccess{Usage: true}
+	ok := roleAccess{Usage: true}
 	tests := []struct {
 		name   string
 		tables []tableAccess
-		schema schemaAccess
+		access roleAccess
 		want   string // "" = no error
 	}{
-		{name: "reads every table, writes none", tables: []tableAccess{read("categories"), read("words")}, schema: ok},
-		{name: "no table yet", schema: ok},
+		{name: "reads every table, writes none", tables: []tableAccess{read("categories"), read("words")}, access: ok},
+		{name: "no table yet", access: ok},
 		{
 			name:   "can write a table",
 			tables: []tableAccess{read("categories"), {Name: "words", Write: true, Select: true}},
-			schema: ok,
-			want:   `the reader role "validator" can still write words: it must be a plain login role, not a superuser nor a member of a role that can write (ADR 0155)`,
+			access: ok,
+			want:   `the reader role "validator" can still write words: it must be a plain login role, with no other attribute and a member of no role (ADR 0155)`,
 		},
 		{
 			name:   "can create a table",
 			tables: []tableAccess{read("words")},
-			schema: schemaAccess{Create: true, Usage: true},
+			access: roleAccess{Create: true, Usage: true},
 			want:   `the reader role "validator" can create tables in schema public: it must be a plain login role`,
 		},
 		{
 			name:   "both, every table named once",
 			tables: []tableAccess{{Name: "categories", Write: true, Select: true}, {Name: "words", Write: true, Select: true}},
-			schema: schemaAccess{Create: true, Usage: true},
+			access: roleAccess{Create: true, Usage: true},
 			want:   `the reader role "validator" can still write categories, words and can create tables in schema public: it must`,
+		},
+		{
+			name:   "has an attribute besides LOGIN",
+			tables: []tableAccess{read("words")},
+			access: roleAccess{Usage: true, Attributes: []string{"CREATEDB", "BYPASSRLS"}},
+			want:   `the reader role "validator" has CREATEDB, BYPASSRLS: it must be a plain login role`,
+		},
+		{
+			name:   "a member of a role, even one that grants nothing it uses",
+			tables: []tableAccess{read("words")},
+			access: roleAccess{Usage: true, MemberOf: []string{"app", "pg_write_all_data"}},
+			want:   `the reader role "validator" is a member of app, pg_write_all_data: it must be a plain login role`,
+		},
+		{
+			name:   "every problem at once, in a fixed order",
+			tables: []tableAccess{{Name: "words", Write: true, Select: true}},
+			access: roleAccess{Create: true, Usage: true, Attributes: []string{"SUPERUSER"}, MemberOf: []string{"app"}},
+			want:   `"validator" can still write words and can create tables in schema public and has SUPERUSER and is a member of app: it must`,
 		},
 		{
 			name:   "writing outranks not reading",
 			tables: []tableAccess{{Name: "words", Write: true}, {Name: "categories"}},
-			schema: ok,
+			access: ok,
 			want:   `can still write words:`,
 		},
 		{
 			name:   "can't read a table",
 			tables: []tableAccess{read("categories"), {Name: "words"}},
-			schema: ok,
+			access: ok,
 			want:   `the reader role "validator" can't read words after the grant`,
 		},
 		{
@@ -113,7 +131,7 @@ func TestReaderVerdict(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := readerVerdict("validator", tt.tables, tt.schema)
+			err := readerVerdict("validator", tt.tables, tt.access)
 			switch {
 			case tt.want == "" && err != nil:
 				t.Errorf("readerVerdict = %v, want nil", err)

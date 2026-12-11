@@ -57,9 +57,10 @@ func WaitForRole(ctx context.Context, conn rowQuerier, role string, wait time.Du
 // default privileges so a table a later migration creates is readable as soon as it exists. Readers see the
 // old privileges until it commits, never none. Tables someone else owns (a table made by hand as postgres,
 // say) are left alone: the owner can't grant on them, and serve doesn't read them. Before committing it checks
-// the result through Postgres itself (has_table_privilege): it fails when role can still change one of those
-// tables or create a table in the schema, which no grant here can undo (a superuser, a member of the owner or
-// of pg_write_all_data), or can't read one.
+// the result through Postgres itself (has_table_privilege and the role's own row): it fails when role can still
+// change one of those tables or create a table in the schema, has an attribute besides LOGIN or is a member of
+// any role, none of which a grant here can undo (a superuser; a member of the owner or of pg_write_all_data, even
+// without INHERIT, since SET ROLE still works), or can't read one.
 func GrantReader(ctx context.Context, conn *pgx.Conn, role string) error {
 	var owner string
 	if err := conn.QueryRow(ctx, "SELECT current_user").Scan(&owner); err != nil {
@@ -123,18 +124,27 @@ type tableAccess struct {
 	Write, Select bool
 }
 
-// schemaAccess is what a role may do in schema public.
-type schemaAccess struct {
-	Create, Usage bool
+// roleAccess is what a role may do in schema public, and what it is beyond a login: its attributes besides
+// LOGIN (SUPERUSER, CREATEROLE, CREATEDB, REPLICATION, BYPASSRLS) and the roles it is a member of.
+type roleAccess struct {
+	Create, Usage        bool
+	Attributes, MemberOf []string
 }
 
+// writePrivileges are the table privileges that change a table or block its readers (MAINTAIN can lock it);
+// writeColumnPrivileges, those a grant on single columns can give.
+const (
+	writePrivileges       = "INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN"
+	writeColumnPrivileges = "INSERT, UPDATE, REFERENCES"
+)
+
 // checkReader fails unless role can read every table of schema public the connected role owns and change
-// none of them, and can't create a table there.
+// none of them, can't create a table there, and is a plain login role that is a member of no role.
 func checkReader(ctx context.Context, tx pgx.Tx, role string) error {
 	rows, err := tx.Query(ctx, `SELECT relname,
-			has_table_privilege($1::name, oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'),
+			has_table_privilege($1::name, oid, $2) OR has_any_column_privilege($1::name, oid, $3),
 			has_table_privilege($1::name, oid, 'SELECT')
-		FROM (`+ownTablesSQL+`) t ORDER BY relname`, role)
+		FROM (`+ownTablesSQL+`) t ORDER BY relname`, role, writePrivileges, writeColumnPrivileges)
 	if err != nil {
 		return err
 	}
@@ -142,18 +152,25 @@ func checkReader(ctx context.Context, tx pgx.Tx, role string) error {
 	if err != nil {
 		return err
 	}
-	var schema schemaAccess
-	err = tx.QueryRow(ctx, "SELECT has_schema_privilege($1::name, 'public', 'CREATE'), has_schema_privilege($1::name, 'public', 'USAGE')", role).
-		Scan(&schema.Create, &schema.Usage)
+	var access roleAccess
+	err = tx.QueryRow(ctx, `SELECT has_schema_privilege(r.oid, 'public', 'CREATE'), has_schema_privilege(r.oid, 'public', 'USAGE'),
+			array_remove(ARRAY[
+				CASE WHEN r.rolsuper THEN 'SUPERUSER' END, CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+				CASE WHEN r.rolcreatedb THEN 'CREATEDB' END, CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+				CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL),
+			ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+				WHERE m.member = r.oid ORDER BY 1)
+		FROM pg_roles r WHERE r.rolname = $1`, role).Scan(&access.Create, &access.Usage, &access.Attributes, &access.MemberOf)
 	if err != nil {
 		return err
 	}
-	return readerVerdict(role, tables, schema)
+	return readerVerdict(role, tables, access)
 }
 
-// readerVerdict says what is wrong with role's access, or nil when it reads every table and can write none
-// nor create one. A role that can write is the worse problem, so it is reported first and alone.
-func readerVerdict(role string, tables []tableAccess, schema schemaAccess) error {
+// readerVerdict says what is wrong with role's access, or nil when it reads every table, can write none nor
+// create one, and is a plain login role in no other role. A role that can do more than read is the worse
+// problem, so it is reported first and alone.
+func readerVerdict(role string, tables []tableAccess, access roleAccess) error {
 	var writable, unreadable []string
 	for _, t := range tables {
 		if t.Write {
@@ -167,14 +184,20 @@ func readerVerdict(role string, tables []tableAccess, schema schemaAccess) error
 	if len(writable) > 0 {
 		problems = append(problems, "can still write "+strings.Join(writable, ", "))
 	}
-	if schema.Create {
+	if access.Create {
 		problems = append(problems, "can create tables in schema public")
 	}
+	if len(access.Attributes) > 0 {
+		problems = append(problems, "has "+strings.Join(access.Attributes, ", "))
+	}
+	if len(access.MemberOf) > 0 {
+		problems = append(problems, "is a member of "+strings.Join(access.MemberOf, ", "))
+	}
 	if len(problems) > 0 {
-		return fmt.Errorf("the reader role %q %s: it must be a plain login role, not a superuser nor a member of a role that can write (ADR 0155)",
+		return fmt.Errorf("the reader role %q %s: it must be a plain login role, with no other attribute and a member of no role (ADR 0155)",
 			role, strings.Join(problems, " and "))
 	}
-	if !schema.Usage {
+	if !access.Usage {
 		unreadable = append([]string{"schema public"}, unreadable...)
 	}
 	if len(unreadable) > 0 {

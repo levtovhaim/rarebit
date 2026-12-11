@@ -224,9 +224,16 @@ func TestReaderRole(t *testing.T) {
 
 	t.Run("refuses a reader that can write", func(t *testing.T) {
 		member := newRole(t, ctx, admin, "it_member", "")
+		setter := newRole(t, ctx, admin, "it_setter", "")
 		writer := newRole(t, ctx, admin, "it_writer", "")
 		super := newRole(t, ctx, admin, "it_super", "SUPERUSER")
-		for _, stmt := range []string{"GRANT " + owner.name + " TO " + member.name, "GRANT pg_write_all_data TO " + writer.name} {
+		creator := newRole(t, ctx, admin, "it_creator", "CREATEDB")
+		for _, stmt := range []string{
+			"GRANT " + owner.name + " TO " + member.name,
+			// No inherited privilege, so has_table_privilege sees none, but SET ROLE still makes it the owner.
+			"GRANT " + owner.name + " TO " + setter.name + " WITH INHERIT FALSE",
+			"GRANT pg_write_all_data TO " + writer.name,
+		} {
 			if _, err := admin.Exec(ctx, stmt); err != nil {
 				t.Fatal(err)
 			}
@@ -234,19 +241,32 @@ func TestReaderRole(t *testing.T) {
 		for _, c := range []struct{ name, role, want string }{
 			{"the owner itself", owner.name, "serve needs a role of its own"},
 			{"a member of the owner", member.name, "can still write"},
+			{"a member of the owner without INHERIT", setter.name, "is a member of " + owner.name},
 			{"a member of pg_write_all_data", writer.name, "can still write"},
 			{"a superuser", super.name, "can still write"},
+			{"a role with CREATEDB", creator.name, "has CREATEDB"},
 		} {
 			err := migrate.GrantReader(ctx, ownerConn, c.role)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("GrantReader(%s) = %v, want an error with %q", c.name, err, c.want)
 			}
 		}
+		// A column grant to every role: the reader's own grants can't take it back, so migrate refuses.
+		if _, err := ownerConn.Exec(ctx, "GRANT UPDATE (word) ON words TO PUBLIC"); err != nil {
+			t.Fatal(err)
+		}
+		err := migrate.GrantReader(ctx, ownerConn, reader.name)
+		if _, rerr := ownerConn.Exec(ctx, "REVOKE UPDATE (word) ON words FROM PUBLIC"); rerr != nil {
+			t.Fatal(rerr)
+		}
+		if err == nil || !strings.Contains(err.Error(), "can still write words") {
+			t.Errorf("GrantReader with UPDATE (word) granted to PUBLIC = %v, want an error with %q", err, "can still write words")
+		}
 		// The refused runs changed nothing: the real reader still reads and still can't write.
 		if err := db.Ready(ctx); err != nil {
 			t.Errorf("Ready() after the refused grants: %v", err)
 		}
-		_, err := readerConn.Exec(ctx, "DELETE FROM words WHERE false")
+		_, err = readerConn.Exec(ctx, "DELETE FROM words WHERE false")
 		wantDenied(t, "DELETE after the refused grants", err)
 	})
 }
