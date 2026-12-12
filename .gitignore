@@ -31,12 +31,14 @@ crash.log
 *.pem
 *.key
 kubeconfig*
-# Per-machine tool config that can hold tokens: mise local overrides (every name mise reads),
+# Per-machine tool config that can hold tokens: mise local overrides (every name mise reads) and their locks,
 # and the Terraform CLI config file
 mise.local.toml
 .mise.local.toml
 mise.*.local.toml
 .mise.*.local.toml
+mise.local.lock
+mise.*.local.lock
 **/mise/config.local.toml
 **/.mise/config.local.toml
 **/.config/mise/config.local.toml

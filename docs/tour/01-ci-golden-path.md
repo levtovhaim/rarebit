@@ -23,6 +23,7 @@ Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_b
 |---|---|
 | Pick checks by path, and sum them up in `ci-ok`. A skipped job counts as passed on GitHub, so one check must know what was needed. | [0043](../adr/0043-pull-request-checks-by-path-with-ci-ok.md) |
 | CI installs the same tool pins as a laptop, without mise's `[env]` and without the Actions cache | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
+| Every tool download is locked in `mise.lock` (URL and checksum per platform), and CI installs only from it: a replaced release file or a tool missing from the lock fails the job | [0164](../adr/0164-ci-installs-tools-only-from-mise-lock.md) |
 | Separate build and push jobs, so nothing a build runs can reach AWS | [0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md) |
 | A Terraform plan and cost estimate on infrastructure pull requests, from a read-only role | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md) |
 | Dependency updates from Renovate, never younger than 7 days | [0063](../adr/0063-dependency-updates-with-renovate.md) |

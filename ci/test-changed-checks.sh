@@ -273,7 +273,8 @@ assert "ci.yml's wiring was found (_make.yml and _runners.yml among it)" \
   test "$(printf '%s\n' "${wiring[@]}" | grep -cE '/_(make|runners)\.yml$')" = 2
 assert "the local actions were found (mise-tools and aws-role among them)" \
   test "$(printf '%s\n' "${wiring[@]}" | grep -cE '^\.github/actions/(mise-tools|aws-role)/action\.yml$')" = 2
-for p in "${wiring[@]}" ci/checks.yaml ci/changed-checks.sh ci/ci-ok.sh ci/runner-policy.yaml .mise.toml Makefile; do
+for p in "${wiring[@]}" ci/checks.yaml ci/changed-checks.sh ci/ci-ok.sh ci/runner-policy.yaml .mise.toml mise.lock \
+  .mise/locks/pipx-yamllint/1.38.0/uv.lock Makefile; do
   assert "a change to $p runs every check" under_all "$p"
 done
 

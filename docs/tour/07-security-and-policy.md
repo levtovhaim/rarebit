@@ -24,6 +24,7 @@ Who can change what, and what stops them.
 | Account ID out of git, private state units | the repository and its CI logs are public | [0035](../adr/0035-account-id-out-of-git.md), [0042](../adr/0042-private-state-units.md) |
 | Write-only secrets in SSM | no value in git, a plan or Terraform state | [0071](../adr/0071-secrets-from-ssm-through-external-secrets.md) |
 | No Actions cache | a job on a vendor's runner could poison what other runs restore | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
+| Tools only from `mise.lock` | a release file replaced after it was locked fails the install instead of running in CI | [0164](../adr/0164-ci-installs-tools-only-from-mise-lock.md) |
 | The validator reads as a read-only role | a bug or an injection in the code that serves players can't change or drop the word lists | [0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md) |
 | Kyverno audits first | a rule proves itself before it blocks | [0054](../adr/0054-policies-as-code-with-kyverno-audit-first.md) |
 | No binding to `cluster-admin` but the platform's own | one binding would outrank every other guard; `make deploy` covers the namespaces Kyverno doesn't see | [0157](../adr/0157-no-binding-to-cluster-admin.md) |

@@ -45,6 +45,13 @@
 /.mise.*.toml              @haimlevtov
 /.tool-versions            @haimlevtov
 /.config/                  @haimlevtov
+# mise's early settings: their `env` list loads mise.<env>.toml files
+/.miserc.toml              @haimlevtov
+/.miserc.*.toml            @haimlevtov
+# The lock: every tool's download URL and checksum, which CI installs only from (ADR 0164); .mise/
+# holds its sidecars (yamllint's locked Python packages)
+/mise.lock                 @haimlevtov
+/mise.*.lock               @haimlevtov
 /.mise/                    @haimlevtov
 /mise/                     @haimlevtov
 # Scanner and linter config, including allowlists that can switch a check off

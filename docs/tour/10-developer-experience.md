@@ -8,7 +8,7 @@ The same pinned tools on a laptop and in CI, one command per task, and a local p
 
 | Tool | What it does |
 |---|---|
-| [mise](../../.mise.toml) | Pins every tool. `mise install` installs them. Inside the repository it also sets the AWS profile and region. |
+| [mise](../../.mise.toml) | Pins every tool, and [`mise.lock`](../../mise.lock) each download's checksum. `mise install` installs them. Inside the repository it also sets the AWS profile and region. |
 | [make](../../Makefile) | One target per task. `make check` before every commit; each service has `make <name>` and an image smoke test. `make help` lists them. |
 | [compose](../../compose/README.md) | `make up` runs the game at `http://127.0.0.1:8080`: Postgres, Redis, the validator, two game replicas and the web UI behind nginx. |
 | [kind](../runbooks/kind.md) | `make kind-up` builds a local cluster where Argo CD deploys your pushed branch, with images built from your checkout: `http://127.0.0.1:8090`. |

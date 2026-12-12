@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Tests for .github/actions/mise-tools/install-tools.sh, run by make check (the ci-tests hook): it refuses
-# a tool .mise.toml doesn't pin, tries a failed install again a bounded number of times but never one that
-# failed its checksum or signature check, warns once per failed tool and try, and keeps mise's output from
-# running workflow commands.
+# a tool .mise.toml doesn't pin, installs only from mise.lock (MISE_LOCKED=1; no lock, another mise config
+# file, or an install that changes the lock, fails), tries a failed install again a bounded number of
+# times but never one that failed its
+# checksum or signature check or that the lock doesn't hold, warns once per failed tool and try, and keeps
+# mise's output from running workflow commands.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -17,9 +19,11 @@ bad() {
   echo "FAIL: $*" >&2
 }
 
-# A fake mise. `current` prints a version, except for the tools in UNPINNED. `install` prints a line that
-# would be a workflow command, counts its calls in $STATE/installs and fails while the count is at most
-# FAILS: with a failed-tool line like mise's (colors, then MSG), or, with QUIET=1, without one.
+# A fake mise. `current` prints a version, except for the tools in UNPINNED. `config ls --json` lists
+# .mise.toml, then each file named in EXTRA_CONFIG, as mise does. `install` prints a line that would be a
+# workflow command, records MISE_LOCKED in $STATE/locked, counts its calls in $STATE/installs and fails
+# while the count is at most FAILS: with a failed-tool line like mise's (colors, then MSG), or, with
+# QUIET=1, without one. With TOUCH_LOCK=1, a successful install appends a line to mise.lock.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/mise" <<'EOF'
 #!/usr/bin/env bash
@@ -28,8 +32,20 @@ case "$1" in
     case " ${UNPINNED-} " in *" $2 "*) exit 0 ;; esac
     echo 1.0.0
     ;;
+  config)
+    [ "$2 $3" = "ls --json" ] || exit 2
+    echo '['
+    sep=''
+    for f in .mise.toml ${EXTRA_CONFIG-}; do
+      printf '%s  {\n    "path": "%s",\n    "tools": [\n      "jq"\n    ],\n    "override": false\n  }' \
+        "$sep" "$PWD/$f"
+      sep=$',\n'
+    done
+    printf '\n]\n'
+    ;;
   install)
     echo '::notice::printed by mise'
+    echo "${MISE_LOCKED-unset}" >"$STATE/locked"
     n=$(($(cat "$STATE/installs" 2>/dev/null || echo 0) + 1))
     echo "$n" >"$STATE/installs"
     if [ "$n" -le "${FAILS:-0}" ]; then
@@ -38,6 +54,7 @@ case "$1" in
       echo 'mise ERROR installation failed' >&2
       exit 1
     fi
+    [ "${TOUCH_LOCK-}" != 1 ] || echo '[[tools.trivy]]' >>mise.lock
     echo 'mise ✓ trivy@0.76.2'
     ;;
   *) exit 2 ;;
@@ -45,12 +62,14 @@ esac
 EOF
 chmod +x "$tmp/bin/mise"
 
-# run <dir> [VAR=value ...]: the script in <dir>/repo, with a .mise.toml there unless NO_CONFIG=1.
+# run <dir> [VAR=value ...]: the script in <dir>/repo, with a .mise.toml there unless NO_CONFIG=1, and a
+# mise.lock unless NO_LOCK=1.
 run() {
   local dir=$1
   shift
   mkdir -p "$dir/repo" "$dir/state"
   case " $* " in *" NO_CONFIG=1 "*) ;; *) : >"$dir/repo/.mise.toml" ;; esac
+  case " $* " in *" NO_LOCK=1 "*) ;; *) echo 'lockfile_version = 4' >"$dir/repo/mise.lock" ;; esac
   (cd "$dir/repo" && env PATH="$tmp/bin:$PATH" STATE="$dir/state" TOOLS="jq trivy" INSTALL_PAUSE=0 "$@" \
     bash "$script") >"$dir/out" 2>&1
 }
@@ -91,8 +110,20 @@ case_ "an attestation that doesn't match isn't tried again" 1 1 1 FAILS=99 \
 case_ "a downgrade isn't tried again" 1 1 1 FAILS=99 MSG='downgrade attack'
 case_ "an invalid signature isn't tried again" 1 1 1 FAILS=99 \
   MSG='P-256 signature verification failed: invalid signature'
+case_ "a sidecar whose digest doesn't match isn't tried again" 1 1 1 FAILS=99 \
+  MSG='dependency sidecar /x/.mise/locks/pipx-yamllint/1.38.0: digest mismatch; run mise lock to repair it'
+case_ "a tool the lock doesn't hold isn't tried again" 1 1 1 FAILS=99 MSG='jq@1.8.2 is not in the lockfile'
+case_ "a platform the lock doesn't hold isn't tried again" 1 1 1 FAILS=99 \
+  MSG='No lockfile URL found for jq@1.8.2 on platform linux-x64 (--locked mode)'
+case_ "a missing sidecar isn't tried again" 1 1 1 FAILS=99 \
+  MSG='dependency sidecar /x/.mise/locks/pipx-yamllint/1.38.0: No such file or directory (os error 2); run mise lock to repair it'
+case_ "a committed mise.local.toml (with a lock of its own)" 1 0 0 EXTRA_CONFIG=mise.local.toml
+case_ "a mise.<env>.toml from MISE_ENV or .miserc.toml" 1 0 0 EXTRA_CONFIG=mise.ci.toml
+case_ "a .tool-versions and a .config/mise.toml" 1 0 0 'EXTRA_CONFIG=.tool-versions .config/mise.toml'
+case_ "an install that changes mise.lock" 1 1 0 TOUCH_LOCK=1
 case_ "a tool .mise.toml doesn't pin" 1 0 0 UNPINNED=trivy
 case_ "no .mise.toml" 1 0 0 NO_CONFIG=1
+case_ "no mise.lock" 1 0 0 NO_LOCK=1
 case_ "INSTALL_TRIES=0" 1 0 0 INSTALL_TRIES=0
 case_ "INSTALL_TRIES=10" 1 0 0 INSTALL_TRIES=10
 case_ "INSTALL_TRIES not a number" 1 0 0 INSTALL_TRIES=x
@@ -118,6 +149,31 @@ run "$dir" TOOLS=trivy INSTALL_TRIES=2 FAILS=99
 check "the warning's text" grep -qxF \
   '::warning title=mise install (try 1 of 2)::mise ✗ trivy@0.76.2  3.8s · failed: 100%25 broken' "$dir/out"
 check "the last failure is an error" grep -q '^::error::mise install failed 2 times in a row' "$dir/out"
+
+# mise installs with MISE_LOCKED=1, and each refusal says why.
+dir="$tmp/locked"
+run "$dir"
+check "mise install gets MISE_LOCKED=1" grep -qx 1 "$dir/state/locked"
+dir="$tmp/nolock"
+run "$dir" NO_LOCK=1
+check "no lock: the error names it" grep -q '^::error::no mise.lock in ' "$dir/out"
+dir="$tmp/unlocked"
+run "$dir" FAILS=99 MSG='jq@1.8.2 is not in the lockfile'
+check "a tool the lock doesn't hold: the error says so" \
+  grep -qF '::error::mise.lock (or its sidecar under .mise/locks) has no entry for a tool' "$dir/out"
+dir="$tmp/sidecar"
+run "$dir" FAILS=99 \
+  MSG='dependency sidecar /x/.mise/locks/pipx-yamllint/1.38.0: digest mismatch; run mise lock to repair it'
+check "an edited sidecar is a failed check, not a missing entry" \
+  grep -q '^::error::a download failed its checksum or signature check' "$dir/out"
+dir="$tmp/config"
+run "$dir" 'EXTRA_CONFIG=mise.local.toml mise.ci.toml'
+check "another config: the error names each file" grep -qF \
+  "::error::mise reads config here other than .mise.toml, so it wouldn't install only from mise.lock: $dir/repo/.mise.toml, $dir/repo/mise.local.toml, $dir/repo/mise.ci.toml" \
+  "$dir/out"
+dir="$tmp/touched"
+run "$dir" TOUCH_LOCK=1
+check "a changed lock: the error says so" grep -q '^::error::mise install changed mise.lock' "$dir/out"
 
 # A carriage return in mise's text can't start a command of its own once the colors are gone.
 dir="$tmp/cr"

@@ -1,7 +1,7 @@
 # Runbook: ci-ok fails, or a check didn't run
 
 - **Alert(s):** none; a failed `ci-ok` on a pull request (`.github/workflows/ci.yml`). Once the `main` ruleset requires it, the merge is blocked too. On `main`, the issue `ci: a check failed on main` (ADR 0132).
-- **Service:** CI: the pull request checks (ADR 0043), run with the `.mise.toml` pins (ADR 0044)
+- **Service:** CI: the pull request checks (ADR 0043), run with the `.mise.toml` pins (ADR 0044), installed from `mise.lock` (ADR 0164)
 - **Severity:** ticket (merges wait; running environments aren't touched)
 - **Last fired on purpose:** not yet; the first deliberate failure is recorded here with its run.
 
@@ -27,7 +27,11 @@ The `ci-ok` job's summary has a table with every job's result and verdict, and t
 | `Install mise` fails with `FAILED` from `sha256sum` | The downloaded mise isn't the release the hash in `.github/actions/mise-tools/action.yml` names. Don't change the hash to make it pass: compare it with the release's `SHASUMS256.txt` first. A mismatch with the release itself is a supply-chain incident |
 | `Install mise` or `Install the tools` fails on a download | GitHub's API limit (the install uses the run's token), or a download host is down. The message names the tool |
 | The run shows `mise install (try 1 of 3)` warnings, and the job passed | A download failed once and a later try installed it (`.github/actions/mise-tools/install-tools.sh`). Nothing to do; a tool that warns on most runs needs an issue |
-| `Install the tools` fails with `a download failed its checksum or signature check` | The download isn't what the pin, the release's checksum or its signature says, so it isn't tried again. Don't change the pin to make it pass: treat it like a wrong mise hash (above) |
+| `Install the tools` fails with `a download failed its checksum or signature check` | The download isn't what `mise.lock`'s checksum, the release's checksum or its signature says, so it isn't tried again. Don't change the lock to make it pass: treat it like a wrong mise hash (above). A release whose files changed after the lock was made is exactly what the lock is there to catch (ADR 0164) |
+| `Install the tools` fails with `no mise.lock` | A sparse checkout without `mise.lock`: add it to the job's `sparse-checkout` list next to `.mise.toml` |
+| `Install the tools` fails with `mise reads config here other than .mise.toml` | The checkout has another mise config file, which the message names: a committed `mise.local.toml`, a `mise.<env>.toml` (through `MISE_ENV` or `.miserc.toml`), `.tool-versions` or `.config/mise.toml`. Each pins tools around `mise.lock`, with a lock of its own if it likes. Remove it from the pull request; a tool change belongs in `.mise.toml` and `mise.lock` (ADR 0164) |
+| `Install the tools` fails with `mise.lock (or its sidecar under .mise/locks) has no entry for a tool on this platform` | A pull request changed a version in `.mise.toml` (or added a tool) without regenerating the lock, or left out a pipx tool's sidecar folder under `.mise/locks/`: `mise lock <tool>` and commit `mise.lock` and `.mise/` (`.claude/skills/dependency-versioning`). Every install in CI takes its URL and checksum from the lock (`MISE_LOCKED=1`), and never resolves one fresh |
+| `Install the tools` fails with `mise install changed mise.lock` | The install wrote to the lock, so the lock didn't pin what was installed as it stood: usually a lock made by a different mise version, or a hand edit. Run `mise lock` with the mise version in `.github/actions/mise-tools/action.yml`, check `git diff mise.lock` changes no checksum you didn't mean to, and commit it |
 | `Install the tools` fails with `mise install failed 3 times in a row` | The same tool failed every try, so it isn't a one-off: read its warnings. Re-run the failed jobs once, then open an issue with the warnings |
 | `gate scripts on the runner image` fails, but `make check` passes locally | The runner image's `yq` or `jq` changed behavior. The job's log prints both versions |
 | `tflint --init` fails with a rate limit | The lint job lost its `github-token: true` |

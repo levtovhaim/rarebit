@@ -11,7 +11,7 @@
 # disagree, or when a path here doesn't exist.
 
 # A change to any of these runs every check: the CI wiring itself, and what every check runs with
-# (the tool pins, the Makefile).
+# (the tool pins and their lock, the Makefile).
 all:
   - .github/workflows/ci.yml
   - .github/workflows/_make.yml
@@ -23,6 +23,8 @@ all:
   - .github/actions/
   - ci/
   - .mise.toml
+  - mise.lock # every tool's download, on each platform (ADR 0164)
+  - .mise/ # the lock's sidecars (yamllint's Python packages)
   - Makefile
   - .dockerignore # every image's build context
 

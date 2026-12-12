@@ -26,6 +26,7 @@ calls are the only calls out.
 from __future__ import annotations
 
 import base64
+import fnmatch
 import hashlib
 import json
 import os
@@ -61,13 +62,14 @@ APP_PERMISSIONS = {"contents": "write", "metadata": "read", "pull_requests": "wr
 TOKEN_PERMISSIONS = {"contents": "write", "pull_requests": "write"}
 PROMPT_FILE = "platform/agents/prompt.md"
 # Paths an agent commit may not touch: what credentialed CI jobs run (workflows, composite actions, the
-# check scripts, the tool pins, the Makefile, infra/ for the plan), the rules for contributors, plat itself,
+# check scripts, the tool pins and every other config file mise reads, mise.lock with each tool's download
+# and checksum (ADR 0164), the Makefile, infra/ for the plan), the rules for contributors, plat itself,
 # what GitOps deploys from (the add-ons' values, the shared chart, the services' owners and tiers in
 # catalog/), the tests that guard it (deploy/test/), the local cluster's setup, and the preview environments'
 # guardrails: otherwise one commit could change a value and the check on it together. A person makes those
 # changes (ADR 0090).
 PROTECTED_DIRS = (
-    ".github/", "ci/", "infra/", ".claude/", ".mise/", "platform/", "catalog/",
+    ".github/", "ci/", "infra/", ".claude/", ".mise/", ".config/", "mise/", "platform/", "catalog/",
     "deploy/argocd/", "deploy/envs/", "deploy/preview/", "deploy/platform/", "deploy/charts/", "deploy/test/",
     "deploy/kind/",
 )
@@ -75,9 +77,14 @@ PROTECTED_DIRS = (
 # sees (an agent-task issue adds a panel).
 UNPROTECTED_DIRS = ("deploy/platform/dashboards/",)
 PROTECTED_FILES = (
-    ".mise.toml", "mise.toml", "Makefile", ".pre-commit-config.yaml", "renovate.json", "CLAUDE.md",
-    ".gitattributes", ".gitignore", ".gitleaks.toml", ".gitleaksignore", ".trivyignore", "zizmor.yml",
+    ".mise.toml", "mise.toml", "mise.lock", ".tool-versions", "Makefile", ".pre-commit-config.yaml",
+    "renovate.json", "CLAUDE.md", ".gitattributes", ".gitignore", ".gitleaks.toml", ".gitleaksignore",
+    ".trivyignore", "zizmor.yml",
 )
+# mise's other config and lock files at the top of the repository: a local or per-environment config (and
+# the lock each can have of its own) pins tools around .mise.toml and mise.lock, and .miserc.toml chooses
+# which environments' configs load.
+PROTECTED_PATTERNS = ("mise.*.toml", ".mise.*.toml", "mise.*.lock", ".mise*.lock", ".miserc*.toml")
 # Credentials and history in the home directory that no agent may read.
 HOME_SECRET_DIRS = (".aws", ".ssh", ".kube", ".docker", ".gnupg", ".config/gh", ".config/rarebit", ".claude")
 HOME_SECRET_FILES = (".git-credentials", ".netrc", ".gitconfig", ".npmrc", ".pypirc", ".bash_history", ".zsh_history")
@@ -726,7 +733,8 @@ def fetch_agent_branch(layout: Layout, number: int) -> str:
 
 
 def protected(path: str) -> bool:
-    return path in PROTECTED_FILES or (path.startswith(PROTECTED_DIRS) and not path.startswith(UNPROTECTED_DIRS))
+    return (path in PROTECTED_FILES or any(fnmatch.fnmatchcase(path, p) for p in PROTECTED_PATTERNS)
+            or (path.startswith(PROTECTED_DIRS) and not path.startswith(UNPROTECTED_DIRS)))
 
 
 def commit_problems(on_main: bool, merges: list[str], commits: list[tuple[str, str, str, str, int]],
