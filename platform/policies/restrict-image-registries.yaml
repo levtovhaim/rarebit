@@ -7,7 +7,7 @@
 # Enforced (ADR 0162): a pod with an image from anywhere else is refused, and its webhook fails closed, so while
 # Kyverno is down no new pod starts in the app namespace instead of starting unchecked. make deploy checks every
 # image each environment renders for the app namespace against this list (deploy/test/render.sh).
-# Two limits it still has (#82): the ECR pattern accepts any AWS account, since the account ID stays out of git
+# Two limits it still has (#433): the ECR pattern accepts any AWS account, since the account ID stays out of git
 # (ADR 0035), and kind's registry is accepted in every environment.
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy

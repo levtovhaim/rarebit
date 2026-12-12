@@ -58,7 +58,7 @@
 | Kubernetes' own ValidatingAdmissionPolicy for the two rules, or Kyverno generating one from each (`spec.autogen.validatingAdmissionPolicy`) | The API server would check them itself, with no webhook to fail. But a native policy keeps no report of what already runs, so the rule would live twice (a native policy to deny, Kyverno's to report); a generated one is an object Kyverno writes outside Argo CD, which `make deploy` can't see. Worth trying on kind before more policies enforce. |
 | Two replicas | Kyverno's documentation supports three as the minimum for high availability |
 | A budget of `maxUnavailable: 1` | It would hold the teardown's drains whenever evicted replicas have no node to go to |
-| The registry rule's per-environment list first (#82) | It doesn't block this step: Enforce already refuses every registry outside the list. The list's two gaps stay: any AWS account's ECR in eu-central-1, and kind's registry, which nothing serves on prod's nodes, in every environment. |
+| The registry rule's per-environment list, and one namespace for PolicyExceptions, first (#433) | Neither blocks this step: Deny already refuses every registry outside today's list, and a PolicyException can exempt a pod from an audit policy today just as from a denying one. Until #433, the list's two gaps stay (any AWS account's ECR in eu-central-1, and kind's registry, which nothing serves on prod's nodes, in every environment), and Kyverno accepts a PolicyException from any namespace. |
 | All the policies to Enforce at once | The issue moves them one at a time, each once its report is clean |
 
 ## Consequences
@@ -73,9 +73,9 @@
   - **`kubectl debug` isn't refused:** an ephemeral container goes through a subresource Kyverno can't check at admission. The background scan reports it, as before.
   - **A refused pod leaves no PolicyReport,** since it never existed: its controller's events say why. The `PolicyViolation` alert still fires, since Kyverno counts the failed admission.
   - **Cost:** two more replicas request 100m CPU and 256 MiB in all (50m and 128 MiB each, a 384 MiB limit).
-- **Follow-ups (#82):**
-  - the registry rule's per-environment list: the account's ECR only, and kind's registry only on kind;
-  - the next policies to Enforce, one at a time, each with its own `failurePolicy`;
+- **Follow-ups:**
+  - the registry rule's per-environment list (the account's ECR only, and kind's registry only on kind), and one namespace for PolicyExceptions (#433);
+  - the next policies to Enforce, one at a time, each with its own `failurePolicy` (#82);
   - a native or generated ValidatingAdmissionPolicy, tried on kind, for the rules that enforce.
 
 ## How we'll know it was right

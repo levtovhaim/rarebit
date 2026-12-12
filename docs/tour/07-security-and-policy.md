@@ -53,7 +53,7 @@ Who can change what, and what stops them.
 
 ## Limits
 
-- Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule accepts any AWS account's ECR in eu-central-1, and kind's registry in every environment (#82).
+- Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule accepts any AWS account's ECR in eu-central-1, and kind's registry in every environment; Kyverno accepts a PolicyException from any namespace (#433).
 - The app's own namespace has no NetworkPolicy (#72).
 - Grafana's images (Grafana, Loki, Alloy) still come from Docker Hub without an account, through the NAT instance's one address (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).

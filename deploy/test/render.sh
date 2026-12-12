@@ -959,11 +959,15 @@ for pol in require-image-digest restrict-image-registries; do
       test -n "$terms" -a -z "$refused"
   done
 done
+# The list above is only as good as what app_images finds: each kind of image must be in it.
+has_every_kind_of_image() {
+  grep -qE '^([0-9]{12}[.]dkr|localhost:5001/)' <<<"$1" && grep -q redis <<<"$1" &&
+    grep -q '^ghcr.io/cloudnative-pg/postgresql:' <<<"$1" && grep -q '^ghcr.io/cloudnative-pg/cloudnative-pg:' <<<"$1"
+}
 for env in $enforced_envs; do
   images="$(app_images "$env" | sort -u)"
   assert "$env: the app namespace's images include ours, Redis's, Postgres's and the CloudNativePG operator's" \
-    bash -c 'grep -qE "^([0-9]{12}[.]dkr|localhost:5001/)" <<<"$1" && grep -q redis <<<"$1" &&
-      grep -q "^ghcr.io/cloudnative-pg/postgresql:" <<<"$1" && grep -q "^ghcr.io/cloudnative-pg/cloudnative-pg:" <<<"$1"' _ "$images"
+    has_every_kind_of_image "$images"
 done
 # The previews' fence (ADR 0086): refuses (Deny, and Fail when it can't decide), on preview namespaces, for what
 # Argo CD's controller writes, and checks all four rules. A typo in any of these would switch it off quietly.
