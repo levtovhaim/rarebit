@@ -4,9 +4,11 @@
 #     ADR 0153);
 #   - Postgres, CloudNativePG's image (deploy/platform/postgres), and the operator's own image, which every
 #     Postgres pod runs as an init container to copy its instance manager in.
-# An image from anywhere else is reported. Audit only. Two limits before this one may enforce (#82): the ECR
-# pattern accepts any AWS account, since the account ID stays out of git (ADR 0035), and kind's registry
-# is accepted in every environment.
+# Enforced (ADR 0162): a pod with an image from anywhere else is refused, and its webhook fails closed, so while
+# Kyverno is down no new pod starts in the app namespace instead of starting unchecked. make deploy checks every
+# image each environment renders for the app namespace against this list (deploy/test/render.sh).
+# Two limits it still has (#82): the ECR pattern accepts any AWS account, since the account ID stays out of git
+# (ADR 0035), and kind's registry is accepted in every environment.
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:
@@ -14,10 +16,13 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
-  validationActions: [Audit]
+  validationActions: [Deny]
+  failurePolicy: Fail
   evaluation:
     background:
       enabled: true
+  # The app namespace only, never Kyverno's own or the cluster's: its webhook carries this selector, so the API
+  # server never asks Kyverno about any other namespace's pods, and a Kyverno outage can't stop them.
   matchConstraints:
     namespaceSelector:
       matchLabels:

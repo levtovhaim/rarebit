@@ -27,7 +27,7 @@ tests:
               resource_namespace: rarebit
             exp_annotations:
               summary: "A Deployment in rarebit breaks policy require-probes."
-              description: "Kyverno admitted it (the policies audit, ADR 0054); the PolicyReport in rarebit names the resource and the message."
+              description: "If the policy audits, Kyverno admitted it and the PolicyReport in rarebit names the resource and the message; if it denies (the image rules, ADR 0162), Kyverno refused it and the events of whatever made it say why."
               runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/policy-violations.md#policyviolation
       - eval_time: 15m
         alertname: PolicyViolation
@@ -55,7 +55,7 @@ tests:
               resource_namespace: rarebit
             exp_annotations:
               summary: "A Pod in rarebit breaks policy require-image-digest."
-              description: "Kyverno admitted it (the policies audit, ADR 0054); the PolicyReport in rarebit names the resource and the message."
+              description: "If the policy audits, Kyverno admitted it and the PolicyReport in rarebit names the resource and the message; if it denies (the image rules, ADR 0162), Kyverno refused it and the events of whatever made it say why."
               runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/policy-violations.md#policyviolation
       - eval_time: 18m
         alertname: PolicyViolation

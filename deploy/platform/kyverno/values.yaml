@@ -1,14 +1,17 @@
-# Kyverno (chart 3.10.0, Kyverno v1.20.0): policies as code on kind (deploy/envs/kind/platform/kyverno.yaml,
-# ADR 0054). The policies themselves are in platform/policies, and they audit, they don't block: Kyverno
-# writes what breaks a rule into PolicyReports, and the golden path's own checks stay the gate.
+# Kyverno (chart 3.10.0, Kyverno v1.20.0): policies as code on kind and prod (deploy/envs/<env>/platform/kyverno.yaml,
+# ADR 0054). The policies themselves are in platform/policies. Most of them audit: Kyverno writes what breaks a
+# rule into PolicyReports. The two image rules enforce (ADR 0162): a pod that breaks one is refused.
 #
-# Audit only, so Kyverno must never stand in the way of the app's pods: if Kyverno is down, the webhooks
-# that check resources let requests through (failurePolicy Ignore), instead of failing them. The
-# webhooks for Kyverno's own kinds (policies, exceptions) still fail closed: while Kyverno is down, a
-# change to a policy waits, and Argo CD retries it. Moving a policy to Enforce changes this (#82).
+# Each policy says what its webhook does while Kyverno is down (its failurePolicy, ADR 0162): one that only
+# audits lets requests through (Ignore), one that enforces refuses them (Fail), so a Kyverno outage never
+# quietly skips a rule that is meant to block. Kyverno no longer forces every resource webhook to Ignore, which
+# would override the policies' own choice. Every policy matches the app namespace only, so an outage stops
+# nothing elsewhere: not Kyverno's own pods, not Argo CD, not the operators. The webhooks for Kyverno's own
+# kinds (policies, exceptions) fail closed as before: while Kyverno is down, a change to a policy waits, and
+# Argo CD retries it.
 features:
   forceFailurePolicyIgnore:
-    enabled: true
+    enabled: false
 
 # Off: Helm hooks that run extra images at install, upgrade and uninstall. Argo CD owns upgrades, and a
 # kind cluster is deleted whole.
@@ -32,10 +35,24 @@ test:
     tag: v1.20.0@sha256:6079a30d75fe7ba868a5a7e5dfa71ee92a3a8bae97adcea1c8cfb1009280ee6c
 webhooksCleanup:
   enabled: false
+# Kyverno's own namespace never reaches its webhooks (and kube-system never does, the chart's default webhook
+# selector): its pods can always restart, whatever a policy says (ADR 0162).
+config:
+  excludeKyvernoNamespace: true
 
 # Every image by digest (CLAUDE.md rule 4)
 admissionController:
-  replicas: 1
+  # Three, Kyverno's minimum for a highly available admission controller: an enforcing policy's webhook fails
+  # closed, so with one replica a restart or a node drain would refuse the app's new pods meanwhile (ADR 0162).
+  # Every replica answers webhook calls; one, the leader, also manages the webhooks and certificates. The
+  # chart spreads them over the nodes when it can (a preferred anti-affinity).
+  replicas: 3
+  # A drain or a Karpenter consolidation leaves at least one replica serving. AlwaysAllow: a replica that isn't
+  # ready can always be evicted, so a broken one never holds up a node's drain or the teardown.
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+    unhealthyPodEvictionPolicy: AlwaysAllow
   # Its results, for the PolicyViolation alert (deploy/platform/alerts/policies.yaml, ADR 0100)
   serviceMonitor:
     enabled: true

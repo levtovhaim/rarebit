@@ -1,5 +1,8 @@
 # Every image in the app namespace is pinned by digest (CLAUDE.md rule 4): <tag>@sha256:<digest>, so a tag
-# can never point at another image after review. Audit only (ADR 0054).
+# can never point at another image after review.
+# Enforced (ADR 0162): a pod that breaks it is refused, and its webhook fails closed, so while Kyverno is down
+# no new pod starts in the app namespace instead of starting unchecked. The chart's schema and the render test
+# already hold every image in git to it (deploy/test/render.sh); this catches what bypasses git.
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:
@@ -7,10 +10,13 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
-  validationActions: [Audit]
+  validationActions: [Deny]
+  failurePolicy: Fail
   evaluation:
     background:
       enabled: true
+  # The app namespace only, never Kyverno's own or the cluster's: its webhook carries this selector, so the API
+  # server never asks Kyverno about any other namespace's pods, and a Kyverno outage can't stop them.
   matchConstraints:
     namespaceSelector:
       matchLabels:

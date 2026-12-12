@@ -10,7 +10,7 @@ Who can change what, and what stops them.
 - **No secrets in git:** the cluster's passwords and URLs are in SSM Parameter Store, and External Secrets copies them into the cluster.
 - **Supply chain:** actions are pinned by commit, images by digest, and tools by version. Dependency updates wait 7 days, except security fixes. Images are scanned before they're pushed ([ADR 0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md)). The upstream Redis comes from ECR Public's mirror of the official images, not Docker Hub, and loads none of its bundled modules ([ADR 0153](../adr/0153-docker-official-images-from-ecr-public.md)).
 - **The database:** the validator answers players as a Postgres role that can only read; only its `migrate` Job connects as the tables' owner, and grants that role `SELECT`. CloudNativePG makes the role, and its password is random, made once by the chart and never in git or SSM ([ADR 0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md)).
-- **In the cluster:** services run non-root with a read-only root filesystem. [Six Kyverno policies](../../platform/policies/) report what breaks the golden path, one of them any new binding to `cluster-admin`, in every namespace. Two native admission policies refuse writes: one fences previews, one KEDA's operator.
+- **In the cluster:** services run non-root with a read-only root filesystem. [Six Kyverno policies](../../platform/policies/) check the golden path, one of them any new binding to `cluster-admin`, in every namespace. Two of them refuse a pod in the app namespace: an image by tag, or from outside our registries; the others report ([ADR 0162](../adr/0162-the-image-rules-enforce-and-fail-closed.md)). Two native admission policies refuse writes: one fences previews, one KEDA's operator.
 - **The game in public:** each client address has a limit on connection attempts, seats and rooms, counted in Redis so every game pod shares it. Redis refuses writes when full rather than drop a game ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)). The Ingress sends the game only its Socket.IO path, so its `/metrics` and probes stay private. In quick play, a room's vote counts one vote per client address and none from the address of the answer's author, so extra tabs can't decide it; the room keeps a salted hash of each seat's address, never the address ([ADR 0144](../adr/0144-quick-play-votes-count-once-per-address.md)).
 - **People and agents:** a command that changes infrastructure needs a person's decision ([ADR 0007](../adr/0007-infra-changes-by-human-approval.md)); the nightly teardown is the one that runs unattended. Agents run by `plat agents run` get no GitHub credential.
 
@@ -26,6 +26,7 @@ Who can change what, and what stops them.
 | No Actions cache | a job on a vendor's runner could poison what other runs restore | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
 | The validator reads as a read-only role | a bug or an injection in the code that serves players can't change or drop the word lists | [0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md) |
 | Kyverno audits first | a rule proves itself before it blocks | [0054](../adr/0054-policies-as-code-with-kyverno-audit-first.md) |
+| The image rules enforce, and fail closed | a pod by tag or from another registry is refused even when it bypasses git, and a Kyverno outage can't skip the check; three replicas keep that outage rare | [0162](../adr/0162-the-image-rules-enforce-and-fail-closed.md) |
 | No binding to `cluster-admin` but the platform's own | one binding would outrank every other guard; `make deploy` covers the namespaces Kyverno doesn't see | [0157](../adr/0157-no-binding-to-cluster-admin.md) |
 | Native admission fences | a hard boundary, with no webhook to fail open | [0086](../adr/0086-a-native-admission-fence-for-previews.md), [0105](../adr/0105-keda-operator-fenced-by-a-native-admission-policy.md) |
 | NetworkPolicies enforced in prod | what kind enforces, prod enforces too | [0108](../adr/0108-prod-enforces-networkpolicies-with-the-vpc-cni.md) |
@@ -38,7 +39,8 @@ Who can change what, and what stops them.
 | Failure | What happens | Runbook |
 |---|---|---|
 | CI can't assume its role | the push or plan step fails; running environments aren't affected | [CI and AWS: what it means](../runbooks/github-oidc.md#what-it-means) |
-| A pod in the app's namespace breaks a golden-path policy | it's admitted, reported and alerted on | [policy violations](../runbooks/policy-violations.md#policyviolation) |
+| A pod in the app's namespace breaks a golden-path policy | it's admitted, reported and alerted on; an image by tag or from another registry is refused instead | [policy violations](../runbooks/policy-violations.md#policyviolation) |
+| Kyverno's admission controller is down, all three replicas | no new or changed pod in the app namespace until one answers; running pods keep running, and every other namespace is untouched | [policy violations: Kyverno is down](../runbooks/policy-violations.md#kyverno-is-down) |
 | The validator's role is missing, can write, or has the wrong password | migrate stops before the rollout, or the new pods stay unready while the old ones serve | [validator: diagnose](../runbooks/validator.md#diagnose-first-5-minutes) |
 | A preview's chart writes outside its preview | the sync is refused | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
 | KEDA's operator writes what it shouldn't | the write is refused | [autoscaling: fix](../runbooks/autoscaling.md#fix) |
@@ -50,7 +52,7 @@ Who can change what, and what stops them.
 
 ## Limits
 
-- Kyverno's policies audit; none is enforced yet (#82).
+- Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule accepts any AWS account's ECR in eu-central-1, and kind's registry in every environment (#82).
 - The app's own namespace has no NetworkPolicy (#72).
 - Grafana's images (Grafana, Loki, Alloy) still come from Docker Hub without an account, through the NAT instance's one address (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).

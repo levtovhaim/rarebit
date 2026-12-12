@@ -568,6 +568,38 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   assert "$env/kyverno: its reports controller may get, list and watch every kind a background policy matches${uncovered:+ (not: $uncovered)}" \
     test -n "$bound" -a -n "$granted" -a -z "$uncovered"
 done
+# Kyverno's admission controller, now that two policies fail closed (ADR 0162): three replicas, Kyverno's minimum for
+# a highly available admission controller; a PodDisruptionBudget on them that keeps one serving through a drain and
+# never holds up one that isn't ready; no webhook forced to fail open over the policies' own choice; and its own
+# namespace and kube-system outside every webhook it registers, so its pods can always restart.
+# kyverno_pdbs <PDB specs, one JSON per line> <the admission controller's pod labels, JSON>: the budgets that select
+# those pods by exact labels, keep at least one available and always let an unready one go, one per line
+kyverno_pdbs() {
+  jq -c --argjson l "$2" 'select(.selector.matchExpressions == null and .selector.matchLabels != null and
+    (.selector.matchLabels | to_entries | all(.value == $l[.key]))) |
+    select((.minAvailable // 0) >= 1 and .maxUnavailable == null and .unhealthyPodEvictionPolicy == "AlwaysAllow")' <<<"$1"
+}
+# kyverno_excludes <the webhooks entry of Kyverno's ConfigMap, JSON>: its namespace selector leaves out both namespaces
+kyverno_excludes() {
+  jq -e '[.namespaceSelector.matchExpressions[]? | select(.key == "kubernetes.io/metadata.name" and .operator == "NotIn") |
+    .values[]] | (index("kyverno") != null and index("kube-system") != null)' <<<"$1"
+}
+for out in "$tmp"/addon_*_kyverno.yaml; do
+  [ -e "$out" ] || continue
+  env="${out#"$tmp"/addon_}"; env="${env%_kyverno.yaml}"
+  admission='select(.kind == "Deployment" and .metadata.name == "kyverno-admission-controller")'
+  assert "$env/kyverno: the admission controller runs 3 replicas or more" \
+    yq ea -e "[$admission | .spec.replicas >= 3] | [length == 1, all] | all" "$out"
+  pod_labels="$(yq ea -o=json -I0 "$admission | .spec.template.metadata.labels" "$out")"
+  pdbs="$(kyverno_pdbs "$(yq ea -o=json -I0 'select(.kind == "PodDisruptionBudget") | .spec' "$out")" "${pod_labels:-null}")"
+  assert "$env/kyverno: one PodDisruptionBudget keeps an admission controller serving and lets an unready one go (minAvailable, AlwaysAllow)" \
+    test -n "$pod_labels" -a "$(grep -c . <<<"$pdbs")" = 1
+  assert "$env/kyverno: no webhook is forced to fail open (--forceFailurePolicyIgnore=false on the admission controller)" \
+    yq ea -e "[$admission | .spec.template.spec.containers[] | select(.name == \"kyverno\") | .args[] |
+      select(test(\"^--forceFailurePolicyIgnore\"))] | join(\" \") == \"--forceFailurePolicyIgnore=false\"" "$out"
+  assert "$env/kyverno: its webhooks leave out its own namespace and kube-system" \
+    kyverno_excludes "$(yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "kyverno") | .data.webhooks' "$out")"
+done
 # KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
 # HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
 # read of the API server's client CA. Anything else of KEDA's there would land in the cluster's own namespace.
@@ -828,6 +860,111 @@ done
 assert "platform/policies: the call-out check read the expressions of every policy ($read_exprs files)" \
   test "$read_exprs" -gt 0 -a "$read_exprs" = "$(find "$policies" -maxdepth 1 -name '*.yaml' | wc -l)"
 assert "platform/policies: no call out of the object (http, resource, globalContext, imagedata)${calls:+ (in: $calls)}" test -z "$calls"
+# Deny and fail closed go together (ADR 0162). A ValidatingPolicy that denies has a webhook that fails closed, or a
+# Kyverno outage would skip it quietly; one that only audits fails open, so an outage never stops anything for a rule
+# that only reports. Each policy says which itself: Kyverno's default, Fail, would close the audits' webhooks too.
+# A denying policy matches pods in the app namespace and nothing else, so while Kyverno is down no other namespace's
+# pods wait for it: not Kyverno's own, not Argo CD's, not the operators'. The two image rules are the ones that deny.
+vpols=0 mismatched="" denying="" wide=""
+for f in "$policies"/*.yaml; do
+  [ "$(yq '.kind' "$f")" = ValidatingPolicy ] || continue
+  vpols=$((vpols + 1))
+  yq -e '((.spec.validationActions | join(",")) == "Deny" and .spec.failurePolicy == "Fail") or
+    ((.spec.validationActions | join(",")) == "Audit" and .spec.failurePolicy == "Ignore")' "$f" >/dev/null 2>&1 ||
+    mismatched+="$(basename "$f" .yaml) "
+  [ "$(yq '.spec.validationActions | join(",")' "$f")" = Deny ] || continue
+  denying+="$(basename "$f" .yaml) "
+  yq -e '(.spec.matchConstraints.namespaceSelector | keys | join(",")) == "matchLabels" and
+    (.spec.matchConstraints.namespaceSelector.matchLabels | to_entries | map(.key + "=" + .value) | join(",")) == "kubernetes.io/metadata.name=rarebit" and
+    .spec.matchConstraints.objectSelector == null and
+    ([.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + "/" + (.resources | join(","))] | unique | join(" ")) == "/pods"' \
+    "$f" >/dev/null 2>&1 || wide+="$(basename "$f" .yaml) "
+done
+assert "platform/policies: each ValidatingPolicy denies and fails closed, or audits and fails open ($vpols policies)${mismatched:+ (not: $mismatched)}" \
+  test "$vpols" -gt 0 -a -z "$mismatched"
+assert "platform/policies: the policies that deny are require-image-digest and restrict-image-registries (${denying:-none})" \
+  test "$denying" = "require-image-digest restrict-image-registries "
+assert "platform/policies: a policy that denies matches pods in the app namespace only${wide:+ (not: $wide)}" test -z "$wide"
+# The evidence for those two (ADR 0162): every image a pod in the app namespace would run, in each environment with
+# the policies, passes both rules as the policies write them. That's each service as Argo CD renders it there (kind's
+# own images as its bootstrap names them, from its local registry, deploy/kind/kind.sh), Postgres's image, and the
+# CloudNativePG operator's, which every Postgres pod runs as an init container. The rules are read from the policies,
+# not copied here: each is a list of i.matches('<regex>') and i.startsWith('<prefix>') terms joined by ||, and
+# anything else fails this check until it learns to read it. A regex that uses RE2 beyond what bash's =~ reads the
+# same way (a backslash before a letter, a (? group) fails it too.
+# image_terms <policy file>: the rule's terms, one per line: "matches <regex>" or "startsWith <prefix>"
+image_terms() {
+  local expr terms rest t n out sep="" k
+  [ "$(yq '.spec.validations | length' "$1")" = 1 ] || return 1
+  [ "$(yq '.spec.variables[] | select(.name == "images") | .expression' "$1" | tr -s ' \n' ' ' | sed 's/ $//')" = \
+    "object.spec.containers.map(c, c.image) + object.spec.?initContainers.orValue([]).map(c, c.image) + object.spec.?ephemeralContainers.orValue([]).map(c, c.image)" ] ||
+    return 1
+  expr="$(yq '.spec.validations[0].expression' "$1" | tr -d ' \n')"
+  terms="$(grep -oE "i[.](matches|startsWith)[(]'[^'\\\\]*([\\\\][\\\\][^'\\\\]*)*'[)]" <<<"$expr")" || return 1
+  n="$(grep -c . <<<"$terms")"
+  rest="$expr"
+  while IFS= read -r t; do rest="${rest/"$t"/}"; done <<<"$terms"
+  for ((k = 1; k < n; k++)); do sep+="||"; done
+  [ "$rest" = "variables.images.all(i,$sep)" ] || return 1
+  # CEL's '\\' is one backslash
+  out="$(sed -E "s/^i[.](matches|startsWith)[(]'(.*)'[)]\$/\1 \2/; s/[\\\\][\\\\]/\\\\/g" <<<"$terms")"
+  ! grep -qE '[\\][A-Za-z]|[(][?]' <<<"$out" || return 1
+  printf '%s\n' "$out"
+}
+# image_passes <image> <terms>: the image meets one of the terms, as CEL would read it
+image_passes() {
+  local how arg
+  while read -r how arg; do
+    case "$how" in
+      matches) [[ $1 =~ $arg ]] && return 0 ;;
+      startsWith) [[ $1 == "$arg"* ]] && return 0 ;;
+    esac
+  done <<<"$2"
+  return 1
+}
+image_refused() { ! image_passes "$@"; }
+# app_images <env>: every image a pod in the app namespace would run there, one per line
+app_images() {
+  local env=$1 svc
+  for svc in "${services[@]}"; do
+    if [ "$env" = kind ] && ours "$svc"; then
+      render "$svc" kind --set global.registry=localhost:5001 --set-string "image.tag=local-0000000@sha256:$zeros"
+    else
+      cat "$tmp/${env}_${svc}.yaml"
+    fi
+  done | yq ea -N '.. | select(tag == "!!map" and has("containers")) | ((.containers // []) + (.initContainers // []))[] | .image'
+  yq ea -N 'select(.kind == "Cluster") | .spec.imageName' "$tmp/folder_${env}_postgres.yaml"
+  yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[].env[]? | select(.name == "OPERATOR_IMAGE_NAME") | .value' \
+    "$tmp"/addon_"${env}"_*.yaml
+}
+enforced_envs=""
+for env in "${environments[@]}"; do
+  grep -lqx 'addon: policies' "$envs/$env"/platform/*.yaml 2>/dev/null && enforced_envs+="$env "
+done
+assert "the environments with the policies are kind and prod (${enforced_envs:-none})" test "$enforced_envs" = "kind prod "
+for pol in require-image-digest restrict-image-registries; do
+  terms="$(image_terms "$policies/$pol.yaml")"
+  assert "platform/policies/$pol.yaml: its rule is one list of i.matches and i.startsWith terms over every container's image" test -n "$terms"
+  # The reading must refuse what the policy refuses, or every image would pass it
+  assert "platform/policies/$pol.yaml: as read here, it refuses a tag-only image from Docker Hub" \
+    image_refused 'docker.io/library/redis:8.10.3' "$terms"
+  for env in $enforced_envs; do
+    images="$(app_images "$env" | sort -u)"
+    refused=""
+    while IFS= read -r img; do
+      [ -n "$img" ] || continue
+      image_passes "$img" "$terms" || refused+="$img "
+    done <<<"$images"
+    assert "$env: every image a pod in the app namespace runs passes $pol ($(grep -c . <<<"$images") images)${refused:+ (not: $refused)}" \
+      test -n "$terms" -a -z "$refused"
+  done
+done
+for env in $enforced_envs; do
+  images="$(app_images "$env" | sort -u)"
+  assert "$env: the app namespace's images include ours, Redis's, Postgres's and the CloudNativePG operator's" \
+    bash -c 'grep -qE "^([0-9]{12}[.]dkr|localhost:5001/)" <<<"$1" && grep -q redis <<<"$1" &&
+      grep -q "^ghcr.io/cloudnative-pg/postgresql:" <<<"$1" && grep -q "^ghcr.io/cloudnative-pg/cloudnative-pg:" <<<"$1"' _ "$images"
+done
 # The previews' fence (ADR 0086): refuses (Deny, and Fail when it can't decide), on preview namespaces, for what
 # Argo CD's controller writes, and checks all four rules. A typo in any of these would switch it off quietly.
 fence="$policies/preview-fence.yaml"

@@ -57,7 +57,7 @@ Prometheus ──rules (deploy/platform/alerts)──> Alertmanager ──> Slac
                                                     └──Watchdog, every 1-2 min──> heartbeat check (a Secret) ──email when it stops
 SSM /rarebit/global/alerting/* ──External Secrets (prod only)──> the two Secrets in monitoring
 KEDA ──sum(game_players_connected) from Prometheus──> HPA ──> game replicas (2 to 4 on kind, 2 to 6 in prod)
-Kyverno ──audit pods in rarebit, and bindings to cluster-admin in every namespace (ADR 0157)──> PolicyReports
+Kyverno ──check pods in rarebit (two image rules refuse, ADR 0162), and bindings to cluster-admin in every namespace (ADR 0157)──> PolicyReports
 Alloy ──pod logs of game, validator, migrate (Kubernetes API)──> Loki (24 h, its own volume) <──query── Grafana
 ```
 
@@ -71,7 +71,7 @@ The bootstrap installs only Argo CD, and writes what git can't hold onto the clu
 - **Autoscaling (ADR 0101):** KEDA scales the game on its players per pod, through a ScaledObject the shared chart renders when `autoscaling.enabled`; the Deployment then has no `replicas`, so Argo CD and the HPA never fight. KEDA's metrics server, which serves the HPA that metric through the cluster's external metrics API, runs two pods with a PodDisruptionBudget, so a node drain never takes the API down (ADR 0112). KEDA's operator may change only the CA of its own APIService and webhook, and write no Job: a native admission policy holds it to that (ADR 0105).
 - **Network policies (ADR 0108):** kind's network plugin and prod's VPC CNI both enforce NetworkPolicies. Prod gets twelve: Alertmanager's (Prometheus, its reloader and Grafana only), Loki's and Alloy's (ADR 0139), all ingress-only; Argo CD's eight, both ways (ADR 0160): nothing in the cluster reaches its UI and API server, which is reached only by port-forward, and its pods reach only DNS, each other, the Kubernetes API and public HTTPS; and the teardown trigger's, which admits nothing in and lets out only DNS and HTTPS. Nothing selects the app namespace's pods yet (#72), nor any pod the API server calls (webhooks, KEDA's metrics API).
 - **Sync accounts (ADR 0156):** Argo CD syncs each project as its own ServiceAccount, `argocd-sync-<project>`, never as its controller. Each account's role holds exactly the kinds its project deploys, so the API server, and not only Argo CD, keeps a project to them. The accounts come with Argo CD at each bootstrap.
-- **Policies (ADR 0054):** Kyverno checks the app namespace's pods against the golden path's rules in `platform/policies/`. It reports, it doesn't block, and the webhooks that check the app's resources fail open.
+- **Policies (ADRs 0054, 0162):** Kyverno checks the app namespace's pods against the golden path's rules in `platform/policies/`. Most rules report and don't block, and their webhooks fail open. The two image rules refuse a pod (an image by tag, or from outside our registries), and their webhook fails closed: while Kyverno is down, no new pod starts in `rarebit`, and every other namespace is untouched. Kyverno's admission controller runs three replicas with a PodDisruptionBudget.
 
 ## Delivery
 

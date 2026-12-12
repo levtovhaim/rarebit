@@ -1,5 +1,6 @@
-# Kyverno's new violations (docs/runbooks/policy-violations.md, ADRs 0054, 0100). The policies audit, they don't
-# block (ADR 0054): a resource that breaks one is admitted, and this alert is how anyone hears of it. Tested in
+# Kyverno's new violations (docs/runbooks/policy-violations.md, ADRs 0054, 0100, 0162). Most policies audit (ADR 0054):
+# a resource that breaks one is admitted, and this alert is how anyone hears of it. The two image rules deny (ADR
+# 0162): the pod is refused, and the alert says something tried to run one. Tested in
 # deploy/test/alerts/policies.test.yaml.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -39,5 +40,5 @@ spec:
             severity: warning
           annotations:
             summary: "A {{ $labels.resource_kind }} in {{ $labels.resource_namespace }} breaks policy {{ $labels.policy_name }}."
-            description: "Kyverno admitted it (the policies audit, ADR 0054); the PolicyReport in {{ $labels.resource_namespace }} names the resource and the message."
+            description: "If the policy audits, Kyverno admitted it and the PolicyReport in {{ $labels.resource_namespace }} names the resource and the message; if it denies (the image rules, ADR 0162), Kyverno refused it and the events of whatever made it say why."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/policy-violations.md#policyviolation
