@@ -148,6 +148,31 @@ describe("the Redis connections", () => {
     expect(s.reasons).toEqual([]);
   });
 
+  it("doesn't count a stall of the process between a command's call and its write", async () => {
+    vi.useRealTimers(); // a real stall: the event loop held by a busy loop
+    const s = setup({ ...REDIS_TIMING, commandTimeoutMs: 100, probeIntervalMs: 60_000 });
+    await s.conns.start();
+    // As node-redis: the command is written in an immediate its call schedules, and answered 5 ms later.
+    s.command.get = () => new Promise((resolve) => setImmediate(() => setTimeout(() => resolve("value"), 5)));
+    const reply = s.conns.command.get("k");
+    const end = Date.now() + 300;
+    while (Date.now() < end); // stalled for 3 deadlines before node-redis gets to write the command
+    expect(await reply).toBe("value");
+    expect(s.reasons).toEqual([]);
+    await s.conns.close();
+  });
+
+  it("gives each step of the probe its own deadline", async () => {
+    const s = await started();
+    const deliver = s.pub.publish;
+    // Each step answers within the deadline, the three together don't.
+    s.command.set = () => new Promise((resolve) => setTimeout(() => resolve("OK"), 700));
+    s.pub.publish = (channel, message) => new Promise((resolve) => setTimeout(() => resolve(deliver(channel, message)), 700));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(s.reasons).toEqual([]);
+    expect(s.conns.isUp()).toBe(true);
+  });
+
   it("replaces the three connections on a write a replica refused, once per set of connections", async () => {
     const s = await started();
     s.command.get = readOnly;

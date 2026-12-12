@@ -103,32 +103,43 @@ export interface RedisConnections {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /**
- * `p`, or RedisTimeoutError once `ms` pass first. A late outcome of `p` is dropped, never unhandled. After an
- * event-loop stall the timer can run before a reply already waiting in the socket is read (timers run before I/O),
- * so the timeout looks once more after I/O (setImmediate) before it counts.
+ * `p`, or RedisTimeoutError once `ms` pass first. A late outcome of `p` is dropped, never unhandled. Only time in
+ * which Redis could have answered counts, so a stall of the process itself (a garbage collection, a busy moment)
+ * doesn't fail a command Redis answers in time:
+ * - node-redis writes a command in an immediate it schedules when the command is called. The deadline starts in an
+ *   immediate scheduled after the call, so after that write: a stall between the call and the write doesn't count.
+ * - Timers run before I/O, so after a stall the timer can run before a reply already waiting in the socket is read.
+ *   The timeout looks once more after I/O (setImmediate) before it counts.
+ * Call it right after the call that issued the command, with nothing awaited in between.
  */
 function within<T>(ms: number, p: Promise<T>, onTimeout?: () => void): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    const timer = setTimeout(() => {
-      setImmediate(() => {
-        if (settled) return;
-        settled = true;
-        reject(new RedisTimeoutError(ms));
-        onTimeout?.();
-      });
-    }, ms);
+    let timer: NodeJS.Timeout | undefined;
+    const written = setImmediate(() => {
+      timer = setTimeout(() => {
+        setImmediate(() => {
+          if (settled) return;
+          settled = true;
+          reject(new RedisTimeoutError(ms));
+          onTimeout?.();
+        });
+      }, ms);
+    });
+    const done = () => {
+      settled = true;
+      clearImmediate(written);
+      clearTimeout(timer);
+    };
     p.then(
       (value) => {
         if (settled) return;
-        settled = true;
-        clearTimeout(timer);
+        done();
         resolve(value);
       },
       (err: unknown) => {
         if (settled) return;
-        settled = true;
-        clearTimeout(timer);
+        done();
         reject(err);
       },
     );
@@ -260,7 +271,8 @@ export function superviseRedis(raw: { command: Redis; sub: Redis; pub: Redis }, 
   /**
    * One check of the three connections: a write on the command connection (refused by a replica), then a message
    * from the publisher that this pod's subscriber must get back (no subscriber there: the two are on different
-   * servers). Each within commandTimeoutMs. Also finds connections stuck in their handshake. Other errors throw.
+   * servers). Each step within commandTimeoutMs of its own (one deadline over the three would count a stall of the
+   * process against all three round trips). Also finds connections stuck in their handshake. Other errors throw.
    */
   async function check(): Promise<Verdict> {
     const now = Date.now();
@@ -272,15 +284,11 @@ export function superviseRedis(raw: { command: Redis; sub: Redis; pub: Redis }, 
       echo = { seq, resolve };
     });
     try {
-      await within(
-        timing.commandTimeoutMs,
-        (async () => {
-          await raw.command.set(`rb:ready:${deps.podId}`, "1", { expiration: { type: "PX", value: 5000 } });
-          const receivers = await raw.pub.sendCommand(["PUBLISH", channel, seq]);
-          if (Number(receivers) === 0) throw new SplitError();
-          await echoed;
-        })(),
-      );
+      const ms = timing.commandTimeoutMs;
+      await within(ms, raw.command.set(`rb:ready:${deps.podId}`, "1", { expiration: { type: "PX", value: 5000 } }));
+      const receivers = await within(ms, raw.pub.sendCommand(["PUBLISH", channel, seq]));
+      if (Number(receivers) === 0) throw new SplitError();
+      await within(ms, echoed);
       return "ok";
     } catch (err) {
       if (isReadOnly(err)) return "readonly";
