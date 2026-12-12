@@ -167,9 +167,12 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 		_ = conn.Close(closeCtx)
 	}()
 
-	if cfg.ReaderRole != "" {
-		err := migrate.WaitForRole(ctx, conn, cfg.ReaderRole, roleWait, func(next time.Duration) {
-			log.Warn("the reader role doesn't exist yet; trying again", "role", cfg.ReaderRole, "in", next.String())
+	for _, role := range []string{cfg.ReaderRole, cfg.IngestRole} {
+		if role == "" {
+			continue
+		}
+		err := migrate.WaitForRole(ctx, conn, role, roleWait, func(next time.Duration) {
+			log.Warn("a role migrate grants doesn't exist yet; trying again", "role", role, "in", next.String())
 		})
 		if err != nil {
 			return err
@@ -191,6 +194,17 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 			return fmt.Errorf("grant the reader role: %w", err)
 		}
 	}
+	// The role the ingest service connects as inserts answers and nothing else (ADR 0168), and the answers'
+	// monthly partitions exist before its first row.
+	if cfg.IngestRole != "" {
+		if err := migrate.GrantWriter(ctx, conn, cfg.IngestRole); err != nil {
+			return fmt.Errorf("grant the ingest role: %w", err)
+		}
+	}
+	parts, err := migrate.MaintainPartitions(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("keep the answers' partitions: %w", err)
+	}
 	var load content.Result
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		load, err = content.Apply(ctx, tx, set)
@@ -200,6 +214,7 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 		return fmt.Errorf("load the word lists: %w", err)
 	}
 	log.Info("migrate done", "migrations_applied", applied, "content_changed", load.Changed, "reader_role", cfg.ReaderRole,
+		"ingest_role", cfg.IngestRole, "answer_partitions_created", parts.Created, "answer_partitions_dropped", parts.Dropped,
 		"key_version", content.ThisBuild().Key(), "key_sets_pruned", load.Pruned,
 		"categories", len(set.Categories), "words", set.Words, "content_sha256", set.SHA256)
 	return nil

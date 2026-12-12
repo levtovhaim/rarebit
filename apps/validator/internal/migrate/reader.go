@@ -35,7 +35,7 @@ func WaitForRole(ctx context.Context, conn rowQuerier, role string, wait time.Du
 			return nil
 		}
 		if time.Now().Add(roleWaitStep).After(deadline) {
-			return fmt.Errorf("the reader role %q doesn't exist after %s: the platform creates it (CloudNativePG's managed roles)", role, wait)
+			return fmt.Errorf("the role %q doesn't exist after %s: the platform creates it (CloudNativePG's managed roles)", role, wait)
 		}
 		onRetry(roleWaitStep)
 		t := time.NewTimer(roleWaitStep)

@@ -237,8 +237,9 @@ All keys start with `rb:`, with no per-environment prefix (environments get a Re
   | `verdict` | `valid`, `invalid`, `empty` or `blocked`; for an answer the room voted on, `accepted` or `rejected` |
   | `points` | the points it scored |
   | `at` | when the round's result was written, ISO 8601 |
+  | `key` | the validator's key the answer was scored with (ADR 0169): the normalized form ingest stores. Empty for a blocked or empty answer, for one scored while the validator was down, and for a round a game pod from before ADR 0169 scored. Never in what the players see. |
 
-  The stream's own entry ids are Redis's (time-based); `answer_id` is the one to deduplicate on. A stream key that refuses an entry (a key of another type) doesn't hold the round up: the result is written and `game_redis_errors_total` counts the refusal.
+  `apps/ingest/testdata/answer-event.json` is a sample entry, the contract with ingest: the game's tests check its fields and their order against what the game writes, and ingest's tests read it. The stream's own entry ids are Redis's (time-based); `answer_id` is the one to deduplicate on. A stream key that refuses an entry (a key of another type) doesn't hold the round up: the result is written and `game_redis_errors_total` counts the refusal.
 - **Rate limits:** one counter per limit and client address, `rb:limit:<limit>:<address>` (`src/limits.ts`), which expires with its window.
 - **Memory:** a room's keys expire `LOBBY_TTL_SECONDS` after its last change before the game starts and after it ends, `ROOM_TTL_SECONDS` during it; plus the stream and the rate-limit counters.
 
