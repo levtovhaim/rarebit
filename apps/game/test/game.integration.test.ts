@@ -137,6 +137,30 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(errors[0]).toContain("WRONGTYPE");
   });
 
+  // ADR 0163: a claim whose reply never came may have taken the lease anyway. Giving it back returns the room's real
+  // deadline, and touches nothing when the lease is another pod's.
+  it("gives back a lease the pod holds after a claim without a reply, and leaves another pod's alone", async () => {
+    const store = createStore(redis as unknown as Redis, { roomTtlSeconds: 60, lobbyTtlSeconds: 60, onError: () => {} });
+    await redis.set("rb:room:LEASE1", JSON.stringify({ code: "LEASE1", deadline: 1000 }));
+    await redis.zAdd("rb:deadlines", { score: 1000, value: "LEASE1" });
+    expect(await store.claim("LEASE1", "a", 15_000, 2000)).toBe(true);
+    expect(await redis.zScore("rb:deadlines", "LEASE1")).toBe(17_000);
+
+    await store.unclaim("LEASE1", "b");
+    expect(await redis.get("rb:lease:LEASE1")).toBe("a");
+    expect(await redis.zScore("rb:deadlines", "LEASE1")).toBe(17_000);
+
+    await store.unclaim("LEASE1", "a");
+    expect(await redis.get("rb:lease:LEASE1")).toBeNull();
+    expect(await redis.zScore("rb:deadlines", "LEASE1")).toBe(1000);
+
+    // A room that's gone meanwhile leaves the deadline set.
+    expect(await store.claim("LEASE1", "a", 15_000, 2000)).toBe(true);
+    await redis.del("rb:room:LEASE1");
+    await store.unclaim("LEASE1", "a");
+    expect(await redis.zScore("rb:deadlines", "LEASE1")).toBeNull();
+  });
+
   // ADR 0140: the canary's connections say { synthetic: true } in the handshake. Their game is played like any other,
   // across pods, and kept out of the answers stream, the players' counters and the active rooms.
   it("plays the synthetic canary's game like any other, and keeps it out of the players' figures", async () => {
