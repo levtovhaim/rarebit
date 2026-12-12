@@ -10,7 +10,7 @@
 Kyverno's admission controller checked a create or update against the golden path's policies and it failed one. What happened next depends on the policy:
 
 - **One that audits** (ADR 0054): the resource was admitted anyway, and this alert is how anyone hears of it.
-- **One of the two image rules**, `require-image-digest` and `restrict-image-registries` (ADR 0162): the pod was refused, so it never ran. Something tried to run an image by tag, or from outside our registries, in `rarebit`: see [A pod is refused](#a-pod-is-refused).
+- **One of the two image rules**, `require-image-digest` and `restrict-image-registries` (ADR 0162): the pod, or the Deployment, Job or other controller asking for it, was refused, so it never ran. Something tried to run an image by tag, or from outside our registries, in `rarebit`: see [A pod is refused](#a-pod-is-refused). Everything in git passes both rules (`make deploy`), so in prod a `restrict-image-registries` refusal means someone ran something by hand: treat it as a security event first, like a `cluster-admin` binding.
 
 Two kinds of rule:
 
@@ -27,18 +27,21 @@ Kyverno creates a policy's fail count with its first failure, already at 1, and 
 
 ### A pod is refused
 
-A Deployment, a Job or the Postgres operator asked for a pod in `rarebit` whose image breaks an image rule, and Kyverno refused it: the pod doesn't exist, so no PolicyReport names it. Whatever made it records why, with the policy's message:
+Something asked for a pod in `rarebit` whose image breaks an image rule, and Kyverno refused it: the object doesn't exist, so no PolicyReport names it. Kyverno checks the pod controllers' templates too (Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs), so the refusal lands where the image was written:
 
-```bash
-kubectl -n rarebit get events --field-selector reason=FailedCreate
-kubectl -n rarebit describe replicaset <name>   # or the Job; a rollout stays at its old pods meanwhile
-```
+- **From git, through Argo CD:** the Application's sync fails with the policy's message (`kubectl -n argocd get application <name> -o yaml | yq '.status.operationState.message'`). It can't come from main: `make deploy` checks every image against both rules.
+- **A controller's own pod** (the Postgres operator's, or a ReplicaSet created before the rule): its events say why, and a rollout stays at its old pods meanwhile.
+  ```bash
+  kubectl -n rarebit get events --field-selector reason=FailedCreate
+  kubectl -n rarebit describe replicaset <name>   # or the Job
+  ```
+- **By hand** (`kubectl run`, `kubectl set image`, a manifest applied directly): the message comes back at once.
 
-The running pods keep running; only the new ones wait. A pod started by hand (`kubectl run`) gets the message back at once.
+The running pods keep running; only the new ones wait.
 
 ### Kyverno is down
 
-All three of Kyverno's admission controller replicas are gone or don't answer. The two image rules' webhook fails closed (ADR 0162), so the API server refuses every new or changed pod in `rarebit`: a rollout, a restart, a scale-up, the migrate Job, a Postgres pod. The message names the webhook and a connection error, `failed calling webhook "vpol.validate.kyverno.svc-fail-finegrained-…"`. Running pods keep running, and every other namespace is untouched: the two image rules match `rarebit` only, the other policies fail open, and Kyverno's own namespace is outside every webhook, so its pods can always start.
+All three of Kyverno's admission controller replicas are gone or don't answer. The two image rules' webhook fails closed (ADR 0162), so the API server refuses every new or changed pod in `rarebit`, and every write of a Deployment, ReplicaSet, StatefulSet, Job or CronJob there: a rollout, a restart, a scale-up, the migrate Job, a Postgres pod, an Argo CD sync of a service. The message names the webhook and a connection error, `failed calling webhook "vpol.validate.kyverno.svc-fail"`. Running pods keep running, and every other namespace is untouched: that webhook matches `rarebit` only, the other policies fail open, and Kyverno's own namespace and `kube-system` are outside every webhook, so Kyverno's pods can always start.
 
 1. Why it's down (read-only):
    ```bash

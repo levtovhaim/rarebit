@@ -57,7 +57,7 @@ Within a minute of a game: `{app="game"}` shows its lines, each once; `{app="web
 2. `kubectl -n logging get pods,pvc`: `loki-0` 1/1, `alloy-…` 2/2, the claim Bound (2Gi).
 3. `make kind-smoke` (or the bots in prod), then in Grafana `{app="game"}` and `{app="validator"}` show the game's lines; `sum(count_over_time({app="game"} |= "listening" [1h]))` equals the number of game pods started in that hour (each line once).
 4. `{app="web"}` and `{namespace=~".+", namespace!="rarebit"}` return nothing.
-5. The NetworkPolicy, from a pod that isn't let in (state-changing in `rarebit`, rule 2: a human runs it): `kubectl -n rarebit run np-check --rm -i --restart=Never --image=busybox@sha256:<digest> -- wget -qO- -T 3 http://loki.logging.svc.cluster.local:3100/ready` times out, while Grafana's **Save & test** passes.
+5. The NetworkPolicy, from a pod that isn't let in (state-changing, rule 2: a human runs it): `kubectl -n default run np-check --rm -i --restart=Never --image=busybox@sha256:<digest> -- wget -qO- -T 3 http://loki.logging.svc.cluster.local:3100/ready` times out, while Grafana's **Save & test** passes. In `default`, not `rarebit`: the image rules refuse Docker Hub's images there (ADR 0162), and Loki lets in only Alloy and Grafana from any namespace.
 6. Prometheus has both targets up: `up{namespace="logging"}` is 1 for Loki and Alloy.
 7. Prod: `platform/env.sh down` prints the step "The logs and their volume" and goes on; the leak check finds no volume.
 

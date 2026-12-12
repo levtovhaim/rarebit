@@ -10,7 +10,7 @@
 - **The two image rules are the first candidates.** `require-image-digest` and `restrict-image-registries` match pods in `rarebit`. The chart's schema and `make deploy` already hold every image in git to both, so Enforce only stops what bypasses git: a `kubectl run`, a `kubectl set image` on a pod, a chart applied by hand.
 - **Their reports are clean:**
   - prod's PolicyReports read 110 pass and 0 fail on 2026-12-11 at about 13:50Z, after #402 let Redis come from ECR Public;
-  - kind's read 0 fail after a `make kind-up` from zero on this change (below).
+  - kind's read 98 pass and 0 fail on 2026-12-12, after a `make kind-up` from zero on this change, with both rules denying: every Application Synced and Healthy, and every pod in `rarebit` passing both.
 - **Kyverno's resource webhooks are forced to fail open** (`features.forceFailurePolicyIgnore`, ADR 0054). That overrides every policy: a policy on Deny would be skipped, without a word, whenever Kyverno is down or slow. Each ValidatingPolicy has its own `failurePolicy`, and its default is `Fail`.
 - **Kyverno's admission controller runs one replica.** Every replica answers webhook calls; one of them, the leader, also writes the webhook configurations and certificates. Kyverno's documentation gives three as the minimum for a highly available admission controller.
 - **Argo CD syncs Kyverno, the policies and the services in parallel** (ADR 0051). They converge by retrying: no add-on waits for another. So on a fresh cluster, `rarebit`'s pods may be created before Kyverno exists, while it starts, or after.
@@ -24,7 +24,8 @@
 
 **Nothing outside `rarebit` waits for Kyverno.**
 
-- The two rules match pods in `rarebit` and nothing else (a namespace selector on its name). Kyverno puts each policy's selector on its webhook, so the API server never asks Kyverno about another namespace's pods: not Argo CD's, the operators', CoreDNS's or Karpenter's.
+- The two rules match pods in `rarebit` and nothing else (a namespace selector on its name). Kyverno registers every policy that fails closed on one webhook, `vpol.validate.kyverno.svc-fail`, and puts their namespace selector on it (read on kind: `kubernetes.io/metadata.name: rarebit`, with `kube-system` and `kyverno` left out). So the API server never asks Kyverno about another namespace's objects: not Argo CD's, the operators', CoreDNS's or Karpenter's. Because the webhook is shared, a third policy that fails closed, with another selector, would change what it covers; `make deploy` keeps the set to these two.
+- Kyverno also generates each rule for the pod controllers (Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs: the same webhook lists them). A Deployment in `rarebit` whose template breaks a rule is refused at its own write, so Argo CD's sync shows the message instead of a ReplicaSet failing quietly. While Kyverno is down, those writes in `rarebit` are refused too, and Argo CD retries them.
 - Kyverno's own namespace and `kube-system` are outside every webhook Kyverno registers (`config.excludeKyvernoNamespace`, and the chart's default selector). Kyverno's pods can always start, whatever a policy says, so an outage can end on its own.
 
 **Three replicas of the admission controller, with a PodDisruptionBudget.**
@@ -33,6 +34,7 @@
 - `minAvailable: 1`: a drain or a Karpenter consolidation keeps one replica serving. Not `maxUnavailable: 1`: in the teardown, the nodes go away and evicted replicas may have nowhere to start, and a budget that waits for them would hold each drain until Karpenter's 10-minute limit.
 - `unhealthyPodEvictionPolicy: AlwaysAllow`: a replica that isn't ready never holds up a drain.
 - The background, reports and cleanup controllers stay at one replica: they don't answer webhooks.
+- Seen on kind (2026-12-12): with the host's CPU saturated, the API server answered slowly, and every controller that holds a leader lease restarted again and again, Kubernetes' own scheduler and controller manager included. Two of the three admission replicas restarted at different moments; the third answered throughout, and no request in `rarebit` failed on the webhook. With one replica, each of those restarts would have refused `rarebit`'s pods for as long as it took.
 
 **Why nothing deadlocks:**
 
@@ -45,8 +47,8 @@
 
 **`make deploy` holds all of this** (`deploy/test/render.sh`):
 
-- every ValidatingPolicy is either Deny with Fail, or Audit with Ignore;
-- the policies that deny are exactly the two image rules, and each matches pods in `rarebit` only;
+- every ValidatingPolicy is alone in its file, and is either Deny with Fail, or Audit with Ignore;
+- the policies that deny are exactly the two image rules, and each matches pods in `rarebit` only, with nothing else in its spec that could switch it off or narrow it at admission (a match condition, an exclusion, admission evaluation turned off);
 - in each environment, Kyverno's admission controller has three replicas or more, the budget above, `--forceFailurePolicyIgnore=false`, and both namespaces outside its webhooks;
 - every image a pod in `rarebit` would run, in each environment with the policies, passes both rules as the policies write them. That is each service as Argo CD renders it there (kind's images from its local registry), Postgres's image, and the CloudNativePG operator's image, which every Postgres pod runs as an init container. The check reads each rule's `i.matches` and `i.startsWith` terms from the policy, and fails on any rule it can't read that way.
 
@@ -64,17 +66,17 @@
 ## Consequences
 
 - **Good:**
-  - An image by tag, or from another registry, can't run in `rarebit`, even when it bypasses git.
+  - An image by tag, or from another registry, can't run in `rarebit` as a pod's container or init container, even when it bypasses git (an ephemeral container still can: below).
   - A Kyverno outage can't skip the two rules.
   - The other policies behave as before.
 - **Bad / risks:**
   - **While all three replicas are down, no new or changed pod starts in `rarebit`:** a rollout, a restart, a KEDA scale-up, the migrate Job, a Postgres pod, or a label the operator changes on one. Running pods keep running. After Kyverno is back, a ReplicaSet's backoff can delay its pods by a few minutes (runbook: Kyverno is down).
   - **Every pod create and update in `rarebit` waits on a webhook call,** up to Kyverno's 10-second timeout.
-  - **`kubectl debug` isn't refused:** an ephemeral container goes through a subresource Kyverno can't check at admission. The background scan reports it, as before.
-  - **A refused pod leaves no PolicyReport,** since it never existed: its controller's events say why. The `PolicyViolation` alert still fires, since Kyverno counts the failed admission.
+  - **`kubectl debug` isn't refused:** it adds an ephemeral container through the `pods/ephemeralcontainers` subresource, which the two rules don't match (they list `pods`). The background scan reports it, as before. Once a pod has one with a refused image, Kyverno refuses every later update of that pod, its labels included, until the pod is replaced. Matching the subresource too is a follow-up (#433).
+  - **A refused pod leaves no PolicyReport,** since it never existed: its controller's events say why. The `PolicyViolation` alert still fires, since Kyverno counts the failed admission (seen on kind: refused server-side dry runs counted, and the alert fired within 75 seconds).
   - **Cost:** two more replicas request 100m CPU and 256 MiB in all (50m and 128 MiB each, a 384 MiB limit).
 - **Follow-ups:**
-  - the registry rule's per-environment list (the account's ECR only, and kind's registry only on kind), and one namespace for PolicyExceptions (#433);
+  - the registry rule's per-environment list (the account's ECR only, its main repositories only, and kind's registry only on kind), one namespace for PolicyExceptions, and the two rules on `pods/ephemeralcontainers` (#433);
   - the next policies to Enforce, one at a time, each with its own `failurePolicy` (#82);
   - a native or generated ValidatingAdmissionPolicy, tried on kind, for the rules that enforce.
 

@@ -865,9 +865,12 @@ assert "platform/policies: no call out of the object (http, resource, globalCont
 # that only reports. Each policy says which itself: Kyverno's default, Fail, would close the audits' webhooks too.
 # A denying policy matches pods in the app namespace and nothing else, so while Kyverno is down no other namespace's
 # pods wait for it: not Kyverno's own, not Argo CD's, not the operators'. The two image rules are the ones that deny.
-vpols=0 mismatched="" denying="" wide=""
+# A ValidatingPolicy is alone in its file, so the checks below read every one: a second document would escape them.
+vpols=0 mismatched="" denying="" wide="" loose="" shared=""
 for f in "$policies"/*.yaml; do
-  [ "$(yq '.kind' "$f")" = ValidatingPolicy ] || continue
+  kinds="$(yq ea -N '.kind' "$f")"
+  grep -qx ValidatingPolicy <<<"$kinds" || continue
+  [ "$kinds" = ValidatingPolicy ] || shared+="$(basename "$f" .yaml) "
   vpols=$((vpols + 1))
   yq -e '((.spec.validationActions | join(",")) == "Deny" and .spec.failurePolicy == "Fail") or
     ((.spec.validationActions | join(",")) == "Audit" and .spec.failurePolicy == "Ignore")' "$f" >/dev/null 2>&1 ||
@@ -879,9 +882,22 @@ for f in "$policies"/*.yaml; do
     .spec.matchConstraints.objectSelector == null and
     ([.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + "/" + (.resources | join(","))] | unique | join(" ")) == "/pods"' \
     "$f" >/dev/null 2>&1 || wide+="$(basename "$f" .yaml) "
+  # Nothing else in its spec: each of these would switch the rule off at admission, or narrow it, without changing
+  # the lines above (evaluation.admission.enabled false, a matchCondition, an excludeResourceRules, matchPolicy).
+  yq -e '(.spec | keys | sort | join(",")) == "evaluation,failurePolicy,matchConstraints,validationActions,validations,variables" and
+    (.spec.evaluation | keys | join(",")) == "background" and (.spec.evaluation.background | keys | join(",")) == "enabled" and
+    (.spec.matchConstraints | keys | sort | join(",")) == "namespaceSelector,resourceRules" and
+    (.spec.matchConstraints.resourceRules | length) == 1 and
+    (.spec.matchConstraints.resourceRules[0] | keys | sort | join(",")) == "apiGroups,apiVersions,operations,resources" and
+    (.spec.matchConstraints.resourceRules[0].apiVersions | join(",")) == "v1" and
+    (.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"' \
+    "$f" >/dev/null 2>&1 || loose+="$(basename "$f" .yaml) "
 done
+assert "platform/policies: each ValidatingPolicy is alone in its file${shared:+ (not: $shared)}" test -z "$shared"
 assert "platform/policies: each ValidatingPolicy denies and fails closed, or audits and fails open ($vpols policies)${mismatched:+ (not: $mismatched)}" \
   test "$vpols" -gt 0 -a -z "$mismatched"
+assert "platform/policies: a policy that denies has nothing in its spec that turns it off or narrows it at admission${loose:+ (not: $loose)}" \
+  test -z "$loose"
 assert "platform/policies: the policies that deny are require-image-digest and restrict-image-registries (${denying:-none})" \
   test "$denying" = "require-image-digest restrict-image-registries "
 assert "platform/policies: a policy that denies matches pods in the app namespace only${wide:+ (not: $wide)}" test -z "$wide"
