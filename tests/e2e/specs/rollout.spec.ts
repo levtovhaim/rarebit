@@ -36,18 +36,12 @@ async function nextLoadMissesItsScript(page: Page): Promise<{ loads: () => numbe
 
 test("a page whose script a pod doesn't have says so, reloads itself and plays", async ({ page }) => {
   const mix = await nextLoadMissesItsScript(page);
-  // The page's own reload is held until the notice has been checked, so the check doesn't race its 1 s wait.
-  let release = () => {};
-  const held = new Promise<void>((resolve) => (release = resolve));
-  let pageRequests = 0;
-  await page.route(
-    (url) => url.pathname === "/",
-    async (route) => {
-      pageRequests += 1;
-      if (pageRequests === 2) await held;
-      await route.continue();
-    },
-  );
+  // The page's clock is held from its first script on, so recover.js's 1 s wait can't run out while the notice
+  // is checked, however slow the machine. Holding the reload's request instead left a navigation pending, and
+  // Playwright waits for a pending navigation before it looks for an element: on a loaded machine whose checks
+  // took over a second, each side waited for the other until the check timed out (#424).
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
 
   await loadPage(page, "/");
   const notice = page.locator("#recover");
@@ -55,8 +49,9 @@ test("a page whose script a pod doesn't have says so, reloads itself and plays",
   // What it renders, its hidden parts left out: the one message, and no button.
   await expect(notice).toHaveText("המשחק מתעדכן לגרסה חדשה. הדף ייטען מחדש בעוד רגע.", { useInnerText: true });
   await expect(page.getByRole("button", { name: "טעינה מחדש" })).toBeHidden();
+  expect(mix.loads(), "no reload while the clock is held").toBe(1);
+  await page.clock.resume();
   await expect.poll(() => mix.loads(), { message: "the page reloads by itself" }).toBe(2);
-  release();
 
   await expect(page.getByRole("button", { name: /^פתיחת חדר/ })).toBeEnabled();
   await expect(notice).toBeHidden();
