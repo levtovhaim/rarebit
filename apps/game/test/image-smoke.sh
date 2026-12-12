@@ -6,9 +6,14 @@
 #
 #   bash image-smoke.sh <image> <redis-image>      (make game-image-smoke)
 #
+# READY_SECONDS (default 60) is how long Redis and the server may take to turn ready.
 # Needs Docker, curl, and Node with apps/game's dev dependencies installed (make game), for the
 # Socket.IO client. Leaves no containers or networks behind.
 set -euo pipefail
+# A command that fails outside a check stops the script (set -e): say where, rather than exit without a word (a
+# curl whose connection was reset exits 56). Quiet where a failure is expected (set +e).
+on_err() { local code=$?; [[ $- != *e* ]] || echo "FAIL: line $1 exited $code" >&2; }
+trap 'on_err $LINENO' ERR
 
 usage="usage: bash image-smoke.sh <image> <redis-image>"
 image="${1:?$usage}"
@@ -30,6 +35,40 @@ fail() {
 }
 pass() { echo "ok    $*"; }
 logs() { docker logs "${id}-serve" 2>&1 | tail -n 5; }
+
+# Waits have a time limit, not a count of tries: on a busy machine each try takes longer, and a container can take
+# many times its usual start-up time.
+ready_seconds="${READY_SECONDS:-60}"
+[[ $ready_seconds =~ ^[1-9][0-9]*$ ]] || fail "READY_SECONDS must be a whole number of seconds: $ready_seconds"
+last="" # what the last try saw, for the message when a wait fails
+# wait_until <container> <what> <command...>: runs the command until it succeeds. Fails, with <what> and the
+# container's last log lines, as soon as the container stops, or when the time is up.
+wait_until() {
+  local container="$1" what="$2" deadline=$((SECONDS + ready_seconds))
+  shift 2
+  last=""
+  until "$@"; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = true ] ||
+      fail "$container stopped before $what${last:+ ($last)}: $(docker logs "$container" 2>&1 | tail -n 5)"
+    [ "$SECONDS" -lt "$deadline" ] ||
+      fail "no $what within $ready_seconds s${last:+ ($last)}; READY_SECONDS sets the limit: $(docker logs "$container" 2>&1 | tail -n 5)"
+    sleep 0.5
+  done
+}
+# answers_200 <url>: one try. A connection refused or reset while the server starts is a miss, not an error.
+answers_200() {
+  local code rc=0
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$1")" || rc=$?
+  case "$rc" in
+    0) last="last try: HTTP $code" ;;
+    7) last="last try: connection refused" ;;
+    28) last="last try: no answer in 2 s" ;;
+    52 | 56) last="last try: connection closed or reset" ;;
+    *) last="last try: curl exit $rc" ;;
+  esac
+  [ "$code" = 200 ]
+}
+redis_pong() { grep -q PONG <<<"$(docker exec "${id}-redis" redis-cli ping 2>/dev/null)"; }
 
 [ -d "$here/../node_modules/socket.io-client" ] || fail "apps/game/node_modules is missing: run make game first"
 
@@ -82,7 +121,7 @@ pass "a bad config exits 1, naming the setting and not its value"
 # A throwaway Redis on a private network.
 docker network create "$id" >/dev/null
 docker run -d --name "${id}-redis" --network "$id" "$redis" >/dev/null
-for _ in $(seq 30); do docker exec "${id}-redis" redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
+wait_until "${id}-redis" "PONG from Redis" redis_pong
 
 # Serve: ready, the endpoints, one game action, then SIGTERM.
 docker run -d --name "${id}-serve" "${hardened[@]}" --network "$id" -p 127.0.0.1::8080 \
@@ -90,13 +129,8 @@ docker run -d --name "${id}-serve" "${hardened[@]}" --network "$id" -p 127.0.0.1
   -e TRUSTED_PROXY_HOPS=0 -e DRAIN_DELAY_SECONDS=1 "$image" >/dev/null
 port="$(docker port "${id}-serve" 8080/tcp | head -n1 | sed 's/.*://')"
 api="http://127.0.0.1:$port"
-for _ in $(seq 40); do
-  [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$api/readyz")" = 200 ] && break
-  sleep 0.25
-done
-code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$api/readyz")"
-[ "$code" = 200 ] || fail "/readyz returned $code, never 200: $(logs)"
-[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$api/healthz")" = 200 ] || fail "/healthz isn't 200"
+wait_until "${id}-serve" "200 from /readyz" answers_200 "$api/readyz"
+answers_200 "$api/healthz" || fail "/healthz isn't 200 ($last)"
 pass "ready (a write to Redis succeeds) and live"
 settings="$(docker logs "${id}-serve" 2>&1 | grep -c '"msg":"settings"' || true)"
 [ "$settings" = 1 ] || fail "expected one settings line at startup, got $settings: $(logs)"

@@ -6,8 +6,13 @@
 #
 #   bash image-smoke.sh <image>      (make bots-image-smoke)
 #
+# READY_SECONDS (default 60) is how long the bots may take to start.
 # Needs Docker. Leaves no containers behind.
 set -euo pipefail
+# A command that fails outside a check stops the script (set -e): say where, rather than exit without a word.
+# Quiet where a failure is expected (set +e).
+on_err() { local code=$?; [[ $- != *e* ]] || echo "FAIL: line $1 exited $code" >&2; }
+trap 'on_err $LINENO' ERR
 
 image="${1:?usage: bash image-smoke.sh <image>}"
 max_mb="${MAX_IMAGE_MB:-200}" # unpacked
@@ -31,6 +36,27 @@ run() { # runs the image, hardened; prints its output and returns its exit code
   docker run --rm "${hardened[@]}" "$@" 2>&1 || code=$?
   return "$code"
 }
+
+# Waits have a time limit, not a count of tries: on a busy machine a container can take many times its usual
+# start-up time.
+ready_seconds="${READY_SECONDS:-60}"
+[[ $ready_seconds =~ ^[1-9][0-9]*$ ]] || fail "READY_SECONDS must be a whole number of seconds: $ready_seconds"
+# wait_until <container> <what> <command...>: runs the command until it succeeds. Fails, with <what> and the
+# container's last log lines, as soon as the container stops, or when the time is up.
+wait_until() {
+  local container="$1" what="$2" deadline=$((SECONDS + ready_seconds))
+  shift 2
+  until "$@"; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = true ] ||
+      fail "$container stopped before $what: $(docker logs "$container" 2>&1 | tail -n 5)"
+    [ "$SECONDS" -lt "$deadline" ] ||
+      fail "no $what within $ready_seconds s; READY_SECONDS sets the limit: $(docker logs "$container" 2>&1 | tail -n 5)"
+    sleep 0.5
+  done
+}
+# logs_have <container> <text>: whether the container has logged the text (not grep -q on a pipe, which can end
+# docker logs early with SIGPIPE: a failure under pipefail).
+logs_have() { grep -qF -- "$2" <<<"$(docker logs "$1" 2>&1)"; }
 
 # The image itself.
 user="$(docker image inspect -f '{{.Config.User}}' "$image")"
@@ -89,9 +115,11 @@ grep -q "can't read the word lists" <<<"$out" || fail "no word-list error in: $o
 pass "without the word lists: exit 2, \"can't read the word lists\""
 
 # SIGTERM: one process, node itself; it stops starting games, prints its summary and exits on its
-# own, well before docker stop's grace period would kill it (exit 137).
+# own, well before docker stop's grace period would kill it (exit 137). The signal goes once the bots
+# log "starting", which comes after their signal handlers are in place: on a busy machine a fixed pause
+# could send it before, when node would die of it.
 docker run -d --name "${id}-stop" "${hardened[@]}" "$image" observe --url "$nowhere" --duration 600 >/dev/null
-sleep 2
+wait_until "${id}-stop" '"starting" in its log' logs_have "${id}-stop" '"msg":"starting"'
 procs="$(docker top "${id}-stop" -o pid,args | tail -n +2)"
 if [ "$(wc -l <<<"$procs")" != 1 ] || ! grep -q node <<<"$procs"; then
   fail "not a single node process: $procs"
