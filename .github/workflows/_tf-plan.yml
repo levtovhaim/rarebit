@@ -201,6 +201,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: |
             .mise.toml
+            mise.lock
             .github/actions/mise-tools
 
       - name: Install infracost
