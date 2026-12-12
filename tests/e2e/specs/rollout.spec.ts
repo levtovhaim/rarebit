@@ -62,6 +62,9 @@ test("a page whose script a pod doesn't have says so, reloads itself and plays",
   await expect(notice).toBeHidden();
   expect(mix.missing(), "the script was missing on the first load").toBeGreaterThan(0);
   expect(mix.loads(), "one reload of its own").toBe(2);
+  // recover.js ends the run in the page's load event, and the page is in use before that event: it waits for
+  // the page's fonts too, which can still be arriving once the WebSocket is up and the button enabled (#424).
+  await page.waitForLoadState("load");
   expect(await page.evaluate(() => sessionStorage.getItem("rarebit.recover")), "a load that succeeds ends the run").toBeNull();
 });
 
