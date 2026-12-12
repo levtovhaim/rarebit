@@ -1,3 +1,3 @@
-# Promoted by CI (ci/promote.sh, ADR 0084): web, built from 5887d27a5b7410a4539e91718e48933c2520371e.
+# Promoted by CI (ci/promote.sh, ADR 0084): web, built from 9120dc9929cc0d8879851341e6b6f337aacee9c7.
 image:
-  tag: main-5887d27@sha256:9e97c11fad6413b3307148750ec48bbfdcd577c769e9d32b34646d5628015185
+  tag: main-9120dc9@sha256:c6e8224dce1dc01fb00d87419f2680cd9e29f8620bbc5ca00f01969f5884e1b4
