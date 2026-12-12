@@ -14,8 +14,10 @@ name: _make
 #         targets: native
 #
 # The tools come from .github/actions/mise-tools: mise, checked against its release's SHA-256, installs
-# only the tools named in `tools`, into the job's temporary directory, and only their directories go on PATH: no mise shims,
-# and nothing from .mise.toml's [env] (AWS_PROFILE and the Terragrunt settings are for people's
+# only the tools named in `tools`, each from its mise.lock entry (MISE_LOCKED=1: a tool or platform the
+# lock doesn't hold fails the job, ADR 0164), into the job's temporary directory, and only their
+# directories go on PATH: no mise shims, and nothing from .mise.toml's [env] (AWS_PROFILE and the
+# Terragrunt settings are for people's
 # machines; a shim would set them for every tool it runs). Nothing is restored from the Actions cache:
 # a job on a vendor runner can write cache entries whatever this file says, so no job reads one (ADR
 # 0044). This workflow never gets id-token: write; a job that takes an AWS role has its own workflow.

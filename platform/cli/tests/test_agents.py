@@ -392,10 +392,15 @@ def test_protected_paths():
               "deploy/charts/service/values.schema.json", "deploy/test/render.sh", "deploy/kind/kind.sh",
               "catalog/game.yaml",
               # the dashboards' exception is that folder only, not a name that starts the same way
-              "deploy/platform/dashboards-other/x.yaml"):
+              "deploy/platform/dashboards-other/x.yaml",
+              # the lock CI installs from, its sidecars, and every other config or lock file mise reads (ADR 0164)
+              "mise.lock", ".mise/locks/pipx-yamllint/1.38.0/uv.lock", "mise.local.toml", ".mise.local.toml",
+              "mise.local.lock", ".mise.local.lock", "mise.ci.toml", "mise.ci.lock", ".miserc.toml",
+              ".miserc.ci.toml", ".tool-versions", ".config/mise.toml", ".config/mise/config.toml",
+              "mise/config.toml"):
         assert agents.protected(p), p
     for p in ("apps/game/src/metrics.ts", "data/categories/fruit.json", "deploy/platform/dashboards/game-overview.yaml",
-              "deploy/previews.md",
+              "deploy/previews.md", "docs/adr/0164-ci-installs-tools-only-from-mise-lock.md",
               "docs/runbooks/validator.md", "native/hebrew-normalize/tests/normalize_test.cpp", "apps/game/README.md"):
         assert not agents.protected(p), p
 
