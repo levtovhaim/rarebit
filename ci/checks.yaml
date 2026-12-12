@@ -98,3 +98,5 @@ checks:
     - tests/fake-game/
     - apps/web/ # the fake serves the built UI
     - data/categories/ # the fake checks answers against the word lists, and the tests answer from them
+  ingest:
+    - apps/ingest/ # made by plat new-service (ADR 0102)

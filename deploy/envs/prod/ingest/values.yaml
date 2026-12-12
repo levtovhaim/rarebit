@@ -1,0 +1,4 @@
+# Prometheus scrapes /metrics here (kube-prometheus-stack in prod too, ADR 0053). The image's pin,
+# image-tags.yaml, is CI's promotion's to write (ADR 0084), from the first main build that pushes it.
+serviceMonitor:
+  enabled: true

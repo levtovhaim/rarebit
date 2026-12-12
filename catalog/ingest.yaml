@@ -1,0 +1,21 @@
+# Service catalog entry (catalog/README.md), made by plat new-service (ADR 0102).
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: ingest
+  description: "Reads the game's scored answers from the Redis stream and stores them in Postgres, anonymous, for the rarity job."
+  labels:
+    tier: "3"
+  links:
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md
+      title: Runbook
+    - url: https://github.com/levtovhaim/rarebit/blob/main/apps/ingest/README.md
+      title: README
+spec:
+  type: service
+  lifecycle: experimental
+  owner: user:haimlevtov
+  system: rarebit
+  dependsOn: []
+# SLOs: none yet. Its indicators would be ingest_http_requests_total and
+# ingest_http_request_duration_seconds (catalog/README.md → SLOs).

@@ -203,6 +203,20 @@ validator-image-smoke: validator-image ## Run the image non-root and read-only a
 # The services plat new-service made (ADR 0102): <name>, <name>-image and <name>-image-smoke for each, written
 # here, where the Makefile's code owners review them, never in a file under apps/.
 
+# ingest, made by plat new-service (ADR 0102)
+.PHONY: ingest ingest-image ingest-image-smoke
+INGEST_IMAGE ?= rarebit-ingest:dev
+
+ingest: ## Vet, test (race detector) and build apps/ingest into apps/ingest/build/
+	cd apps/ingest && go vet ./... && go test -race ./... && go build -o build/ingest .
+
+ingest-image: ## Build the ingest image (apps/ingest/Dockerfile; the context is the repo root)
+	$(IMAGE_SHA); \
+	docker build -f apps/ingest/Dockerfile --build-arg GIT_SHA="$$sha" -t "$(INGEST_IMAGE)" .
+
+ingest-image-smoke: ingest-image ## Run the ingest image non-root and read-only: the contract, the endpoints, the drain
+	bash apps/ingest/test/image-smoke.sh "$(INGEST_IMAGE)"
+
 # plat new-service adds each new service's targets above this line (ADR 0102).
 
 COMPOSE := docker compose -f compose/compose.yaml

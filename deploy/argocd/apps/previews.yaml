@@ -182,7 +182,7 @@ spec:
     {{- $origin := or (index .metadata.annotations "rarebit/preview-origin") (fail "the cluster Secret has no rarebit/preview-origin annotation") | replace "*" (printf "pr-%s" $n) }}
     spec:
       sources:
-      {{- range $svc := list "validator" "validator-migrate" "game" "web" "redis" }}
+      {{- range $svc := list "validator" "validator-migrate" "game" "web" "redis" "ingest" }}
       {{- $image := trimSuffix "-migrate" $svc }}
       {{- $tag := dig "preview" "images" $image "" $ | toString }}
       {{- if not (regexMatch (printf "^pr-%s-%s@sha256:[0-9a-f]{64}$" $n (trunc 7 $sha)) $tag) }}{{ $tag = "invalid" }}{{ end }}
