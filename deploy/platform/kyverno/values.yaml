@@ -5,8 +5,8 @@
 # Each policy says what its webhook does while Kyverno is down (its failurePolicy, ADR 0162): one that only
 # audits lets requests through (Ignore), one that enforces refuses them (Fail), so a Kyverno outage never
 # quietly skips a rule that is meant to block. Kyverno no longer forces every resource webhook to Ignore, which
-# would override the policies' own choice. Every policy matches the app namespace only, so an outage stops
-# nothing elsewhere: not Kyverno's own pods, not Argo CD, not the operators. The webhooks for Kyverno's own
+# would override the policies' own choice. The two that enforce match the app namespace only, so an outage
+# stops nothing elsewhere: not Kyverno's own pods, not Argo CD, not the operators. The webhooks for Kyverno's own
 # kinds (policies, exceptions) fail closed as before: while Kyverno is down, a change to a policy waits, and
 # Argo CD retries it.
 features:
