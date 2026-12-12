@@ -45,6 +45,7 @@ Compute the cutoff (`today − 7 days`); don't eyeball it.
 | apt packages in a Dockerfile | builder stages | the version the base image's Debian release ships (`apt-cache policy <pkg>` in that image) | `pkg=<version>` (hadolint DL3008); the build fails when Debian replaces the version, and the pin is bumped on purpose. Dependencies stay unpinned, from Debian's signed repository. |
 | C++ (CMake `FetchContent`) | `native/cmake/*.cmake` | `gh release view <tag> --repo <owner>/<repo> --json publishedAt` | `URL` of an **uploaded release asset** (not GitHub's generated archive, whose bytes can change) plus `URL_HASH SHA256=…` from `sha256sum` of that file; a `# vX.Y.Z, published <date>` comment |
 | GitHub Actions | `.github/workflows/` | `gh release view <tag> --repo <owner>/<action> --json publishedAt` | `uses: <owner>/<action>@<full-sha> # vX.Y.Z`; get the SHA with `git ls-remote --tags https://github.com/<owner>/<action> '<tag>*'` (for an annotated tag, the `^{}` line is the commit) |
+| Tools (mise) | `.mise.toml` | `gh release view <tag> --repo <owner>/<repo> --json publishedAt`, or the publisher's download page | exact version in `.mise.toml`; `mise.lock` committed, with every tool's URL and checksum for linux-x64, linux-arm64, macos-x64, macos-arm64 and windows-x64 (ADR 0164). CI installs only from the lock (`MISE_LOCKED=1`), so a bump without `mise lock` fails CI |
 
 The `# vX.Y.Z` comment after an Actions SHA is what lets Dependabot or Renovate keep bumping it.
 
@@ -111,6 +112,31 @@ So after **every** bump, check what actually changed in the lockfile:
   cutoff.
 - **Terraform:** `terraform init -upgrade` rewrites `.terraform.lock.hcl`; check that only the
   providers you meant to bump changed.
+- **mise tools:** a bump regenerates the lock in the same PR, `mise lock <tool>` from the repo root
+  (it keeps the platforms already in `mise.lock`), then `git diff mise.lock`: only that tool's
+  entries change, one per platform (aws-cli and pre-commit have no windows-x64 build, so they have
+  four). A tool installed through pipx also changes its sidecar under `.mise/locks/`, a `uv.lock` of
+  its Python packages, which gets the same 7-day age check as `platform/cli`'s: the newest
+  `upload-time` in it (`grep -o 'upload-time = "[^"]*"' .mise/locks/<tool>/<version>/uv.lock | sort |
+  tail -1`) is at least 7 days old, and every package version in it passes Step 2. The lock's
+  checksums are what CI trusts from then on, so check where they came from first:
+  - an entry whose signature mise verified as it locked: its `provenance` (`github-attestations`,
+    `cosign`, `slsa`, `minisign`) **and** a "lock-time provenance verification" line for that tool in
+    `mise lock`'s output. A `provenance` field alone isn't enough: Python's entries name GitHub
+    attestations, but mise doesn't download Python's files to check them as it locks, so check them
+    yourself (`gh attestation verify <file> --repo astral-sh/python-build-standalone` on each
+    platform's download);
+  - every other entry: mise checked nothing beyond the checksum, which it took from the publisher's
+    checksum file or host, GitHub's digest of the upload, or mise's own versions service
+    (`checksum_source = "mise-versions"`). Before committing, verify the new checksums against the
+    publisher's signature where it signs them (a checksum file's GPG `.asc` or `.sig`, checked
+    against a key fingerprint from the publisher's repository or website, as for helm-unittest in
+    `.mise.toml`, or the publisher's own signature format). aws-cli, Go, Helm, kubectl, Node.js
+    and Terraform come from their publishers' own hosts, which sign their downloads: check that
+    signature, since locking again only reads the same host. Where the publisher signs
+    nothing, compare two sources at least: for a `mise-versions` entry, lock the same version again
+    with `MISE_USE_VERSIONS_HOST=0 mise lock <tool>` in a scratch copy of the repo, and the
+    checksums must be identical. Say which check you did in the PR.
 
 ---
 
@@ -130,6 +156,7 @@ Then, for the ecosystem you touched:
 | Helm | `helm template` with each environment's values (the chart's `values.schema.json` validates them) |
 | Images | `docker build`, `make smoke`, `trivy image <ref>` |
 | Actions | `actionlint` and `zizmor`; the workflow run on the PR is the real test |
+| mise tools | `MISE_LOCKED=1 mise install <tool>` (fails if the lock lacks the tool or this platform), then `git status`: the install must leave `mise.lock` unchanged; CI's own install (`.github/actions/mise-tools`) fails if it changes it |
 
 A green run means "compatible across these layers". Undeclared incompatibilities and untested
 runtime paths are still the preview environment's to catch. Say so honestly.
@@ -163,6 +190,7 @@ npm view <pkg> time --json                                    # newest safe targ
 go list -m -json <module>@<version>                           # publish time (Go)
 docker buildx imagetools inspect <image>:<tag>                # digest to pin
 git ls-remote --tags https://github.com/<owner>/<action> '<tag>*'   # SHA to pin
+mise lock <tool> && git diff mise.lock                        # after a .mise.toml bump; then check the checksums' source (Step 3)
 node .claude/skills/dependency-versioning/scripts/age-scan.cjs HEAD apps/<app>/package-lock.json   # exit 0: 0 violations, 0 unknown
 make check
 ```

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The mise-tools action's install step: the .mise.toml tools named in TOOLS (separated by spaces). The
-# action puts their directories on GITHUB_PATH once this succeeds. Tested by ci/test-mise-install.sh.
+# The mise-tools action's install step: the .mise.toml tools named in TOOLS (separated by spaces), each
+# from its mise.lock entry only (MISE_LOCKED=1, ADR 0164). The action puts their directories on
+# GITHUB_PATH once this succeeds. Tested by ci/test-mise-install.sh.
 #
 # A download from GitHub sometimes fails in a way the next try doesn't repeat: an attestation that isn't a
 # cosign bundle ("expected value at line 2 column 1"), or a lockfile check that fails before anything is
@@ -26,13 +27,37 @@ read -ra tools <<<"${TOOLS:-}"
 for tool in "${tools[@]}"; do
   [ -n "$(mise current "$tool" 2>/dev/null)" ] || { echo "::error::.mise.toml pins no version of '$tool'"; exit 1; }
 done
+# Every download comes from mise.lock (ADR 0164): its URL, and the checksum it must match. With
+# MISE_LOCKED=1, a tool or platform the lock doesn't hold fails the install instead of being resolved
+# fresh from GitHub or a registry, and without the lock mise would resolve everything fresh.
+[ -f mise.lock ] || { echo "::error::no mise.lock in $PWD: check it out (a sparse checkout must list it)"; exit 1; }
+export MISE_LOCKED=1
+# Only .mise.toml, and so only mise.lock. Any other config file mise reads here (a committed
+# mise.local.toml, mise.<env>.toml from MISE_ENV or .miserc.toml, .tool-versions, .config/mise.toml, a
+# global config) pins tools of its own, and can bring a lock of its own (mise.local.lock) that
+# MISE_LOCKED=1 accepts just the same.
+configs="$(mise config ls --json | sed -n 's/^ *"path": *"\(.*\)",\{0,1\}$/\1/p')"
+case "$configs" in
+  "$PWD/.mise.toml" | "$(pwd -P)/.mise.toml") ;;
+  *)
+    configs="${configs//%/%25}"
+    echo "::error::mise reads config here other than .mise.toml, so it wouldn't install only from mise.lock: ${configs//$'\n'/, }"
+    exit 1
+    ;;
+esac
 
 # mise's words for a download that failed its check, not just the check's own plumbing (mise 2026.11.10:
-# crates/mise-util/src/hash.rs, src/backend/aqua.rs, src/backend/github.rs).
-tampered='checksum mismatch|verification returned false|downgrade attack|invalid signature'
+# crates/mise-util/src/hash.rs, src/backend/aqua.rs, src/backend/github.rs), a locked Python package graph
+# (a pipx tool's sidecar under .mise/locks) that was edited, and a tool or platform the lock or a sidecar
+# doesn't hold (as mise 2026.11.9 and 2026.11.10 print them): none is a flake, so none is tried again.
+# An edited sidecar's message names the sidecar too, so the order of the two checks below matters.
+tampered='checksum mismatch|verification returned false|downgrade attack|invalid signature|digest mismatch'
+unlocked='is not in the lockfile|no lockfile URL found|dependency sidecar'
 log="$(mktemp)"
 plain="$(mktemp)"
-trap 'rm -f "$log" "$plain"' EXIT
+lock="$(mktemp)"
+trap 'rm -f "$log" "$plain" "$lock"' EXIT
+cp mise.lock "$lock"
 esc=$'\033'
 cr=$'\r'
 try=1
@@ -63,6 +88,10 @@ while :; do
     echo "::error::a download failed its checksum or signature check, so it isn't tried again: see the warnings and docs/runbooks/ci-checks.md"
     exit 1
   fi
+  if grep -qaiE "$unlocked" "$plain"; then
+    echo "::error::mise.lock (or its sidecar under .mise/locks) has no entry for a tool on this platform, so it isn't tried again: run mise lock (docs/runbooks/ci-checks.md)"
+    exit 1
+  fi
   if [ "$try" -ge "$tries" ]; then
     echo "::error::mise install failed $tries times in a row: the warnings name the tools"
     exit 1
@@ -70,3 +99,9 @@ while :; do
   sleep $((pause * try))
   try=$((try + 1))
 done
+
+# An install that wrote to the lock installed something the lock didn't pin as it stood.
+cmp -s mise.lock "$lock" || {
+  echo "::error::mise install changed mise.lock: regenerate it with mise lock and commit it (docs/runbooks/ci-checks.md)"
+  exit 1
+}

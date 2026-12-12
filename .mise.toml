@@ -1,6 +1,8 @@
 # Pinned tool versions for this repo, the same on every machine, agent and CI job.
 # Install them with `mise install` in the repo root (https://mise.jdx.dev).
-# Bump a version only by PR, following .claude/skills/dependency-versioning (7-day publish-age rule).
+# Bump a version only by PR, following .claude/skills/dependency-versioning (7-day publish-age rule),
+# and regenerate mise.lock in the same PR: it holds every tool's download URL and checksum for each
+# platform, and CI installs only from it (MISE_LOCKED=1, ADR 0164).
 # Versions checked on 2026-11-23; terraform-docs added on 2026-11-26.
 
 # Oldest mise this file was verified with (mise refuses to run older versions).
@@ -78,16 +80,11 @@ jq = "1.8.2"
 "aqua:mikefarah/yq" = "4.54.3"
 
 # helm-unittest (make deploy): its standalone binary, untt, from the GitHub release, so no Helm plugin.
-# No aqua package exists, and mise doesn't check its GPG signatures, so each archive's checksum is pinned
-# here and mise refuses any other download. The checksums are from the release's checksum file, which
-# verified against the key in helm-unittest's repo (public-key.asc, fingerprint
-# 853008CD0B0A5A2DA04FF8A5616AD47F65B54AC7) on 2026-11-30. 1.3.0 (2026-11-27) is held by the 7-day
-# rule, revisit 2026-12-04: a bump changes these checksums too.
+# No aqua package exists, and mise doesn't check its GPG signatures. Its checksums in mise.lock match
+# the release's checksum file, which verified against the key in helm-unittest's repo (public-key.asc,
+# fingerprint 853008CD0B0A5A2DA04FF8A5616AD47F65B54AC7) on 2026-11-30. 1.3.0 (2026-11-27) is held by
+# the 7-day rule, revisit 2026-12-04: a bump checks the new checksum file's signature the same way
+# before the lock takes its checksums (.claude/skills/dependency-versioning).
 [tools."github:helm-unittest/helm-unittest"]
 version = "1.2.1"
 bin = "untt"
-platforms.linux-x64.checksum = "sha256:48e86ecc1467b009630e5954375e5d8494139f73b466df5fe8c04fa45b634939"
-platforms.linux-arm64.checksum = "sha256:c66062713cd3cbb1a80d7098bd1d4a48db8438f56b43fb6377df65447f93f8de"
-platforms.macos-x64.checksum = "sha256:3e57daace5249d8dafd5fd2f6fbebf773c7e53a56e904db1f903031866853158"
-platforms.macos-arm64.checksum = "sha256:38ec0475b9206ba62454ab0f51a7fecbb9bfe103e9a7a1426f3b799d4f432ab2"
-platforms.windows-x64.checksum = "sha256:25878995e493f68604d3b0976aa9b7ac6cdf154db7b98a61b589e834be7835c1"

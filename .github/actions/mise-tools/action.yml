@@ -1,8 +1,9 @@
 name: mise tools
 description: >-
-  Installs mise, checked against its release's SHA-256, then the .mise.toml tools named in `tools`, and
-  puts only their directories on PATH: no shims, nothing from .mise.toml's [env] (ADR 0044). Linux x64
-  and macOS arm64 (Windows jobs use the runner's own tools, ADR 0064).
+  Installs mise, checked against its release's SHA-256, then the .mise.toml tools named in `tools`, each
+  from its mise.lock entry only (URL and checksum, ADR 0164), and puts only their directories on PATH: no
+  shims, nothing from .mise.toml's [env] (ADR 0044). Linux x64 and macOS arm64 (Windows jobs use the
+  runner's own tools, ADR 0064).
 
 inputs:
   tools:
@@ -49,12 +50,15 @@ runs:
         printf 'MISE_%s_DIR=%s\n' DATA "$RUNNER_TEMP/mise/data" CACHE "$RUNNER_TEMP/mise/cache" \
           STATE "$RUNNER_TEMP/mise/state" >>"$GITHUB_ENV"
 
-    # install-tools.sh fails closed for a tool .mise.toml doesn't pin, and tries a failed install again (up
-    # to 3 tries), since GitHub's downloads sometimes fail once; it says why that's safe. The tools'
-    # directories reach PATH only if it succeeds (bash -e).
+    # install-tools.sh fails closed for a tool .mise.toml doesn't pin, installs with MISE_LOCKED=1 (a tool
+    # or platform missing from mise.lock fails, and so does a mise config file other than .mise.toml or an
+    # install that changes the lock), and tries a failed install again (up to 3 tries), since GitHub's
+    # downloads sometimes fail once; it says why that's safe. The tools' directories reach PATH only if
+    # it succeeds (bash -e). MISE_LOCKED is set here too, so the step's other mise commands run locked.
     - name: Install the tools
       shell: bash
       env:
+        MISE_LOCKED: "1"
         TOOLS: ${{ inputs.tools }}
         MISE_GITHUB_TOKEN: ${{ inputs.github-token }}
         MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
