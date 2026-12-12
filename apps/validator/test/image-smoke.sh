@@ -5,8 +5,13 @@
 #
 #   bash image-smoke.sh <image> <postgres-image>      (make validator-image-smoke)
 #
+# READY_SECONDS (default 60) is how long the server may take to turn ready.
 # Needs Docker and curl. Leaves no containers or networks behind.
 set -euo pipefail
+# A command that fails outside a check stops the script (set -e): say where, rather than exit without a word (a
+# curl whose connection was reset exits 56). Quiet where a failure is expected (set +e).
+on_err() { local code=$?; [[ $- != *e* ]] || echo "FAIL: line $1 exited $code" >&2; }
+trap 'on_err $LINENO' ERR
 
 usage="usage: bash image-smoke.sh <image> <postgres-image>"
 image="${1:?$usage}"
@@ -29,6 +34,39 @@ fail() {
 }
 pass() { echo "ok    $*"; }
 logs() { docker logs "${id}-serve" 2>&1 | tail -n 5; }
+
+# Waits have a time limit, not a count of tries: on a busy machine each try takes longer, and a container can take
+# many times its usual start-up time.
+ready_seconds="${READY_SECONDS:-60}"
+[[ $ready_seconds =~ ^[1-9][0-9]*$ ]] || fail "READY_SECONDS must be a whole number of seconds: $ready_seconds"
+last="" # what the last try saw, for the message when a wait fails
+# wait_until <container> <what> <command...>: runs the command until it succeeds. Fails, with <what> and the
+# container's last log lines, as soon as the container stops, or when the time is up.
+wait_until() {
+  local container="$1" what="$2" deadline=$((SECONDS + ready_seconds))
+  shift 2
+  last=""
+  until "$@"; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = true ] ||
+      fail "$container stopped before $what${last:+ ($last)}: $(docker logs "$container" 2>&1 | tail -n 5)"
+    [ "$SECONDS" -lt "$deadline" ] ||
+      fail "no $what within $ready_seconds s${last:+ ($last)}; READY_SECONDS sets the limit: $(docker logs "$container" 2>&1 | tail -n 5)"
+    sleep 0.5
+  done
+}
+# answers_200 <url>: one try. A connection refused or reset while the server starts is a miss, not an error.
+answers_200() {
+  local code rc=0
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$1")" || rc=$?
+  case "$rc" in
+    0) last="last try: HTTP $code" ;;
+    7) last="last try: connection refused" ;;
+    28) last="last try: no answer in 2 s" ;;
+    52 | 56) last="last try: connection closed or reset" ;;
+    *) last="last try: curl exit $rc" ;;
+  esac
+  [ "$code" = 200 ]
+}
 
 # The image itself.
 user="$(docker image inspect -f '{{.Config.User}}' "$image")"
@@ -92,12 +130,7 @@ DATABASE_URL="$reader_url" docker run -d --name "${id}-serve" "${hardened[@]}" -
   -e DATABASE_URL -e VALIDATOR_DRAIN_DELAY=1s "$image" serve >/dev/null
 port="$(docker port "${id}-serve" 8080/tcp | head -n1 | sed 's/.*://')"
 api="http://127.0.0.1:$port"
-for _ in $(seq 40); do
-  [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$api/readyz")" = 200 ] && break
-  sleep 0.25
-done
-code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$api/readyz")"
-[ "$code" = 200 ] || fail "/readyz returned $code, never 200: $(logs)"
+wait_until "${id}-serve" "200 from /readyz" answers_200 "$api/readyz"
 docker logs "${id}-serve" 2>&1 | grep '"msg":"database pool"' | grep -q '"db_user":"validator"' ||
   fail "serve doesn't say it connects as validator: $(logs)"
 pass "serve connects as the reader role"
