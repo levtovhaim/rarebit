@@ -10,11 +10,11 @@
   - 25 deadline entries for rooms that no longer exist: the sweep removed them and the next game started on time;
   - a drain: readiness 503 at once, `server:draining` at once to the connections without a seat and to the players in rooms after the drain delay (ADR 0149).
 
-  And 2026-12-12, in the integration tests (`apps/game/test/redis-failover.integration.test.ts`, ADR 0163):
+  And 2026-12-12 and 12-13, in the integration tests (`apps/game/test/redis-failover.integration.test.ts`, ADR 0163):
   - Redis failed over to its replica mid-round (the replica promoted, the old primary made a replica of it, the address moved): both pods replaced their connections at their first refused write (`game_redis_reconnects_total{reason="readonly"}`), were ready again, and the game finished on the new primary;
   - every packet to Redis dropped, connections kept open: an event got its reply after 1 s, the connections were replaced after 3.1 s (`reason="timeout"`); with Redis hanging for 5 s, new connections included, the pods were ready again 5.3 s after it answered, and the game finished;
   - every client paused for 10 s (`CLIENT PAUSE ALL`), then let go: the pods replaced their connections, and afterwards Redis had exactly their six, each broadcast delivered once;
-  - a pod's event loop blocked for 1.2 s six times in a row: no connection replaced;
+  - a pod's event loop blocked for 1.2 s nine times in a row, in a timer, an I/O callback and an immediate in turn: no command failed and no connection replaced;
   - the publishing connection on one Redis and the subscribing one on another: replaced within a probe (`reason="split"`).
 
 ## What it means

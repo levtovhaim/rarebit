@@ -1,7 +1,9 @@
 // The game through a Redis failover and a hung connection (ADR 0163). make game-integration starts a primary and a
 // replica on one Docker network, with a password, and sets TEST_REDIS_PRIMARY_URL / _HOST and TEST_REDIS_REPLICA_URL /
 // _HOST (the URLs from here, the hosts for REPLICAOF inside the network). The pods reach Redis through a TCP proxy
-// (test/tcp-proxy.ts): the failover's address switch, and a path that goes dead without a reset.
+// (test/tcp-proxy.ts): the failover's address switch, and a path that goes dead without a reset. The event-loop stall
+// test's pod doesn't: the proxy shares the stalled event loop.
+import { stat } from "node:fs";
 import { createClient } from "redis";
 import type { Socket } from "socket.io-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -242,21 +244,30 @@ pairSuite()("the game through a Redis failover", { timeout: 90_000 }, () => {
     expect(starts).toEqual({ host: 1, guest: 1 });
   });
 
-  it("keeps its connections through event-loop stalls longer than the command timeout", async () => {
-    const a = await pod("a");
+  it("fails no command and keeps its connections through event-loop stalls longer than the command timeout", async () => {
+    // Straight to Redis, not through the proxy: the proxy runs in this process and would stall with the pod, adding
+    // two loop turns (each 1.2 s here) to every round trip. In a cluster that path is the kernel's.
+    const a = await pod("a", { REDIS_URL: env.primaryUrl });
     await sleep(1500); // a few probes first
-    // The process busy for 1.2 s at a time, six times: replies arrive meanwhile and wait in the socket, read only
-    // after the stall, when the commands' deadlines have passed too.
-    for (let i = 0; i < 6; i++) {
+    const errors = await metric(a, "game_redis_errors_total");
+    // The process busy for 1.2 s at a time, nine times, in each phase of the event loop in turn: a timer, an I/O
+    // callback (a file system reply) and an immediate. A stall in a timer delays the commands' writes; one in an I/O
+    // callback or an immediate comes after them, so their deadlines pass while the replies wait in the socket.
+    const busy = () => {
+      const end = Date.now() + 1200;
+      while (Date.now() < end);
+    };
+    const phases: ((f: () => void) => void)[] = [(f) => setTimeout(f, 0), (f) => stat(".", () => f()), (f) => setImmediate(f)];
+    for (let i = 0; i < 9; i++) {
       await new Promise<void>((resolve) =>
-        setTimeout(() => {
-          const end = Date.now() + 1200;
-          while (Date.now() < end);
+        phases[i % phases.length]!(() => {
+          busy();
           resolve();
-        }, 0),
+        }),
       );
     }
     await sleep(2500);
+    expect(await metric(a, "game_redis_errors_total")).toBe(errors); // not one command timed out
     expect(await metric(a, "game_redis_reconnects_total", 'reason="timeout"')).toBe(0);
     expect(await ready(a)).toBe(true);
   });

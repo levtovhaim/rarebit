@@ -2,6 +2,7 @@
 // probe replacing all three connections, the backoff between replacements, the eviction-policy warning, and a
 // shutdown that a hung connection can't hold. The real thing, against Redis: redis-failover.integration.test.ts.
 import { EventEmitter } from "node:events";
+import { stat } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Logger } from "../src/log.js";
 import { isReadOnly, REDIS_TIMING, RedisTimeoutError, superviseRedis, type ReconnectReason } from "../src/redis.js";
@@ -157,6 +158,24 @@ describe("the Redis connections", () => {
     const reply = s.conns.command.get("k");
     const end = Date.now() + 300;
     while (Date.now() < end); // stalled for 3 deadlines before node-redis gets to write the command
+    expect(await reply).toBe("value");
+    expect(s.reasons).toEqual([]);
+    await s.conns.close();
+  });
+
+  it("doesn't count a reply that arrived during a stall of the process and waits in the socket", async () => {
+    vi.useRealTimers(); // a real stall, and a real reply from outside the event loop: a file system call, run in another thread
+    const s = setup({ ...REDIS_TIMING, commandTimeoutMs: 100, probeIntervalMs: 60_000 });
+    await s.conns.start();
+    // As node-redis: written in an immediate its call schedules; the reply comes back as I/O.
+    s.command.get = () => new Promise((resolve) => setImmediate(() => stat(".", () => resolve("value"))));
+    const reply = s.conns.command.get("k");
+    // Stalled right after the write (an immediate after the deadline's): the reply arrives meanwhile, the deadline
+    // passes, and the timer runs before the poll phase reads the reply.
+    setImmediate(() => {
+      const end = Date.now() + 300;
+      while (Date.now() < end);
+    });
     expect(await reply).toBe("value");
     expect(s.reasons).toEqual([]);
     await s.conns.close();
