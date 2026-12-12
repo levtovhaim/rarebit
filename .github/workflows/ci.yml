@@ -335,7 +335,8 @@ jobs:
       class: light
       tools: go
       # Made by plat new-service (ADR 0102): the tests, then the image's contract, run as Kubernetes runs it.
-      targets: ingest ingest-image-smoke
+      # ingest-integration: a throwaway Redis and Postgres, the validator's migrations applied (ADR 0168).
+      targets: ingest ingest-integration ingest-image-smoke
 
   # plat new-service adds each new service's check above this line (ADR 0102).
 

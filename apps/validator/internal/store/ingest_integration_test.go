@@ -142,6 +142,16 @@ func TestIngestWriterRole(t *testing.T) {
 		}
 		_, err := writerConn.Exec(ctx, "DELETE FROM ingest.answers WHERE false")
 		wantDenied(t, "DELETE after the next grant", err)
+
+		// Outside its schema too: a write on the word lists granted by hand goes the same way.
+		if _, err := ownerConn.Exec(ctx, "GRANT UPDATE ON words TO "+writer.name); err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate.GrantWriter(ctx, ownerConn, writer.name); err != nil {
+			t.Fatalf("GrantWriter after a hand grant on words: %v", err)
+		}
+		_, err = writerConn.Exec(ctx, "UPDATE words SET word = word WHERE false")
+		wantDenied(t, "UPDATE words after the next grant", err)
 	})
 
 	t.Run("drops months past retention", func(t *testing.T) {
@@ -183,6 +193,10 @@ func TestIngestWriterRole(t *testing.T) {
 		if _, err := admin.Exec(ctx, "GRANT pg_read_all_data TO "+member.name); err != nil {
 			t.Fatal(err)
 		}
+		var dbName string
+		if err := ownerConn.QueryRow(ctx, "SELECT current_database()").Scan(&dbName); err != nil {
+			t.Fatal(err)
+		}
 		for _, c := range []struct{ name, role, want string }{
 			{"the owner itself", owner.name, "a role of its own"},
 			{"a member of pg_read_all_data", member.name, "is a member of a role"},
@@ -205,6 +219,48 @@ func TestIngestWriterRole(t *testing.T) {
 		}
 		if err == nil || !strings.Contains(err.Error(), "can do more than insert") {
 			t.Errorf("GrantWriter with SELECT granted to PUBLIC = %v, want a refusal", err)
+		}
+		// The same, granted to every role elsewhere: on the word lists, on a function of the schema, and CREATE in the
+		// database. Each is taken back before the next.
+		for _, c := range []struct{ name, grant, revoke, want string }{
+			{"SELECT on words to PUBLIC", "GRANT SELECT ON words TO PUBLIC", "REVOKE SELECT ON words FROM PUBLIC",
+				"it has a privilege on public.words"},
+			{"a function of the schema to PUBLIC",
+				"CREATE FUNCTION ingest.extra() RETURNS int LANGUAGE sql AS 'SELECT 1'; GRANT EXECUTE ON FUNCTION ingest.extra() TO PUBLIC",
+				"DROP FUNCTION ingest.extra()", "it may call ingest.extra()"},
+			{"CREATE on the database", "GRANT CREATE ON DATABASE " + pgx.Identifier{dbName}.Sanitize() + " TO " + writer.name,
+				"REVOKE CREATE ON DATABASE " + pgx.Identifier{dbName}.Sanitize() + " FROM " + writer.name,
+				"can create schemas"},
+		} {
+			if _, err := ownerConn.Exec(ctx, c.grant); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			err := migrate.GrantWriter(ctx, ownerConn, writer.name)
+			if _, rerr := ownerConn.Exec(ctx, c.revoke); rerr != nil {
+				t.Fatalf("%s, undoing it: %v", c.name, rerr)
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("GrantWriter with %s = %v, want an error with %q", c.name, err, c.want)
+			}
+		}
+		// A function a later migration adds to the schema is every role's to call (Postgres's default, which a
+		// schema's default privileges can't take back): the grant refuses the writer until that migration revokes it.
+		if _, err := ownerConn.Exec(ctx, "CREATE FUNCTION ingest.later() RETURNS int LANGUAGE sql AS 'SELECT 1'"); err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate.GrantWriter(ctx, ownerConn, writer.name); err == nil || !strings.Contains(err.Error(), "it may call ingest.later()") {
+			t.Errorf("GrantWriter with a later function every role may call = %v, want a refusal", err)
+		}
+		if _, err := ownerConn.Exec(ctx, "REVOKE ALL ON FUNCTION ingest.later() FROM PUBLIC"); err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate.GrantWriter(ctx, ownerConn, writer.name); err != nil {
+			t.Errorf("GrantWriter with a later function revoked from PUBLIC: %v", err)
+		}
+		_, err = writerConn.Exec(ctx, "SELECT ingest.later()")
+		wantDenied(t, "a later function of the schema", err)
+		if _, err := ownerConn.Exec(ctx, "DROP FUNCTION ingest.later()"); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

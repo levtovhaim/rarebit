@@ -37,7 +37,7 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 
 ARG GIT_SHA
 LABEL org.opencontainers.image.source="https://github.com/levtovhaim/rarebit" \
-      org.opencontainers.image.description="Rarebit ingest: Reads the game's scored answers from the Redis stream and stores them in Postgres, anonymous, for the rarity job." \
+      org.opencontainers.image.description="Rarebit ingest: Reads the game's scored answers from the Redis stream and stores them in Postgres, with no room, player or address, for the rarity job." \
       org.opencontainers.image.revision="${GIT_SHA}"
 
 COPY --from=build /out/ingest /ingest

@@ -3,7 +3,7 @@ apiVersion: backstage.io/v1alpha1
 kind: Component
 metadata:
   name: ingest
-  description: "Reads the game's scored answers from the Redis stream and stores them in Postgres, anonymous, for the rarity job."
+  description: "Reads the game's scored answers from the Redis stream and stores them in Postgres, with no room, player or address, for the rarity job."
   labels:
     tier: "3"
   links:
@@ -11,11 +11,16 @@ metadata:
       title: Runbook
     - url: https://github.com/levtovhaim/rarebit/blob/main/apps/ingest/README.md
       title: README
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/adr/0168-ingest-stores-one-row-per-answer-without-room-or-player.md
+      title: ADR 0168
 spec:
   type: service
   lifecycle: experimental
   owner: user:haimlevtov
   system: rarebit
-  dependsOn: []
-# SLOs: none yet. Its indicators would be ingest_http_requests_total and
-# ingest_http_request_duration_seconds (catalog/README.md → SLOs).
+  # The game's Redis (its answer stream) and the Postgres cluster (ingest.answers, as the role ingest)
+  dependsOn:
+    - resource:redis
+    - resource:postgres
+# SLOs: none yet. Its indicators would be ingest_stream_lag_entries and the share of
+# ingest_entries_total that's stored or duplicate (catalog/README.md → SLOs).

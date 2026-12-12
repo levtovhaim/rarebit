@@ -55,6 +55,10 @@ describe("the answers stream", () => {
     });
     // The players see the result without the keys (ADR 0169).
     expect(snapshot(results, h.now()).lastResults!.answers.every((line) => !("key" in line))).toBe(true);
+    const sent = h.events.filter((e) => e.event === "round:results").map((e) => e.payload as { answers: object[] });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.answers).toHaveLength(2);
+    expect(sent[0]!.answers.every((line) => !("key" in line))).toBe(true);
     expect(results.lastResults!.answers.map((line) => line.key).sort()).toEqual(["אוסטריה", "אטלנטיס"].sort());
 
     // The next round's entries have ids of their own.

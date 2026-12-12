@@ -9,7 +9,7 @@ import { filterCompact } from "./filter/normalize.js";
 import { playerId, roomCode, token, tokenHash } from "./ids.js";
 import type { Logger } from "./log.js";
 import { roundLabel, type GameMode, type Metrics } from "./metrics.js";
-import { snapshot, type PendingAnswer, type Room, type RoomType, type RoundResult } from "./room.js";
+import { playersResult, snapshot, type PendingAnswer, type Room, type RoomType, type RoundResult } from "./room.js";
 import {
   MAX_PLAYERS,
   MIN_PRIVATE_PLAYERS,
@@ -895,7 +895,7 @@ export function createEngine(d: EngineDeps) {
     // the players' figures.
     if (room.synthetic) d.metrics.syntheticRoundsTotal.inc();
     else count(room, scored);
-    d.emit(room.code, "round:results", { ...result, standings: table(room), serverNow: now() });
+    d.emit(room.code, "round:results", { ...playersResult(result), standings: table(room), serverNow: now() });
     broadcast(room);
   }
 

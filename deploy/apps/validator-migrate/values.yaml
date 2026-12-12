@@ -16,6 +16,10 @@ env:
   # migrations, migrate grants it read access to the tables, and to the ones later migrations add (ADR 0155).
   - name: VALIDATOR_READER_ROLE
     value: validator
+  # The role ingest connects as (another managed role): migrate grants it INSERT on ingest.answers and the monthly
+  # partitions' upkeep, nothing else, and keeps the partitions itself on every run (ADR 0168).
+  - name: VALIDATOR_INGEST_ROLE
+    value: ingest
 resources:
   requests:
     cpu: 50m

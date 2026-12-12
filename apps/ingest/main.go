@@ -1,24 +1,24 @@
-// Command ingest: Reads the game's scored answers from the Redis stream and stores them in Postgres, anonymous, for the rarity job.
+// Command ingest: reads the game's scored answers from the Redis stream and stores them in Postgres, with no
+// room, player or address, for the rarity job (ADR 0168).
 //
-//	ingest           serve HTTP on ADDR (the Deployment runs this)
+//	ingest           consume the stream and serve the runtime endpoints on ADDR (the Deployment runs this)
 //	ingest version   print the version and exit
 //
 // Made by plat new-service (ADR 0102) with the runtime contract (CLAUDE.md rule 7) in place: /healthz,
-// /readyz (503 while draining), /metrics, /version, JSON logs on stdout, settings checked at start, and a
-// drain on SIGTERM. GET /v1/ping is the example route: replace it with the service's own.
+// /readyz (503 while draining, or while Redis or Postgres can't be used), /metrics, /version, JSON logs on
+// stdout, settings checked at start, and a drain on SIGTERM that stores and acks the batch in hand.
 package main
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -31,7 +31,10 @@ import (
 // version is the git SHA, set at build time: -ldflags "-X main.version=<sha7>".
 var version string
 
-const name = "ingest"
+const (
+	name         = "ingest"
+	readyTimeout = 800 * time.Millisecond // under the probe's 2 s
+)
 
 func buildVersion() string {
 	if version == "" {
@@ -40,57 +43,24 @@ func buildVersion() string {
 	return version
 }
 
-// config holds every setting, read from the environment once at start (README.md → Settings).
-type config struct {
-	Addr            string
-	LogLevel        slog.Level
-	DrainDelay      time.Duration // /readyz fails and keep-alives are off; requests are still served
-	ShutdownTimeout time.Duration // then the requests in flight get this long
-}
-
-// loadConfig reads the settings and checks every one, so a bad value stops the process at start, with
-// each problem named, instead of failing later.
-func loadConfig(getenv func(string) string) (config, error) {
-	cfg := config{Addr: ":8080", LogLevel: slog.LevelInfo, DrainDelay: 5 * time.Second, ShutdownTimeout: 20 * time.Second}
-	var errs []error
-	if v := getenv("ADDR"); v != "" {
-		_, port, err := net.SplitHostPort(v)
-		if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 {
-			errs = append(errs, fmt.Errorf("ADDR must be host:port or :port, got %q", v))
-		}
-		cfg.Addr = v
-	}
-	if v := getenv("LOG_LEVEL"); v != "" {
-		if err := cfg.LogLevel.UnmarshalText([]byte(v)); err != nil {
-			errs = append(errs, fmt.Errorf("LOG_LEVEL must be debug, info, warn or error, got %q", v))
-		}
-	}
-	duration := func(key string, dst *time.Duration, lo, hi time.Duration) {
-		v := getenv(key)
-		if v == "" {
-			return
-		}
-		d, err := time.ParseDuration(v)
-		if err != nil || d < lo || d > hi {
-			errs = append(errs, fmt.Errorf("%s must be a duration from %s to %s, got %q", key, lo, hi, v))
-			return
-		}
-		*dst = d
-	}
-	duration("DRAIN_DELAY", &cfg.DrainDelay, 0, time.Minute)
-	duration("SHUTDOWN_TIMEOUT", &cfg.ShutdownTimeout, time.Second, 5*time.Minute)
-	return cfg, errors.Join(errs...)
+// check is one dependency readiness asks about.
+type check struct {
+	name string
+	fn   func(context.Context) error
 }
 
 type server struct {
 	log      *slog.Logger
 	draining atomic.Bool
+	checks   []check
 	handler  http.Handler
+
+	mu        sync.Mutex
+	lastReady string // the last readiness answer logged, so only a change is logged
 }
 
-func newServer(log *slog.Logger) *server {
-	s := &server{log: log}
-	reg := prometheus.NewRegistry()
+func newServer(log *slog.Logger, reg *prometheus.Registry, checks []check) *server {
+	s := &server{log: log, checks: checks}
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	requests := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "ingest_http_requests_total", Help: "HTTP requests by route, method and status code.",
@@ -120,7 +90,6 @@ func newServer(log *slog.Logger) *server {
 		mux.Handle(pattern, promhttp.InstrumentHandlerDuration(duration.MustCurryWith(labels),
 			promhttp.InstrumentHandlerCounter(requests.MustCurryWith(labels), h)))
 	}
-	route("GET /v1/ping", "/v1/ping", s.ping)
 	route("GET /healthz", "/healthz", s.healthz)
 	route("GET /readyz", "/readyz", s.readyz)
 	route("GET /version", "/version", s.version)
@@ -130,9 +99,8 @@ func newServer(log *slog.Logger) *server {
 }
 
 // run serves on ln until ctx ends, then drains: /readyz fails and keep-alive connections close after their
-// next response, so the Service moves clients to other pods while this one still serves for DrainDelay;
-// then it stops accepting connections and gives the requests in flight up to ShutdownTimeout. onDrain runs
-// as the drain starts. It returns nil after a clean drain.
+// next response while it still serves for DrainDelay; then it stops accepting connections and gives the
+// requests in flight up to ShutdownTimeout. onDrain runs as the drain starts. It returns nil after a clean drain.
 func (s *server) run(ctx context.Context, ln net.Listener, cfg config, onDrain func()) error {
 	srv := &http.Server{
 		Handler:           s.handler,
@@ -167,12 +135,7 @@ func (s *server) run(ctx context.Context, ln net.Listener, cfg config, onDrain f
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
-	s.log.Info("stopped")
 	return nil
-}
-
-func (s *server) ping(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"service": name, "status": "pong"})
 }
 
 // healthz is liveness: the process answers. It never checks a dependency, so an outage elsewhere doesn't
@@ -181,11 +144,43 @@ func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// readyz is readiness: 503 while draining. Add a check of each dependency the service needs to serve.
-func (s *server) readyz(w http.ResponseWriter, _ *http.Request) {
+// readyz is readiness: 503 while draining, or while a dependency can't be used. The checks run at once,
+// within readyTimeout; the answer names the failed ones, never their errors (logged once, on a change).
+func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 	if s.draining.Load() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "draining"})
 		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+	defer cancel()
+	errs := make([]error, len(s.checks))
+	var wg sync.WaitGroup
+	for i, c := range s.checks {
+		wg.Go(func() { errs[i] = c.fn(ctx) })
+	}
+	wg.Wait()
+	var failed []string
+	var reasons []any
+	for i, err := range errs {
+		if err != nil {
+			failed = append(failed, s.checks[i].name)
+			reasons = append(reasons, s.checks[i].name, err.Error())
+		}
+	}
+	state := fmt.Sprint(failed)
+	s.mu.Lock()
+	changed := state != s.lastReady
+	s.lastReady = state
+	s.mu.Unlock()
+	if len(failed) > 0 {
+		if changed {
+			s.log.Warn("not ready", reasons...)
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not ready", "failed": failed})
+		return
+	}
+	if changed {
+		s.log.Info("ready")
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
@@ -216,16 +211,57 @@ func main() {
 		log.Error("invalid configuration", "err", err)
 		os.Exit(1)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	ln, err := net.Listen("tcp", cfg.Addr)
-	if err != nil {
-		log.Error("listen failed", "err", err)
-		os.Exit(1)
-	}
-	// stop, as the drain starts: a second SIGTERM or Ctrl-C then ends the process at once.
-	if err := newServer(log).run(ctx, ln, cfg, stop); err != nil {
+	if err := serve(cfg, log); err != nil {
 		log.Error("serve failed", "err", err)
 		os.Exit(1)
 	}
+	log.Info("stopped")
+}
+
+// serve runs the consumer and the HTTP server until SIGTERM (or Ctrl-C), then drains both at once: the consumer
+// stores and acks its batch, the server answers 503 to readiness for DrainDelay. It returns once both are done.
+func serve(cfg config, log *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	rs, err := openRedis(cfg.RedisURL, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rs.close() }()
+	db, err := openPostgres(cfg.DatabaseURL, log)
+	if err != nil {
+		return err
+	}
+	defer db.close()
+
+	reg := prometheus.NewRegistry()
+	m := newMetrics(reg)
+	c := newConsumer(cfg, rs, db, m, log)
+	srv := newServer(log, reg, []check{{"redis", rs.ready}, {"postgres", db.ready}, {"consumer", c.ready}})
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	log.Info("consuming", "stream", cfg.Stream, "group", cfg.Group, "consumer", cfg.Consumer)
+	consumed := make(chan struct{})
+	go func() {
+		defer close(consumed)
+		c.run(ctx)
+	}()
+	// stop, as the drain starts: a second SIGTERM or Ctrl-C then ends the process at once.
+	var drainStart time.Time
+	err = srv.run(ctx, ln, cfg, func() { drainStart = time.Now(); stop() })
+	stop() // the server failed: the consumer stops too
+	if drainStart.IsZero() {
+		drainStart = time.Now()
+	}
+	// The consumer's longest drain: a read in flight, its batch stored, then acked, then leaving the group (21 s
+	// with the defaults). Inside DRAIN_DELAY + SHUTDOWN_TIMEOUT, which the pod's grace period covers.
+	limit := drainStart.Add(cfg.ReadBlock + callTimeout + storeTimeout + callTimeout + callTimeout)
+	select {
+	case <-consumed:
+	case <-time.After(time.Until(limit)):
+		log.Warn("the consumer didn't finish its batch in time; another pod takes it over after CLAIM_IDLE")
+	}
+	return err
 }

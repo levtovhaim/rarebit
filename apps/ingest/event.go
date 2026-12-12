@@ -16,7 +16,7 @@ type row struct {
 	Hash     []byte    // sha256 of answer_id: one row per answer, whatever the deliveries
 	Category string
 	Letter   string
-	Key      string // the validator's key the game scored the answer with (ADR 0169); "" for none
+	Key      string // the validator's key the game scored the answer with (ADR 0169), as keptKey keeps it; "" for none
 	Verdict  string
 }
 
@@ -30,6 +30,7 @@ const (
 
 var (
 	categoryID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`) // the validator's category ids
+	hebrewOnly = regexp.MustCompile(`^[א-ת]+$`)                // a normalized key of Hebrew letters alone
 	verdicts   = map[string]bool{"valid": true, "invalid": true, "accepted": true, "rejected": true, "empty": true, "blocked": true}
 
 	errOutOfWindow = errors.New("its time is outside the partitions' window")
@@ -61,9 +62,7 @@ func parseEntry(v map[string]any, w window) (row, error) {
 	if !utf8.ValidString(r.Key) || len(r.Key) > maxKey {
 		return row{}, errors.New("key isn't text of at most 256 bytes")
 	}
-	if strings.HasPrefix(r.Key, "~") {
-		r.Key = ""
-	}
+	r.Key = keptKey(r.Verdict, r.Key)
 	at, err := time.Parse(time.RFC3339Nano, field("at"))
 	if err != nil {
 		return row{}, errors.New("at isn't an ISO 8601 time")
@@ -75,4 +74,21 @@ func parseEntry(v map[string]any, w window) (row, error) {
 	sum := sha256.Sum256([]byte(id))
 	r.Hash = sum[:]
 	return r, nil
+}
+
+// keptKey is the part of an answer's key ingest stores (ADR 0168). A valid answer's key is the word-list entry it
+// matched, public text. Any other key is the player's own answer, normalized: it's kept only for an answer the room
+// voted for, and only when it's Hebrew letters alone, so a number, an address or a name in Latin letters typed as an
+// answer never reaches the database. The rest are stored without a key, and still count as answers.
+func keptKey(verdict, key string) string {
+	switch {
+	case strings.HasPrefix(key, "~"):
+		return ""
+	case verdict == "valid":
+		return key
+	case verdict == "accepted" && hebrewOnly.MatchString(key):
+		return key
+	default:
+		return ""
+	}
 }

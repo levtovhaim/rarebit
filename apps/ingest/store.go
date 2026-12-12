@@ -154,8 +154,13 @@ func (s *pgSink) ready(ctx context.Context) error {
 	var ok bool
 	if err := s.probe.QueryRow(ctx, "SELECT has_table_privilege('ingest.answers', 'INSERT')").Scan(&ok); err != nil {
 		var pg *pgconn.PgError
-		if errors.As(err, &pg) && pg.Code == "42P01" {
-			return errors.New("ingest.answers doesn't exist: has migrate run?")
+		if errors.As(err, &pg) {
+			switch pg.Code {
+			case "3F000", "42P01": // no schema ingest, no table
+				return errors.New("ingest.answers doesn't exist: has migrate run?")
+			case "42501": // no USAGE on the schema: no grant at all
+				return errors.New("this role can't use the schema ingest: has migrate granted it?")
+			}
 		}
 		return err
 	}

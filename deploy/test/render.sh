@@ -330,42 +330,46 @@ for env in "${environments[@]}"; do
     yq ea -e '[select(.kind == "Cluster") | ((.spec.backup.barmanObjectStore.serverName != .spec.externalClusters[0].barmanObjectStore.serverName)
       and (.spec.bootstrap.recovery.source == .spec.externalClusters[0].name))] + [select(.kind == "ScheduledBackup") | .spec.immediate] | [length == 2, all] | all' "$out"
 done
-# The role the validator reads as (ADR 0155), in each environment's Postgres and in a preview's: CloudNativePG's
-# one managed role, a plain login with no other attribute, its password in the Secret rarebit-pg-validator. That
-# Secret is random at each render, so Argo CD must keep the first one (ignoreDifferences on its /data).
-reader_role() { # reader_role <id> <manifests file>
-  assert "$1: one managed role, validator: a plain login whose password is in rarebit-pg-validator" \
+# The roles the services log in as, in each environment's Postgres and in a preview's: the validator's, which only
+# reads (ADR 0155), and ingest's, which only adds answers (ADR 0168). CloudNativePG's two managed roles, each a plain
+# login with no other attribute, its password in the Secret rarebit-pg-<role>. Each Secret is random at each render,
+# so Argo CD must keep the first one (ignoreDifferences on its /data).
+login_roles=(validator ingest)
+managed_roles() { # managed_roles <id> <manifests file>
+  assert "$1: two managed roles, validator and ingest: plain logins whose passwords are in rarebit-pg-<role>, ingest at most 12 connections" \
     test "$(yq ea -N -o=json -I=0 'select(.kind == "Cluster") | .spec.managed.roles | map(del(.comment))' "$2")" = \
-    '[{"name":"validator","ensure":"present","login":true,"passwordSecret":{"name":"rarebit-pg-validator"}}]'
+    '[{"name":"validator","ensure":"present","login":true,"passwordSecret":{"name":"rarebit-pg-validator"}},{"name":"ingest","ensure":"present","login":true,"connectionLimit":12,"passwordSecret":{"name":"rarebit-pg-ingest"}}]'
 }
-reader_login() { # reader_login <id> <manifests file> <namespace>
-  local sel='select(.kind == "Secret" and .metadata.name == "rarebit-pg-validator")' user pw uri
-  assert "$1: one Secret rarebit-pg-validator, basic-auth, watched by CloudNativePG (cnpg.io/reload)" \
+role_login() { # role_login <id> <manifests file> <namespace> <role>
+  local sel="select(.kind == \"Secret\" and .metadata.name == \"rarebit-pg-$4\")" user pw uri
+  assert "$1: one Secret rarebit-pg-$4, basic-auth, watched by CloudNativePG (cnpg.io/reload)" \
     test "$(yq ea -N "[$sel] | length" "$2"),$(yq ea -N "$sel | .type" "$2"),$(yq ea -N "$sel | .metadata.labels[\"cnpg.io/reload\"]" "$2")" = \
     "1,kubernetes.io/basic-auth,true"
   user="$(yq ea -N "$sel | .data.username | @base64d" "$2")"
   pw="$(yq ea -N "$sel | .data.password | @base64d" "$2")"
   uri="$(yq ea -N "$sel | .data.uri | @base64d" "$2")"
   # The values are a render's own random ones, never a cluster's: a failure shows none of them.
-  # shellcheck disable=SC2016 # the inner bash's own $1 to $4, not this shell's
-  assert "$1: its login is validator, a random password, and the URL to the database app on rarebit-pg-rw.$3" \
-    bash -c '[ "$1" = validator ] && [[ $2 =~ ^[A-Za-z0-9]{48}$ ]] && [ "$3" = "postgresql://validator:$2@rarebit-pg-rw.$4:5432/app" ]' \
-    _ "$user" "$pw" "$uri" "$3"
+  # shellcheck disable=SC2016 # the inner bash's own $1 to $5, not this shell's
+  assert "$1: its login is $4, a random password, and the URL to the database app on rarebit-pg-rw.$3" \
+    bash -c '[ "$1" = "$5" ] && [[ $2 =~ ^[A-Za-z0-9]{48}$ ]] && [ "$3" = "postgresql://$5:$2@rarebit-pg-rw.$4:5432/app" ]' \
+    _ "$user" "$pw" "$uri" "$3" "$4"
 }
-reader_kept() { # reader_kept <id> <file> <yq path to the ignoreDifferences list>
-  assert "$1: Argo CD keeps the first rarebit-pg-validator (ignoreDifferences on its /data)" \
-    yq ea -e "[$3[] | select(.kind == \"Secret\" and .name == \"rarebit-pg-validator\" and ((.jsonPointers | join(\",\")) == \"/data\"))] | length == 1" "$2"
+role_kept() { # role_kept <id> <file> <yq path to the ignoreDifferences list> <role>
+  assert "$1: Argo CD keeps the first rarebit-pg-$4 (ignoreDifferences on its /data)" \
+    yq ea -e "[$3[] | select(.kind == \"Secret\" and .name == \"rarebit-pg-$4\" and ((.jsonPointers | join(\",\")) == \"/data\"))] | length == 1" "$2"
 }
-reader_envs=0
+role_envs=0
 for env in "${environments[@]}"; do
   out="$tmp/folder_${env}_postgres.yaml"
   [ -e "$out" ] || continue
-  reader_envs=$((reader_envs + 1))
-  reader_role "$env/postgres" "$out"
-  reader_login "$env/postgres" "$out" rarebit
-  reader_kept "$env/platform/postgres.yaml" "$envs/$env/platform/postgres.yaml" '.ignoreDifferences'
+  role_envs=$((role_envs + 1))
+  managed_roles "$env/postgres" "$out"
+  for role in "${login_roles[@]}"; do
+    role_login "$env/postgres" "$out" rarebit "$role"
+    role_kept "$env/platform/postgres.yaml" "$envs/$env/platform/postgres.yaml" '.ignoreDifferences' "$role"
+  done
 done
-assert "the read-only role was checked in each environment's Postgres ($reader_envs)" test "$reader_envs" -ge 2
+assert "the services' roles were checked in each environment's Postgres ($role_envs)" test "$role_envs" -ge 2
 # A ServiceMonitor's kind comes from the Prometheus Operator's CRDs (ADR 0053): only an environment that runs
 # kube-prometheus-stack has one. The chart renders one only where the cluster serves the kind, so elsewhere
 # the check renders as if it did: what it tests is that no other environment's values ask for one.
@@ -1115,10 +1119,12 @@ if preview_render >"$preview_out" 2>"$preview_out.err"; then
     test "$(yq ea -N 'select(.kind == "Cluster") | .spec.imageName' "$preview_out")" = "$(yq '.image' "$root/deploy/platform/postgres/values.yaml")"
   assert "deploy/preview: Redis's password is a Secret, not a value in git" \
     pq 'select(.kind == "Secret" and .metadata.name == "redis") | .data.password | length > 40'
-  reader_role deploy/preview "$preview_out"
-  reader_login deploy/preview "$preview_out" pr-12
-  reader_kept "previews.yaml: the base" "$root/deploy/argocd/apps/previews.yaml" \
-    'select(.kind == "ApplicationSet" and .spec.template.spec.project == "previews-base") | .spec.template.spec.ignoreDifferences'
+  managed_roles deploy/preview "$preview_out"
+  for role in "${login_roles[@]}"; do
+    role_login deploy/preview "$preview_out" pr-12 "$role"
+    role_kept "previews.yaml: the base" "$root/deploy/argocd/apps/previews.yaml" \
+      'select(.kind == "ApplicationSet" and .spec.template.spec.project == "previews-base") | .spec.template.spec.ignoreDifferences' "$role"
+  done
 else
   bad "deploy/preview renders: $(grep -m1 -v '^$' "$preview_out.err")"
 fi
@@ -1654,22 +1660,27 @@ for id in "${renders[@]}"; do
   assert "$id: the Job's deadline (${deadline} s) outlasts the database wait and migrate's timeout (${wait:-?} + ${run:-?} s)" \
     bash -c "[ -n '$wait' ] && [ -n '$run' ] && [[ '$deadline' =~ ^[0-9]+\$ ]] && [ '$deadline' -gt $((${wait:-0} + ${run:-0})) ]"
 done
-# The validator reads as its own read-only role, and migrate, as the owner, grants that role (ADR 0155): in each
-# environment, the validator's DATABASE_URL is the role's login and migrate's the owner's.
+# The validator reads as its own read-only role and ingest adds answers as its own (ADRs 0155, 0168), and migrate,
+# as the owner, grants both: in each environment, each service's DATABASE_URL is its role's login and migrate's the
+# owner's. ingest reads the game's Redis as the game does, with the password from the Secret redis.
 login_envs=0
 for env in "${environments[@]}"; do
-  v="$tmp/${env}_validator.yaml" m="$tmp/${env}_validator-migrate.yaml"
-  [ -e "$v" ] && [ -e "$m" ] || continue
+  v="$tmp/${env}_validator.yaml" m="$tmp/${env}_validator-migrate.yaml" i="$tmp/${env}_ingest.yaml"
+  [ -e "$v" ] && [ -e "$m" ] && [ -e "$i" ] || continue
   login_envs=$((login_envs + 1))
   assert "$env/validator: DATABASE_URL is the read-only role's login (rarebit-pg-validator, uri)" \
     test "$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "DATABASE_URL") |
       .valueFrom.secretKeyRef | (.name + "/" + .key)' "$v")" = rarebit-pg-validator/uri
-  assert "$env/validator-migrate: DATABASE_URL is the owner's login (rarebit-pg-app, uri), and it grants the role validator" \
-    test "$(yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "DATABASE_URL" or .name == "VALIDATOR_READER_ROLE") |
+  assert "$env/ingest: DATABASE_URL is the role ingest's login (rarebit-pg-ingest, uri), REDIS_URL the game's Redis" \
+    test "$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "DATABASE_URL" or .name == "REDIS_URL" or .name == "REDIS_PASSWORD") |
+      (.name + "=" + (.value // (.valueFrom.secretKeyRef | (.name + "/" + .key))))' "$i" | sort | paste -sd, -)" = \
+    'DATABASE_URL=rarebit-pg-ingest/uri,REDIS_PASSWORD=redis/password,REDIS_URL=redis://:$(REDIS_PASSWORD)@redis:6379'
+  assert "$env/validator-migrate: DATABASE_URL is the owner's login (rarebit-pg-app, uri), and it grants the roles validator and ingest" \
+    test "$(yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "DATABASE_URL" or .name == "VALIDATOR_READER_ROLE" or .name == "VALIDATOR_INGEST_ROLE") |
       (.name + "=" + (.value // (.valueFrom.secretKeyRef | (.name + "/" + .key))))' "$m" | sort | paste -sd, -)" = \
-    "DATABASE_URL=rarebit-pg-app/uri,VALIDATOR_READER_ROLE=validator"
+    "DATABASE_URL=rarebit-pg-app/uri,VALIDATOR_INGEST_ROLE=ingest,VALIDATOR_READER_ROLE=validator"
 done
-assert "the validator's and migrate's logins were checked in each environment ($login_envs)" test "$login_envs" -ge 3
+assert "the validator's, ingest's and migrate's logins were checked in each environment ($login_envs)" test "$login_envs" -ge 3
 
 # --- Part 4: the schema refuses ------------------------------------------------------------------------
 # refuse <name> <service> <helm args...>: the render must fail

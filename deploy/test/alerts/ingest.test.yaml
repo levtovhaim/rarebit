@@ -1,0 +1,167 @@
+# Unit tests for deploy/platform/alerts/ingest.yaml (promtool test rules, run by deploy/test/alerts.sh): each alert
+# fires on the failure it's for, stays quiet on what's normal around it, and stays quiet while the environment is
+# taken down (Argo CD's application controller at 0 replicas: env.sh down's first step).
+rule_files:
+  - ingest.yaml
+evaluation_interval: 1m
+tests:
+  # IngestBehind: 1500 answers unread from minute 6 to 36. Firing 15 minutes in, quiet again once ingest caught up.
+  - interval: 1m
+    input_series:
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "0x5 1500x30 0x10"
+      - series: 'ingest_stream_pending_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "0x46"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x46"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IngestBehind
+        exp_alerts: [] # pending
+      - eval_time: 22m
+        alertname: IngestBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "Ingest in rarebit is 1500 answers behind the game's stream."
+              description: "Answers wait in the Redis stream, unread or unacknowledged, for more than 15 minutes. Redis keeps nothing on disk: what ingest hasn't stored by the next teardown or Redis restart is lost."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestbehind
+      - eval_time: 40m
+        alertname: IngestBehind
+        exp_alerts: [] # caught up
+
+  # Read but not acknowledged (Postgres refusing every batch, say): 2000 pending, nothing unread. Firing too.
+  - interval: 1m
+    input_series:
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "0x30"
+      - series: 'ingest_stream_pending_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "2000x30"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: IngestBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "Ingest in rarebit is 2000 answers behind the game's stream."
+              description: "Answers wait in the Redis stream, unread or unacknowledged, for more than 15 minutes. Redis keeps nothing on disk: what ingest hasn't stored by the next teardown or Redis restart is lost."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestbehind
+
+  # A rollout or a short Postgres outage: behind for 10 minutes, then caught up. Quiet. And behind during the
+  # teardown (the controller at 0 from minute 2): quiet.
+  - interval: 1m
+    input_series:
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "1500x10 0x20"
+      - series: 'ingest_stream_pending_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "0x30"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: IngestBehind
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "1500x40"
+      - series: 'ingest_stream_pending_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "0x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1 1 0x38"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: IngestBehind
+        exp_alerts: []
+
+  # IngestDroppingAnswers: answers stored all along, and one refused by Postgres at minute 11. Firing 5 minutes
+  # later; quiet again once it's older than 30 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'ingest_entries_total{namespace="rarebit", pod="ingest-7c9d5b-q4w8e", result="stored"}'
+        values: "0+10x50"
+      - series: 'ingest_entries_total{namespace="rarebit", pod="ingest-7c9d5b-q4w8e", result="rejected"}'
+        values: "0x10 1x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x50"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: IngestDroppingAnswers
+        exp_alerts: [] # pending
+      - eval_time: 17m
+        alertname: IngestDroppingAnswers
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "Ingest in rarebit dropped answers without storing them: 1 in 30 minutes."
+              description: "Answer events were acknowledged without a row: ingest_entries_total by result says which kind (malformed, out_of_window, rejected, gone), and ingest's warning lines name the field or the constraint."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestdroppinganswers
+      - eval_time: 45m
+        alertname: IngestDroppingAnswers
+        exp_alerts: []
+
+  # Answers stored, and others read again and found stored (duplicates after a takeover): nothing dropped. Quiet.
+  - interval: 1m
+    input_series:
+      - series: 'ingest_entries_total{namespace="rarebit", pod="ingest-7c9d5b-q4w8e", result="stored"}'
+        values: "0+10x40"
+      - series: 'ingest_entries_total{namespace="rarebit", pod="ingest-7c9d5b-q4w8e", result="duplicate"}'
+        values: "0x10 5x30"
+      - series: 'ingest_entries_total{namespace="rarebit", pod="ingest-7c9d5b-q4w8e", result="malformed"}'
+        values: "0x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IngestDroppingAnswers
+        exp_alerts: []
+
+  # IngestDown: every scrape of ingest fails from minute 0. Firing at minute 30.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ingest", namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "0x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: IngestDown
+        exp_alerts: [] # pending
+      - eval_time: 30m
+        alertname: IngestDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "Prometheus hasn't scraped ingest for 30 minutes: nothing stores the game's answers."
+              description: "No successful scrape of ingest in namespace rarebit: its pods aren't running, its /metrics doesn't answer, or its ServiceMonitor is gone. Answers pile up in the Redis stream until it's back, and are lost at the next teardown."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestdown
+
+  # Scraped: quiet. And ingest gone during the teardown (its target deleted, the controller at 0): quiet too.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ingest", namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "1x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: IngestDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: IngestDown
+        exp_alerts: []
