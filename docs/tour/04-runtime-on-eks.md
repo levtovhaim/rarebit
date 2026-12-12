@@ -30,6 +30,7 @@ Prod is an EKS 1.37 cluster in eu-central-1 (Frankfurt). It exists only while it
 | A standby page while prod is down | the domain always answers: Route 53 fails over from the ALB to a page on CloudFront and a private bucket, which costs nothing by the hour; `up` writes the PRIMARY record, `down` deletes it | [0161](../adr/0161-a-standby-page-on-the-domain-while-prod-is-down.md) |
 | Prod starts that teardown itself | GitHub's schedule created 3 of about 49 scheduled runs; a CronJob in the cluster runs while prod is up | [0118](../adr/0118-prod-starts-its-own-nightly-teardown.md) |
 | An alert if prod is still up in the morning | a teardown that never started says nothing; prod's own Prometheus can tell, at no cost, exactly while it exists | [0135](../adr/0135-an-alert-when-prod-is-still-up-in-the-morning.md) |
+| Game pods replace their Redis connections themselves; Redis keeps nothing on disk | a failover or a connection that hangs costs a pod a few seconds, not a restart; a disk wouldn't save games, since Redis's pod is replaced, not restarted in place, and its players have given up by the time a volume moves | [0163](../adr/0163-the-game-replaces-its-redis-connections-after-a-failover-or-a-hang.md) |
 | A demo, not an always-on product | prod costs only the hours someone uses it; between sessions the game's address shows the standby page (ADR 0161), and the README says so | [0143](../adr/0143-rarebit-is-a-demo.md) |
 
 ## Teardown
@@ -60,6 +61,7 @@ flowchart TD
 | The operator's address changed | `env.sh` stops before it touches anything | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | Pods stay `Pending`, no new node | NodePool limit, a refused instance type or no spot | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | A node goes away | its players reconnect to another pod; a Redis restart ends games in play | [eks: impact on players](../runbooks/eks.md#impact-on-players) |
+| Redis fails over, or a game pod's connection to it hangs | the pod replaces its three connections within 2–4 s, unready meanwhile, and is ready again once Redis answers; nothing makes a failover yet (one Redis pod), so a Redis restart still ends games | [game: Fix](../runbooks/game.md#fix) |
 | The NAT instance fails | outbound traffic stops until its group replaces it; running pods keep serving | [ADR 0046](../adr/0046-vpc-with-a-nat-instance.md) |
 | Postgres doesn't restore | restore from an older generation | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | Postgres's last backup fails | an unattended run goes on only with an earlier backup, or keeps the volume | [eks: what it means](../runbooks/eks.md#what-it-means) |
