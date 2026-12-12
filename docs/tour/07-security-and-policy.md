@@ -41,7 +41,7 @@ Who can change what, and what stops them.
 |---|---|---|
 | CI can't assume its role | the push or plan step fails; running environments aren't affected | [CI and AWS: what it means](../runbooks/github-oidc.md#what-it-means) |
 | A pod in the app's namespace breaks a golden-path policy | it's admitted, reported and alerted on; an image by tag or from another registry is refused instead | [policy violations](../runbooks/policy-violations.md#policyviolation) |
-| Kyverno's admission controller is down, all three replicas | no new or changed pod in the app namespace until one answers; running pods keep running, and every other namespace is untouched | [policy violations: Kyverno is down](../runbooks/policy-violations.md#kyverno-is-down) |
+| Kyverno's admission controller is down, all three replicas | no new or changed pod in the app namespace until one answers, nor a write of a Deployment, Job or other pod controller there; running pods keep running, and every other namespace is untouched | [policy violations: Kyverno is down](../runbooks/policy-violations.md#kyverno-is-down) |
 | The validator's role is missing, can write, or has the wrong password | migrate stops before the rollout, or the new pods stay unready while the old ones serve | [validator: diagnose](../runbooks/validator.md#diagnose-first-5-minutes) |
 | A preview's chart writes outside its preview | the sync is refused | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
 | KEDA's operator writes what it shouldn't | the write is refused | [autoscaling: fix](../runbooks/autoscaling.md#fix) |
