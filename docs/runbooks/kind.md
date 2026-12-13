@@ -36,7 +36,7 @@ Day to day:
 | Play | <http://127.0.0.1:8090>, or `make kind-smoke`: bots play a full game through Traefik. |
 | See Argo CD | `kubectl --context kind-rarebit -n argocd port-forward svc/argocd-server 8091:80`, then <http://127.0.0.1:8091> as `admin`, with the password `up` prints the command for. |
 | See the metrics | `kubectl --context kind-rarebit -n monitoring port-forward svc/kube-prometheus-stack-grafana 8092:80`, then <http://127.0.0.1:8092> as `admin` (the password command is in `up`'s last lines). The "Game overview" and "Product" dashboards are under **Dashboards** (ADRs 0055, 0141). |
-| See what breaks a policy | `kubectl --context kind-rarebit -n rarebit get policyreport`, then `-o yaml` on one for each pod's result per policy. Audit only: nothing is refused (ADR 0054). |
+| See what breaks a policy | `kubectl --context kind-rarebit -n rarebit get policyreport`, then `-o yaml` on one for each pod's result per policy. Most policies only report (ADR 0054); the two image rules refuse a pod (ADR 0162), whose controller's events then say why. |
 | Deploy another branch | `KIND_REVISION=<branch> make kind-up`. It must exist on GitHub. |
 | See pull requests' previews | Set the previews GitHub App's settings in `.mise.local.toml` and keep `aws login` current; `make kind-up` then starts the ECR mirror and the cluster takes previews, at `http://pr-<n>.preview.localhost:8090` ([previews.md](previews.md), ADR 0085). Run `up` again within 12 hours to renew the mirror's ECR token. |
 | Change `deploy/argocd/root.yaml` | `make kind-up` again: the bootstrap applies the root, and Argo CD syncs only what's under it (`deploy/argocd/apps/`). |

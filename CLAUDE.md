@@ -70,7 +70,7 @@
    - `helm install`/`upgrade`/`uninstall`/`rollback`
    - any `aws` command that creates, changes or deletes something
 
-   A human runs the command, or approves that exact command when Claude Code prompts for it (`.claude/settings.json`; bypass mode is disabled, so the prompt can't be skipped). Say what it costs per hour before asking. With no human at the prompt (a headless run), propose the command in the PR instead (ADR 0007). Plain read-only `aws` and `gh api` calls run without a prompt through `.claude/hooks/readonly-gate.sh` (ADR 0006); add a test row when you change it.
+   A human runs the command, or approves that exact command when Claude Code prompts for it (`.claude/settings.json`; bypass mode is disabled, so the prompt can't be skipped). Say what it costs per hour before asking. With no human at the prompt (a headless run), propose the command in the PR instead (ADR 0007). Read-only `aws` and `gh api` calls run without a prompt through `.claude/hooks/readonly-gate.sh`, alone or joined by `;` or `&&`, after a `cd` into the repo, and piped into text filters; `aws` used only as text (a grep pattern, a file name) gets no decision from it (ADRs 0006, 0170). Add a test row when you change it.
 3. **Use the golden path:**
    - new services via `plat new-service`
    - deploy with `deploy/charts/service` (its `values.schema.json` must pass)

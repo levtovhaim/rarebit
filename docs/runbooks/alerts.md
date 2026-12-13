@@ -133,7 +133,7 @@ amtool --alertmanager.url=http://127.0.0.1:9093 alert add DeliveryTest severity=
 | `ValidatorNormalizerMismatch` | A test branch with a changed normalizer version, and its migrate Job removed. |
 | `IngestBehind`, `IngestDown` | A test branch whose `deploy/envs/kind/ingest/values.yaml` sets `replicas: 0`, on a kind cluster pointed at it, during a `bots load` run long enough to write over 1000 answers (`IngestBehind` after 15 minutes, `IngestDown` after 30). |
 | `IngestDroppingAnswers` | `redis-cli XADD rb:answers \* v 1` in the Redis pod: an event without the game's fields, counted `malformed`. |
-| `PolicyViolation` | `kubectl -n rarebit run tagged --image=redis:8 --restart=Never` (an image by tag), then delete the pod. |
+| `PolicyViolation` | `kubectl -n rarebit create cronjob tagged --image=redis:8 --schedule='0 0 1 1 *' --dry-run=server` (an image by tag, in a CronJob: Pod Security, which runs before the webhooks, refuses a bare pod in `rarebit` that lacks the restricted settings, but not a CronJob). The image rules refuse it (ADR 0162), the refusal counts, and nothing is created. |
 | `KedaScaledObjectFallback` | A NetworkPolicy made by hand in `monitoring` that denies ingress to Prometheus from the `keda` namespace, for 15 minutes; then delete it. **Restart KEDA's operator after applying it** (`kubectl -n keda rollout restart deploy/keda-operator`): a NetworkPolicy doesn't cut a connection that's already open, and KEDA keeps one open to Prometheus. |
 | `ProdUpOvernight` | Not on kind: it counts only EC2 nodes. Its unit tests cover it; in prod it fires by itself the first morning prod is still up. |
 

@@ -40,7 +40,7 @@ check none 'gh pr view 5'
 check none 'Get-ChildItem $env:USERPROFILE\.aws' PowerShell
 
 # --- mentions aws or gh api but is not a plain call: ask ----------------------------
-check ask 'grep -rn "aws " docs'
+check none 'grep -rn "aws " docs'
 check ask 'bash -c '\''aws sts get-caller-identity'\'''
 check ask 'aws sts get-caller-identity && echo ok'
 check ask 'aws sts get-caller-identity; rm -rf build'
@@ -133,6 +133,22 @@ check ask "gh api repos/o/r -H 'X-HTTP-Method-Override: DELETE'"
 check ask 'gh api graphql -F query=@q.graphql'
 check ask 'gh api repos/o/r --jq'
 check ask 'gh api repos/o/r | sh'
+
+# --- cd into the repo, chained reads, aws as text ------------------------------------
+check allow 'cd D:/repos/rarebit-agents/ci/x && gh api "repos/o/r/actions/runs?created=>=2026-12-12&per_page=100" --jq .total_count'
+check allow 'gh api repos/o/r/actions/runs --jq ".workflow_runs[].name" | sort | uniq -c ; gh api repos/o/r'
+check allow 'aws sts get-caller-identity; aws s3 ls'
+check allow 'cd D:\repos\rarebit; aws s3 ls' PowerShell
+check none "git log --oneline -5 | grep -inE 'todo|aws' | head"
+check ask 'cd /tmp && aws sts get-caller-identity'
+check ask 'cd D:/repos/rarebit/../.. && aws s3 ls'
+check ask 'cd D:/repos/rarebit && aws s3 rm s3://b/k'
+check ask 'aws s3 ls; aws s3 rb s3://b'
+check ask 'aws --version; rm -rf build'
+check ask 'aws ssm get-parameter --name x "--with-decryption"'
+check ask "aws ssm get-parameter --name x '--with-decryption'"
+check ask 'aws ssm get-parameter --name x \--with-decryption'
+check ask 'gh api repos/o/r | sort --compress-program=sh'
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))

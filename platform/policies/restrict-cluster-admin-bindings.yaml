@@ -16,6 +16,8 @@ metadata:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   validationActions: [Audit]
+  # It only reports, so its webhook fails open: while Kyverno is down, the requests it checks go through (ADR 0162).
+  failurePolicy: Ignore
   evaluation:
     background:
       enabled: true
