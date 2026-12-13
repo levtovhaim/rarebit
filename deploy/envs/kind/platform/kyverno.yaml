@@ -1,4 +1,4 @@
-# Policies as code, in Audit mode (deploy/platform/kyverno, ADR 0054).
+# Policies as code (deploy/platform/kyverno, ADR 0054): most audit, the two image rules enforce (ADR 0162).
 addon: kyverno
 namespace: kyverno
 appProject: platform
