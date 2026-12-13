@@ -823,10 +823,11 @@ for out in "$tmp"/addon_*_traefik.yaml; do
   [ -e "$out" ] || continue
   env="${out#"$tmp"/addon_}"
   env="${env%_traefik.yaml}"
-  args="$(yq e -N 'select(.kind == "Deployment" and .metadata.name == "traefik") | .spec.template.spec.containers[] | select(.name == "traefik") | .args[]' "$out")"
-  served="$(sed -n 's/^--providers[.]kubernetesingress[.]namespaces=//p' <<<"$args")"
+  targs="$(yq e -N 'select(.kind == "Deployment" and .metadata.name == "traefik") | .spec.template.spec.containers[] | select(.name == "traefik") | .args[]' "$out")"
+  served="$(sed -n 's/^--providers[.]kubernetesingress[.]namespaces=//p' <<<"$targs")"
   assert "$env/traefik: it serves a list of namespaces, not every one (${served:-every namespace})" test -n "$served"
   # Every rule of every role in the render, as "<namespace, or cluster> [<groups>] <resources>: <verbs>"
+  # shellcheck disable=SC2016 # yq's own $ns
   got="$(yq e -N 'select(.kind == "ClusterRole" or .kind == "Role") | (.metadata.namespace // "cluster") as $ns | .rules[] |
     $ns + " [" + (.apiGroups | join(",")) + "] " + (.resources | sort | join(",")) + ": " + (.verbs | sort | join(","))' "$out" | LC_ALL=C sort)"
   want="$({
@@ -865,9 +866,10 @@ for out in "$tmp"/addon_*_traefik.yaml; do
     test "$(yq e -N 'select(.kind == "Namespace") | .metadata.name' "$out" | paste -sd, -)" = preview-routes
   assert "$env/traefik: it serves the app namespace and preview-routes ($served)" test "$served" = rarebit,preview-routes
   # disableClusterScopeResources would stop the IngressClass lookup, and with it every Ingress that names its class.
+  # shellcheck disable=SC2016 # the inner bash's own $1, not this shell's
   assert "$env/traefik: ExternalName backends (a preview's route), IngressClasses read, and no CRD provider" \
     bash -c 'grep -qx -- "--providers.kubernetesingress.allowExternalNameServices=true" <<<"$1" &&
-      ! grep -q -- "--providers.kubernetescrd\|disableClusterScopeResources\|disableIngressClassLookup" <<<"$1"' _ "$args"
+      ! grep -q -- "--providers.kubernetescrd\|disableClusterScopeResources\|disableIngressClassLookup" <<<"$1"' _ "$targs"
   project_lists_kinds "$env/traefik" traefik "$out"
 done
 # The alerts (ADR 0100): an environment with Prometheus has the rules too, and Alertmanager's config, the rules
