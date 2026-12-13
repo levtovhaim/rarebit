@@ -66,11 +66,12 @@ aws_read_only() {
 check_aws() { # arguments after `aws`
   local service="" op="" t profile=""
   local -a rest=()
-  if [[ $# -eq 1 && "$1" == --version ]]; then decide allow "aws --version"; fi
+    if [[ $# -eq 1 && "$1" == --version ]]; then reads+="aws --version; "; return 0; fi
   while (($#)); do
     t="$1"
     shift
     case "$t" in
+      -quoted-option) decide ask "aws: an option inside quotes" ;;
       --endpoint-url | --endpoint-url=* | --ca-bundle | --ca-bundle=* | --no-verify-ssl)
         decide ask "aws: $t changes where or how requests are sent"
         ;;
@@ -100,8 +101,9 @@ check_aws() { # arguments after `aws`
   profile="${profile:-$(tr '[:upper:]' '[:lower:]' <<<"${AWS_PROFILE:-${AWS_DEFAULT_PROFILE:-default}}")}"
   [[ "$profile" == "$project_profile" ]] ||
     decide ask "aws: profile '$profile' is not the project profile '$project_profile'"
-  if aws_read_only "$service" "$op" ${rest[@]+"${rest[@]}"}; then
-    decide allow "read-only aws call: $service $op"
+    if aws_read_only "$service" "$op" ${rest[@]+"${rest[@]}"}; then
+    reads+="aws $service $op; "
+    return 0
   fi
   decide ask "aws $service $op is not on the read-only list"
 }
@@ -121,7 +123,7 @@ check_gh_api() { # arguments after `gh api`
       -*) decide ask "gh api: $t can change the method, headers or body" ;;
     esac
   done
-  decide allow "read-only gh api call (GET)"
+    reads+="gh api (GET); "
 }
 
 input="$(cat)"
@@ -138,33 +140,75 @@ grep -Eq "${lead}aws${trail}" <<<"$lc" && mentions=1
 grep -Eq "${lead}gh(\\.exe)?[[:space:]]+api${trail}" <<<"$lc" && mentions=1
 ((mentions)) || exit 0
 
-# 2. Is it one plain command, optionally piped into text filters? Empty the '...' literals
-#    first: neither bash nor PowerShell expands anything inside single quotes.
+# 2. Judge quoted text by its quotes. Neither shell expands '...', and "..." expands nothing
+#    without $, ` or \ (refused below). A quoted literal starting with - becomes the token
+#    -quoted-option, so an option can't hide in quotes; any other literal is emptied.
 [[ "$cmd" != *$'\n'* ]] || decide ask "multi-line command runs aws or gh api"
-# shellcheck disable=SC2001 # needs a regex (every '...' literal), not a fixed string
-bare="$(sed "s/'[^']*'/''/g" <<<"$lc")"
-case "$bare" in
-  *'||'* | *[\;\&\$\`\<\>\(\)@]*) decide ask "command chains, substitutes or redirects around aws or gh api" ;;
-esac
+# shellcheck disable=SC2016 # sed patterns, not shell expansions
+bare="$(sed -E -e "s/'-[^']*'/ -quoted-option /g" -e 's/"-[^"$`\\]*"/ -quoted-option /g' \
+  -e "s/'[^']*'/''/g" -e 's/"[^"$`\\]*"/""/g' <<<"$lc")"
 stripped="${bare//\'\'/}"
+stripped="${stripped//\"\"/}"
 case "$stripped" in
-  *\'*) decide ask "unbalanced quote around aws or gh api" ;;
+  *[\'\"]*) decide ask "unbalanced quote, or a \$, \` or \\ inside double quotes" ;;
 esac
-IFS='|' read -ra segments <<<"$bare"
-for seg in ${segments[@]+"${segments[@]:1}"}; do
-  read -ra words <<<"$seg"
-  case "${words[0]:-}" in
-    jq | head | tail | wc | grep | tr | cut | column) ;;
-    *) decide ask "aws or gh api output is piped into '${words[0]:-}'" ;;
-  esac
-done
+bare="${bare//&&/;}"
+case "$bare" in
+  *'||'* | *[\&\$\`\<\>\(\)@]*) decide ask "command substitutes, redirects or backgrounds around aws or gh api" ;;
+esac
 
-# 3. The first command must be aws itself or gh api itself.
-read -ra words <<<"${segments[0]:-}"
-case "${words[0]:-}" in
-  aws | aws.exe) check_aws ${words[@]+"${words[@]:1}"} ;;
-  gh | gh.exe)
-    if [[ "${words[1]:-}" == api ]]; then check_gh_api ${words[@]+"${words[@]:2}"}; fi
-    ;;
-esac
-decide ask "aws or gh api runs inside another command"
+# 3. Each command (split on ; and &&) is a read, text, or a cd into the repository.
+filter() { # a text filter that never runs anything
+  case "${1:-}" in
+    jq | head | tail | wc | grep | tr | cut | column | uniq) return 0 ;;
+    sort) # sort --compress-program runs a program: short options only
+      shift
+      for a in "$@"; do [[ "$a" != --* ]] || return 1; done
+      return 0
+      ;;
+  esac
+  return 1
+}
+text() { # never runs its arguments, so aws in them is only a pattern or a file name
+  case "${1:-}" in
+    cat | ls) return 0 ;;
+    git) case "${2:-}" in log | show | diff | status) return 0 ;; esac ;; # not git -c: it can run a program
+  esac
+  filter "$@"
+}
+repo_cd() { # cd followed by one literal path inside this repository or its worktrees
+  local re='^(d:|/d|/mnt/d)[/\\]repos[/\\]rarebit(-agents)?([/\\][[:alnum:]_./\\-]*)?$'
+  [[ "${1:-}" == cd && $# -eq 2 && "$2" =~ $re && "$2" != *..* ]]
+}
+reads="" nread=0
+IFS=';' read -ra commands <<<"$bare"
+for c in ${commands[@]+"${commands[@]}"}; do
+  read -ra words <<<"$c"
+  ((${#words[@]})) || continue
+  if repo_cd "${words[@]}"; then continue; fi
+  IFS='|' read -ra segments <<<"$c"
+  read -ra words <<<"${segments[0]:-}"
+  case "${words[0]:-} ${words[1]:-}" in
+    "aws "* | "aws.exe "* | "gh api" | "gh.exe api") ;;
+    *) # text only: every part of the pipe must be a program that never runs its arguments
+      for seg in "${segments[@]}"; do
+        read -ra words <<<"$seg"
+        text ${words[@]+"${words[@]}"} || decide ask "aws or gh api runs inside another command (${words[0]:-})"
+      done
+      continue
+      ;;
+  esac
+  [[ "$c" != *\\* ]] || decide ask "a backslash in an aws or gh api call"
+  for seg in ${segments[@]+"${segments[@]:1}"}; do
+    read -ra words <<<"$seg"
+    filter ${words[@]+"${words[@]}"} || decide ask "aws or gh api output is piped into '${words[0]:-}'"
+  done
+  read -ra words <<<"${segments[0]}"
+  case "${words[0]}" in
+    aws | aws.exe) check_aws ${words[@]+"${words[@]:1}"} ;;
+    *) check_gh_api ${words[@]+"${words[@]:2}"} ;;
+  esac
+  nread=$((nread + 1))
+done
+((nread)) || exit 0 # aws or gh api appear only as text: normal rules apply
+decide allow "read-only: ${reads%; }"
