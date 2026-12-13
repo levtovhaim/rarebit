@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redis/go-redis/v9"
 )
 
 // version is the git SHA, set at build time: -ldflags "-X main.version=<sha7>".
@@ -211,6 +212,7 @@ func main() {
 		log.Error("invalid configuration", "err", err)
 		os.Exit(1)
 	}
+	redis.SetLogger(redisLog{log})
 	if err := serve(cfg, log); err != nil {
 		log.Error("serve failed", "err", err)
 		os.Exit(1)

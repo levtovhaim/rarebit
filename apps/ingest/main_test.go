@@ -203,3 +203,17 @@ func TestRunDrains(t *testing.T) {
 		t.Errorf("after the drain: /healthz = %d, want no answer", got)
 	}
 }
+
+// The Redis client's own lines come out as JSON warnings on our logger, not as text on stderr.
+func TestRedisLog(t *testing.T) {
+	var b strings.Builder
+	redisLog{slog.New(slog.NewJSONHandler(&b, nil))}.Printf(context.Background(),
+		"redis: connection pool: failed to dial after %d attempts: %v", 1, errors.New("connection refused"))
+	got := b.String()
+	for _, want := range []string{`"level":"WARN"`, `"msg":"redis client"`,
+		`"detail":"connection pool: failed to dial after 1 attempts: connection refused"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log line %s lacks %s", got, want)
+		}
+	}
+}

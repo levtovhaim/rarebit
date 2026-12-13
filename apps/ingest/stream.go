@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -50,10 +52,19 @@ func openRedis(url string, cfg config) (*redisStream, error) {
 	// No retry inside the client: a read whose reply was lost has delivered its entries to this consumer all
 	// the same, and only an error makes the loop read its own pending entries again.
 	opt.MaxRetries = -1
+	opt.DialerRetries = 1 // one dial per call too: the loop's backoff is the only retry
 	opt.PoolSize = 4
 	opt.ClientName = "ingest"
 	opt.DisableIdentity = true // no CLIENT SETINFO on connect
 	return &redisStream{rdb: redis.NewClient(opt), stream: cfg.Stream, group: cfg.Group, consumer: cfg.Consumer}, nil
+}
+
+// redisLog takes the Redis client's own log lines (a failed dial, a bad connection dropped), which it would
+// write as plain text to stderr, and logs them as JSON on stdout like every other line.
+type redisLog struct{ log *slog.Logger }
+
+func (l redisLog) Printf(_ context.Context, format string, v ...any) {
+	l.log.Warn("redis client", "detail", strings.TrimPrefix(fmt.Sprintf(format, v...), "redis: "))
 }
 
 func (s *redisStream) close() error { return s.rdb.Close() }
