@@ -154,6 +154,7 @@ export function memoryStore(now: () => number = Date.now): MemoryStore {
     },
     async settle() {},
     async release() {},
+    async unclaim() {},
     async openQuickplayRoom() {
       return open;
     },

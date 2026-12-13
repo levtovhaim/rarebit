@@ -55,6 +55,11 @@ export function createMetrics(gauges: Gauges) {
     filterBlockedTotal: counter("game_filter_blocked_total", "Nicknames and answers the offensive-word filter blocked.", ["field"]),
     wsDisconnectsTotal: counter("game_ws_disconnects_total", "WebSocket disconnects, by reason.", ["reason"]),
     redisErrorsTotal: counter("game_redis_errors_total", "Redis client errors and failed Redis operations."),
+    redisReconnectsTotal: counter(
+      "game_redis_reconnects_total",
+      "Times this pod replaced its three Redis connections (ADR 0163), by reason: readonly (a write refused by a replica, after a failover), split (the publisher and the subscriber reach different servers), timeout (a connection stopped answering, or hung in its handshake).",
+      ["reason"],
+    ),
     rateLimitedTotal: counter("game_rate_limited_total", "Client events refused by the per-socket rate limit."),
     connectionsRefusedTotal: counter(
       "game_connections_refused_total",

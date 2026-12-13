@@ -128,13 +128,25 @@ game: ## Install the locked npm packages, type-check, unit-test (coverage floor)
 	cd apps/game && npm ci --no-fund && npm run typecheck && $(VITEST_COVERAGE) '--exclude=**/*.integration.test.ts' && \
 		bash ../../ci/coverage-floor.sh game "$$($(VITEST_LINES))" && npm run build && test -f dist/main.js
 
-game-integration: ## Run the game's Redis tests (several servers as pods) against a throwaway Redis (Docker)
-	name="rarebit-game-it-$$$$"; \
-	trap 'docker rm -fv "$$name" >/dev/null 2>&1' EXIT; \
+# The failover tests (ADR 0163) get a primary and a replica of their own, on one Docker network so the replica can
+# reach the primary by name, with a password (each run's own) so the reconnects authenticate again.
+game-integration: ## Run the game's Redis tests (several servers as pods) against throwaway Redis containers (Docker): one, and a pair for the failover tests
+	name="rarebit-game-it-$$$$"; pass="$$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"; \
+	trap 'docker rm -fv "$$name" "$$name-b" "$$name-c" >/dev/null 2>&1; docker network rm "$$name" >/dev/null 2>&1' EXIT; \
+	docker network create "$$name" >/dev/null; \
 	docker run -d --name "$$name" -p 127.0.0.1::6379 $(REDIS_IMAGE) >/dev/null; \
-	for _ in $$(seq 30); do docker exec "$$name" redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done; \
-	port="$$(docker port "$$name" 6379/tcp | head -n1 | sed 's/.*://')"; \
-	cd apps/game && RAREBIT_REQUIRE_INTEGRATION=1 TEST_REDIS_URL="redis://127.0.0.1:$$port" npm run test:integration
+	for c in b c; do \
+		docker run -d --name "$$name-$$c" --network "$$name" -p 127.0.0.1::6379 $(REDIS_IMAGE) \
+			redis-server --requirepass "$$pass" --masterauth "$$pass" >/dev/null; \
+	done; \
+	for c in "$$name" "$$name-b" "$$name-c"; do \
+		for _ in $$(seq 30); do docker exec -e REDISCLI_AUTH="$$pass" "$$c" redis-cli --no-auth-warning ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done; \
+	done; \
+	port() { docker port "$$1" 6379/tcp | head -n1 | sed 's/.*://'; }; \
+	cd apps/game && RAREBIT_REQUIRE_INTEGRATION=1 TEST_REDIS_URL="redis://127.0.0.1:$$(port "$$name")" \
+		TEST_REDIS_PRIMARY_URL="redis://:$$pass@127.0.0.1:$$(port "$$name-b")" TEST_REDIS_PRIMARY_HOST="$$name-b" \
+		TEST_REDIS_REPLICA_URL="redis://:$$pass@127.0.0.1:$$(port "$$name-c")" TEST_REDIS_REPLICA_HOST="$$name-c" \
+		npm run test:integration
 
 web: ## Install the locked npm packages, type-check, unit-test (coverage floor) and build apps/web (static files in dist/)
 	cd apps/web && npm ci --no-fund && npm run typecheck && $(VITEST_COVERAGE) && \
