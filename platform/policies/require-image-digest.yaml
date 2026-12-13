@@ -1,5 +1,8 @@
 # Every image in the app namespace is pinned by digest (CLAUDE.md rule 4): <tag>@sha256:<digest>, so a tag
-# can never point at another image after review. Audit only (ADR 0054).
+# can never point at another image after review.
+# Enforced (ADR 0162): a pod that breaks it is refused, and its webhook fails closed, so while Kyverno is down
+# no new pod starts in the app namespace instead of starting unchecked. The chart's schema and the render test
+# already hold every image in git to it (deploy/test/render.sh); this catches what bypasses git.
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:
@@ -7,10 +10,15 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
-  validationActions: [Audit]
+  validationActions: [Deny]
+  failurePolicy: Fail
   evaluation:
     background:
       enabled: true
+  # The app namespace only, never Kyverno's own or the cluster's. Kyverno puts this selector on the webhook it
+  # registers for the policies that fail closed (vpol.validate.kyverno.svc-fail), so the API server never asks it
+  # about another namespace's objects, and a Kyverno outage can't stop them. It also checks the pod controllers'
+  # templates (Deployments, Jobs, ...), which it generates from this rule.
   matchConstraints:
     namespaceSelector:
       matchLabels:
@@ -20,8 +28,9 @@ spec:
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
         resources: [pods]
-  # Every image the pod runs: its containers, its init containers, and any added by kubectl debug, which
-  # shows in the pod's spec, so the background scan reports it (Kyverno can't scan the subresource itself)
+  # Every image the pod runs: its containers, its init containers, and any added by kubectl debug. That one comes
+  # through the pods/ephemeralcontainers subresource, which this rule doesn't match (#433): it shows in the pod's
+  # spec, so the background scan reports it, and Kyverno refuses the pod's later updates.
   variables:
     - name: images
       expression: >-
