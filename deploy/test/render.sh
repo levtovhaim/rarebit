@@ -846,6 +846,10 @@ for out in "$tmp"/addon_*_traefik.yaml; do
   # as a pattern (. == "*" is true for anything), so the wildcard itself is matched with test().
   assert "$env/traefik: no ClusterRole reads Secrets" \
     test -z "$(yq e -N 'select(.kind == "ClusterRole") | .rules[] | select((.resources | any_c((. == "secrets") or test("^[*]$"))) and (.apiGroups | any_c((. == "") or test("^[*]$")))) | .resources | join(",")' "$out")"
+  # An aggregationRule makes Kubernetes replace a role's rules with those of every ClusterRole its selector matches
+  # (edit's, say), so the rules checked above would not be the ones that apply.
+  assert "$env/traefik: no role of its takes other roles' rules (aggregationRule)" \
+    test -z "$(yq e -N 'select((.kind == "ClusterRole" or .kind == "Role") and .aggregationRule != null) | .metadata.name' "$out")"
   binds="$(yq e -N 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") | .kind + " " + (.metadata.namespace // "cluster") + "/" + .metadata.name + " -> " +
     .roleRef.kind + "/" + .roleRef.name + " <- " + ([.subjects[] | .kind + " " + (.namespace // "") + "/" + .name] | join(","))' "$out" | LC_ALL=C sort)"
   want="$({
@@ -864,6 +868,7 @@ for out in "$tmp"/addon_*_traefik.yaml; do
   assert "$env/traefik: ExternalName backends (a preview's route), IngressClasses read, and no CRD provider" \
     bash -c 'grep -qx -- "--providers.kubernetesingress.allowExternalNameServices=true" <<<"$1" &&
       ! grep -q -- "--providers.kubernetescrd\|disableClusterScopeResources\|disableIngressClassLookup" <<<"$1"' _ "$args"
+  project_lists_kinds "$env/traefik" traefik "$out"
 done
 # The alerts (ADR 0100): an environment with Prometheus has the rules too, and Alertmanager's config, the rules
 # and their unit tests pass deploy/test/alerts.sh against that environment's render of kube-prometheus-stack.

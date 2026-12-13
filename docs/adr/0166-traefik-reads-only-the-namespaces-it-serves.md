@@ -37,7 +37,7 @@ Traefik resolves the name and connects to the preview's Service, from its own na
 
 **`make deploy` checks it** (`deploy/test/render.sh`):
 - Traefik serves a list of namespaces, exactly `rarebit` and `preview-routes`; it reads IngressClasses (neither `disableClusterScopeResources` nor `disableIngressClassLookup`), allows ExternalName backends, and has no CRD provider;
-- every rule of every role in its render, cluster-wide and per namespace, is exactly the list above, with a Role only in each namespace it serves; no ClusterRole reads Secrets (or every resource);
+- every rule of every role in its render, cluster-wide and per namespace, is exactly the list above, with a Role only in each namespace it serves; no ClusterRole reads Secrets (or every resource), and no role takes other roles' rules through an `aggregationRule`;
 - each binding gives its role to Traefik's ServiceAccount alone, and outside its namespace it renders only those Roles and RoleBindings;
 - the preview base's route, with `traefik`: one Ingress in `preview-routes`, its two ExternalName Services naming `game` and `web` in `pr-<number>` on their ports, and nothing else outside the preview's namespace; with `alb`, the Ingress in the preview's namespace and no Service;
 - no render but a preview's base has an ExternalName Service.
@@ -62,11 +62,14 @@ Traefik resolves the name and connects to the preview's Service, from its own na
   - Ingress class matching works as before, and the game's route doesn't change.
 - **Bad:**
   - On kind, a preview's route is a hop longer: Traefik resolves the ExternalName in DNS for each new connection, and goes through the preview Service's ClusterIP rather than straight to its pods. Fine for a preview.
-  - ExternalName backends are on: an ExternalName Service in `rarebit` or `preview-routes` could send Traefik's traffic to any host. Only the preview base renders one, checked by `make deploy`, and only `services` (into `rarebit`), `previews-base` and `traefik` may write there.
+  - ExternalName backends are on: an ExternalName Service in `rarebit` or `preview-routes` could send Traefik's traffic to any host. Only the preview base renders one, checked by `make deploy` across every render. That check is at render time only: the Argo CD projects that may write a Service into `rarebit` (`services`, `keda`, `logging`, `traefik`) or `preview-routes` (`previews-base`, `traefik`) are trusted, and the pull requests' own `previews` project writes only into `pr-*` namespaces. Nothing at admission stops another writer, and Traefik's outbound traffic is not limited.
   - The routes of different previews share a namespace. Each is named after its pull request, rendered from the cluster's branch, never from the pull request.
   - A namespace Traefik should serve must be added to its list and get its Role, in the same change.
   - The chart's RBAC is ours to follow: a Traefik upgrade that reads a new kind shows up as a forbidden error in Traefik's log, and the check in `make deploy` has to follow.
-- **Follow-ups:** none for this decision. If Traefik stops watching Secrets without TLS (traefik/traefik#7097), `rarebit`'s Role can drop them.
+- **Follow-ups:**
+  - an admission policy for the two namespaces Traefik serves: no ExternalName Service in `rarebit`; in `preview-routes`, only a preview base's route, naming its own preview's Services;
+  - an egress NetworkPolicy for Traefik: DNS, the API server, and the game and web pods it routes to;
+  - if Traefik stops watching Secrets without TLS (traefik/traefik#7097), `rarebit`'s Role can drop them.
 
 ## How we'll know it was right
 
