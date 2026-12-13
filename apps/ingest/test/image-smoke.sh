@@ -6,8 +6,13 @@
 #
 #   bash image-smoke.sh <image>      (make ingest-image-smoke)
 #
+# READY_SECONDS (default 60) is how long the server may take to answer.
 # Needs Docker and curl. Leaves no containers behind.
 set -euo pipefail
+# A command that fails outside a check stops the script (set -e): say where, rather than exit without a word (a
+# curl whose connection was reset exits 56). Quiet where a failure is expected (set +e).
+on_err() { local code=$?; [[ $- != *e* ]] || echo "FAIL: line $1 exited $code" >&2; }
+trap 'on_err $LINENO' ERR
 
 image="${1:?usage: bash image-smoke.sh <image>}"
 max_mb="${MAX_IMAGE_MB:-30}" # unpacked
@@ -22,6 +27,46 @@ fail() {
   exit 1
 }
 pass() { echo "ok    $*"; }
+
+# Waits have a time limit, not a count of tries: on a busy machine each try takes longer, and a container can take
+# many times its usual start-up time.
+ready_seconds="${READY_SECONDS:-60}"
+[[ $ready_seconds =~ ^[1-9][0-9]*$ ]] || fail "READY_SECONDS must be a whole number of seconds: $ready_seconds"
+last="" # what the last try saw, for the message when a wait fails
+# wait_until <container> <what> <command...>: runs the command until it succeeds. Fails, with <what> and the
+# container's last log lines, as soon as the container stops, or when the time is up.
+wait_until() {
+  local container="$1" what="$2" deadline=$((SECONDS + ready_seconds))
+  shift 2
+  last=""
+  until "$@"; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = true ] ||
+      fail "$container stopped before $what${last:+ ($last)}: $(docker logs "$container" 2>&1 | tail -n 5)"
+    [ "$SECONDS" -lt "$deadline" ] ||
+      fail "no $what within $ready_seconds s${last:+ ($last)}; READY_SECONDS sets the limit: $(docker logs "$container" 2>&1 | tail -n 5)"
+    sleep 0.5
+  done
+}
+# answers_200 <url>: one try. A connection refused or reset while the server starts is a miss, not an error.
+answers_200() {
+  local code rc=0
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$1")" || rc=$?
+  case "$rc" in
+    0) last="last try: HTTP $code" ;;
+    7) last="last try: connection refused" ;;
+    28) last="last try: no answer in 2 s" ;;
+    52 | 56) last="last try: connection closed or reset" ;;
+    *) last="last try: curl exit $rc" ;;
+  esac
+  [ "$code" = 200 ]
+}
+# counted_group_error <url>: one try. The consumer's first call to Redis has failed and been counted.
+counted_group_error() {
+  local metrics rc=0
+  metrics="$(curl -s --max-time 2 "$1")" || rc=$?
+  last="last try: curl exit $rc"
+  grep -q '^ingest_errors_total{op="group"} [1-9]' <<<"$metrics"
+}
 
 # The image itself.
 user="$(docker image inspect -f '{{.Config.User}}' "$image")"
@@ -75,12 +120,9 @@ pass "a bad or missing setting is refused at start, with the reason in a JSON lo
 docker run -d --name "${id}-serve" "${hardened[@]}" "${deps[@]}" -e DRAIN_DELAY=3s -p 127.0.0.1::8080 "$image" >/dev/null
 port="$(docker port "${id}-serve" 8080/tcp | head -n1 | sed 's/.*://')"
 base="http://127.0.0.1:$port"
-for _ in $(seq 50); do
-  curl -fsS -o /dev/null "$base/healthz" 2>/dev/null && break
-  sleep 0.2
-done
+wait_until "${id}-serve" "200 from /healthz" answers_200 "$base/healthz"
+wait_until "${id}-serve" "a counted failed call to Redis on /metrics" counted_group_error "$base/metrics"
 code() { curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$base$1" || true; }
-[ "$(code /healthz)" = 200 ] || fail "/healthz didn't answer 200: $(docker logs "${id}-serve" 2>&1 | tail -n 5)"
 ready="$(curl -s --max-time 3 "$base/readyz" || true)"
 grep -q '"failed":\["redis","postgres","consumer"\]' <<<"$ready" ||
   fail "/readyz doesn't name both dependencies, and the consumer that can't start, as down: $ready"
@@ -94,7 +136,12 @@ for series in 'ingest_entries_total{result="stored"} 0' 'ingest_errors_total{op=
   grep -q "^$series" <<<"$metrics" || fail "/metrics has no $series"
 done
 pass "/version and /metrics answer; the consumer counts its failed calls to Redis"
-docker logs "${id}-serve" 2>/dev/null | head -n1 | grep -q '^{.*"msg":"listening"' || fail "the first log line isn't JSON"
+# Every line is JSON, on stdout: the consumer may log its failed calls to Redis before the server's first line.
+out="$(docker logs "${id}-serve" 2>/dev/null)"
+grep -q '^{.*"msg":"listening"' <<<"$out" || fail "no JSON log line says it's listening"
+! grep -qv '^{' <<<"$out" || fail "a log line on stdout isn't JSON"
+test -z "$(docker logs "${id}-serve" 2>&1 >/dev/null)" || fail "it logs to stderr"
+seen+="$out"
 pass "logs are JSON on stdout"
 
 # The stop: SIGTERM makes /readyz fail while it still serves, then it exits 0 after the drain.
