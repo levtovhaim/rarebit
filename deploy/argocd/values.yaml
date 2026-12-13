@@ -361,10 +361,10 @@ extraObjects:
   # every kind each project renders is in its account's rules.
   #   - The rules name kinds, cluster-wide: the project's destinations still limit the namespaces, as before, and
   #     RBAC adds the limit on kinds. Never a wildcard.
-  #   - Writing a Role or a binding takes either every permission it grants, or escalate and bind. karpenter, keda
-  #     and logging get those only for the roles their charts make or bind, by name (their syncs are server-side
-  #     applies, which carry the name even on create). platform's charts make dozens, so platform gets them for
-  #     any role: it can grant itself anything, as the controller can.
+  #   - Writing a Role or a binding takes either every permission it grants, or escalate and bind. karpenter,
+  #     keda, logging and traefik get those only for the roles their charts make or bind, by name (their syncs are
+  #     server-side applies, which carry the name even on create). platform's charts make dozens, so platform gets
+  #     them for any role: it can grant itself anything, as the controller can.
   #   - Accounts only the controller uses: no pod mounts their tokens.
   - apiVersion: v1
     kind: ServiceAccount
@@ -599,6 +599,54 @@ extraObjects:
   - apiVersion: v1
     kind: ServiceAccount
     metadata:
+      name: argocd-sync-traefik
+      namespace: argocd
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: argocd-sync-traefik
+    rules:
+      - apiGroups: [""]
+        resources: [namespaces]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apiextensions.k8s.io]
+        resources: [customresourcedefinitions]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterrolebindings, clusterroles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [networking.k8s.io]
+        resources: [ingressclasses]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [apps]
+        resources: [deployments]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [""]
+        resources: [serviceaccounts, services]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [rolebindings, roles]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterroles, roles]
+        verbs: [bind, escalate]
+        resourceNames: [traefik]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: argocd-sync-traefik
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: argocd-sync-traefik
+    subjects:
+      - kind: ServiceAccount
+        name: argocd-sync-traefik
+        namespace: argocd
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
       name: argocd-sync-logging
       namespace: argocd
     automountServiceAccountToken: false
@@ -765,7 +813,7 @@ extraObjects:
         resources: [namespaces]
         verbs: [get, list, watch, create, update, patch, delete]
       - apiGroups: [""]
-        resources: [limitranges, resourcequotas, secrets]
+        resources: [limitranges, resourcequotas, secrets, services]
         verbs: [get, list, watch, create, update, patch, delete]
       - apiGroups: [networking.k8s.io]
         resources: [ingresses, networkpolicies]
