@@ -7,8 +7,13 @@
 #
 #   bash image-smoke.sh <image>      (make web-image-smoke)
 #
+# READY_SECONDS (default 60) is how long nginx may take to answer.
 # Needs Docker and curl. Leaves no containers behind.
 set -euo pipefail
+# A command that fails outside a check stops the script (set -e): say where, rather than exit without a word (a
+# curl whose connection was reset exits 56). Quiet where a failure is expected (set +e).
+on_err() { local code=$?; [[ $- != *e* ]] || echo "FAIL: line $1 exited $code" >&2; }
+trap 'on_err $LINENO' ERR
 
 image="${1:?usage: bash image-smoke.sh <image>}"
 max_mb="${MAX_IMAGE_MB:-24}" # unpacked: the slim base is 12.8 MB, the UI's files 2.5 MB
@@ -29,6 +34,39 @@ fail() {
   exit 1
 }
 pass() { echo "ok    $*"; }
+
+# Waits have a time limit, not a count of tries: on a busy machine each try takes longer, and a container can take
+# many times its usual start-up time.
+ready_seconds="${READY_SECONDS:-60}"
+[[ $ready_seconds =~ ^[1-9][0-9]*$ ]] || fail "READY_SECONDS must be a whole number of seconds: $ready_seconds"
+last="" # what the last try saw, for the message when a wait fails
+# wait_until <container> <what> <command...>: runs the command until it succeeds. Fails, with <what> and the
+# container's last log lines, as soon as the container stops, or when the time is up.
+wait_until() {
+  local container="$1" what="$2" deadline=$((SECONDS + ready_seconds))
+  shift 2
+  last=""
+  until "$@"; do
+    [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" = true ] ||
+      fail "$container stopped before $what${last:+ ($last)}: $(docker logs "$container" 2>&1 | tail -n 5)"
+    [ "$SECONDS" -lt "$deadline" ] ||
+      fail "no $what within $ready_seconds s${last:+ ($last)}; READY_SECONDS sets the limit: $(docker logs "$container" 2>&1 | tail -n 5)"
+    sleep 0.5
+  done
+}
+# answers_200 <url>: one try. A connection refused or reset while the server starts is a miss, not an error.
+answers_200() {
+  local code rc=0
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$1")" || rc=$?
+  case "$rc" in
+    0) last="last try: HTTP $code" ;;
+    7) last="last try: connection refused" ;;
+    28) last="last try: no answer in 2 s" ;;
+    52 | 56) last="last try: connection closed or reset" ;;
+    *) last="last try: curl exit $rc" ;;
+  esac
+  [ "$code" = 200 ]
+}
 
 # The image itself.
 user="$(docker image inspect -f '{{.Config.User}}' "$image")"
@@ -72,15 +110,7 @@ docker run -d --name "$id" --read-only --tmpfs /tmp --cap-drop ALL --security-op
   -p 127.0.0.1::8080 -p 127.0.0.1::9113 "$image" >/dev/null
 base="http://127.0.0.1:$(docker port "$id" 8080/tcp | head -n1 | sed 's/.*://')"
 metrics="http://127.0.0.1:$(docker port "$id" 9113/tcp | head -n1 | sed 's/.*://')"
-up=""
-for _ in $(seq 50); do
-  if curl -fsS --max-time 2 -o /dev/null "$base/healthz" 2>/dev/null; then
-    up=1
-    break
-  fi
-  sleep 0.2
-done
-[ -n "$up" ] || fail "no answer on /healthz after 10 s: $(docker logs "$id" 2>&1 | tail -n 5)"
+wait_until "$id" "200 from /healthz" answers_200 "$base/healthz"
 
 status="" headers="" body=""
 fetch_url() { # fetch_url <url> [curl options]: sets status, headers (lowercase names) and body
@@ -258,27 +288,21 @@ grep -q '^  limit_rate 100k;$' "$slow_conf" || fail "couldn't add limit_rate to 
 docker run -d --name "${id}-slow" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   -v "$slow_conf:/etc/nginx/nginx.conf:ro" -p 127.0.0.1::8080 "$image" >/dev/null
 slow="http://127.0.0.1:$(docker port "${id}-slow" 8080/tcp | head -n1 | sed 's/.*://')"
-up=""
-for _ in $(seq 50); do
-  if curl -fsS --max-time 2 -o /dev/null "$slow/healthz" 2>/dev/null; then
-    up=1
-    break
-  fi
-  sleep 0.2
-done
-[ -n "$up" ] || fail "the rate-limited container didn't answer: $(docker logs "${id}-slow" 2>&1 | tail -n 5)"
+wait_until "${id}-slow" "200 from the rate-limited container's /healthz" answers_200 "$slow/healthz"
 full="$(curl -sSI --max-time 5 "$slow/$asset" | tr -d '\r' | awk -F': ' 'tolower($1) == "content-length" {print $2}')"
 download="$(mktemp)"
 curl -sS --max-time 20 -o "$download" "$slow/$asset" &
 download_pid=$!
-sleep 0.5
+# Each step waits for what it needs, not for a fixed pause, which a busy machine can outlast: the stop goes once
+# the download's first bytes are in, and the check below waits for nginx to have the signal.
+download_started() { [ -s "$download" ]; }
+wait_until "${id}-slow" "first bytes of the download" download_started
 started="$(date +%s.%N)"
 docker stop -t 30 "${id}-slow" >/dev/null &
 stop_pid=$!
-sleep 0.5
-if curl -fsS --max-time 2 -o /dev/null "$slow/readyz" 2>/dev/null; then
-  fail "/readyz still answers while nginx drains"
-fi
+readyz_refused() { ! curl -fsS --max-time 2 -o /dev/null "$slow/readyz" 2>/dev/null; }
+wait_until "${id}-slow" "refusal of new connections after the stop signal" readyz_refused
+kill -0 "$download_pid" 2>/dev/null || fail "the download ended before nginx refused new connections: nothing was in flight"
 wait "$stop_pid"
 took="$(awk -v a="$started" -v b="$(date +%s.%N)" 'BEGIN {printf "%.1f", b - a}')"
 wait "$download_pid" || fail "the download in flight failed during the stop"
@@ -286,5 +310,5 @@ got="$(wc -c <"$download")"
 [ "$got" = "$full" ] || fail "the download in flight got $got of $full bytes: the stop cut it off"
 awk -v t="$took" 'BEGIN {exit !(t >= 1 && t < 15)}' ||
   fail "the stop took ${took} s: nginx didn't wait for the download, or waited too long"
-pass "graceful stop: new connections refused at once, the download in flight finished ($got bytes), nginx stopped after ${took} s"
+pass "graceful stop: new connections refused with a download in flight, which finished ($got bytes), nginx stopped after ${took} s"
 echo "image smoke test passed: $image"
