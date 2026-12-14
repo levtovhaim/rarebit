@@ -40,12 +40,14 @@ With `RUNNER_FLEET=github`, only a GitHub-hosted `RUNNER_LABEL` applies. An unkn
 - On Windows and macOS the same tests play a fake game server, since those runners have no Linux containers; Linux plays both to catch drift, and Windows runs on Incredibuild: [ADR 0120](../adr/0120-browser-tests-on-windows-and-macos-play-a-fake-game.md).
 - Time jobs from the Actions API, not from inside them: [ADR 0065](../adr/0065-runner-measurements-from-the-actions-api.md).
 - A probe GitHub dropped passes when another probe proved its label: [ADR 0067](../adr/0067-runner-policy-check-accepts-a-dropped-probe-whose-label-is-proven.md).
+- Every hour, each runner label's p95 wait is judged against its limit, and one issue says when a fleet slows or stops taking jobs; switching fleets stays a person's call: [ADR 0167](../adr/0167-ci-queue-time-check-per-runner-label.md).
 - C++ on three OSes, macOS on `main` only: [ADR 0064](../adr/0064-native-code-built-on-linux-windows-and-macos.md), [ADR 0103](../adr/0103-macos-builds-on-main-not-on-pull-requests.md).
 
 ## How it fails
 
 | Symptom | Runbook |
 |---|---|
+| The issue `ci: runner queue time over its limit` opens or gets a comment | its report names the labels; [what it means](../runbooks/ci-runner-fallback.md#what-it-means) for `over` and `stuck` |
 | Jobs on an `incredibuild-*` label stay queued | [what it means](../runbooks/ci-runner-fallback.md#what-it-means), then [switch to `RUNNER_FLEET=github`](../runbooks/ci-runner-fallback.md#fix) and re-run **all** jobs |
 | The resolver exits with an error | [what it means](../runbooks/ci-runner-fallback.md#what-it-means) |
 | A job ran in a runner group the policy doesn't name | [what it means](../runbooks/ci-runner-fallback.md#what-it-means), [fix](../runbooks/ci-runner-fallback.md#fix) |
