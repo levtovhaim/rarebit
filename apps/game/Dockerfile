@@ -49,11 +49,11 @@ RUN --network=none { expr "$GIT_SHA" : '[0-9a-f]\{7\}$' >/dev/null \
 # distroless nodejs26: Node and the libraries it loads (glibc, libstdc++), plus CA certificates,
 # tzdata and OpenSSL, which Node doesn't load (its own is built into the binary); no shell, no
 # npm, no package manager. Its entrypoint is /nodejs/bin/node; the nonroot variant's user is
-# 65532. This build: 2026-12-05, younger than the 7-day rule allows, for a security fix
-# (libssl3t64 3.5.10, CVE-2026-107494 and CVE-2026-124709). It's the first build with that fix,
-# and it holds Node 26.14.0: a minor ahead of the build stage's 26.13.1 until 26.14.0 is 7 days
-# old (2026-12-08).
-FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba041fb63ed778add6d65a48a09dcdf6005a271b2c
+# 65532. This build: 2026-12-09, younger than the 7-day rule allows, for a security fix: libc6
+# 2.41-12+deb13u6 (CVE-2026-136270, DSA-6693-1), first shipped in it. It also brings Node 26.15.0
+# (a Node.js security release of 2026-12-07); its other packages are those of the build pinned
+# before (2026-12-05). Its Node is ahead of the build stage's 26.13.1, whose Node isn't in the image.
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9
 
 ARG GIT_SHA
 LABEL org.opencontainers.image.source="https://github.com/levtovhaim/rarebit" \
