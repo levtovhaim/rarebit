@@ -49,10 +49,6 @@ on:
         description: The commits to fetch; 0 for the whole history (make check's gitleaks hook needs origin/main)
         type: number
         default: 1
-      github-token:
-        description: Give make the run's token as GITHUB_TOKEN (tflint fetches its ruleset from GitHub's API)
-        type: boolean
-        default: false
       timeout-minutes:
         description: Minutes from when a runner picks the job up (queue time doesn't count)
         type: number
@@ -96,7 +92,6 @@ jobs:
       - name: make ${{ inputs.targets }}
         env:
           TARGETS: ${{ inputs.targets }}
-          GITHUB_TOKEN: ${{ inputs.github-token && github.token || '' }}
           # On a push to main, make check's gitleaks hook scans the pushed commits (the squash commit's
           # message among them); elsewhere it scans from the merge base with origin/main.
           GITLEAKS_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}

@@ -210,8 +210,10 @@ repos:
         files: ^infra/live/.*\.hcl$
       - id: tflint
         name: tflint (infra/)
-        # --init installs the pinned AWS ruleset once (from GitHub); later runs find it in ~/.tflint.d.
-        entry: bash -c 'cd infra && tflint --init --config="$PWD/.tflint.hcl" >/dev/null && tflint --recursive --config="$PWD/.tflint.hcl"'
+        # The AWS ruleset is a mise tool, from mise.lock (ADR 0180): tflint loads it from the folder mise installed
+        # it in, and nothing is downloaded. Without it on PATH, or with a copy from anywhere but a mise install
+        # folder first on PATH (not checked against the lock), the hook fails.
+        entry: bash -c 'cd infra && p="$(command -v tflint-ruleset-aws)" && case "$p" in */installs/github-terraform-linters-tflint-ruleset-aws/*/tflint-ruleset-aws*) ;; *) false ;; esac || { echo "tflint-ruleset-aws is not on PATH from mise (got ${p:-nothing}), run mise install (ADR 0180)" >&2; exit 1; }; TFLINT_PLUGIN_DIR="$(dirname "$p")" tflint --recursive --config="$PWD/.tflint.hcl"'
         language: system
         files: ^infra/.*(\.tf|\.tflint\.hcl)$
         pass_filenames: false

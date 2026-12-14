@@ -373,6 +373,41 @@ checksum_source = "mise-versions"
 url = "https://github.com/helm-unittest/helm-unittest/releases/download/v1.2.1/helm-unittest-windows-amd64-1.2.1.tgz"
 url_api = "https://api.github.com/repos/helm-unittest/helm-unittest/releases/assets/607406097"
 
+[[tools."github:terraform-linters/tflint-ruleset-aws"]]
+version = "0.50.0"
+backend = "github:terraform-linters/tflint-ruleset-aws"
+specifiers = ["0.50.0"]
+
+[tools."github:terraform-linters/tflint-ruleset-aws"."platforms.linux-arm64"]
+checksum = "sha256:9be425f8a8e32b118b03a6f368d381aa8b9bebece5e4f9bb7d028e96ca9e0ee2"
+url = "https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v0.50.0/tflint-ruleset-aws_linux_arm64.zip"
+url_api = "https://api.github.com/repos/terraform-linters/tflint-ruleset-aws/releases/assets/669562744"
+provenance = "github-attestations"
+
+[tools."github:terraform-linters/tflint-ruleset-aws"."platforms.linux-x64"]
+checksum = "sha256:cdd433fdbc0929e7b9f9709dd9e72237fdfe1fc235674445c284b1e4b94a5c26"
+url = "https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v0.50.0/tflint-ruleset-aws_linux_amd64.zip"
+url_api = "https://api.github.com/repos/terraform-linters/tflint-ruleset-aws/releases/assets/669562816"
+provenance = "github-attestations"
+
+[tools."github:terraform-linters/tflint-ruleset-aws"."platforms.macos-arm64"]
+checksum = "sha256:0117f75027cbc1bc452db1defd59d40b4a579ef3e7bb3a8b3079eaf6d372a9a6"
+url = "https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v0.50.0/tflint-ruleset-aws_darwin_arm64.zip"
+url_api = "https://api.github.com/repos/terraform-linters/tflint-ruleset-aws/releases/assets/669562824"
+provenance = "github-attestations"
+
+[tools."github:terraform-linters/tflint-ruleset-aws"."platforms.macos-x64"]
+checksum = "sha256:526aef46216e023149b51029e86fcb0c0b801c1d0766329ff252671567216f9d"
+url = "https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v0.50.0/tflint-ruleset-aws_darwin_amd64.zip"
+url_api = "https://api.github.com/repos/terraform-linters/tflint-ruleset-aws/releases/assets/669562821"
+provenance = "github-attestations"
+
+[tools."github:terraform-linters/tflint-ruleset-aws"."platforms.windows-x64"]
+checksum = "sha256:42cb38eeef91b13b2df1fd3432685fbbff7d0f8850248beab08b0b42567ae933"
+url = "https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v0.50.0/tflint-ruleset-aws_windows_amd64.zip"
+url_api = "https://api.github.com/repos/terraform-linters/tflint-ruleset-aws/releases/assets/669562745"
+provenance = "github-attestations"
+
 [[tools.gitleaks]]
 version = "8.30.1"
 backend = "aqua:gitleaks/gitleaks"

@@ -91,3 +91,12 @@ jq = "1.8.2"
 [tools."github:helm-unittest/helm-unittest"]
 version = "1.2.1"
 bin = "untt"
+
+# tflint's AWS ruleset (infra/.tflint.hcl, the tflint hook in make check): its binary from the GitHub release,
+# by the checksum in mise.lock, instead of `tflint --init` downloading it on each machine (ADR 0180). The hook
+# points TFLINT_PLUGIN_DIR at this install. No aqua package exists. Its checksums in mise.lock match the
+# release's checksums.txt, whose GitHub artifact attestation (the publisher's release workflow) verified on
+# 2026-12-14, and the lock records each asset's provenance as GitHub attestations: a bump checks the new
+# release's attestation the same way before the lock takes its checksums.
+[tools."github:terraform-linters/tflint-ruleset-aws"]
+version = "0.50.0"

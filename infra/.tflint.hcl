@@ -12,8 +12,8 @@ plugin "terraform" {
 }
 
 # AWS rules: invalid instance types, regions, names and other values the provider only rejects at apply.
+# The ruleset is a mise tool, its version in .mise.toml and its checksum in mise.lock (ADR 0180): no source
+# here, so `tflint --init` downloads nothing, and the tflint hook points TFLINT_PLUGIN_DIR at mise's install.
 plugin "aws" {
   enabled = true
-  version = "0.50.0"
-  source  = "github.com/terraform-linters/tflint-ruleset-aws"
 }
