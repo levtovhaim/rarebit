@@ -18,9 +18,9 @@
 
 # ---- Build stage: install, type-check, build, precompress ---------------------------------------
 
-# Node 26.13.1 (the .mise.toml version) on Debian 13: this tag's build of 2026-11-11, the same
-# digest as the game's builder.
-FROM node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
+# Node 26.15.0 (the .mise.toml version) on Debian 13: this tag's first build, of 2026-12-09, the same
+# digest as the game's builder: younger than the 7-day rule allows, for Node's security release (see .mise.toml).
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
 
 # npm's update check would reach for the network in the offline step below.
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
