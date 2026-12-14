@@ -54,7 +54,10 @@ aws-cli = "2.40.4"
 "aqua:cli/cli" = "2.104.0"
 
 # Languages
-node = "26.13.1"
+# Node 26.15.0 (2026-12-09) is younger than the 7-day rule allows: a security release, fixing CVE-2026-143941,
+# CVE-2026-143942, CVE-2026-143943 and CVE-2026-143948 (High) among others. The build stages of the game,
+# bots and web images move with it. It passes the 7-day floor on 2026-12-16.
+node = "26.15.0"
 go = "1.27.4"
 python = "3.14.10"
 uv = "0.13.8"
