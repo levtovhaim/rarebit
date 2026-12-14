@@ -364,7 +364,9 @@ fetch FAKE_API_FAILS=1
 if [ "$rc" = 1 ]; then ok; else bad "the runs can't be listed: exit 1 (exit $rc)"; fi
 fetch FAKE_RUNS='{"workflow_runs":[{"id":11}]}' FAKE_API_FAILS_ON='created='
 if [ "$rc" = 1 ]; then ok; else bad "the window's runs can't be listed, though the others can: exit 1 (exit $rc)"; fi
-fetch FAKE_RUNS='{"workflow_runs":[{"id":11},{"id":12}]}' FAKE_API_FAILS_ON='/12/jobs'
+# The first run's, not the last's: a loop's status is its last command's, so only a failure before the last one
+# shows whether each read is checked.
+fetch FAKE_RUNS='{"workflow_runs":[{"id":11},{"id":12}]}' FAKE_API_FAILS_ON='/11/jobs'
 if [ "$rc" = 1 ]; then ok; else bad "one run's jobs can't be read: exit 1, not a partial verdict (exit $rc)"; fi
 
 # --- Part 5: the workflow -------------------------------------------------------------------------------------
