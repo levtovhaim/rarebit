@@ -35,6 +35,7 @@ The AWS account is Terraform modules, applied by a thin Terragrunt layer. A pers
 | A NAT instance instead of a NAT Gateway | [0046](../adr/0046-vpc-with-a-nat-instance.md) |
 | The cluster's shape, with its API open only to the operator | [0047](../adr/0047-eks-cluster-shape.md) |
 | Plans and cost estimates as pull request comments | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md) |
+| A unit moved without its state fails the plan | [0173](../adr/0173-the-plan-fails-when-a-unit-moves-without-its-state.md) |
 | Terraform bootstraps Argo CD, then stops | [0070](../adr/0070-terraform-bootstraps-argo-cd-then-stops.md) |
 | Changes to infrastructure need a person's approval of the exact command | [0007](../adr/0007-infra-changes-by-human-approval.md) |
 
@@ -46,14 +47,14 @@ The AWS account is Terraform modules, applied by a thin Terragrunt layer. A pers
 | Wrong account, or the account variable is missing | [wrong account](../runbooks/terraform-state.md#wrong-account-or-the-variable-is-missing-or-invalid) |
 | Bad state after a write | [restore an earlier version](../runbooks/terraform-state.md#restore-an-earlier-state-version) |
 | An apply changed AWS but couldn't save state | [save it from `errored.tfstate`](../runbooks/terraform-state.md#an-apply-that-couldnt-save-its-state) |
-| A plan wants to create everything that exists | [move or rename a unit](../runbooks/terraform-state.md#move-or-rename-a-unit) |
+| A plan wants to create everything that exists, or fails with `a unit moved without its state` | [move or rename a unit](../runbooks/terraform-state.md#move-or-rename-a-unit) |
 | CI can't take its role | [github-oidc](../runbooks/github-oidc.md#what-it-means) |
 | A teardown stops half way | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 
 Known limits:
 - `prevent_destroy` and the `_global` guard don't replace review: `apply -destroy` gets past the guard.
 - A pull request's author controls the plan job, and with it a role that can read the account's configuration. The role is denied secret values and billing data (ADR 0038).
-- A unit whose resources are down plans to create everything. That's expected between sessions.
+- A unit whose resources are down plans to create everything. That's expected between sessions, and the moved-unit check lets it through: only a removed unit whose state still holds resources fails it (ADR 0173).
 
 ## Proof
 
