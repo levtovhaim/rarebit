@@ -203,14 +203,18 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   kubectl -n rarebit get ingress                                     # game and web, each with the ALB's address
   ```
 
-  An Ingress of class `alb` in another namespace is admitted (the controller's webhook doesn't check the namespace), but never reaches the ALB: the controller skips it, with no event, and keeps reconciling the game's and the web UI's. To see it once (writes in prod: a person runs them, rule 2), create one in `default`, then delete it:
+  Outside `rarebit`, the API server refuses an Ingress for the ALB (`platform/policies/alb-ingress-fence.yaml`): with class `alb`, with the old `kubernetes.io/ingress.class: alb` annotation, with any `alb.ingress.kubernetes.io/` annotation, or with the controller's finalizers. Server-side dry runs change nothing; each must be refused with the fence's message (`ValidatingAdmissionPolicy 'alb-ingress-fence' … denied request`):
 
   ```bash
-  kubectl -n default create ingress group-probe --class=alb --rule='/probe=web:8080' --annotation=alb.ingress.kubernetes.io/group.name=rarebit
-  kubectl -n default get ingress group-probe          # no ADDRESS, a minute later too
-  kubectl -n rarebit get ingress                      # game and web keep the ALB's address
-  kubectl -n default delete ingress group-probe
+  kubectl get validatingadmissionpolicybinding alb-ingress-fence -o jsonpath='{.spec.validationActions}{"\n"}'   # ["Deny"]
+  kubectl get deploy -n aws-load-balancer-controller aws-load-balancer-controller -o jsonpath='{.spec.template.spec.containers[0].args}' | tr ',' '\n' | grep ingress-class-annotation   # --disable-ingress-class-annotation=true
+  kubectl -n default create ingress group-probe --class=alb --rule='/probe=web:8080' --dry-run=server -o name                    # refused: class alb
+  kubectl -n default create ingress group-probe --rule='/probe=web:8080' --annotation=kubernetes.io/ingress.class=alb --dry-run=server -o name   # refused: the old annotation
+  kubectl -n default create ingress group-probe --rule='/probe=web:8080' --annotation=alb.ingress.kubernetes.io/group.name=rarebit --dry-run=server -o name   # refused: the controller's annotation
+  kubectl -n rarebit create ingress group-probe --class=alb --rule='/probe=web:8080' --dry-run=server -o name                    # ingress.networking.k8s.io/group-probe (admitted: dry run)
   ```
+
+  Behind the fence, the class's parameters are the controller's own check: an Ingress of class `alb` outside `rarebit` that got in anyway is skipped, with no event, and gets no address.
 - **The nightly trigger** (ADR 0118): `kubectl -n teardown-trigger get externalsecret teardown-trigger-app` shows `SecretSynced` (or `SecretDeleted` before the trigger is set up), and `kubectl -n teardown-trigger get cronjob` shows `teardown-trigger` (not suspended) and `teardown-trigger-check` (suspended). To prove the App works without taking prod down, run the check (a write in prod: a person runs it, rule 2):
 
   ```bash

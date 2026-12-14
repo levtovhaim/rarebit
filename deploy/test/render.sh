@@ -596,7 +596,8 @@ for f in "$envs"/*/platform/aws-load-balancer-controller.yaml; do
   assert "$env: its Ingresses name one class (${class:-not one}) and one group (${group:-not one})" test -n "$class" -a -n "$group"
   # Every IngressClass of the controller anywhere in the environment's add-ons: only this one, or another class
   # would reach the same ALB without the parameters.
-  alb_classes="$(yq ea -N '(select(.kind == "List") | .items[]), select(.kind != "List") | select(.kind == "IngressClass" and .spec.controller == "ingress.k8s.aws/alb") | .metadata.name' \
+  # (yq binds "," looser than "|": the two sources go in parentheses, or the List's items pass unfiltered)
+  alb_classes="$(yq ea -N '((select(.kind == "List") | .items[]), select(.kind != "List")) | select(.kind == "IngressClass" and .spec.controller == "ingress.k8s.aws/alb") | .metadata.name' \
     "$tmp/addon_${env}_"*.yaml "$tmp/folder_${env}_"*.yaml 2>/dev/null | sort | tr '\n' ' ')"
   assert "$env: one IngressClass for the ALB controller, the one its Ingresses name (found: ${alb_classes:-none})" test "$alb_classes" = "$class "
   params="$(yq e -N -o=json -I0 "select(.kind == \"IngressClass\" and .metadata.name == \"$class\") | .spec.parameters // {}" "$classes")"
@@ -610,6 +611,31 @@ for f in "$envs"/*/platform/aws-load-balancer-controller.yaml; do
     test "$(jq -c '.namespaceSelector' <<<"$spec")" = "{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$app_ns\"}}"
   assert "$env: IngressClassParams ${pname:-?} puts every Ingress of the class in group ${group:-?}" \
     test "$(jq -r '.group.name // ""' <<<"$spec")" = "$group"
+  # The old class annotation skips the parameters: the controller refuses its new uses (and the fence below, every use
+  # outside the app namespace).
+  assert "$env/aws-load-balancer-controller: the controller refuses new uses of kubernetes.io/ingress.class (--disable-ingress-class-annotation=true)" \
+    yq ea -e '[select(.kind == "Deployment") | .spec.template.spec.containers[].args[]? | select(. == "--disable-ingress-class-annotation=true")] | length == 1' "$out"
+done
+# The ALB's fence (platform/policies/alb-ingress-fence.yaml, ADR 0175): outside the app namespace, the API server refuses
+# (Deny, and Fail when it can't decide) every Ingress written with the ALB's class, its old annotation, its own
+# annotations or its finalizers, before the controller exists and whatever the controller's webhook does.
+afence="$root/platform/policies/alb-ingress-fence.yaml"
+assert "platform/policies/alb-ingress-fence.yaml: Deny, failing closed, on every Ingress created or updated" \
+  yq ea -e '[select(.kind == "ValidatingAdmissionPolicyBinding") | ((.spec.policyName == "alb-ingress-fence") and ((.spec.validationActions | join(",")) == "Deny") and (.spec.matchResources == null))] +
+    [select(.kind == "ValidatingAdmissionPolicy") | ((.metadata.name == "alb-ingress-fence") and (.spec.failurePolicy == "Fail") and
+      (.spec.matchConstraints.namespaceSelector == null) and (.spec.matchConstraints.objectSelector == null) and
+      ((.spec.matchConstraints.resourceRules | length) == 1) and
+      ((.spec.matchConstraints.resourceRules[0].apiGroups | join(",")) == "networking.k8s.io") and
+      ((.spec.matchConstraints.resourceRules[0].resources | join(",")) == "ingresses") and
+      ((.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"))] | [length == 2, all] | all' "$afence"
+assert "platform/policies/alb-ingress-fence.yaml: it spares only the app namespace ($app_ns) and an Ingress being deleted" \
+  test "$(yq ea -N 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.matchConditions[].expression] | join(" && ")' "$afence")" = "request.namespace != \"$app_ns\" && !has(object.metadata.deletionTimestamp)"
+afence_exprs="$(yq ea -N 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations[].expression' "$afence")"
+assert "platform/policies/alb-ingress-fence.yaml: four refusals" \
+  test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$afence")" = 4
+for want in "object.spec.ingressClassName != \"${class:-?}\"" "variables.annotations[\"kubernetes.io/ingress.class\"] != \"${class:-?}\"" \
+  '!k.startsWith("alb.ingress.kubernetes.io/")' '!f.startsWith("group.ingress.k8s.aws/")'; do
+  assert "platform/policies/alb-ingress-fence.yaml refuses what fails: $want" grep -qF -- "$want" <<<"$afence_exprs"
 done
 assert "an environment binds the ALB's class to the app namespace (environments with the controller: $lbc_envs)" test "$lbc_envs" -ge 1
 # Kyverno's admission controller, now that two policies fail closed (ADR 0162): three replicas, Kyverno's minimum for

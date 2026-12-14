@@ -45,6 +45,10 @@ securityContext:
 # The chart links the class to these parameters once their spec isn't empty.
 ingressClass: alb
 createIngressClassResource: true
+# The old kubernetes.io/ingress.class annotation would put an Ingress on the ALB without the parameters below: the
+# controller's webhook refuses any new use of it. platform/policies/alb-ingress-fence.yaml refuses it outside the app
+# namespace even while the controller isn't there.
+disableIngressClassAnnotation: true
 ingressClassParams:
   create: true
   spec:
