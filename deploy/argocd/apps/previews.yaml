@@ -187,6 +187,12 @@ spec:
       sources:
       {{- range $svc := list "validator" "validator-migrate" "game" "web" "redis" "ingest" }}
       {{- $image := trimSuffix "-migrate" $svc }}
+      {{- /* A service the state's images leave out is newer than the pull request's commit, whose values
+        files don't have it yet: the preview runs without it, rather than failing whole (ADR 0168). */}}
+      {{- $images := dig "preview" "images" "" $ }}
+      {{- $absent := false }}
+      {{- if and (ne $svc "redis") (kindIs "map" $images) }}{{ if not (hasKey $images $image) }}{{ $absent = true }}{{ end }}{{ end }}
+      {{- if not $absent }}
       {{- $tag := dig "preview" "images" $image "" $ | toString }}
       {{- if not (regexMatch (printf "^pr-%s-%s@sha256:[0-9a-f]{64}$" $n (trunc 7 $sha)) $tag) }}{{ $tag = "invalid" }}{{ end }}
       {{- $values := dict "global" (dict "registry" $registry) }}
@@ -201,6 +207,7 @@ spec:
               - {{ printf "$values/deploy/apps/%s/values.yaml" $svc | toJson }}
               - {{ printf "$values/deploy/envs/preview/%s/values.yaml" $svc | toJson }}
             valuesObject: {{ $values | toJson }}
+      {{- end }}
       {{- end }}
         - repoURL: https://github.com/levtovhaim/rarebit.git
           targetRevision: {{ $sha | toJson }}

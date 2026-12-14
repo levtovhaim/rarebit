@@ -1226,6 +1226,58 @@ listed="$(yq ea 'select(.metadata.name == "previews") | .spec.templatePatch' "$p
 # nobody, so a canary there would only take a pod of its quota.
 assert "previews.yaml: a preview runs every service in deploy/apps but the canary (${listed:-none})" \
   test "$listed" = "$(printf '%s\n' "${services[@]}" | grep -vx canary | sort | tr '\n' ' ')"
+# The services' templatePatch, filled in by Helm's template engine (Go's text/template and sprig, as Argo CD's
+# goTemplate) for a preview state, as "<service> <image tag>" for each source, in the template's order. A pull
+# request older than a service (its state names no image for it) gets a preview without that service, whose values
+# files its commit doesn't have, rather than one that fails whole; an image that fails the checks still shows as
+# invalid (ADRs 0082, 0168).
+preview_services() { # <state file>
+  local chart="$tmp/patch-chart"
+  mkdir -p "$chart/templates"
+  printf 'apiVersion: v2\nname: patch\nversion: 0.0.0\n' >"$chart/Chart.yaml"
+  { echo '{{- define "patch" }}'; yq ea 'select(.metadata.name == "previews") | .spec.templatePatch' "$previews_file"
+    echo '{{- end }}'; } >"$chart/templates/_patch.tpl"
+  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: patch}\ndata:\n  patch: |\n%s\n' \
+    '{{ include "patch" (.Values | toYaml | fromYaml) | indent 4 }}' >"$chart/templates/out.yaml"
+  helm template patch "$chart" -f "$1" | yq '.data.patch' |
+    yq '.spec.sources[] | select(.helm) | .helm.releaseName + " " + (.helm.valuesObject.image.tag // "-")' | paste -sd, -
+}
+# shellcheck disable=SC2016 # the template's own $svc, matched literally
+in_order="$(yq ea 'select(.metadata.name == "previews") | .spec.templatePatch' "$previews_file" |
+  grep -oE 'range \$svc := list( "[a-z0-9-]+")+' | grep -oE '"[a-z0-9-]+"' | tr -d '"')"
+ok_tag="pr-7-0123456@sha256:$(printf '%064d' 0)"
+preview_state() { # <state file> <ingest's image tag, or "" for none>
+  local svc
+  { echo 'number: 7'
+    echo 'metadata: {annotations: {rarebit/preview-registry: reg.example, rarebit/preview-origin: "https://*.example"}}'
+    echo 'preview:'
+    echo '  sha: "0123456789abcdef0123456789abcdef01234567"'
+    echo '  images:'
+    for svc in $(printf '%s\n' "$in_order" | grep -vx redis | grep -vx ingest | sed 's/-migrate$//' | sort -u); do
+      echo "    $svc: \"$ok_tag\""
+    done
+    [ -z "$2" ] || echo "    ingest: \"$2\""; } >"$1"
+}
+expected() { # <ingest's line, or "" for none>: every listed service by its digest, redis by the chart's tag
+  local svc line
+  for svc in $in_order; do
+    case "$svc" in
+      redis) line="redis -" ;;
+      ingest) [ -n "$1" ] || continue; line="$1" ;;
+      *) line="$svc $ok_tag" ;;
+    esac
+    echo "$line"
+  done | paste -sd, -
+}
+preview_state "$tmp/state-all.yaml" "$ok_tag"
+preview_state "$tmp/state-older.yaml" ""
+preview_state "$tmp/state-bad.yaml" latest
+assert "previews.yaml: a preview whose state names every image runs every listed service, each by its digest" \
+  test "$(preview_services "$tmp/state-all.yaml")" = "$(expected "ingest $ok_tag")"
+assert "previews.yaml: a pull request older than ingest (no image for it in its state) gets its preview without ingest" \
+  test "$(preview_services "$tmp/state-older.yaml")" = "$(expected "")"
+assert "previews.yaml: an image that fails the checks still shows as invalid" \
+  test "$(preview_services "$tmp/state-bad.yaml")" = "$(expected "ingest invalid")"
 assert "projects.yaml: previews takes the shared chart's workloads only, nothing cluster-wide, into pr-* only" \
   yq ea -e 'select(.kind == "AppProject" and .metadata.name == "previews") | ((.spec.clusterResourceWhitelist | length == 0) and
     (([.spec.namespaceResourceWhitelist[] | .group + "/" + .kind] | sort | join(",")) == "/Service,/ServiceAccount,apps/Deployment,batch/Job,policy/PodDisruptionBudget") and

@@ -17,6 +17,7 @@
 ## Decision
 
 - **A Go service, `ingest`** (`plat new-service`, ADR 0102; tier 3), two replicas reading the stream. A preview runs one, on the preview's own Redis and Postgres.
+- **A preview older than ingest runs without it:** the previews set reads each service's values files at the pull request's commit, which for a pull request older than ingest has none for it. So the set leaves out a service the preview's state names no image for, rather than failing that whole preview; an image that fails the checks still shows as `invalid` (ADR 0082). `make deploy` renders the set's template for each case.
 - **One row per answer, with no room, player or address:** `ingest.answers (answered_at, answer_hash, category, letter, answer_key, verdict)`.
   - `answered_at`: the event's time, to the hour (UTC); `answer_hash`: sha256 of `answer_id`.
   - `answer_key`: the validator's key the game scored the answer with (ADR 0169), but only where it isn't the player's own text. A valid answer's key is the word-list entry it matched, public text, and is kept. An answer the room voted for keeps its own key only when it's Hebrew letters alone. Every other answer (invalid, rejected, blocked, empty, scored while the validator was down) is stored with an empty key, so a number, an address or a name in Latin letters typed as an answer never reaches the database.

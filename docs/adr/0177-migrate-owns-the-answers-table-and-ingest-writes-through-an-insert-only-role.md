@@ -35,7 +35,7 @@
   - one migrator, and its checks run on every `migrate`, so a privilege granted by hand is caught at the next release.
 - **Bad / risks:**
   - An entry older than last month (a very long outage) is outside the window, dropped and counted `out_of_window`. A batch doesn't meet the window's upper edge: partitions are made two months ahead.
-  - **The first rollout:** ingest's pods stay unready until the validator image with migration 0003 has run `migrate` (its promotion), and until CloudNativePG has made the role; `migrate` waits up to 2 minutes for both roles.
+  - **The first rollout:** ingest's pods stay unready until the validator image with migration 0003 has run `migrate` (its promotion), and until CloudNativePG has made the role; `migrate` waits up to 2 minutes for both roles. In the preview of the pull request that adds them, before it merges, the base (the cluster's branch) doesn't make the role yet, so `migrate` fails there until the merge.
   - Every later migration that adds a function must revoke it from `PUBLIC`, or `migrate` stops at the grant.
   - A writer that calls `maintain_partitions` and leaves its transaction open holds the advisory lock, and the table's lock when the call made or dropped a partition, until the connection ends: `migrate`'s grant waits behind it. Only a compromised ingest would do it.
 
