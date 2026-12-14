@@ -3,11 +3,44 @@
 # /socket.io and the web UI the rest, as in every environment. It's here and not in the shared chart because
 # the pull request's own commit renders its services (deploy/argocd/apps/previews.yaml): a changed chart there
 # could route any host. The previews project refuses an Ingress from that side.
+#
+# Where it lives depends on the ingress controller:
+#   - alb: in the preview's namespace, joining the shared ALB's group.
+#   - traefik (kind): in preview-routes, the one namespace Traefik serves besides the app's (ADR 0166): Traefik reads
+#     the Secrets of every namespace it serves, so it can't follow previews into theirs. There the route's backends
+#     are two ExternalName Services, pr-<number>-game and pr-<number>-web, each the name of the preview's own Service
+#     in pr-<number>; Traefik resolves it and connects to it, and the preview's network policy lets in Traefik's
+#     namespace. They go with the preview, like the rest of its base.
 {{- $host := include "preview.host" . }}
+{{- $traefik := eq .Values.ingressClassName "traefik" }}
+{{- if $traefik }}
+{{- range $svc := list "game" "web" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: pr-{{ $.Values.number }}-{{ $svc }}
+  namespace: {{ $.Values.routesNamespace }}
+  labels:
+    {{- include "preview.labels" $ | nindent 4 }}
+spec:
+  type: ExternalName
+  externalName: {{ $svc }}.{{ $.Release.Namespace }}.svc.cluster.local
+  ports:
+    - name: http
+      port: 8080 # the shared chart's Service port for both (deploy/apps/game, deploy/apps/web)
+      protocol: TCP
+---
+{{- end }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
+  {{- if $traefik }}
+  name: pr-{{ .Values.number }}
+  namespace: {{ .Values.routesNamespace }}
+  {{- else }}
   name: preview
+  {{- end }}
   labels:
     {{- include "preview.labels" . | nindent 4 }}
   {{- if eq .Values.ingressClassName "alb" }}
@@ -35,13 +68,13 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: game
+                name: {{ if $traefik }}pr-{{ .Values.number }}-{{ end }}game
                 port:
                   name: http
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: web
+                name: {{ if $traefik }}pr-{{ .Values.number }}-{{ end }}web
                 port:
                   name: http
