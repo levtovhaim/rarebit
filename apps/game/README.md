@@ -306,7 +306,7 @@ Run it locally: `npm run build && REDIS_URL=redis://127.0.0.1:6379 VALIDATOR_URL
 
 ## Image
 
-[`Dockerfile`](Dockerfile) ([ADR 0022](../../docs/adr/0022-game-image-distroless-nodejs.md)): built on `node:26.13.1-trixie-slim` (`npm ci`, `tsc`, `npm prune --omit=dev`), run on `gcr.io/distroless/nodejs26-debian13:nonroot`. Both are pinned by digest. The build context is the repo root, limited to the six paths in [`Dockerfile.dockerignore`](Dockerfile.dockerignore).
+[`Dockerfile`](Dockerfile) ([ADR 0022](../../docs/adr/0022-game-image-distroless-nodejs.md)): built on `node:26.15.0-trixie-slim` (`npm ci`, `tsc`, `npm prune --omit=dev`), run on `gcr.io/distroless/nodejs26-debian13:nonroot`. Both are pinned by digest. The build context is the repo root, limited to the six paths in [`Dockerfile.dockerignore`](Dockerfile.dockerignore).
 
 The contract, checked by `make game-image-smoke`:
 - user `65532:65532` (numeric), a read-only root filesystem, no capabilities needed; no shell, no npm;
