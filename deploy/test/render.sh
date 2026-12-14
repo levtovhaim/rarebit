@@ -233,7 +233,7 @@ for env in "${environments[@]}"; do
     assert "$id: the add-on and namespace are Kubernetes names" \
       yq -e '(.addon | test("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")) and (.namespace | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))' "$f"
     assert "$id: no service has the add-on's name" test ! -d "$apps/$addon"
-    assert "$id: project $project is platform, karpenter, keda, logging, rarebit-platform, policies or teardown" bash -c "[[ '$project' =~ ^(platform|karpenter|keda|logging|rarebit-platform|policies|teardown)\$ ]]"
+    assert "$id: project $project is platform, karpenter, keda, logging, traefik, rarebit-platform, policies or teardown" bash -c "[[ '$project' =~ ^(platform|karpenter|keda|logging|traefik|rarebit-platform|policies|teardown)\$ ]]"
     assert "$id: project $project allows namespace $(yq '.namespace' "$f")" bash -c \
       "yq 'select(.metadata.name == \"$project\") | .spec.destinations[].namespace' '$projects' | grep -qx \"\$(yq '.namespace' '$f')\""
     assert "$id: a chart or a folder of manifests, not both" \
@@ -877,6 +877,71 @@ for env in "${environments[@]}"; do
 done
 assert "Grafana has Loki in the logging namespace as a data source" yq -e '[.grafana.additionalDataSources[] | select(.type == "loki") |
   .url] | ((length == 1) and (.[0] == "http://loki.logging.svc.cluster.local:3100"))' "$root/deploy/platform/kube-prometheus-stack/values.yaml"
+
+# Traefik, kind's ingress controller (ADR 0166): it reads the namespaces it serves and nothing else. The chart's own
+# RBAC is off; its values hold a ClusterRole with the two cluster-scoped kinds Traefik watches (IngressClasses,
+# Nodes) and, in each namespace it serves, a Role with what its Ingress provider reads there. Traefik watches the
+# Secrets of every namespace it serves, so a role that reads Secrets cluster-wide, or in a namespace it doesn't
+# serve, fails here, as does an empty list (every namespace).
+for env in "${environments[@]}"; do
+  files=("$envs/$env"/platform/*.yaml)
+  [ -e "${files[0]}" ] || continue
+  users="$(yq e -N 'select(.appProject == "traefik") | (filename | sub(".*/"; "")) + " in " + .namespace' "${files[@]}" | sort | paste -sd, -)"
+  [ -z "$users" ] || assert "$env: the traefik project's one add-on is Traefik, in namespace traefik ($users)" test "$users" = "traefik.yaml in traefik"
+done
+for out in "$tmp"/addon_*_traefik.yaml; do
+  [ -e "$out" ] || continue
+  env="${out#"$tmp"/addon_}"
+  env="${env%_traefik.yaml}"
+  targs="$(yq e -N 'select(.kind == "Deployment" and .metadata.name == "traefik") | .spec.template.spec.containers[] | select(.name == "traefik") | .args[]' "$out")"
+  served="$(sed -n 's/^--providers[.]kubernetesingress[.]namespaces=//p' <<<"$targs")"
+  assert "$env/traefik: it serves a list of namespaces, not every one (${served:-every namespace})" test -n "$served"
+  # Every rule of every role in the render, as "<namespace, or cluster> [<groups>] <resources>: <verbs>"
+  # shellcheck disable=SC2016 # yq's own $ns
+  got="$(yq e -N 'select(.kind == "ClusterRole" or .kind == "Role") | (.metadata.namespace // "cluster") as $ns | .rules[] |
+    $ns + " [" + (.apiGroups | join(",")) + "] " + (.resources | sort | join(",")) + ": " + (.verbs | sort | join(","))' "$out" | LC_ALL=C sort)"
+  want="$({
+    echo "cluster [] nodes: list,watch"
+    echo "cluster [networking.k8s.io] ingressclasses: list,watch"
+    for ns in ${served//,/ }; do
+      echo "$ns [] secrets,services: list,watch"
+      echo "$ns [discovery.k8s.io] endpointslices: list,watch"
+      echo "$ns [networking.k8s.io] ingresses/status: update"
+      echo "$ns [networking.k8s.io] ingresses: list,watch"
+    done
+  } | LC_ALL=C sort)"
+  assert "$env/traefik: IngressClasses and Nodes cluster-wide, and in each namespace it serves ($served) only what it reads there$(
+    [ "$got" = "$want" ] || printf ' (- wanted, + got: %s)' "$(diff <(echo "$want") <(echo "$got") | sed -n 's/^</-/p; s/^>/+/p' | paste -sd';' -)")" \
+    test "$got" = "$want"
+  # A rule on secrets, or on every resource ("*"), in the core group or every group. yq reads a string with * in it
+  # as a pattern (. == "*" is true for anything), so the wildcard itself is matched with test().
+  assert "$env/traefik: no ClusterRole reads Secrets" \
+    test -z "$(yq e -N 'select(.kind == "ClusterRole") | .rules[] | select((.resources | any_c((. == "secrets") or test("^[*]$"))) and (.apiGroups | any_c((. == "") or test("^[*]$")))) | .resources | join(",")' "$out")"
+  # An aggregationRule makes Kubernetes replace a role's rules with those of every ClusterRole its selector matches
+  # (edit's, say), so the rules checked above would not be the ones that apply.
+  assert "$env/traefik: no role of its takes other roles' rules (aggregationRule)" \
+    test -z "$(yq e -N 'select((.kind == "ClusterRole" or .kind == "Role") and .aggregationRule != null) | .metadata.name' "$out")"
+  binds="$(yq e -N 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") | .kind + " " + (.metadata.namespace // "cluster") + "/" + .metadata.name + " -> " +
+    .roleRef.kind + "/" + .roleRef.name + " <- " + ([.subjects[] | .kind + " " + (.namespace // "") + "/" + .name] | join(","))' "$out" | LC_ALL=C sort)"
+  want="$({
+    echo "ClusterRoleBinding cluster/traefik -> ClusterRole/traefik <- ServiceAccount traefik/traefik"
+    for ns in ${served//,/ }; do echo "RoleBinding $ns/traefik -> Role/traefik <- ServiceAccount traefik/traefik"; done
+  } | LC_ALL=C sort)"
+  assert "$env/traefik: each role bound to Traefik's account alone" test "$binds" = "$want"
+  outside="$(yq e -N 'select(.metadata.namespace != null and .metadata.namespace != "traefik") | .kind + " " + .metadata.namespace + "/" + .metadata.name' "$out" | LC_ALL=C sort | paste -sd, -)"
+  want="$(for ns in ${served//,/ }; do echo "Role $ns/traefik"; echo "RoleBinding $ns/traefik"; done | LC_ALL=C sort | paste -sd, -)"
+  assert "$env/traefik: outside its namespace, only its Role and RoleBinding in each namespace it serves (${outside:-none})" test "$outside" = "$want"
+  # Every namespace it serves must exist: the app's, and preview-routes, which it makes itself.
+  assert "$env/traefik: it makes preview-routes, the previews' routes (ADR 0166)" \
+    test "$(yq e -N 'select(.kind == "Namespace") | .metadata.name' "$out" | paste -sd, -)" = preview-routes
+  assert "$env/traefik: it serves the app namespace and preview-routes ($served)" test "$served" = rarebit,preview-routes
+  # disableClusterScopeResources would stop the IngressClass lookup, and with it every Ingress that names its class.
+  # shellcheck disable=SC2016 # the inner bash's own $1, not this shell's
+  assert "$env/traefik: ExternalName backends (a preview's route), IngressClasses read, and no CRD provider" \
+    bash -c 'grep -qx -- "--providers.kubernetesingress.allowExternalNameServices=true" <<<"$1" &&
+      ! grep -q -- "--providers.kubernetescrd\|disableClusterScopeResources\|disableIngressClassLookup" <<<"$1"' _ "$targs"
+  project_lists_kinds "$env/traefik" traefik "$out"
+done
 # The alerts (ADR 0100): an environment with Prometheus has the rules too, and Alertmanager's config, the rules
 # and their unit tests pass deploy/test/alerts.sh against that environment's render of kube-prometheus-stack.
 for env in "${environments[@]}"; do
@@ -1329,13 +1394,35 @@ if preview_render >"$preview_out" 2>"$preview_out.err"; then
   assert "deploy/preview: no egress outside the namespace beyond DNS and Postgres's API access" \
     pq '[select(.kind == "NetworkPolicy") | .spec.egress[]? | select(has("to") | not) | (.ports // []) | map(.port | tostring) | sort | join(",")] |
       ((length == 1) and all_c(. == "443,6443"))'
-  assert "deploy/preview: one Ingress, on the preview's own host: /socket.io to the game, the rest to the web UI" \
-    pq '[select(.kind == "Ingress")] | ((length == 1) and (.[0].spec.rules | length == 1) and (.[0].spec.rules[0].host == "pr-12.preview.localhost") and
-      ((.[0].spec.rules[0].http.paths | map(.path + "=" + .backend.service.name) | join(",")) == "/socket.io=game,/=web"))'
+  # On Traefik (kind), the route lives in preview-routes, the one namespace Traefik serves for previews (ADR 0166),
+  # with two ExternalName Services there as its backends, each naming the preview's own Service: nothing else of
+  # the base leaves pr-12.
+  assert "deploy/preview: one Ingress, in preview-routes, on the preview's own host: /socket.io to the game, the rest to the web UI" \
+    pq '[select(.kind == "Ingress")] | ((length == 1) and (.[0].metadata.namespace == "preview-routes") and (.[0].metadata.name == "pr-12") and
+      (.[0].spec.ingressClassName == "traefik") and (.[0].spec.rules | length == 1) and (.[0].spec.rules[0].host == "pr-12.preview.localhost") and
+      ((.[0].spec.rules[0].http.paths | map(.path + "=" + .backend.service.name + ":" + .backend.service.port.name) | join(",")) ==
+        "/socket.io=pr-12-game:http,/=pr-12-web:http"))'
+  game_port="$(yq '.port' "$apps/game/values.yaml")" web_port="$(yq '.port' "$apps/web/values.yaml")"
+  routes="$(yq e -N 'select(.kind == "Service") | .metadata.namespace + "/" + .metadata.name + " " + .spec.type + " " + .spec.externalName + " " +
+    (.spec.ports | map(.name + "=" + (.port | tostring)) | join(","))' "$preview_out" | sort | paste -sd';' -)"
+  assert "deploy/preview: its route's backends are the preview's game and web, by name, on their ports (${routes:-none})" \
+    test "$routes" = "preview-routes/pr-12-game ExternalName game.pr-12.svc.cluster.local http=$game_port;preview-routes/pr-12-web ExternalName web.pr-12.svc.cluster.local http=$web_port"
+  outside="$(yq e -N 'select(.metadata.namespace != null and .metadata.namespace != "pr-12") | .kind + "/" + .metadata.namespace + "/" + .metadata.name' "$preview_out" | sort | paste -sd, -)"
+  assert "deploy/preview: outside pr-12, only the route and its two Services, in preview-routes (${outside:-none})" \
+    test "$outside" = "Ingress/preview-routes/pr-12,Service/preview-routes/pr-12-game,Service/preview-routes/pr-12-web"
   # #56, as for each environment's Ingresses (below): the game by a Prefix on its Socket.IO path, no path rewritten.
   assert "deploy/preview: the game's path is a Prefix, and no annotation forwards or rewrites a path" \
-    pq "[select(.kind == \"Ingress\")] | ((([.[0].spec.rules[0].http.paths[] | select(.backend.service.name == \"game\") | .pathType] | join(\",\")) == \"Prefix\") and
+    pq "[select(.kind == \"Ingress\")] | ((([.[0].spec.rules[0].http.paths[] | select(.backend.service.name == \"pr-12-game\") | .pathType] | join(\",\")) == \"Prefix\") and
       ([(.[0].metadata.annotations // {}) | keys | .[] | select(test(\"$path_rewrites\"))] | length == 0))"
+  # With the ALB, the route stays in the preview's namespace, on its own Services.
+  if preview_render pr-12 --set ingressClassName=alb >"$tmp/preview-alb.yaml" 2>/dev/null; then
+    assert "deploy/preview (alb): one Ingress, in pr-12, to the preview's game and web, and no Service" \
+      yq ea -e '([select(.kind == "Service")] | length == 0) and ([select(.kind == "Ingress")] | ((length == 1) and
+        ((.[0].metadata.namespace // "pr-12") == "pr-12") and (.[0].spec.ingressClassName == "alb") and
+        ((.[0].spec.rules[0].http.paths | map(.path + "=" + .backend.service.name) | join(",")) == "/socket.io=game,/=web")))' "$tmp/preview-alb.yaml"
+  else
+    bad "deploy/preview doesn't render with alb"
+  fi
   assert "deploy/preview: nothing guarded from deletion (a preview goes whole)" \
     test -z "$(yq ea -N '.metadata.annotations["argocd.argoproj.io/sync-options"] // "" | select(test("Delete=false|Prune=false"))' "$preview_out")"
   assert "deploy/preview: its Postgres runs deploy/platform/postgres's image" \
@@ -1620,6 +1707,14 @@ for env in "${environments[@]}"; do
 done >"$sync_list"
 echo "previews-base $preview_out" >>"$sync_list"
 for f in "$root"/deploy/argocd/apps/*.yaml; do echo "root $f"; done >>"$sync_list"
+# Traefik routes to ExternalName Services (a preview's route, ADR 0166), which name any host: only the preview base
+# renders one, into preview-routes, to its own game and web (checked above).
+external="$(while read -r project out; do
+  [ "$out" = +namespaces ] || yq e -N 'select(.kind == "Service" and .spec.type == "ExternalName") | (.metadata.namespace // "?") + "/" + .metadata.name' "$out" |
+    sed "s|^|$project |"
+done <"$sync_list" | LC_ALL=C sort -u | paste -sd, -)"
+assert "no render but a preview's base has an ExternalName Service (${external:-none})" \
+  test "$external" = "previews-base preview-routes/pr-12-game,previews-base preview-routes/pr-12-web"
 assert_shown "deploy/argocd: each project syncs as its own account, with exactly the kinds its renders hold (deploy/test/sync-accounts.sh)" \
   bash "$here/sync-accounts.sh" "$argocd_out" "$sync_list" "$projects" "$root/deploy/argocd/root.yaml"
 

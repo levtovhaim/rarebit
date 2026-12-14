@@ -3,7 +3,7 @@
   "title": "A preview's base (deploy/preview, ADR 0081)",
   "type": "object",
   "additionalProperties": false,
-  "required": ["number", "origin", "ingressClassName", "ingressFromNamespace", "postgres", "quota"],
+  "required": ["number", "origin", "ingressClassName", "ingressFromNamespace", "routesNamespace", "postgres", "quota"],
   "properties": {
     "global": { "type": "object" },
     "number": {
@@ -18,6 +18,10 @@
     },
     "ingressClassName": { "enum": ["traefik", "alb"] },
     "ingressFromNamespace": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
+    "routesNamespace": {
+      "description": "Where the route lives on Traefik (ADR 0166): the one namespace Traefik serves for previews",
+      "const": "preview-routes"
+    },
     "postgres": {
       "type": "object",
       "additionalProperties": false,
