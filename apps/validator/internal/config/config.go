@@ -27,7 +27,7 @@ type Config struct {
 	DataDir           string        // VALIDATOR_DATA_DIR, "/data" (migrate only)
 	MigrateDBWait     time.Duration // VALIDATOR_MIGRATE_DB_WAIT, 10m (0-30m): migrate waits this long for its database
 	ReaderRole        string        // VALIDATOR_READER_ROLE, "" (migrate only): the role serve connects as, which migrate grants read access; "" grants nothing
-	IngestRole        string        // VALIDATOR_INGEST_ROLE, "" (migrate only): the role the ingest service connects as, which migrate grants inserts into ingest.answers (ADR 0168); "" grants nothing
+	IngestRole        string        // VALIDATOR_INGEST_ROLE, "" (migrate only): the role the ingest service connects as, which migrate grants inserts into ingest.answers (ADR 0177); "" grants nothing
 	MaxAnswerRunes    int           // VALIDATOR_MAX_ANSWER_RUNES, 64 (1-256)
 	FuzzyCandidates   int           // VALIDATOR_FUZZY_CANDIDATES, 500 (1-5000)
 	DBMaxConns        int32         // DB_MAX_CONNS, 10 (1-100)

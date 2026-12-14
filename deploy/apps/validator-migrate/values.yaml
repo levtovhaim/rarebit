@@ -17,7 +17,7 @@ env:
   - name: VALIDATOR_READER_ROLE
     value: validator
   # The role ingest connects as (another managed role): migrate grants it INSERT on ingest.answers and the monthly
-  # partitions' upkeep, nothing else, and keeps the partitions itself on every run (ADR 0168).
+  # partitions' upkeep, nothing else, and keeps the partitions itself on every run (ADR 0177).
   - name: VALIDATOR_INGEST_ROLE
     value: ingest
 resources:

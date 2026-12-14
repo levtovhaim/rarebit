@@ -13,6 +13,10 @@ metadata:
       title: README
     - url: https://github.com/levtovhaim/rarebit/blob/main/docs/adr/0168-ingest-stores-one-row-per-answer-without-room-or-player.md
       title: ADR 0168
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/adr/0177-migrate-owns-the-answers-table-and-ingest-writes-through-an-insert-only-role.md
+      title: ADR 0177
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/adr/0178-ingest-acknowledges-an-answer-only-after-it-is-committed.md
+      title: ADR 0178
 spec:
   type: service
   lifecycle: experimental

@@ -2,7 +2,7 @@
 # operator creates the Secret rarebit-pg-app, the owner's login, whose `uri` key is `validator migrate`'s
 # DATABASE_URL (deploy/envs/<env>/validator-migrate); `validator serve` logs in as the read-only role below,
 # with rarebit-pg-validator (validator-secret.yaml, ADR 0155), and ingest as the role ingest, which may only
-# add answers, with rarebit-pg-ingest (ingest-secret.yaml, ADR 0168).
+# add answers, with rarebit-pg-ingest (ingest-secret.yaml, ADR 0177).
 #
 # With backup set (prod, ADR 0073), it archives its WAL continuously and takes base backups
 # (scheduledbackup.yaml) to its own generation's folder in S3, with the Pod Identity role CloudNativePG's
@@ -60,11 +60,11 @@ spec:
         login: true
         passwordSecret:
           name: rarebit-pg-validator
-      # The role ingest connects as (ADR 0168): a login, and nothing else either. `validator migrate` grants it
+      # The role ingest connects as (ADR 0177): a login, and nothing else either. `validator migrate` grants it
       # INSERT on ingest.answers and the partitions' upkeep, nothing more, on every run.
       - name: ingest
         ensure: present
-        comment: ingest, adds answers only (ADR 0168)
+        comment: ingest, adds answers only (ADR 0177)
         login: true
         # Its pods hold 3 connections each (a pool of 2 and the readiness probe): 4 pods while a rollout surges.
         connectionLimit: 12

@@ -1,5 +1,5 @@
 # The database: the CloudNativePG cluster rarebit-pg, the same as in prod (deploy/platform/postgres/templates/cluster.yaml).
-# ingest connects as the role ingest, which may only add answers (ADR 0168): its connection URL, password included,
+# ingest connects as the role ingest, which may only add answers (ADR 0177): its connection URL, password included,
 # is in the Secret rarebit-pg-ingest.
 extraEnv:
   - name: DATABASE_URL

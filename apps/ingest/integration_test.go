@@ -4,7 +4,7 @@ package main
 
 // Ingest against a real Redis and a real Postgres (make ingest-integration starts both). Each test has its own
 // database, made by the validator's migrations as migrate makes it, its own writer role, granted the way
-// migrate grants it (ADR 0168), and its own stream, fed the game's events.
+// migrate grants it (ADR 0177), and its own stream, fed the game's events.
 
 import (
 	"context"

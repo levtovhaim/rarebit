@@ -22,7 +22,7 @@ const (
 	backoffMax   = 5 * time.Second
 )
 
-// consumer moves answer events from the stream to Postgres (ADR 0168). At least once and idempotent: an entry
+// consumer moves answer events from the stream to Postgres (ADR 0178). At least once and idempotent: an entry
 // is acked only after its row is committed, and a row is stored once whatever the deliveries (its primary key),
 // so a crash, a redelivery or a takeover never counts an answer twice.
 type consumer struct {

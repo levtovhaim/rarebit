@@ -331,7 +331,7 @@ for env in "${environments[@]}"; do
       and (.spec.bootstrap.recovery.source == .spec.externalClusters[0].name))] + [select(.kind == "ScheduledBackup") | .spec.immediate] | [length == 2, all] | all' "$out"
 done
 # The roles the services log in as, in each environment's Postgres and in a preview's: the validator's, which only
-# reads (ADR 0155), and ingest's, which only adds answers (ADR 0168). CloudNativePG's two managed roles, each a plain
+# reads (ADR 0155), and ingest's, which only adds answers (ADR 0177). CloudNativePG's two managed roles, each a plain
 # login with no other attribute, its password in the Secret rarebit-pg-<role>. Each Secret is random at each render,
 # so Argo CD must keep the first one (ignoreDifferences on its /data).
 login_roles=(validator ingest)
@@ -1817,7 +1817,7 @@ for id in "${renders[@]}"; do
   assert "$id: the Job's deadline (${deadline} s) outlasts the database wait and migrate's timeout (${wait:-?} + ${run:-?} s)" \
     bash -c "[ -n '$wait' ] && [ -n '$run' ] && [[ '$deadline' =~ ^[0-9]+\$ ]] && [ '$deadline' -gt $((${wait:-0} + ${run:-0})) ]"
 done
-# The validator reads as its own read-only role and ingest adds answers as its own (ADRs 0155, 0168), and migrate,
+# The validator reads as its own read-only role and ingest adds answers as its own (ADRs 0155, 0177), and migrate,
 # as the owner, grants both: in each environment, each service's DATABASE_URL is its role's login and migrate's the
 # owner's. ingest reads the game's Redis as the game does, with the password from the Secret redis.
 login_envs=0

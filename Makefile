@@ -222,7 +222,7 @@ INGEST_IMAGE ?= rarebit-ingest:dev
 ingest: ## Vet, test (race detector) and build apps/ingest into apps/ingest/build/
 	cd apps/ingest && go vet ./... && go vet -tags integration ./... && go test -race ./... && go build -o build/ingest .
 
-# The tables come from the validator's migrations (ADR 0168): the tests apply them from apps/validator.
+# The tables come from the validator's migrations (ADR 0177): the tests apply them from apps/validator.
 ingest-integration: ## Run ingest against a throwaway Redis and Postgres: the game's events in, rows out, kills, redeliveries (Docker)
 	. apps/validator/test/pg.sh; \
 	pg="rarebit-ingest-it-pg-$$$$"; redis="rarebit-ingest-it-redis-$$$$"; \

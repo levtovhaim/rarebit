@@ -21,7 +21,7 @@ type config struct {
 	ShutdownTimeout time.Duration // then the requests in flight, and the batch in hand, get this long
 
 	RedisURL      string        // the game's Redis; holds a password, never logged
-	DatabaseURL   string        // as ingest's own role (ADR 0168); holds a password, never logged
+	DatabaseURL   string        // as ingest's own role (ADR 0177); holds a password, never logged
 	Stream        string        // the game's answer stream (ADR 0148)
 	Group         string        // the consumer group every ingest pod reads in
 	Consumer      string        // this pod's name in the group: its hostname, the pod's name

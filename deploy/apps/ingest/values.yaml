@@ -1,13 +1,13 @@
 # ingest, made by plat new-service (ADR 0102): Reads the game's scored answers from the Redis stream and stores them in Postgres, with no room, player or address, for the rarity job.
 # Its settings are in apps/ingest/README.md (→ Settings the deployment must get right). DATABASE_URL is the
 # environment's (deploy/envs/<env>/ingest/values.yaml, extraEnv): a secretKeyRef to the role ingest's login,
-# rarebit-pg-ingest, which may only add answers (ADR 0168), never a value (the schema refuses one).
+# rarebit-pg-ingest, which may only add answers (ADR 0177), never a value (the schema refuses one).
 owner: "haimlevtov" # catalog/ingest.yaml
 tier: "3"
 image:
   repository: rarebit/ingest
 # Two consumers in one group: either can stop (a rollout, a node drain) while the other reads, and one takes over
-# what the other left unacked after CLAIM_IDLE (ADR 0168).
+# what the other left unacked after CLAIM_IDLE (ADR 0178).
 replicas: 2
 port: 8080
 env:

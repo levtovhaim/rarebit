@@ -2,7 +2,7 @@
 
 Reads the game's scored answers from the Redis stream and stores them in Postgres, with no room, player or address, for the rarity job.
 
-The data pipeline's worker (ADR 0168): game → `rb:answers` → **ingest** → `ingest.answers` → the rarity job. Made by `plat new-service` (ADR 0102), a Go service on the golden path with the runtime contract (CLAUDE.md rule 7).
+The data pipeline's worker (ADRs 0168, 0177, 0178): game → `rb:answers` → **ingest** → `ingest.answers` → the rarity job ([#450](https://github.com/levtovhaim/rarebit/issues/450)). Made by `plat new-service` (ADR 0102), a Go service on the golden path with the runtime contract (CLAUDE.md rule 7).
 
 ## What it does
 
@@ -13,7 +13,7 @@ The data pipeline's worker (ADR 0168): game → `rb:answers` → **ingest** → 
 - **Keeps the partitions:** `ingest.maintain_partitions()` at start and every `MAINTAIN_EVERY`, which also tells it the window rows may fall in (last month to two months ahead).
 - **Makes the group again** when Redis answers `NOGROUP` (it restarted empty, or the stream was deleted), from the stream's start.
 
-The table, the function and the role's grants are `validator migrate`'s (migration `0003_ingest_answers.sql`, `VALIDATOR_INGEST_ROLE`, ADR 0168): ingest connects as the role `ingest`, which may only insert into `ingest.answers` and call that function.
+The table, the function and the role's grants are `validator migrate`'s (migration `0003_ingest_answers.sql`, `VALIDATOR_INGEST_ROLE`, ADR 0177): ingest connects as the role `ingest`, which may only insert into `ingest.answers` and call that function.
 
 ## Run it
 

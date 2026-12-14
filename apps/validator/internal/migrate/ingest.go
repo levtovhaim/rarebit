@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The ingest schema (migration 0003, ADR 0168) holds the answers the ingest service stores from the game's stream.
+// The ingest schema (migration 0003, ADRs 0168, 0177) holds the answers the ingest service stores from the game's stream.
 // migrate owns it as it owns the word lists; the SQL that grants the ingest service's role and keeps the monthly
 // partitions lives in the migration itself (ingest.grant_writer, ingest.maintain_partitions), so the ingest
 // service's Postgres tests run the very same statements against a throwaway database.

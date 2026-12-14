@@ -202,7 +202,7 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 	if err != nil {
 		return fmt.Errorf("load the word lists: %w", err)
 	}
-	// The role the ingest service connects as inserts answers and nothing else (ADR 0168). After the word lists,
+	// The role the ingest service connects as inserts answers and nothing else (ADR 0177). After the word lists,
 	// so a problem with it never holds up a content release; it still fails the run, loudly.
 	if cfg.IngestRole != "" {
 		if err := migrate.GrantWriter(ctx, conn, cfg.IngestRole); err != nil {

@@ -6,7 +6,7 @@ appProject: rarebit-platform
 createNamespace: false
 manifests: deploy/platform/postgres
 # The validator's and ingest's role passwords are random at each render (deploy/platform/postgres/templates/
-# validator-secret.yaml, ingest-secret.yaml; ADRs 0155, 0168): the one made when Argo CD created each Secret stays,
+# validator-secret.yaml, ingest-secret.yaml; ADRs 0155, 0177): the one made when Argo CD created each Secret stays,
 # as CloudNativePG set it on the role.
 ignoreDifferences:
   - kind: Secret
