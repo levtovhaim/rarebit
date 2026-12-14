@@ -1815,12 +1815,12 @@ POLICIES
   for i in "${!entries[@]}"; do callers+=("entry$i"); done
   for c in "${callers[@]}"; do
     case "$c" in
-      postgres) [ -n "$pg" ] || continue; from="$pg_pod" key=postgres ;;
-      prometheus) from="$prom" key=prometheus ;;
-      intruder) from="{\"ns\":\"$ns\",\"labels\":{\"app.kubernetes.io/name\":\"intruder\",\"app.kubernetes.io/part-of\":\"rarebit\"}}" key=intruder ;;
-      elsewhere) from="$(np_pod game | jq -c '.ns = "pr-12"')" key=elsewhere ;;
-      entry*) from="${entries[${c#entry}]}" key=entry ;;
-      *) from="$(np_pod "$c")" key="$c" ;;
+      postgres) [ -n "$pg" ] || continue; np_from="$pg_pod" key=postgres ;;
+      prometheus) np_from="$prom" key=prometheus ;;
+      intruder) np_from="{\"ns\":\"$ns\",\"labels\":{\"app.kubernetes.io/name\":\"intruder\",\"app.kubernetes.io/part-of\":\"rarebit\"}}" key=intruder ;;
+      elsewhere) np_from="$(np_pod game | jq -c '.ns = "pr-12"')" key=elsewhere ;;
+      entry*) np_from="${entries[${c#entry}]}" key=entry ;;
+      *) np_from="$(np_pod "$c")" key="$c" ;;
     esac
     for line in "${callee_lines[@]}"; do
       read -r t p <<<"$line"
@@ -1828,7 +1828,7 @@ POLICIES
       want=deny
       [ -n "${np_ok["$key>$t:$p"]:-}" ] && want=allow
       [ "$key" = prometheus ] && [ "$t" != postgres ] && [[ " $sm_union " == *" $p "* ]] && want=allow
-      np_case "$want" "$c to $t:$p" "$from" "$to" "$p"
+      np_case "$want" "$c to $t:$p" "$np_from" "$to" "$p"
     done
   done
   # shellcheck disable=SC2016 # jq's own variables

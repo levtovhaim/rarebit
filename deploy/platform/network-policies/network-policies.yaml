@@ -7,7 +7,8 @@
 # whatever it calls, is a path added here in the same pull request (docs/runbooks/network-policies.md).
 #
 # 1. Nothing in or out, for every pod in the namespace. The last to apply (a later sync wave) and the first to go
-#    when pruned, so a sync never leaves a pod with the deny and without the paths below.
+#    when pruned. The paths below come in one wave together: dns and metrics already isolate the chart's pods
+#    there, and their paths arrive in the same apply.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

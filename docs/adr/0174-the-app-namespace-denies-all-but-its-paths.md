@@ -23,7 +23,7 @@ Part of #72. Closes the follow-up [0108](0108-prod-enforces-networkpolicies-with
 
 - **A folder add-on, `deploy/platform/network-policies`,** in project `rarebit-platform`, which deploys the namespace itself and its Postgres. The same manifests in kind and prod, and in no preview (previews keep their own, ADR 0081). The project, and its sync account's role (ADR 0156), gain NetworkPolicy; the services' project doesn't.
 - **Deny all, both ways, for every pod;** then DNS for every pod, then each path allowed twice: where it leaves (an egress policy selecting the caller) and where it arrives (an ingress policy selecting the callee), the pattern of Argo CD's own policies (ADR 0160). Thirteen policies:
-  - `deny-all`, applied in a later sync wave than the rest, so a sync never holds the deny without the paths, and a prune removes it first;
+  - `deny-all`, applied in a later sync wave than the rest, and removed first by a prune. The rest come in one wave together: `dns` and `metrics` already isolate the chart's pods there, and their paths arrive in the same apply;
   - `dns` (every pod to kube-dns, 53 over UDP and TCP) and `metrics` (Prometheus to every pod the chart renders, on 8080 and 9113): the two a new service gets without asking;
   - `game` and `web`: the entry point on 8080: Traefik's namespace, or prod's two public subnets by address. Each peer matches nothing in the other environment. The game also admits the canary;
   - `redis`, `validator` (from the game), `game-clients` (the canary's way out), `redis-clients` and `validator-clients` (the game's);
@@ -53,9 +53,16 @@ Part of #72. Closes the follow-up [0108](0108-prod-enforces-networkpolicies-with
 - **Bad / risks:**
   - **not yet seen in prod:** the next `up` proves it (runbook `eks.md` → Verify): the ALB's health checks and players through the two public subnets, the game reaching Redis and the validator by their Services' addresses, Postgres's backups through Pod Identity's agent. If a path fails, the policy is fixed in git. To open the namespace at once, a policy that allows everything (every pod, `ingress: [{}]`, `egress: [{}]`) goes into the folder, with its line in the table: policies add up, so it opens every path, and removing it closes them again. Reverting this change wouldn't: the platform ApplicationSet keeps what a removed Application deployed (ADR 0058);
   - **a pod run by hand in `rarebit`** (a debug pod, an in-cluster load test like the one in `docs/benchmarks/game-load.md`) reaches nothing: run it through the entry point, or add its path in a pull request;
-  - **Postgres may open HTTPS to any public address,** and 443 or 6443 to any private one (the API's addresses aren't fixed), as Argo CD's pods may (ADR 0160);
+  - **Postgres may open HTTPS to any public address** (accepted): S3's addresses in the region are AWS's published ranges, many and changing; a pinned list gone stale would stop the backups without a word. Argo CD's pods have the same rule (ADR 0160);
+  - **and 443 or 6443 to any private address** (accepted): the API's addresses behind its Service aren't fixed (EKS's interfaces in the private subnets, kind's node), and each plugin applies an ipBlock to pod addresses too, so Postgres may reach any pod in the cluster that listens on those ports (KEDA's metrics server listens on 6443);
+  - **who can label a pod `cnpg.io/cluster: rarebit-pg` in `rarebit`** gets Postgres's paths: CloudNativePG's operator, and any project that may write a workload there (the services', KEDA's and logging's, all reviewed in git). The previews' fence refuses that label from anyone but the operator in `pr-*` only (ADR 0086);
   - **one more place to change** when a service gains a caller or a dependency, and `make deploy` names it.
-- **Follow-ups:** the ingest worker (#296) and the rarity job, once they land, each add their paths (Redis's stream, Postgres) here.
+- **Follow-ups:**
+  - the ingest worker (#296) and the rarity job, once they land, each add their paths (Redis's stream, Postgres) here;
+  - the previews' fence's `cnpg.io/` rule extended to `rarebit`, so only the operator may label a workload as Postgres's;
+  - Postgres's private-address rule narrowed to the API's own addresses, once prod shows which addresses the VPC CNI sees after the Service's translation;
+  - `netpol.jq` matching ipBlocks against pod addresses too, so the refused checks see a wide ipBlock (today the rule table catches it);
+  - the sync account's NetworkPolicy rights through a Role in `rarebit` instead of its ClusterRole (ADR 0156 grants each project's kinds cluster-wide; the AppProject's destinations are the limit today).
 
 ## How we'll know it was right
 
