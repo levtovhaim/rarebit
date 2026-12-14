@@ -31,6 +31,7 @@ Who can change what, and what stops them.
 | No binding to `cluster-admin` but the platform's own | one binding would outrank every other guard; `make deploy` covers the namespaces Kyverno doesn't see | [0157](../adr/0157-no-binding-to-cluster-admin.md) |
 | Native admission fences | a hard boundary, with no webhook to fail open | [0086](../adr/0086-a-native-admission-fence-for-previews.md), [0105](../adr/0105-keda-operator-fenced-by-a-native-admission-policy.md) |
 | NetworkPolicies enforced in prod | what kind enforces, prod enforces too | [0108](../adr/0108-prod-enforces-networkpolicies-with-the-vpc-cni.md) |
+| The app namespace denies all but its own paths, each allowed at both ends | a pod of a preview, another add-on or the namespace itself can't reach Redis, Postgres or the validator, and a pod taken over can't reach the internet; `make deploy` tries every path, allowed and refused | [0154](../adr/0154-the-app-namespace-denies-all-but-its-paths.md) |
 | A scoped teardown role | an unattended job can't remove the account's other roles or anything untagged, and in the cluster it can't read the app's Secrets or exec into a pod | [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md), [0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md) |
 | Per-address limits in Redis, fixed windows | one script can't fill Redis with rooms, whichever pod it reaches, and an address costs one small key per limit | [0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md) |
 | Agents without a credential, sandboxed | an agent's work reaches GitHub only through checks | [0090](../adr/0090-agents-hold-no-github-credential.md), [0091](../adr/0091-agents-run-under-an-allowlist-and-an-os-sandbox.md), [0115](../adr/0115-the-agents-sandbox-reopens-only-the-pinned-tools.md) |
@@ -43,6 +44,7 @@ Who can change what, and what stops them.
 | A pod in the app's namespace breaks a golden-path policy | it's admitted, reported and alerted on; an image by tag or from another registry is refused instead | [policy violations](../runbooks/policy-violations.md#policyviolation) |
 | Kyverno's admission controller is down, all three replicas | no new or changed pod in the app namespace until one answers, nor a write of a Deployment, Job or other pod controller there; running pods keep running, and every other namespace is untouched | [policy violations: Kyverno is down](../runbooks/policy-violations.md#kyverno-is-down) |
 | The validator's role is missing, can write, or has the wrong password | migrate stops before the rollout, or the new pods stay unready while the old ones serve | [validator: diagnose](../runbooks/validator.md#diagnose-first-5-minutes) |
+| A service calls something no path in the app namespace allows | the connection times out, and the caller's own alert fires; `make deploy` fails first when the call is in its settings | [network policies](../runbooks/network-policies.md#diagnose-first-5-minutes) |
 | A preview's chart writes outside its preview | the sync is refused | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
 | KEDA's operator writes what it shouldn't | the write is refused | [autoscaling: fix](../runbooks/autoscaling.md#fix) |
 | The teardown is denied a call (`AccessDenied` in AWS, `Forbidden` in the cluster) | prod stays partly up | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
@@ -54,7 +56,7 @@ Who can change what, and what stops them.
 ## Limits
 
 - Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule accepts any AWS account's ECR in eu-central-1, and kind's registry in every environment; Kyverno accepts a PolicyException from any namespace (#433).
-- The app's own namespace has no NetworkPolicy (#72).
+- The app namespace's NetworkPolicies are proven on kind, and in prod only at the next `up`; Postgres may open HTTPS to any public address, for S3 ([ADR 0154](../adr/0154-the-app-namespace-denies-all-but-its-paths.md)).
 - Grafana's images (Grafana, Loki, Alloy) still come from Docker Hub without an account, through the NAT instance's one address (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).
 - The teardown role can still remove two kinds of untagged resource in its region: network interfaces, and its own cluster's Pod Identity associations. In the cluster it can patch any PersistentVolume and any ScaledObject in `rarebit`, for the two changes `env.sh down` makes to them, but read no Secret ([ADR 0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md)).

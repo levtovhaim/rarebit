@@ -655,6 +655,10 @@ extraObjects:
       - apiGroups: [""]
         resources: [namespaces]
         verbs: [get, list, watch, create, update, patch, delete]
+      # The app namespace's NetworkPolicies (ADR 0154)
+      - apiGroups: [networking.k8s.io]
+        resources: [networkpolicies]
+        verbs: [get, list, watch, create, update, patch, delete]
       - apiGroups: [postgresql.cnpg.io]
         resources: [clusters, scheduledbackups]
         verbs: [get, list, watch, create, update, patch, delete]

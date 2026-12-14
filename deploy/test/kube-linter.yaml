@@ -23,4 +23,3 @@ checks:
     # Accepted risks (ADR 0057):
     - read-secret-from-env-var # config is env vars (rule 5): a Secret's value shows in the process's environment
     - env-value-from # the Secrets come from outside the chart, so a misspelled name fails only at run time
-    - non-isolated-pod # no NetworkPolicies yet: #72 adds them, and removes this line

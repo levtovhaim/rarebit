@@ -283,9 +283,10 @@ spec:
     - group: rbac.authorization.k8s.io
       kind: RoleBinding
 ---
-# What the platform puts into the app namespace: the namespace itself, the Postgres cluster, its scheduled backup
-# and the read-only role's login Secret (ADR 0155), and the Secrets External Secrets copies from SSM (prod), nothing
-# else.
+# What the platform puts into the app namespace: the namespace itself, its NetworkPolicies (ADR 0154), the Postgres
+# cluster, its scheduled backup and the read-only role's login Secret (ADR 0155), and the Secrets External Secrets
+# copies from SSM (prod), nothing else. The services' own project (rarebit) has no NetworkPolicy: a service's values
+# can't widen the namespace's network.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -294,7 +295,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  description: The app namespace, its Postgres cluster and its secrets (deploy/platform/namespace, postgres, rarebit-secrets)
+  description: The app namespace, its network policies, its Postgres cluster and its secrets (deploy/platform/namespace, network-policies, postgres, rarebit-secrets)
   sourceRepos:
     - https://github.com/levtovhaim/rarebit.git
   destinations:
@@ -309,6 +310,8 @@ spec:
     - group: ""
       kind: Namespace
   namespaceResourceWhitelist:
+    - group: networking.k8s.io
+      kind: NetworkPolicy # the namespace's network (ADR 0154)
     - group: postgresql.cnpg.io
       kind: Cluster
     - group: postgresql.cnpg.io

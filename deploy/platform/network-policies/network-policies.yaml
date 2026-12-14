@@ -1,0 +1,353 @@
+# The app namespace's network (ADR 0154): nothing comes into or goes out of a pod in rarebit unless a policy below
+# allows it. Each path is allowed twice, where it leaves (egress, at the caller) and where it arrives (ingress, at
+# the callee), as Argo CD's own policies are (ADR 0160). kind's network plugin and prod's VPC CNI both enforce them
+# (ADR 0108). deploy/test/render.sh holds the list of every rule, and tries each path, allowed and refused.
+#
+# A new service gets DNS and Prometheus's scrape from the policies that select every pod; whoever calls it, and
+# whatever it calls, is a path added here in the same pull request (docs/runbooks/network-policies.md).
+#
+# 1. Nothing in or out, for every pod in the namespace. The last to apply (a later sync wave) and the first to go
+#    when pruned, so a sync never leaves a pod with the deny and without the paths below.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  labels:
+    app.kubernetes.io/part-of: rarebit
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# 2. DNS: every pod resolves the names it calls (redis, validator, rarebit-pg-rw) through the cluster's DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dns
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# 3. Prometheus scrapes every service the shared chart renders, on the ports its ServiceMonitors name: the
+#    service's own port (8080) and the web UI's metrics port (9113).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: metrics
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: rarebit
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 9113
+---
+# 4. Players reach the web UI and the game through the environment's one entry point, and the canary plays the
+#    game through its Service. The entry point is Traefik's namespace on kind, and the ALB in prod, which sends to
+#    the pods' own addresses (target type ip) from its interfaces in prod's two public subnets
+#    (infra/live/prod/network). Each matches nothing in the other environment: kind has no such addresses, prod no
+#    such namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: game
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: game
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+        - ipBlock:
+            cidr: 10.40.0.0/24
+        - ipBlock:
+            cidr: 10.40.1.0/24
+      ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: canary
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: game-clients
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: canary
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: game
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+        - ipBlock:
+            cidr: 10.40.0.0/24
+        - ipBlock:
+            cidr: 10.40.1.0/24
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# 5. The game's rooms in Redis, and its answers checked by the validator.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: game
+      ports:
+        - protocol: TCP
+          port: 6379
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-clients
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: game
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: validator
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: validator
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: game
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: validator-clients
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: game
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: validator
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# 6. Postgres (the CloudNativePG cluster rarebit-pg, deploy/platform/postgres): the validator reads, its migrate Job
+#    writes the schema and the word lists; CloudNativePG's operator asks each instance for its status on 8000, and
+#    the cluster's own pods (instances, and the Jobs that make one) talk to each other.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: rarebit-pg
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [validator, validator-migrate]
+      ports:
+        - protocol: TCP
+          port: 5432
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - protocol: TCP
+          port: 8000
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: rarebit-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-clients
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [validator, validator-migrate]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: rarebit-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# What Postgres's own pods send: to each other; to the Kubernetes API, which their instance manager watches (443,
+# or the API server's own 6443 once the Service's address is translated), at a private address; and in prod, its
+# backups and WAL to S3 (ADR 0073) over public HTTPS, with the credentials EKS Pod Identity's agent serves on the
+# node at 169.254.170.23:80. S3 has no fixed address range a policy can name, so HTTPS goes to any public address,
+# as the teardown trigger's does (ADR 0118).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-out
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: rarebit-pg
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: rarebit-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 8000
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+        - ipBlock:
+            cidr: 172.16.0.0/12
+        - ipBlock:
+            cidr: 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+      ports:
+        - protocol: TCP
+          port: 80
