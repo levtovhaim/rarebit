@@ -20,7 +20,7 @@
 
 # Node 26.13.1 (the .mise.toml version) on Debian 13: this tag's build of 2026-11-11, the same
 # digest as the game's builder.
-FROM node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
+FROM node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS build
 
 # npm's update check would reach for the network in the offline step below.
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
