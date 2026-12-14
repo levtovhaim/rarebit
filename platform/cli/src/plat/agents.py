@@ -520,7 +520,7 @@ def agent_settings(layout: Layout, number: int, home: Path, tool_dirs: list[str]
                     "sum.golang.org",
                     "pypi.org",  # make cli: uv sync
                     "files.pythonhosted.org",
-                    "github.com",  # pre-commit's hook repository and native's GoogleTest (no GitHub credential
+                    "github.com",  # native's GoogleTest (no GitHub credential
                     "codeload.github.com",  # exists inside the sandbox)
                     "objects.githubusercontent.com",
                 ],
@@ -580,8 +580,9 @@ def agent_env(base: dict[str, str], tool_dirs: list[str], cache: Path, name: str
         "TERM": "dumb",
         "GIT_TERMINAL_PROMPT": "0",
         # The sandbox's proxy needs its credentials on the first CONNECT: after a 407 it drops the connection.
-        # Claude Code tells git so through GIT_CONFIG_PARAMETERS, which pre-commit strips before it runs git
-        # (`make check` then fails with "Proxy CONNECT aborted"); this variable is one pre-commit keeps.
+        # Claude Code tells git so through GIT_CONFIG_PARAMETERS, which pre-commit strips before it runs git;
+        # this variable is one pre-commit keeps. (`make check` clones no hook repository since ADR 0172, so
+        # it no longer depends on this; it stays for any git fetch through the proxy.)
         "GIT_HTTP_PROXY_AUTHMETHOD": "basic",
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",

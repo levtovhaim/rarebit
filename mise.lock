@@ -823,6 +823,12 @@ url = "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-x64.tar.gz"
 checksum = "sha256:e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"
 url = "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip"
 
+[[tools."pipx:pre-commit-hooks"]]
+version = "6.0.0"
+backend = "pipx:pre-commit-hooks"
+specifiers = ["6.0.0"]
+uv = { path = ".mise/locks/pipx-pre-commit-hooks/6.0.0", digest = "sha256:29c71ffaa739f9a7fad6927d1b9bbd5d7dc48534906821f4888647f6fd91673d" }
+
 [[tools."pipx:yamllint"]]
 version = "1.38.0"
 backend = "pipx:yamllint"
