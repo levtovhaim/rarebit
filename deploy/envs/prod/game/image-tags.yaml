@@ -1,3 +1,3 @@
-# Promoted by CI (ci/promote.sh, ADR 0084): game, built from 8e562ebc901f3afc740f0ad5fe6828224d7405ed.
+# Promoted by CI (ci/promote.sh, ADR 0084): game, built from c4a2314c37a35227db3476594207539e86784726.
 image:
-  tag: main-8e562eb@sha256:77f2f78df80e1f5ebaea51ba01ac8db3145c1901f25996daa937096e345e9e94
+  tag: main-c4a2314@sha256:743c713d798e1f05b3d4cb7ac9b9e5ff6ca2fa817a79d89ddc6372903ec0eb27

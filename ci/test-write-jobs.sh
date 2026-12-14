@@ -73,9 +73,9 @@ if [ -z "$problems" ]; then ok; else bad "the workflows' write jobs run code fro
 for job in ci.yml:preview previews.yml:janitor _tf-plan.yml:comment; do
   if grep -qxF "checked $job" <<<"$out"; then ok; else bad "the checker looked at $job, a job a pull request runs with write access"; fi
 done
-# And not at the ones it must skip: promote and report-on-main run on main only; the plan takes an AWS role, not
-# a write token.
-for job in ci.yml:promote ci.yml:report-on-main _tf-plan.yml:plan ci.yml:ci-ok; do
+# And not at the ones it must skip: promote, report-on-main and the queue-time report run on main only; the plan
+# takes an AWS role, not a write token.
+for job in ci.yml:promote ci.yml:report-on-main queue-time.yml:report _tf-plan.yml:plan ci.yml:ci-ok; do
   if grep -qxF "checked $job" <<<"$out"; then bad "the checker skips $job"; else ok; fi
 done
 

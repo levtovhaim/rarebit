@@ -54,9 +54,9 @@ RUN find /out/data -type d -exec chmod 0555 {} + \
 # ---- Runtime stage: Node, the built bots, their dependencies, the word lists ------------------
 
 # distroless nodejs26: Node and the libraries it loads; no shell, no npm (ADR 0022). This build:
-# 2026-12-05, as for the game (a security fix: libssl3t64 3.5.10, CVE-2026-107494 and
-# CVE-2026-124709), with Node 26.14.0.
-FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba041fb63ed778add6d65a48a09dcdf6005a271b2c
+# 2026-12-09, as for the game (a security fix: libc6 2.41-12+deb13u6 for CVE-2026-136270; it also
+# brings Node 26.15.0, a Node.js security release).
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9
 
 ARG GIT_SHA
 LABEL org.opencontainers.image.source="https://github.com/levtovhaim/rarebit" \

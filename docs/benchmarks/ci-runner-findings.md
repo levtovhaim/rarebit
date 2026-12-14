@@ -72,7 +72,7 @@ abseil-cpp 20260817.0, pinned by commit, Release, with every core: the `Compile`
 - **The policy question** (finding 3): decided on 2026-12-02 from the real checks in the bursts of 2026-12-01 (ADR 0104): `validator` stays on Incredibuild, and `native` moves to GitHub-hosted runners.
 - **macOS on pull requests** (finding 7): decided on 2026-12-02, macOS builds on `main` and in manual runs only (ADR 0103). The bursts of pull requests on 2026-12-01 ([parallel-agents.md](parallel-agents.md)) add evidence: `native (macos)` waited 5–10 minutes in 2 of 10 bursts and was dropped once, and it alone made a burst of 10 take 8.8 minutes instead of about 4.
 - **Incredibuild's runners run make with parallel jobs** (found by the same bursts): `make game game-integration` started the tests before the install. The Makefile now runs a command's goals in order (`.NOTPARALLEL:`); check other multi-goal commands before moving a class to Incredibuild.
-- **A queue-time alert** and the runner group's workflow access (#67).
+- **A queue-time alert:** built on 2026-12-14, the hourly `runner queue time` workflow, with limits set from 11 days of jobs (ADR 0167). The runner group's workflow access is still open (#67).
 - **Longer jobs in bursts** for the parallelism cap: the bot swarm runs on each fleet in the parallel-agents work.
 - **ccache**, against the vendor's cache, to see whether rebuilds get faster.
 - **The browser tests** moved onto the fleet on 2026-12-03 (`e2e` on Linux, ADR 0119; `e2e` on Windows, ADR 0120). Their first day is in [`e2e-runners.md`](e2e-runners.md). It shows a queue with two modes: most jobs started within 44 s, and about a third waited about 5 minutes.
