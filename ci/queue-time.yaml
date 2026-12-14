@@ -12,7 +12,8 @@ window_hours: 6
 # The most runs whose jobs one check reads: the runs still waiting or running first, then the newest of the window;
 # the report says how many it left out. GITHUB_TOKEN's 1,000 API calls an hour are the repository's, shared by every
 # workflow, and anyone can create runs (a fork's pull request makes runs that wait for approval; those are never
-# read). The busiest 6 hours seen had 129 runs; 300 is over twice that, and about a third of the hour's calls.
+# read). The busiest 6 hours seen had 129 runs; 300 is over twice that, and about a third of the hour's calls
+# (ADR 0176).
 max_runs: 300
 
 # A label's p95 is judged only over at least this many jobs. The p95 of fewer than 20 jobs is their longest wait

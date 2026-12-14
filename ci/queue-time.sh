@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The CI queue-time check (ADR 0167): how long CI jobs wait for a runner, per runner label, read from the jobs API, and
-# one issue when a label waits past its limit in ci/queue-time.yaml. It's the alert the fallback runbook names
-# (docs/runbooks/ci-runner-fallback.md): it says when to look at RUNNER_FLEET, and never switches it itself.
+# The CI queue-time check (ADR 0167; its reads and its report bounded by ADR 0176): how long CI jobs wait for a
+# runner, per runner label, read from the jobs API, and one issue when a label waits past its limit in
+# ci/queue-time.yaml. It's the alert the fallback runbook names (docs/runbooks/ci-runner-fallback.md): it says when to
+# look at RUNNER_FLEET, and never switches it itself.
 #
 # A job's queue time is created_at -> started_at, as plat bench ci measures it (ADR 0065): from GitHub queueing the job
 # to a runner taking it. A job still queued counts with the time it has waited so far (a lower bound). The jobs are
@@ -85,7 +86,7 @@ window_hours="$(jq '.window_hours' "$tmp/config.json")"
 # job can wait up to a day for a self-hosted runner), every attempt of each. A run that waits for a maintainer's
 # approval (a fork's pull request) has no jobs, and anyone can make one: those aren't read. At most max_runs runs are
 # read, one API call each, from a budget every workflow of the repository shares: the runs still waiting or running
-# first (a stuck job is in one), then the newest of the window.
+# first (a stuck job is in one), then the newest of the window (ADR 0176).
 jobs="${JOBS_FILE:-}"
 left_out=0
 if [ -z "$jobs" ]; then
@@ -102,8 +103,10 @@ if [ -z "$jobs" ]; then
     gh api --paginate "$api?status=$status&per_page=100" --jq "$ids" >>"$tmp/active" ||
       { echo "::error::couldn't list the $status runs"; exit 1; }
   done
-  sort -un "$tmp/active" | tail -n "$max_runs" >"$tmp/ids"
-  { sort -un "$tmp/window" | grep -vxFf "$tmp/ids" || true; } | tail -n "$((max_runs - $(wc -l <"$tmp/ids")))" >>"$tmp/ids"
+  sort -un "$tmp/active" | tail -n "$max_runs" >"$tmp/first"
+  room=$((max_runs - $(wc -l <"$tmp/first")))
+  { sort -un "$tmp/window" | grep -vxFf "$tmp/first" || true; } | tail -n "$room" >"$tmp/newest"
+  cat "$tmp/first" "$tmp/newest" >"$tmp/ids"
   left_out=$(($(sort -un "$tmp/active" "$tmp/window" | wc -l) - $(wc -l <"$tmp/ids")))
   jobs="$tmp/jobs.json"
   while read -r id; do
@@ -201,7 +204,7 @@ jq --slurpfile c "$tmp/config.json" --slurpfile p "$tmp/policy.json" --argjson n
 
 # The report, in Markdown: the table, the stuck jobs, what wasn't counted, and a last line the next run compares with.
 # Its size is bounded whatever the API returns (an issue body holds 65,536 characters): at most 50 label rows, those
-# with a finding first, and 20 stuck jobs; each name is at most 120 characters (clean, above).
+# with a finding first, and 20 stuck jobs; each name is at most 120 characters (clean, above; ADR 0176).
 jq -r --arg url "${RUN_URL:-}" --argjson now "$now" --argjson left_out "$left_out" '
   def dur: if . == null then "–" elif . < 60 then "\(.) s" else "\((. / 6 | floor) / 10) min" end;
   def code: "`\(.)`";

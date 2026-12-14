@@ -212,6 +212,7 @@ if [ "$(grep -c '^- `x' "$tmp/out")" = 20 ] && grep -qxF -- '- and 780 more' "$t
 if [ "$(findings | wc -w)" = 51 ] && findings | grep -qE ' \+350$'; then ok; else bad "the marker holds the first 50 findings and a count of the rest"; fi
 # Rows with a finding come first, so the cap never hides one behind quiet labels.
 judge "$(jobs_file "$(rep 20 ran aaa-label 30 | jq -c '.runner_group_name = "incredibuild"')" "$(rep 5 ran zzz-label 3000 | jq -c '.runner_group_name = "incredibuild"')")"
+# shellcheck disable=SC2016 # literal backticks: Markdown code spans
 if [ "$(grep -m1 '^| `' "$tmp/out" | grep -oE '`[a-z-]+`')" = '`zzz-label`' ]; then ok; else bad "the rows with a finding come first"; cat "$tmp/out" >&2; fi
 
 expect "no job at all: nothing to report" none ""
@@ -402,6 +403,7 @@ sed 's/^max_runs: 300/max_runs: 3/' "$cfg" >"$tmp/cap.yaml"
 fetch QUEUE_TIME_CONFIG="$tmp/cap.yaml" FAKE_RUNS='{"workflow_runs":[{"id":21},{"id":22},{"id":23},{"id":24}]}' \
   FAKE_ACTIVE_RUNS='{"workflow_runs":[{"id":5},{"id":22}]}'
 if [ "$rc" = 0 ] && [ "$(grep -oE '/[0-9]+/jobs' "$tmp/gh/calls" | sort | tr '\n' ' ')" = '/22/jobs /24/jobs /5/jobs ' ]; then ok; else bad "max_runs 3: runs 5 and 22 (waiting or running) and 24 (the newest) are read"; cat "$tmp/gh/calls" >&2; fi
+# shellcheck disable=SC2016 # literal backticks: a Markdown code span
 if grep -qF 'Left out: the jobs of 2 runs, the oldest of the window, past `max_runs`.' "$tmp/out"; then ok; else bad "the report says how many runs were left out"; cat "$tmp/out" >&2; fi
 sed 's/^max_runs: 300/max_runs: 1/' "$cfg" >"$tmp/cap.yaml"
 fetch QUEUE_TIME_CONFIG="$tmp/cap.yaml" FAKE_ACTIVE_RUNS='{"workflow_runs":[{"id":5},{"id":6}]}'
