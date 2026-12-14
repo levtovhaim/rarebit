@@ -110,7 +110,7 @@ The built-in `scripted` strategy answers with a listed word 75% of the time, a m
 
 ## Image
 
-[`Dockerfile`](Dockerfile) ([ADR 0025](../../docs/adr/0025-bots-image-and-smoke-from-it.md)), built like the game's (ADR 0022): `node:26.13.1-trixie-slim` to build, `gcr.io/distroless/nodejs26-debian13:nonroot` to run, both pinned by digest. The word lists are in `/data/categories` (`BOTS_WORDS_DIR`).
+[`Dockerfile`](Dockerfile) ([ADR 0025](../../docs/adr/0025-bots-image-and-smoke-from-it.md)), built like the game's (ADR 0022): `node:26.15.0-trixie-slim` to build, `gcr.io/distroless/nodejs26-debian13:nonroot` to run, both pinned by digest. The word lists are in `/data/categories` (`BOTS_WORDS_DIR`).
 
 - `ENTRYPOINT ["/nodejs/bin/node", "/app/dist/main.js"]`, `CMD ["synthetic"]`: the image alone runs the synthetic game; a Job's `args:` give another mode and its options, e.g. `args: ["observe", "--rooms", "10", "--duration", "600"]`.
 - Settings come from `BOTS_*` variables (Options, above), so a CronJob needs only `BOTS_URL` and `BOTS_ORIGIN`.
