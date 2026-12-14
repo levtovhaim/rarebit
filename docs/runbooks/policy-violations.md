@@ -36,6 +36,7 @@ Something asked for a pod in `rarebit` whose image breaks an image rule, and Kyv
   kubectl -n rarebit describe replicaset <name>   # or the Job
   ```
 - **By hand** (`kubectl run`, `kubectl set image`, a manifest applied directly): the message comes back at once.
+- **`kubectl debug`** on a pod in `rarebit`: the ephemeral container's image goes through both rules too (ADR 0165), so a tag such as `busybox:1.37` is refused. Debug with an image by digest that the registry rule accepts, or from a pod outside `rarebit`.
 
 The running pods keep running; only the new ones wait.
 
@@ -85,7 +86,7 @@ A violation of a rule that audits has no direct impact either. A broken rule is 
 |---|---|
 | A service of ours | A PR that fixes its values; then add the case to `make deploy` (deploy/test/render.sh), since it passed there. |
 | A binding to `cluster-admin` | Don't widen the policy: bind a role with only what the identity needs. If it came from git, `make deploy` should have refused it (`deploy/test/render.sh`): find how it got past. By hand: whoever made it deletes it (state-changing, rule 2), then find out what used it (the API server's audit log). A new system binding after an upgrade (Kubernetes, EKS, kind): add it to the policy's `allowed` list with its exact subjects, in a reviewed PR (ADR 0157). |
-| An add-on chart | Its values in `deploy/platform/<addon>/values.yaml` (a PR). If the chart can't comply, the policy needs a scoped exception (a PR to `platform/policies`, reviewed by a code owner). |
+| An add-on chart | Its values in `deploy/platform/<addon>/values.yaml` (a PR). If the chart can't comply, the policy needs a scoped exception (a PR to `platform/policies`, reviewed by a code owner). A PolicyException counts only in `kyverno`, where `platform/policies` lands, and only in the reports: Kyverno never applies one at admission (ADR 0165). |
 | By hand | Revert it through git: Argo CD's self-heal puts back what it manages; anything else is deleted by whoever made it (state-changing, rule 2). |
 | A refused pod that must run | Pin the image by digest and take it from our registries (ECR, through CI), or from one the registry rule lists; a new upstream registry is a PR to `platform/policies/restrict-image-registries.yaml`, reviewed by a code owner. |
 
