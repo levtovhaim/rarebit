@@ -11,6 +11,9 @@ ingressClassName: traefik
 # Where the ingress controller's traffic comes from, for the network policy: its namespace on kind (Traefik
 # runs in the cluster). In AWS the ALB sends from the VPC instead (ADR 0080: not built yet).
 ingressFromNamespace: traefik
+# Where the preview's route lives on Traefik (ADR 0166): the namespace Traefik serves for previews, which
+# deploy/platform/traefik makes. Unused with alb, whose route stays in the preview's namespace.
+routesNamespace: preview-routes
 
 # The preview's own Postgres: CloudNativePG's system image, the one deploy/platform/postgres runs
 # (deploy/test/render.sh checks they match), small and without backups: a preview's data is disposable.
