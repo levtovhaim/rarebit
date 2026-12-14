@@ -93,8 +93,8 @@ $$;
 -- problem, when the role could still do more: an attribute besides LOGIN, a membership in any role (SET
 -- ROLE works even without INHERIT), any other privilege on a table, view or sequence migrate owns, in any
 -- schema (one granted to PUBLIC included, which no revoke from the role takes back), EXECUTE on another
--- function of this schema, or CREATE in the database or any schema. Run by `validator migrate` as the
--- owner, on every run (ADR 0168).
+-- function migrate owns, in any schema, or CREATE in the database or any schema. Run by `validator migrate` as the
+-- owner, on every run (ADR 0177).
 CREATE FUNCTION ingest.grant_writer(writer name) RETURNS void
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -152,9 +152,10 @@ BEGIN
         END IF;
     END LOOP;
     FOR fn IN
-        SELECT p.oid::regprocedure FROM pg_proc p
-        WHERE p.pronamespace = 'ingest'::regnamespace AND p.oid <> 'ingest.maintain_partitions()'::regprocedure
-        ORDER BY p.proname
+        SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.proowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+          AND p.oid <> 'ingest.maintain_partitions()'::regprocedure
+        ORDER BY n.nspname, p.proname
     LOOP
         IF has_function_privilege(writer, fn, 'EXECUTE') THEN
             RAISE EXCEPTION 'the writer role % can do more than insert into ingest.answers: it may call %', quote_ident(writer), fn;

@@ -18,7 +18,7 @@ import (
 	"github.com/levtovhaim/rarebit/apps/validator/internal/store"
 )
 
-// TestIngestWriterRole: the role the ingest service connects as (ADR 0168) may insert answers, once each, and call
+// TestIngestWriterRole: the role the ingest service connects as (ADR 0177) may insert answers, once each, and call
 // maintain_partitions, after migrate has granted it; it can't read, change or delete a row, touch a partition or
 // make a table; a grant made by hand goes at the next migrate; migrate refuses a writer no grant can hold back;
 // and the validator's own read-only role can't read the answers.
@@ -228,6 +228,9 @@ func TestIngestWriterRole(t *testing.T) {
 			{"a function of the schema to PUBLIC",
 				"CREATE FUNCTION ingest.extra() RETURNS int LANGUAGE sql AS 'SELECT 1'; GRANT EXECUTE ON FUNCTION ingest.extra() TO PUBLIC",
 				"DROP FUNCTION ingest.extra()", "it may call ingest.extra()"},
+			{"a function of another schema, every role's to call by default",
+				"CREATE FUNCTION public.extra() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+				"DROP FUNCTION public.extra()", "it may call public.extra()"},
 			{"CREATE on the database", "GRANT CREATE ON DATABASE " + pgx.Identifier{dbName}.Sanitize() + " TO " + writer.name,
 				"REVOKE CREATE ON DATABASE " + pgx.Identifier{dbName}.Sanitize() + " FROM " + writer.name,
 				"can create schemas"},
