@@ -18,11 +18,13 @@
 
 ## Decision
 
-- **PolicyExceptions stay off at admission, and come only from `kyverno`.** `deploy/platform/kyverno/values.yaml` sets `policyExceptions.enabled: false`, so the default can't change under us, and `namespace: kyverno`. Then the background scan reads exceptions from Kyverno's own namespace only. No app or preview writes there: of Argo CD's projects, only `platform` and `policies` have it as a destination.
+- **PolicyExceptions stay off at admission, and come only from `kyverno`.** `deploy/platform/kyverno/values.yaml` sets `policyExceptions.enabled: false`, so the default can't change under us, and `namespace: kyverno`. Then the background scan reads exceptions from Kyverno's own namespace only. No app or preview writes there: of Argo CD's projects, only `platform` and `policies` have it as a destination, and `policies` syncs no namespaced object.
 - **The image rules match `pods/ephemeralcontainers`.** The subresource joins `pods` in the same rule, with the same operations. The `images` variable already lists ephemeral containers, so the same expression decides. The pod controllers' generated rules are unchanged.
+- **The reports controller may read `pods/ephemeralcontainers`.** Kyverno checks a background policy's resources as written, name by name, so without it both rules would be marked not ready (`RBACPermissionsGranted` false) and the policies app Degraded. It's the same Pod object the chart's roles already read. The order of the two syncs doesn't matter here: the new `--exceptionNamespace` flag rolls the admission controller, which computes every policy's status when it starts, after the new role is in place.
 - **`make deploy` keeps both.**
   - Each of the admission, background and reports controllers runs with exactly `--enablePolicyException=false --exceptionNamespace=kyverno`, in every environment.
   - Each denying policy matches `pods` and `pods/ephemeralcontainers` in `rarebit`, and nothing else.
+  - The reports controller may get, list and watch every resource a background policy names (the check from ADR 0157's fix), now `pods/ephemeralcontainers` among them.
 
 ## Consequences
 

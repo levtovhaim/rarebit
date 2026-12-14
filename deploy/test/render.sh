@@ -899,6 +899,7 @@ for f in "$policies"/*.yaml; do
     (.spec.matchConstraints.resourceRules | length) == 1 and
     (.spec.matchConstraints.resourceRules[0] | keys | sort | join(",")) == "apiGroups,apiVersions,operations,resources" and
     (.spec.matchConstraints.resourceRules[0].apiVersions | join(",")) == "v1" and
+    (.spec.matchConstraints.resourceRules[0].apiGroups | length) == 1 and
     (.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"' \
     "$f" >/dev/null 2>&1 || loose+="$(basename "$f" .yaml) "
 done

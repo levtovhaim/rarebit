@@ -118,6 +118,10 @@ reportsController:
         # restrict-cluster-admin-bindings (ADR 0157)
         - apiGroups: [rbac.authorization.k8s.io]
           resources: [clusterrolebindings, rolebindings]
+        # the two image rules, which match the subresource kubectl debug writes (ADR 0165): the same Pod object the
+        # chart's roles already read, under the name Kyverno checks the rule's resources by
+        - apiGroups: [""]
+          resources: [pods/ephemeralcontainers]
   resources:
     requests:
       cpu: 20m
