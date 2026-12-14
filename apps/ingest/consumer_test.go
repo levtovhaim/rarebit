@@ -77,8 +77,8 @@ func (f *fakeStream) read(_ context.Context, own bool, count int, block time.Dur
 	return out, nil
 }
 
-func (f *fakeStream) claim(context.Context, time.Duration, string, int) ([]redis.XMessage, string, error) {
-	return nil, "0-0", nil
+func (f *fakeStream) claim(context.Context, time.Duration, string, int) ([]redis.XMessage, string, int, error) {
+	return nil, "0-0", 0, nil
 }
 
 func (f *fakeStream) ack(_ context.Context, ids []string) error {

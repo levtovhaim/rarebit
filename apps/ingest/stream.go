@@ -22,8 +22,9 @@ type stream interface {
 	// to block for one. No entry is no error.
 	read(ctx context.Context, own bool, count int, block time.Duration) ([]redis.XMessage, error)
 	// claim takes over up to count entries other consumers read and haven't acked for minIdle, from the
-	// cursor start; it returns them and the next cursor ("0-0" once the whole list was seen).
-	claim(ctx context.Context, minIdle time.Duration, start string, count int) ([]redis.XMessage, string, error)
+	// cursor start; it returns them, the next cursor ("0-0" once the whole list was seen), and how many of the
+	// entries it looked at were trimmed from the stream meanwhile (Redis drops those from the pending list).
+	claim(ctx context.Context, minIdle time.Duration, start string, count int) (msgs []redis.XMessage, next string, gone int, err error)
 	// ack marks the entries done for the group.
 	ack(ctx context.Context, ids []string) error
 	// info returns the group's lag (-1 when Redis can't tell) and its pending entries, every consumer's.
@@ -104,9 +105,64 @@ func noGroup(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), "NOGROUP")
 }
 
-func (s *redisStream) claim(ctx context.Context, minIdle time.Duration, start string, count int) ([]redis.XMessage, string, error) {
-	return s.rdb.XAutoClaim(ctx, &redis.XAutoClaimArgs{Stream: s.stream, Group: s.group, Consumer: s.consumer,
-		MinIdle: minIdle, Start: start, Count: int64(count)}).Result()
+// claim sends XAUTOCLAIM itself: go-redis's XAutoClaim drops the reply's third element, the ids of pending
+// entries no longer in the stream, which Redis has just taken out of the pending list.
+func (s *redisStream) claim(ctx context.Context, minIdle time.Duration, start string, count int) ([]redis.XMessage, string, int, error) {
+	res, err := s.rdb.Do(ctx, "XAUTOCLAIM", s.stream, s.group, s.consumer, minIdle.Milliseconds(), start,
+		"COUNT", count).Slice()
+	if err != nil {
+		return nil, "", 0, err
+	}
+	return parseAutoClaim(res)
+}
+
+// parseAutoClaim reads XAUTOCLAIM's reply: the next cursor, the entries claimed, and (Redis 7 on) the ids of
+// the entries it found deleted, of which it returns the count.
+func parseAutoClaim(res []any) ([]redis.XMessage, string, int, error) {
+	if len(res) < 2 || len(res) > 3 {
+		return nil, "", 0, fmt.Errorf("XAUTOCLAIM's reply has %d elements, want 2 or 3", len(res))
+	}
+	next, ok := res[0].(string)
+	if !ok {
+		return nil, "", 0, errors.New("XAUTOCLAIM's cursor isn't a string")
+	}
+	entries, ok := res[1].([]any)
+	if !ok && res[1] != nil {
+		return nil, "", 0, errors.New("XAUTOCLAIM's entries aren't a list")
+	}
+	msgs := make([]redis.XMessage, 0, len(entries))
+	for _, e := range entries {
+		pair, ok := e.([]any)
+		if !ok || len(pair) != 2 {
+			return nil, "", 0, errors.New("an XAUTOCLAIM entry isn't an id and its fields")
+		}
+		id, ok := pair[0].(string)
+		if !ok {
+			return nil, "", 0, errors.New("an XAUTOCLAIM entry's id isn't a string")
+		}
+		fields, _ := pair[1].([]any) // nil: an entry with no fields
+		if len(fields)%2 != 0 {
+			return nil, "", 0, errors.New("an XAUTOCLAIM entry has an odd number of field names and values")
+		}
+		values := make(map[string]any, len(fields)/2)
+		for i := 0; i < len(fields); i += 2 {
+			name, ok := fields[i].(string)
+			if !ok {
+				return nil, "", 0, errors.New("an XAUTOCLAIM entry's field name isn't a string")
+			}
+			values[name] = fields[i+1]
+		}
+		msgs = append(msgs, redis.XMessage{ID: id, Values: values})
+	}
+	gone := 0
+	if len(res) == 3 && res[2] != nil {
+		deleted, ok := res[2].([]any)
+		if !ok {
+			return nil, "", 0, errors.New("XAUTOCLAIM's deleted ids aren't a list")
+		}
+		gone = len(deleted)
+	}
+	return msgs, next, gone, nil
 }
 
 func (s *redisStream) ack(ctx context.Context, ids []string) error {
