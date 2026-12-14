@@ -24,7 +24,7 @@ all:
   - ci/
   - .mise.toml
   - mise.lock # every tool's download, on each platform (ADR 0164)
-  - .mise/ # the lock's sidecars (yamllint's Python packages)
+  - .mise/ # the lock's sidecars (the pipx tools' Python packages)
   - Makefile
   - .dockerignore # every image's build context
 
