@@ -1,9 +1,9 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #460 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: eaa496a08427db0bb0131f899e0fcfb599997497
+  sha: 2c93d8c92a251d16598fc4c8896f8cf552946e9d
   images:
-    bots: pr-460-eaa496a@sha256:72c6673dadf4d768c0a1ac24d1d21cd789323f3e0652ceeafe727ce1b0990d51
-    game: pr-460-eaa496a@sha256:c599816bd592c0f676f2ab6c97f970cae2fd63feb06f2535429feddddb57cae1
-    validator: pr-460-eaa496a@sha256:7d34f0a20a7f8c967e85d3c8eaeb1fa31d0f3d5107e8f2e112601cf3d65c3896
-    web: pr-460-eaa496a@sha256:c511610d556979bc46f4bfa0a5ac53110cf89df0e85b154b84e7c969f29e75a0
+    bots: pr-460-2c93d8c@sha256:3454df07389bc88646f71b8184242ee33b437ffed084e5a75081780313c00a94
+    game: pr-460-2c93d8c@sha256:74af5a915f8781ee6cf2143123ab823490bbfb793fd298329543b6f6b84276b8
+    validator: pr-460-2c93d8c@sha256:c8445968eb6e0a68b1a7eba31625af929336dace1b84550b25b606f6d524e1a0
+    web: pr-460-2c93d8c@sha256:ca4e12dbe025e146b9cfd78e0cf89d99178b871de2944a30732651cb6365b105
