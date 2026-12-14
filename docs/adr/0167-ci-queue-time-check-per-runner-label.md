@@ -25,6 +25,7 @@
 **A scheduled workflow, `runner queue time` (`.github/workflows/queue-time.yml`), reads every CI job of the last hours each hour, judges each runner label against its limit in `ci/queue-time.yaml`, and keeps one issue up to date. It never switches `RUNNER_FLEET`: the runbook stays a person's decision.**
 
 - **What's measured:** a job's queue time is `created_at` → `started_at`; a job still queued counts with its wait so far. The jobs are those of every run created in the window (6 hours), plus every run still queued or in progress, whatever its age, every attempt (`filter=all`). Each job is taken as it stood at the time of the check, so a verdict depends on that time alone.
+- **A bounded read:** a run waiting for a maintainer's approval (a fork's pull request) has no jobs, and anyone can make one, so it isn't read. At most `max_runs` runs (300) are read, one call each: the runs still queued or in progress first, then the newest of the window; the report says how many it left out. The API calls GITHUB_TOKEN may make, 1,000 an hour, are the repository's, shared by every workflow.
 - **Per runner label, not per class:** a label is one pool, and the classes the policy sends to it share its queue. The report names the classes on each label. A label outside the policy (a probe, a spike) gets its fleet from its runner group or its name, and its fleet and OS's limit when there is one.
 - **Two findings:**
   - **over:** a label's p95 (nearest rank, so a value that was measured; for fewer than 20 jobs, the longest) is past its fleet and OS's limit, judged only over 5 jobs or more;
@@ -36,9 +37,10 @@
   - Incredibuild Linux and Windows: **10 minutes,** past ADR 0104's break-even and the `verify` job's 10-minute rule. In the 11 days, 4 stretches on Linux (one was GitHub's outage) and 3 on Windows (one was 2026-12-03's 16-minute starts).
   - stuck after **30 minutes:** past the longest start on a working fleet (Incredibuild Windows, 23 minutes), and about when GitHub drops macOS jobs (15 to 45 minutes).
   - A limit is required for every fleet and OS the policy has a runner for; the check refuses to run without one, so a label added to the policy can't go unjudged.
-- **One issue, like ADR 0132's:** `ci: runner queue time over its limit`, opened by GitHub Actions when something is found and no such issue is open; otherwise the run comments on the oldest open one, only when its findings differ from the last report's (a marker line, read from the issue and from GitHub Actions' own comments only), and once when every label is back under its limit. Closing the issue is a person's. Every finding is also a warning on the run.
+- **One issue, like ADR 0132's:** `ci: runner queue time over its limit`, opened by GitHub Actions when something is found and no such issue is open; otherwise the run comments on the oldest open one, only when its findings differ from the last report's (a marker line, read from the issue and from GitHub Actions' own comments only, one token per finding so no label can pass for two), and once when every label is back under its limit. Closing the issue is a person's. Every finding is also a warning on the run (the first 20).
+- **A bounded report:** whatever the API returns, the report stays far under an issue body's 65,536 characters: at most 50 label rows (those with a finding first), 20 stuck jobs and 50 findings in the marker, each with a count of the rest; every name from the API is cut to 120 characters, with no control character, backtick or pipe.
 - **Where it runs:** on the `gate` class, which never leaves GitHub-hosted runners, so the check that tells a fleet is down never waits in that fleet's queue, whatever `RUNNER_FLEET` says. Only `main`'s code writes the issue (`contents: read`, `actions: read`, `issues: write`; `ci/test-write-jobs.sh` checks it). A pull request that changes the check, a run on any other branch and a manual run with `dry-run` print the same report with no issues permission.
-- **Cost:** about 140 API calls an hour on the busiest 6 hours seen (129 runs), under the token's 1,000; one short GitHub-hosted job an hour.
+- **Cost:** about 140 API calls an hour on the busiest 6 hours seen (129 runs), and at most about 310 (300 runs and their listings) of the repository's 1,000; one short GitHub-hosted job an hour.
 
 ## Alternatives considered
 
@@ -59,4 +61,7 @@
   - GitHub's schedule starts runs late or drops them (ADR 0118); a missed hour is covered by the next run's window, but a long gap in the schedule is a gap in the check;
   - a probe left queued on a label nobody serves (like #271's) is reported as stuck until it's cancelled: that is the check working, and the report names its run;
   - a slow day on GitHub's own pool (macOS above all) is a finding too, though switching fleets wouldn't help; the runbook says so;
-  - the limits come from 11 days of one repository's jobs; revisit them when the fleets or the load change.
+  - the limits come from 11 days of one repository's jobs; revisit them when the fleets or the load change;
+  - a run that fails (the API down, or the repository's rate limit spent by others) opens no issue: it shows only as a red scheduled run, and GitHub's notice of a failed scheduled run. The next hour reads the same window again;
+  - past `max_runs` runs in 6 hours, the oldest runs of the window aren't read, and their jobs don't count; the report says how many;
+  - `yq` and `jq` are the runner image's, as for the runner resolver (`_runners.yml`); the check refuses a `yq` that isn't v4, and a changed `jq` shows as a failed run, not a silent pass.

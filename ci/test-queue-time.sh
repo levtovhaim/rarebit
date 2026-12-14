@@ -32,6 +32,7 @@ cat >"$cfg" <<'EOF'
 window_hours: 6
 min_jobs: 5
 stuck_minutes: 30
+max_runs: 300
 p95_minutes:
   github: {linux: 5, windows: 5, macos: 15}
   incredibuild: {linux: 10, windows: 10}
@@ -188,6 +189,30 @@ expect "names from the API can't break the report" "stuck:a_b" \
 # shellcheck disable=SC2016 # literal backticks: the made-safe names
 if grep -qF -- "- \`x'y'z w\` (\` <!-- queue-time: none -->\`, run 2) on \`a'b\`" "$tmp/out"; then ok; else bad "a backtick, pipe or newline in a name is replaced"; cat "$tmp/out" >&2; fi
 if [ "$(grep -c '^<!-- queue-time: ' "$tmp/out")" = 1 ]; then ok; else bad "a name can't add a marker line"; fi
+# A label with a space or a tab in it is one finding in the marker, so it can't pass for two (a planted marker would
+# silence a real finding's comment).
+expect "a label can't pass for two findings in the marker" "stuck:a_stuck:$ibw" "$(waiting $'a\tstuck:'"$ibw" 1860)"
+expect "nor with a space" "stuck:a_stuck:$ibw" "$(waiting "a stuck:$ibw" 1860)"
+
+# The report's size is bounded whatever the API returns: an issue body holds 65,536 characters. 400 labels of 120
+# characters, each with 2 stuck jobs whose names are 120 characters too.
+many="$tmp/many.json"
+jq -n --argjson now "$now" '
+  ("x" * 110) as $pad
+  | [range(400) as $i | range(2) as $j
+     | {name: "\($pad)-\($i)-\($j)", workflow_name: $pad, run_id: $i, run_attempt: 1, status: "queued", conclusion: null,
+        labels: ["\($pad)-\($i)"], runner_name: "", runner_group_name: "", created_at: ($now - 3600 | todate),
+        started_at: null, completed_at: null}]' >"$many"
+judge "$many"
+size="$(grep -v '^::warning::' "$tmp/out" | wc -c)"
+if [ "$rc" = 0 ] && [ "$size" -lt 30000 ]; then ok; else bad "400 stuck labels: a report under 30,000 characters (got $size, exit $rc)"; fi
+if [ "$(grep -c '^::warning::' "$tmp/out")" = 20 ]; then ok; else bad "at most 20 warnings on the run"; fi
+if [ "$(grep -c "^| \`x" "$tmp/out")" = 50 ] && grep -qF 'And 350 more labels, not shown (350 of them over their limit or stuck).' "$tmp/out"; then ok; else bad "at most 50 label rows, and a count of the rest"; fi
+if [ "$(grep -c '^- `x' "$tmp/out")" = 20 ] && grep -qxF -- '- and 780 more' "$tmp/out"; then ok; else bad "at most 20 stuck jobs listed, and a count of the rest"; fi
+if [ "$(findings | wc -w)" = 51 ] && findings | grep -qE ' \+350$'; then ok; else bad "the marker holds the first 50 findings and a count of the rest"; fi
+# Rows with a finding come first, so the cap never hides one behind quiet labels.
+judge "$(jobs_file "$(rep 20 ran aaa-label 30 | jq -c '.runner_group_name = "incredibuild"')" "$(rep 5 ran zzz-label 3000 | jq -c '.runner_group_name = "incredibuild"')")"
+if [ "$(grep -m1 '^| `' "$tmp/out" | grep -oE '`[a-z-]+`')" = '`zzz-label`' ]; then ok; else bad "the rows with a finding come first"; cat "$tmp/out" >&2; fi
 
 expect "no job at all: nothing to report" none ""
 if grep -qF 'No job started, waited or was dropped in the window.' "$tmp/out"; then ok; else bad "an empty window says so"; fi
@@ -214,6 +239,7 @@ limits() {
 limits "a fleet and OS of the policy with no limit" "$(sed '/incredibuild:/s/, windows: 10//' "$cfg")"
 if grep -qF 'incredibuild.windows' "$tmp/out"; then ok; else bad "the refusal names the fleet and OS with no limit"; fi
 limits "min_jobs 0" "$(sed 's/^min_jobs: 5/min_jobs: 0/' "$cfg")"
+limits "no max_runs" "$(sed '/^max_runs:/d' "$cfg")"
 limits "window_hours not whole" "$(sed 's/^window_hours: 6/window_hours: 1.5/' "$cfg")"
 limits "stuck_minutes a string" "$(sed 's/^stuck_minutes: 30/stuck_minutes: half an hour/' "$cfg")"
 limits "a limit of 0" "$(sed 's/linux: 5,/linux: 0,/' "$cfg")"
@@ -264,7 +290,8 @@ case "$1 $2" in
       */issues/*/comments*) data=${FAKE_COMMENTS:-[]} ;;
       */issues/*) data=${FAKE_ISSUE:-'{"body":""}'} ;;
       */actions/runs/*/jobs*) data=${FAKE_JOBS:-'{"jobs":[]}'} ;;
-      */actions/runs\?*) data=${FAKE_RUNS:-'{"workflow_runs":[]}'} ;;
+      */actions/runs\?created=*) data=${FAKE_RUNS:-'{"workflow_runs":[]}'} ;;
+      */actions/runs\?status=*) data=${FAKE_ACTIVE_RUNS:-'{"workflow_runs":[]}'} ;;
       *) echo "fake gh: unexpected api path: $path" >&2; exit 3 ;;
     esac
     printf '%s' "$data" | jq -r "$filter"
@@ -354,16 +381,31 @@ fetch() {
     FAKE_DIR="$tmp/gh" "$@" bash "$script" >"$tmp/out" 2>&1 || rc=$?
   touch "$tmp/gh/calls"
 }
-fetch FAKE_RUNS='{"workflow_runs":[{"id":11},{"id":12}]}' FAKE_JOBS="$(jq -c '{jobs: .}' "$over")"
+fetch FAKE_RUNS='{"workflow_runs":[{"id":11},{"id":12},{"id":13,"conclusion":"action_required"}]}' \
+  FAKE_ACTIVE_RUNS='{"workflow_runs":[{"id":12}]}' FAKE_JOBS="$(jq -c '{jobs: .}' "$over")"
 if [ "$rc" = 0 ] && [ "$(findings)" = "over:$ib" ]; then ok; else bad "the jobs read from the API are judged (exit $rc)"; cat "$tmp/out" >&2; fi
 if called '^api --paginate repos/o/r/actions/runs\?created=%3E%3D2026-12-10T06:00:00Z&per_page=100 '; then ok; else bad "the runs created in the window are listed"; cat "$tmp/gh/calls" >&2; fi
 if called '^api --paginate repos/o/r/actions/runs\?status=queued&' && called '^api --paginate repos/o/r/actions/runs\?status=in_progress&'; then ok; else bad "the runs still waiting or running are listed, whatever their age"; fi
-if [ "$(grep -c '/jobs?filter=all&per_page=100 ' "$tmp/gh/calls")" = 2 ]; then ok; else bad "each run's jobs are read once, every attempt (filter=all)"; fi
+if [ "$(grep -c '/jobs?filter=all&per_page=100 ' "$tmp/gh/calls")" = 2 ]; then ok; else bad "each run's jobs are read once, every attempt (filter=all)"; cat "$tmp/gh/calls" >&2; fi
+if ! called '/13/jobs'; then ok; else bad "a run waiting for a maintainer's approval has no jobs: it isn't read"; fi
 if row $ib | grep -qF '| 10 |'; then ok; else bad "both runs' jobs are counted"; fi
+if ! grep -qF 'Left out:' "$tmp/out"; then ok; else bad "nothing past max_runs: nothing left out"; fi
 fetch FAKE_API_FAILS=1
 if [ "$rc" = 1 ]; then ok; else bad "the runs can't be listed: exit 1 (exit $rc)"; fi
 fetch FAKE_RUNS='{"workflow_runs":[{"id":11}]}' FAKE_API_FAILS_ON='created='
 if [ "$rc" = 1 ]; then ok; else bad "the window's runs can't be listed, though the others can: exit 1 (exit $rc)"; fi
+fetch FAKE_RUNS='{"workflow_runs":[{"id":11}]}' FAKE_API_FAILS_ON='status=in_progress'
+if [ "$rc" = 1 ]; then ok; else bad "the running runs can't be listed: exit 1 (exit $rc)"; fi
+
+# Past max_runs: the runs still waiting or running first, then the newest of the window; the report says what's out.
+sed 's/^max_runs: 300/max_runs: 3/' "$cfg" >"$tmp/cap.yaml"
+fetch QUEUE_TIME_CONFIG="$tmp/cap.yaml" FAKE_RUNS='{"workflow_runs":[{"id":21},{"id":22},{"id":23},{"id":24}]}' \
+  FAKE_ACTIVE_RUNS='{"workflow_runs":[{"id":5},{"id":22}]}'
+if [ "$rc" = 0 ] && [ "$(grep -oE '/[0-9]+/jobs' "$tmp/gh/calls" | sort | tr '\n' ' ')" = '/22/jobs /24/jobs /5/jobs ' ]; then ok; else bad "max_runs 3: runs 5 and 22 (waiting or running) and 24 (the newest) are read"; cat "$tmp/gh/calls" >&2; fi
+if grep -qF 'Left out: the jobs of 2 runs, the oldest of the window, past `max_runs`.' "$tmp/out"; then ok; else bad "the report says how many runs were left out"; cat "$tmp/out" >&2; fi
+sed 's/^max_runs: 300/max_runs: 1/' "$cfg" >"$tmp/cap.yaml"
+fetch QUEUE_TIME_CONFIG="$tmp/cap.yaml" FAKE_ACTIVE_RUNS='{"workflow_runs":[{"id":5},{"id":6}]}'
+if [ "$(grep -oE '/[0-9]+/jobs' "$tmp/gh/calls" | tr '\n' ' ')" = '/6/jobs ' ]; then ok; else bad "more waiting runs than max_runs: the newest of them"; cat "$tmp/gh/calls" >&2; fi
 # The first run's, not the last's: a loop's status is its last command's, so only a failure before the last one
 # shows whether each read is checked.
 fetch FAKE_RUNS='{"workflow_runs":[{"id":11},{"id":12}]}' FAKE_API_FAILS_ON='/11/jobs'
