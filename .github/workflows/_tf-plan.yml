@@ -8,8 +8,11 @@ name: _tf-plan
 # - plan: takes gha-tf-plan, which reads state and the account but writes nothing, so plans run with
 #   -lock=false (ADR 0038). The private state units (shared.hcl's private_state_units) are left out: the
 #   role is denied their state (ADR 0042). The plans leave the job with the account ID replaced by
-#   <account>, as an artifact: comments aren't masked like logs. Then it checks that no unit moved without
-#   its state (ci/tf-plan-moved-units.sh, ADR 0173), reading a removed unit's state with the base's code.
+#   <account>, as an artifact: comments aren't masked like logs. Their JSON (for Infracost) has every value
+#   Terraform marks sensitive hidden first (ci/tf-plan-redact.jq, ADR 0179): `terraform show -json` holds
+#   them in clear, and a public repository's artifacts can be downloaded by any signed-in GitHub user. Then
+#   it checks that no unit moved without its state (ci/tf-plan-moved-units.sh, ADR 0173), reading a removed
+#   unit's state with the base's code.
 # - comment: no role. Posts the plans as one comment (only ever its own, matched by author and marker),
 #   and Infracost's estimate as another, when the secret INFRACOST_API_KEY exists; never to Infracost Cloud.
 #
@@ -126,7 +129,9 @@ jobs:
             name="${unit//\//_}"
             echo "::group::$unit"
             if (cd "infra/live/$unit" && terragrunt plan -lock=false -input=false -no-color -out=tfplan) >"$out/$name.txt" 2>&1; then
-              (cd "infra/live/$unit" && terragrunt show -json tfplan) >"$out/$name.json"
+              # The values Terraform marks sensitive are hidden before the JSON is written: a failure here
+              # (pipefail; -e for no output at all) fails the job, so no unredacted plan is uploaded.
+              (cd "infra/live/$unit" && terragrunt show -json tfplan) | jq -e -c -f ci/tf-plan-redact.jq >"$out/$name.json"
             else
               failed=1
               echo "::error::$unit: the plan failed"

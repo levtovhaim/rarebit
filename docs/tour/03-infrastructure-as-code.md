@@ -36,6 +36,7 @@ The AWS account is Terraform modules, applied by a thin Terragrunt layer. A pers
 | The cluster's shape, with its API open only to the operator | [0047](../adr/0047-eks-cluster-shape.md) |
 | Plans and cost estimates as pull request comments | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md) |
 | A unit moved without its state fails the plan | [0173](../adr/0173-the-plan-fails-when-a-unit-moves-without-its-state.md) |
+| The plan artifact hides what Terraform marks sensitive | [0179](../adr/0179-plan-artifacts-hide-what-terraform-marks-sensitive.md) |
 | Terraform bootstraps Argo CD, then stops | [0070](../adr/0070-terraform-bootstraps-argo-cd-then-stops.md) |
 | Changes to infrastructure need a person's approval of the exact command | [0007](../adr/0007-infra-changes-by-human-approval.md) |
 
