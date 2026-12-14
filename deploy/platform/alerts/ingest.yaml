@@ -50,6 +50,23 @@ spec:
             summary: 'Ingest in {{ $labels.namespace }} dropped answers without storing them: {{ printf "%.0f" $value }} in 30 minutes.'
             description: "Answer events were acknowledged without a row: ingest_entries_total by result says which kind (malformed, out_of_window, rejected, gone), and ingest's warning lines name the field or the constraint."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestdroppinganswers
+        # Every ingest pod running but none ready for 15 minutes, on a Deployment older than 10 minutes: the pods are
+        # still scraped (IngestDown stays quiet) and read nothing, and their /readyz says why: Redis or Postgres
+        # unreachable, the role can't insert, or the consumer never started (no group, no partitions). The lag
+        # gauges read NaN then, so IngestBehind can't fire either.
+        - alert: IngestNotReady
+          expr: |
+            (sum by (namespace) (kube_deployment_status_replicas_available{deployment="ingest"}) == 0
+              unless on (namespace)
+            max by (namespace) (kube_deployment_created{deployment="ingest"}) > time() - 600)
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No ingest pod in {{ $labels.namespace }} is ready: nothing stores the game's answers."
+            description: "Every ingest pod fails /readyz: Redis or Postgres unreachable, its role unable to insert into ingest.answers, or its consumer not started. Answers pile up in the Redis stream until it's back, and are lost at the next teardown."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestnotready
         # Prometheus hasn't scraped an ingest pod for 30 minutes: none is running or ready to be scraped, so nothing
         # reads the stream and the two alerts above can't fire. absent() of a comparison keeps no labels, so the
         # namespace is the rule's own (Alertmanager routes by it).

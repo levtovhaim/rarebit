@@ -1,6 +1,6 @@
 # Runbook: ingest
 
-- **Alert(s):** `IngestBehind`, `IngestDroppingAnswers`, `IngestDown` ([rules](../../deploy/platform/alerts/ingest.yaml), ADR 0168)
+- **Alert(s):** `IngestBehind`, `IngestDroppingAnswers`, `IngestNotReady`, `IngestDown` ([rules](../../deploy/platform/alerts/ingest.yaml), ADR 0168)
 - **Service:** `catalog/ingest.yaml`
 - **Severity:** ticket, all three (tier 3: players never see it)
 - **Last fired on purpose:** not yet live. Each alert fires and stays quiet in its unit test (`deploy/test/alerts/ingest.test.yaml`); the first live drill is the first time it runs in an environment (Prevention).
@@ -18,6 +18,10 @@ More than 1000 answers have waited in the stream for 15 minutes, unread (`ingest
 ### IngestDroppingAnswers
 
 Ingest acknowledged answers in the last 30 minutes without storing them: `ingest_entries_total` with result `malformed`, `out_of_window`, `rejected` or `gone`. Each is lost for good. The result says which kind (Fix below), and the pods' warning lines name the field or the constraint, never a value.
+
+### IngestNotReady
+
+Every ingest pod has failed `/readyz` for 15 minutes, on a Deployment more than 10 minutes old. The pods run and are scraped, so `IngestDown` stays quiet, but they read nothing: Redis or Postgres doesn't answer, the `ingest` role can't insert into `ingest.answers`, or the consumer never started (it couldn't make the group or keep the partitions). `/readyz`'s body names which (Diagnose below). The lag gauges read NaN while ingest can't read the group, so `IngestBehind` can't fire meanwhile.
 
 ### IngestDown
 
@@ -41,12 +45,14 @@ None while they play: the game writes the stream whether ingest reads it or not.
 2. Its metrics in Grafana's Explore:
 
    ```promql
-   ingest_stream_lag_entries                                  # not read yet; -1: Redis can't tell
-   ingest_stream_pending_entries                              # read, not acknowledged
+   ingest_stream_lag_entries                                  # not read yet; -1: Redis can't tell; NaN: unknown
+   ingest_stream_pending_entries                              # read, not acknowledged; NaN: unknown
    sum by (result) (rate(ingest_entries_total[5m]))           # what happens to entries
    sum by (op) (rate(ingest_errors_total[5m]))                # which calls fail
    sum(rate(game_answers_total[5m]))                          # what the game writes, for comparison
    ```
+
+   NaN means the pod hasn't read the group yet, or its last read failed (`ingest_errors_total{op="info"}` counts those).
 
 3. The group as Redis sees it (read-only):
 
@@ -90,5 +96,5 @@ Revert the promotion as above, and tell the owner in `catalog/ingest.yaml`. Befo
 
 ## Prevention
 
-- Fire each alert once on purpose in the first environment ingest runs in: `IngestBehind` by scaling ingest to 0 while bots play, `IngestDown` the same way, `IngestDroppingAnswers` with an event the table refuses (a write to Redis: a human's step). Record the date above.
+- Fire each alert once on purpose in the first environment ingest runs in: `IngestBehind` by scaling ingest to 0 while bots play, `IngestDown` the same way, `IngestNotReady` by hibernating Postgres, `IngestDroppingAnswers` with an event the table refuses (a write to Redis: a human's step). Record the date above.
 - `make ingest-integration` kills a consumer before and after its commit, takes its entries over, loses the stream and drains mid-batch: run it whenever `apps/ingest` or the validator's migrations change.

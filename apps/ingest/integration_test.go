@@ -12,13 +12,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,9 +178,15 @@ func newEnv(t *testing.T) *env {
 // consumer makes a consumer of the test's stream, as main does.
 func (e *env) consumer(name string, claimIdle time.Duration) (*consumer, *metrics, *redisStream, *pgSink) {
 	e.t.Helper()
+	return e.consumerOn(e.redisURL, name, claimIdle, 100*time.Millisecond)
+}
+
+// consumerOn is consumer, reaching Redis at redisURL and waiting up to readBlock for new entries.
+func (e *env) consumerOn(redisURL, name string, claimIdle, readBlock time.Duration) (*consumer, *metrics, *redisStream, *pgSink) {
+	e.t.Helper()
 	cfg := config{Stream: e.stream, Group: "ingest", Consumer: name, BatchSize: 10,
-		ReadBlock: 100 * time.Millisecond, ClaimIdle: claimIdle, MaintainEvery: time.Hour}
-	rs, err := openRedis(e.redisURL, cfg)
+		ReadBlock: readBlock, ClaimIdle: claimIdle, MaintainEvery: time.Hour}
+	rs, err := openRedis(redisURL, cfg)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -406,7 +415,8 @@ func TestAKilledPodsBatch(t *testing.T) {
 // A container restarted in its pod comes back under the same name: it stores its own unacked entries first,
 // and an entry trimmed from the stream meanwhile is never stored, nor left pending. Which path drops it depends
 // on timing: the claim pass at start (XAUTOCLAIM takes a deleted entry out of the pending list whatever its
-// idle time), or the pod's read of its own entries (the entry comes back with no fields: counted gone).
+// idle time), or the pod's read of its own entries (the entry comes back with no fields: counted gone). Either way
+// it counts as gone once.
 func TestARestartedPodsOwnEntries(t *testing.T) {
 	e := newEnv(t)
 	events := e.publish(3, nil)
@@ -420,8 +430,8 @@ func TestARestartedPodsOwnEntries(t *testing.T) {
 	stop := start(t, again)
 	e.waitFor("its own entries acked", e.allAcked)
 	stop()
-	if e.rows() != 2 || count(m, resultStored) != 2 || count(m, resultGone) > 1 {
-		t.Fatalf("rows %d, stored %d, gone %d; want 2, 2 and at most 1", e.rows(), count(m, resultStored), count(m, resultGone))
+	if e.rows() != 2 || count(m, resultStored) != 2 || count(m, resultGone) != 1 {
+		t.Fatalf("rows %d, stored %d, gone %d; want 2, 2 and 1", e.rows(), count(m, resultStored), count(m, resultGone))
 	}
 }
 
@@ -515,5 +525,207 @@ func TestReadiness(t *testing.T) {
 	defer func() { _ = down.close() }()
 	if err := down.ready(ctx); err == nil {
 		t.Error("a Redis that isn't there is ready")
+	}
+}
+
+// A pod killed with entries pending, one of them trimmed from the stream before another pod takes them over:
+// XAUTOCLAIM drops it from the pending list and returns its id apart, and it counts as gone. The other pod
+// never reads the dead pod's own entries, so this is the takeover's path alone.
+func TestATakenOverEntryTrimmedFirst(t *testing.T) {
+	e := newEnv(t)
+	events := e.publish(3, nil)
+	a, _, _, _ := e.consumer("pod-a", time.Minute)
+	a.db = dyingSink{a.db}
+	runUntilKilled(t, a)
+	if err := e.rdb.XDel(context.Background(), e.stream, events[0].streamID).Err(); err != nil {
+		t.Fatal(err)
+	}
+	b, m, _, _ := e.consumer("pod-b", 300*time.Millisecond)
+	stop := start(t, b)
+	e.waitFor("the dead pod's entries taken over and acked", e.allAcked)
+	stop()
+	if e.rows() != 2 || count(m, resultStored) != 2 || count(m, resultGone) != 1 {
+		t.Fatalf("rows %d, stored %d, gone %d; want 2, 2 and 1", e.rows(), count(m, resultStored), count(m, resultGone))
+	}
+}
+
+// tcpProxy stands between a consumer and Redis, so a test can take Redis away from it and give it back.
+type tcpProxy struct {
+	t      *testing.T
+	target string
+	addr   string
+	mu     sync.Mutex
+	ln     net.Listener
+	conns  map[net.Conn]struct{}
+}
+
+func newTCPProxy(t *testing.T, target string) *tcpProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &tcpProxy{t: t, target: target, addr: ln.Addr().String(), conns: map[net.Conn]struct{}{}}
+	p.serve(ln)
+	t.Cleanup(p.cut)
+	return p
+}
+
+func (p *tcpProxy) serve(ln net.Listener) {
+	p.mu.Lock()
+	p.ln = ln
+	p.mu.Unlock()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", p.target)
+			if err != nil {
+				_ = c.Close()
+				continue
+			}
+			p.mu.Lock()
+			if p.ln != ln { // cut while this one was dialing: it goes too
+				p.mu.Unlock()
+				_ = c.Close()
+				_ = up.Close()
+				continue
+			}
+			p.conns[c], p.conns[up] = struct{}{}, struct{}{}
+			p.mu.Unlock()
+			pipe := func(dst, src net.Conn) {
+				_, _ = io.Copy(dst, src)
+				_ = dst.Close()
+				_ = src.Close()
+			}
+			go pipe(up, c)
+			go pipe(c, up)
+		}
+	}()
+}
+
+// cut closes the listener and every connection through it: Redis is gone for whoever used the proxy.
+func (p *tcpProxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ln != nil {
+		_ = p.ln.Close()
+		p.ln = nil
+	}
+	for c := range p.conns {
+		_ = c.Close()
+	}
+	clear(p.conns)
+}
+
+// restore listens again on the same address.
+func (p *tcpProxy) restore() {
+	p.t.Helper()
+	ln, err := net.Listen("tcp", p.addr)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.serve(ln)
+}
+
+// url is redisURL with the proxy's address in place of Redis's.
+func (p *tcpProxy) url(redisURL string) string {
+	p.t.Helper()
+	u, err := url.Parse(redisURL)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	u.Host = p.addr
+	return u.String()
+}
+
+// Redis away for a while, then back: the pod reads, stores and acks what the game added meanwhile, with no
+// restart. The Redis client fails calls at once after a few failed dials, until a dial gets through.
+func TestRedisComesBack(t *testing.T) {
+	e := newEnv(t)
+	target, err := url.Parse(e.redisURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newTCPProxy(t, target.Host)
+	c, m, _, _ := e.consumerOn(p.url(e.redisURL), "pod-a", time.Minute, 100*time.Millisecond)
+	stop := start(t, c)
+	defer stop()
+	e.publish(2, nil)
+	e.waitFor("the first events stored", func() bool { return e.rows() == 2 })
+
+	p.cut()
+	e.publish(3, nil) // the game reaches Redis; ingest doesn't
+	e.waitFor("the pod's reads failing", func() bool { return testutil.ToFloat64(m.errors.WithLabelValues(opRead)) >= 3 })
+	if e.rows() != 2 {
+		t.Fatalf("rows = %d while Redis is away, want 2", e.rows())
+	}
+	p.restore()
+	e.waitFor("the events added while Redis was away stored and acked", func() bool { return e.rows() == 5 && e.allAcked() })
+	if count(m, resultStored) != 5 {
+		t.Fatalf("stored = %d, want 5", count(m, resultStored))
+	}
+}
+
+// A drain that begins while the pod is blocked reading new entries waits that read out, whose deadline is its own:
+// an entry it brings is stored and acked before the pod leaves the group, not left pending to a pod that's gone,
+// and with nothing new the pod stops when the read's block ends. Either way within the read block and a call's
+// timeout, the part of the drain's bound the read takes (ADR 0178).
+func TestTheDrainDuringABlockingRead(t *testing.T) {
+	const block = 2 * time.Second
+	for _, tt := range []struct {
+		name   string
+		arrive bool // an entry is added after the drain began, during the read
+	}{
+		{"an entry arrives during the read", true},
+		{"nothing arrives", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			c, _, _, _ := e.consumerOn(e.redisURL, "pod-a", time.Minute, block)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); c.run(ctx) }()
+			e.waitFor("the pod blocked in XREADGROUP", func() bool {
+				list, err := e.rdb.ClientList(context.Background()).Result()
+				if err != nil {
+					return false
+				}
+				for _, line := range strings.Split(list, "\n") {
+					if strings.Contains(line, " name=ingest ") && strings.Contains(line, " flags=b ") &&
+						strings.Contains(line, " cmd=xreadgroup") {
+						return true
+					}
+				}
+				return false
+			})
+			began := time.Now()
+			cancel()
+			want := 0
+			if tt.arrive {
+				e.publish(1, nil)
+				want = 1
+			}
+			select {
+			case <-done:
+			case <-time.After(block + callTimeout + 5*time.Second):
+				t.Fatal("the consumer didn't stop")
+			}
+			if took := time.Since(began); took > block+callTimeout {
+				t.Errorf("the drain took %s, want at most %s", took, block+callTimeout)
+			}
+			if _, pending := e.group(); pending != 0 || e.rows() != want {
+				t.Fatalf("pending %d, rows %d; want 0 and %d", pending, e.rows(), want)
+			}
+			consumers, err := e.rdb.XInfoConsumers(context.Background(), e.stream, "ingest").Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(consumers) != 0 {
+				t.Fatalf("consumers = %+v, want none: a pod with nothing pending leaves", consumers)
+			}
+		})
 	}
 }
