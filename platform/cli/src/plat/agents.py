@@ -36,6 +36,7 @@ import shutil
 import signal
 import subprocess
 import time
+import unicodedata
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -78,12 +79,14 @@ PROTECTED_DIRS = (
 UNPROTECTED_DIRS = ("deploy/platform/dashboards/",)
 PROTECTED_FILES = (
     ".mise.toml", "mise.toml", "mise.lock", ".tool-versions", "Makefile", ".pre-commit-config.yaml",
+    "GNUmakefile", "makefile",  # GNU make reads either before Makefile: it would replace what `make check` runs
     "renovate.json", "CLAUDE.md", ".gitattributes", ".gitignore", ".gitleaks.toml", ".gitleaksignore",
     ".trivyignore", "zizmor.yml",
 )
-# Files protected in any folder, not only at the top: git applies a .gitattributes to the folder it's in, and
-# one can hide a file's diff from review (`-diff`, `linguist-generated`) or keep its content out of the
-# repository and the checks on it (`filter=lfs`).
+# Files protected in any folder, not only at the top, whatever their case (a checkout on Windows or macOS
+# reads .GitAttributes too): git applies a .gitattributes to the folder it's in, and one can hide a file's
+# diff from review (`-diff`, `linguist-generated`) or keep its content out of the repository and the checks
+# on it (`filter=lfs`).
 PROTECTED_NAMES = (".gitattributes",)
 # mise's other config and lock files at the top of the repository: a local or per-environment config (and
 # the lock each can have of its own) pins tools around .mise.toml and mise.lock, and .miserc.toml chooses
@@ -725,7 +728,7 @@ def fetch_agent_branch(layout: Layout, number: int) -> str:
 
 
 def protected(path: str) -> bool:
-    return (path in PROTECTED_FILES or path.rsplit("/", 1)[-1] in PROTECTED_NAMES
+    return (path in PROTECTED_FILES or path.rsplit("/", 1)[-1].casefold() in PROTECTED_NAMES
             or any(fnmatch.fnmatchcase(path, p) for p in PROTECTED_PATTERNS)
             or (path.startswith(PROTECTED_DIRS) and not path.startswith(UNPROTECTED_DIRS)))
 
@@ -754,6 +757,12 @@ def commit_problems(on_main: bool, merges: list[str], commits: list[tuple[str, s
     odd = sorted({p for mode, p in changes if mode in ("120000", "160000")})
     if odd:
         problems.append(f"a symlink or submodule: {', '.join(odd[:8])}")
+    # a name that doesn't read as what it is: a right-to-left override reverses it on GitHub and in a terminal.
+    # Control, format (bidirectional marks, zero-width characters) and line or paragraph separator characters;
+    # Hebrew letters and points are none of these.
+    hidden = sorted({p for _, p in changes if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in p)})
+    if hidden:
+        problems.append(f"a path with control or bidirectional characters: {', '.join(ascii(p) for p in hidden[:8])}")
     return problems
 
 
@@ -765,10 +774,14 @@ def inspect_commits(layout: Layout, sha: str) -> tuple[bool, list[str], list[tup
     for line in git(["log", "--format=%an%x00%ae%x00%cn%x00%ce%x00%ct", f"main..{sha}"], m).splitlines():
         an, ae, cn, ce, ct = line.split("\x00")
         commits.append((an, ae, cn, ce, int(ct)))
-    changes = []
-    for line in git(["diff", "--raw", "--no-renames", f"main...{sha}"], m).splitlines():
-        meta, path = line.split("\t", 1)
-        changes.append((meta.split()[1], path))
+    # -z: each path as it is, not quoted. git quotes a name with a non-ASCII byte, a quote, a backslash or a
+    # control character, and a quoted "infra/…" doesn't start with infra/, so protected() would let it through.
+    fields = git(["diff", "--raw", "-z", "--no-renames", f"main...{sha}"], m).split("\x00")
+    if fields[-1] == "":
+        fields.pop()
+    if len(fields) % 2 or not all(f.startswith(":") for f in fields[::2]):
+        raise AgentError(f"can't read the changes of {sha[:12]}: git's listing isn't what plat expects")
+    changes = [(meta.split()[1], path) for meta, path in zip(fields[::2], fields[1::2], strict=True)]
     return on_main, merges, commits, changes
 
 

@@ -391,7 +391,9 @@ def test_protected_paths():
               "mise/config.toml",
               # git's attributes in any folder: they can hide a diff from review or a file's content from the checks
               ".gitattributes", "apps/web/.gitattributes", "data/categories/.gitattributes",
-              "deploy/platform/dashboards/.gitattributes"):
+              "deploy/platform/dashboards/.gitattributes", "apps/web/.GitAttributes",
+              # GNU make reads either before Makefile
+              "GNUmakefile", "makefile"):
         assert agents.protected(p), p
     for p in ("apps/game/src/metrics.ts", "data/categories/fruit.json", "deploy/platform/dashboards/game-overview.yaml",
               "deploy/previews.md", "docs/adr/0164-ci-installs-tools-only-from-mise-lock.md",
@@ -411,12 +413,21 @@ def test_commit_problems():
         "before the run": dict(commits=[(*BOT, *BOT, 1_000)]),
         "protected paths": dict(changes=[("100644", ".github/workflows/ci.yml")]),
         "symlink or submodule": dict(changes=[("120000", "apps/link")]),
+        # a right-to-left override (U+202E) shows the rest of a name reversed: it isn't what it reads as
+        "control or bidirectional": dict(changes=[("100644", "apps/x\u202est.ts")]),
     }
     for want, override in cases.items():
         args = dict(on_main=True, merges=[], commits=[ok_commit], changes=[("100644", "apps/x.ts")])
         args.update(override)
         problems = agents.commit_problems(args["on_main"], args["merges"], args["commits"], args["changes"], *BOT, 1_900)
         assert any(want in p for p in problems), (want, problems)
+    # every character that can hide or reorder a name: tab, newline, CR, the Arabic letter mark, zero-width
+    # space and joiner, word joiner, line and paragraph separators, a left-to-right isolate
+    for c in ("\t", "\n", "\r", "\u061c", "\u200b", "\u200d", "\u2060", "\u2028", "\u2029", "\u2066"):
+        problems = agents.commit_problems(True, [], [ok_commit], [("100644", f"data/a{c}b.json")], *BOT, 1_900)
+        assert any("control or bidirectional" in p for p in problems), ascii(c)
+    # Hebrew letters, final forms and points pass
+    assert agents.commit_problems(True, [], [ok_commit], [("100644", "data/categories/עִיר-ם.json")], *BOT, 1_900) == []
 
 
 def test_sanitize_and_pr_text():
@@ -502,6 +513,39 @@ def test_a_protected_path_or_another_author_is_caught_after_fetch(repo_pair):
     sha = agents.fetch_agent_branch(lay, 3)
     problems = agents.commit_problems(*agents.inspect_commits(lay, sha), *BOT, 0)
     assert any("protected" in p for p in problems) and any("not made by the agent" in p for p in problems)
+
+
+# git quotes a name with a non-ASCII byte, a quote, a backslash or a control character unless asked not to
+# (core.quotePath): "infra/live/\327\251/x.hcl" doesn't start with infra/, so the check must read raw names.
+UNUSUAL = ["infra/live/ש/terragrunt.hcl", "apps/ש/.gitattributes"]
+if POSIX:
+    UNUSUAL += ['infra/live/a"b/terragrunt.hcl', "infra/live/a\\b/terragrunt.hcl", "infra/a\tb.tf"]
+
+
+@pytest.mark.parametrize("path", UNUSUAL)
+def test_a_protected_path_with_an_unusual_name_is_caught_after_fetch(repo_pair, path):
+    lay, wt = repo_pair
+    agent_commit(wt, path, "x\n")
+    sha = agents.fetch_agent_branch(lay, 3)
+    found = agents.inspect_commits(lay, sha)
+    assert found[3] == [("100644", path)]
+    problems = agents.commit_problems(*found, *BOT, 0)
+    assert any("protected" in p for p in problems), problems
+
+
+def test_a_change_listing_plat_cant_read_publishes_nothing(repo_pair, monkeypatch):
+    lay, wt = repo_pair
+    agent_commit(wt, "apps/x.ts", "x\n")
+    sha = agents.fetch_agent_branch(lay, 3)
+    real = agents.git
+
+    def lines_not_nul(args, cwd, env=None):  # the listing as git prints it without -z
+        out = real(args, cwd, env)
+        return out.replace("\x00", "\t", 1).replace("\x00", "\n") if args[:2] == ["diff", "--raw"] else out
+
+    monkeypatch.setattr(agents, "git", lines_not_nul)
+    with pytest.raises(agents.AgentError, match="can't read the changes"):
+        agents.inspect_commits(lay, sha)
 
 
 def _redirect(kind: str, lay: agents.Layout, wt: Path, elsewhere: Path) -> None:
