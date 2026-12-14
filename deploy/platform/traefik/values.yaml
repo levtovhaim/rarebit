@@ -18,12 +18,116 @@ providers:
     enabled: false
   kubernetesIngress:
     enabled: true
+    # The namespaces it serves, and the only ones it reads (ADR 0166): the app's, and the previews' routes, which
+    # each preview's base puts there (deploy/preview). Traefik watches the Secrets of every namespace it serves,
+    # so an empty list (every namespace) would take every Secret in the cluster.
+    namespaces:
+      - rarebit
+      - preview-routes
+    # A preview's route reaches its services in pr-<number> through two ExternalName Services in preview-routes
+    # (deploy/preview/templates/ingress.yaml). Only those two namespaces are read, and deploy/test/render.sh
+    # checks that nothing else renders an ExternalName Service into them.
+    allowExternalNameServices: true
     # Each Ingress gets 127.0.0.1 as its address, so Argo CD sees it Healthy. A NodePort Service has no
     # address of its own to copy.
     publishedService:
       enabled: false
     ingressEndpoint:
       ip: 127.0.0.1
+# Traefik's access to the Kubernetes API (ADR 0166): the chart's own RBAC is off, and extraObjects below holds
+# what Traefik v3.7's Ingress provider reads, no more. The chart's ClusterRole reads every Secret in the cluster,
+# and its namespaced mode turns off the IngressClass lookup, which would leave out every Ingress that names its
+# class (spec.ingressClassName), ours all do.
+#   - Cluster-wide: IngressClasses (which Ingresses are Traefik's) and Nodes, the two cluster-scoped kinds it
+#     watches. No Secrets, no namespaces.
+#   - In each namespace it serves: Ingresses and their status, Services, EndpointSlices and Secrets. Traefik
+#     watches Secrets there whether or not an Ingress has TLS, and builds no route until it can list them.
+# deploy/test/render.sh checks the rules, and that the Roles' namespaces are the ones it serves.
+rbac:
+  enabled: false
+extraObjects:
+  # The previews' routes: an Ingress and two ExternalName Services per preview, from its base (deploy/preview).
+  # Here so it exists before any preview, and goes with Traefik.
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: preview-routes
+      labels:
+        app.kubernetes.io/part-of: rarebit
+        pod-security.kubernetes.io/enforce: restricted
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: traefik
+    rules:
+      - apiGroups: [networking.k8s.io]
+        resources: [ingressclasses]
+        verbs: [list, watch]
+      - apiGroups: [""]
+        resources: [nodes]
+        verbs: [list, watch]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: traefik
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: traefik
+    subjects:
+      - kind: ServiceAccount
+        name: traefik
+        namespace: traefik
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: traefik
+      namespace: rarebit
+    rules: &served
+      - apiGroups: [networking.k8s.io]
+        resources: [ingresses]
+        verbs: [list, watch]
+      - apiGroups: [networking.k8s.io]
+        resources: [ingresses/status]
+        verbs: [update]
+      - apiGroups: [""]
+        resources: [secrets, services]
+        verbs: [list, watch]
+      - apiGroups: [discovery.k8s.io]
+        resources: [endpointslices]
+        verbs: [list, watch]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: traefik
+      namespace: rarebit
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: traefik
+    subjects:
+      - kind: ServiceAccount
+        name: traefik
+        namespace: traefik
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: traefik
+      namespace: preview-routes
+    rules: *served
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: traefik
+      namespace: preview-routes
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: traefik
+    subjects:
+      - kind: ServiceAccount
+        name: traefik
+        namespace: traefik
 service:
   spec:
     type: NodePort
