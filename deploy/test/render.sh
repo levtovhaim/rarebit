@@ -1828,6 +1828,7 @@ for env in "${environments[@]}"; do
   assert "$env/validator: DATABASE_URL is the read-only role's login (rarebit-pg-validator, uri)" \
     test "$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "DATABASE_URL") |
       .valueFrom.secretKeyRef | (.name + "/" + .key)' "$v")" = rarebit-pg-validator/uri
+  # shellcheck disable=SC2016 # Kubernetes' own $(REDIS_PASSWORD), matched literally
   assert "$env/ingest: DATABASE_URL is the role ingest's login (rarebit-pg-ingest, uri), REDIS_URL the game's Redis" \
     test "$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "DATABASE_URL" or .name == "REDIS_URL" or .name == "REDIS_PASSWORD") |
       (.name + "=" + (.value // (.valueFrom.secretKeyRef | (.name + "/" + .key))))' "$i" | sort | paste -sd, -)" = \
