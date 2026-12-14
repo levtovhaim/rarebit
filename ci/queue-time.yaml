@@ -6,8 +6,15 @@
 # How far back the check reads: the jobs that started, or were dropped, in the last 6 hours, and every job still
 # waiting for a runner, whatever its age. Long enough to hold 5 or more jobs on each Incredibuild label most working
 # hours (the `validator` and browser-test jobs); short enough that a fleet that recovered stops showing within a
-# morning, and that an hourly run reads few runs (one API call per run, against GITHUB_TOKEN's 1,000 an hour).
+# morning, and that an hourly run reads few runs (one API call per run).
 window_hours: 6
+
+# The most runs whose jobs one check reads: the runs still waiting or running first, then the newest of the window;
+# the report says how many it left out. GITHUB_TOKEN's 1,000 API calls an hour are the repository's, shared by every
+# workflow, and anyone can create runs (a fork's pull request makes runs that wait for approval; those are never
+# read). The busiest 6 hours seen had 129 runs; 300 is over twice that, and about a third of the hour's calls
+# (ADR 0176).
+max_runs: 300
 
 # A label's p95 is judged only over at least this many jobs. The p95 of fewer than 20 jobs is their longest wait
 # (nearest rank), so under 5 one slow start would be the verdict; a fleet that takes no jobs at all is the stuck

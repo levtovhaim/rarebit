@@ -1,33 +1,86 @@
-# Lint hooks behind `make check` (and, later, CI). The tools come from .mise.toml, the one place
-# versions are pinned; only the generic file checks come from a hook repository (pinned by SHA).
+# Lint hooks behind `make check` (in CI too). Every hook is local and runs a tool from .mise.toml, the
+# one place versions are pinned, installed from mise.lock: pre-commit itself installs nothing (ADR 0172).
 # The git hook itself is not installed: run `make check` before every commit (CLAUDE.md → Commands).
 minimum_pre_commit_version: "4.7.0"
 
 repos:
-  - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+  # The generic file checks of pre-commit-hooks 6.0.0 (`pipx:pre-commit-hooks` in .mise.toml, its Python
+  # packages locked by hash under .mise/locks). Names, entries and file types as in its own
+  # .pre-commit-hooks.yaml at v6.0.0.
+  - repo: local
     hooks:
       - id: trailing-whitespace
+        name: trim trailing whitespace
+        entry: trailing-whitespace-fixer
+        language: system
+        types: [text]
         args: [--markdown-linebreak-ext=md]
       - id: end-of-file-fixer
+        name: fix end of files
+        entry: end-of-file-fixer
+        language: system
+        types: [text]
         # It opens every file for writing, and Claude Code's sandbox mounts .claude/ read-only (ADR 0116):
         # the claude-end-of-file hook below checks that folder by the same rule, without writing.
         exclude: ^\.claude/
       - id: mixed-line-ending
+        name: mixed line ending
+        entry: mixed-line-ending
+        language: system
+        types: [text]
         args: [--fix=lf]
       - id: check-merge-conflict
+        name: check for merge conflicts
+        entry: check-merge-conflict
+        language: system
+        types: [text]
       - id: check-yaml
+        name: check yaml
+        entry: check-yaml
+        language: system
+        types: [yaml]
         args: [--allow-multiple-documents]
         # Helm templates are Go templates that render to YAML, not YAML themselves (make deploy checks them)
         exclude: ^(deploy/charts/[^/]+|deploy/platform/[^/]+|deploy/preview|infra/modules/[^/]+/chart)/templates/
       - id: check-toml
+        name: check toml
+        entry: check-toml
+        language: system
+        types: [toml]
       - id: check-json
+        name: check json
+        entry: check-json
+        language: system
+        types: [json]
       - id: check-added-large-files
+        name: check for added large files
+        entry: check-added-large-files
+        language: system
         args: [--maxkb=500]
       - id: detect-private-key
+        name: detect private key
+        entry: detect-private-key
+        language: system
+        types: [text]
 
   - repo: local
     hooks:
+      - id: local-hooks-only
+        name: every hook is local and installs nothing (ADR 0172)
+        # A match is a problem: a hook repository other than `local` (pre-commit would clone it and install
+        # its packages, outside mise.lock), or a language that builds its own environment (python, node,
+        # golang... resolve packages at install time). Only languages that run what's already installed pass.
+        language: pygrep
+        entry: '^\s*-?\s*repo:(?!\s*local\s*(?:#.*)?$)|^\s*language:(?!\s*(?:system|pygrep|script|unsupported|unsupported_script|fail)\s*(?:#.*)?$)'
+        files: ^\.pre-commit-config\.yaml$
+      - id: local-hooks-only-parsed
+        name: every hook is local and installs nothing, read as YAML (ADR 0172)
+        # The same rule on the parsed file, so a flow mapping, a quoted or anchored key, a merge key or a JSON
+        # file can't get past the line check above; that one stays for what YAML parsers disagree on (duplicate
+        # keys). All in one parenthesis: yq binds `and` looser than `|`.
+        language: system
+        entry: 'yq -e ''explode(.) | (([.repos[] | select(.repo != "local")] | length == 0) and ([.repos[].hooks[].language] - ["system", "pygrep", "script", "unsupported", "unsupported_script", "fail"] | length == 0))'''
+        files: ^\.pre-commit-config\.yaml$
       - id: claude-end-of-file
         name: end of files in .claude/ (one newline, checked without writing)
         # A match is a problem: no newline at the end, more than one, or nothing but a newline.

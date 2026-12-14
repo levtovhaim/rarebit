@@ -46,6 +46,7 @@ Compute the cutoff (`today − 7 days`); don't eyeball it.
 | C++ (CMake `FetchContent`) | `native/cmake/*.cmake` | `gh release view <tag> --repo <owner>/<repo> --json publishedAt` | `URL` of an **uploaded release asset** (not GitHub's generated archive, whose bytes can change) plus `URL_HASH SHA256=…` from `sha256sum` of that file; a `# vX.Y.Z, published <date>` comment |
 | GitHub Actions | `.github/workflows/` | `gh release view <tag> --repo <owner>/<action> --json publishedAt` | `uses: <owner>/<action>@<full-sha> # vX.Y.Z`; get the SHA with `git ls-remote --tags https://github.com/<owner>/<action> '<tag>*'` (for an annotated tag, the `^{}` line is the commit) |
 | Tools (mise) | `.mise.toml` | `gh release view <tag> --repo <owner>/<repo> --json publishedAt`, or the publisher's download page | exact version in `.mise.toml`; `mise.lock` committed, with every tool's URL and checksum for linux-x64, linux-arm64, macos-x64, macos-arm64 and windows-x64 (ADR 0164). CI installs only from the lock (`MISE_LOCKED=1`), so a bump without `mise lock` fails CI |
+| pre-commit hooks | `.pre-commit-config.yaml` | the hook's tool, as a mise tool (above) | every hook `repo: local`, `language: system` or `pygrep`, running a tool from `.mise.toml` (ADR 0172); a hook repository or a language that builds its own environment fails the `local-hooks-only` and `local-hooks-only-parsed` hooks |
 
 The `# vX.Y.Z` comment after an Actions SHA is what lets Dependabot or Renovate keep bumping it.
 
