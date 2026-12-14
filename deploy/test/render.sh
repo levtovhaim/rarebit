@@ -1656,7 +1656,7 @@ for set in - "${environments[@]}"; do
     test "$(jq "[.[].a // {} | keys[] | select(test(\"$path_rewrites\"))] | length" <<<"$ingresses")" = 0
 done
 
-# The app namespace's network (ADR 0154): deploy/platform/network-policies, in each environment that runs it. First
+# The app namespace's network (ADR 0174): deploy/platform/network-policies, in each environment that runs it. First
 # each policy as one line (deploy/test/netpol.jq): the list is the policy, so a rule added, widened or dropped fails.
 # Then connections, tried offline against the policies as rendered. Allowed: every path the services' renders imply
 # (a *_URL naming another service, a Postgres Secret, a ServiceMonitor's port, an Ingress's backend), and Postgres's
@@ -1695,7 +1695,7 @@ for env in "${environments[@]}"; do
     test "$(jq -c 'map({key: .metadata.name, value: (.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0")}) | from_entries |
       [.["deny-all"], ([to_entries[] | select(.key != "deny-all") | .value] | unique)]' "$nps")" = '["1",["0"]]'
   np_table="$(jq -r -L "$here" 'include "netpol"; .[] | policy_text' "$nps" | LC_ALL=C sort)"
-  assert_shown "$env/network-policies: the rules are exactly ADR 0154's" diff <(cat <<'POLICIES'
+  assert_shown "$env/network-policies: the rules are exactly ADR 0174's" diff <(cat <<'POLICIES'
 deny-all [Egress,Ingress] ALL
 dns [Egress] ALL; out to kube-system/k8s-app=kube-dns @ TCP/53,UDP/53
 game [Ingress] game; in from traefik/ | 10.40.0.0/24 | 10.40.1.0/24 @ TCP/8080; in from canary @ TCP/8080
@@ -2093,7 +2093,7 @@ assert_shown "the chart's unit tests (helm-unittest)" untt --color=false "$chart
 ct_lint() { (cd "$root" && ct lint --config deploy/test/ct.yaml); }
 assert_shown "ct lint, with each sample values file" ct_lint
 # kube-linter: every built-in check except those deploy/test/kube-linter.yaml excludes, on every render, with the
-# default deny of the namespace it runs in (non-isolated-pod): a preview's base, else the app namespace's (ADR 0154).
+# default deny of the namespace it runs in (non-isolated-pod): a preview's base, else the app namespace's (ADR 0174).
 # Only the default deny (every pod, no rule): the other policies name pods of other renders and of Postgres, which
 # one render can't hold, so kube-linter's dangling-policy checks would fire on each; Part 1 tries those policies'
 # every path instead.

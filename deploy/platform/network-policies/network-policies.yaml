@@ -1,4 +1,4 @@
-# The app namespace's network (ADR 0154): nothing comes into or goes out of a pod in rarebit unless a policy below
+# The app namespace's network (ADR 0174): nothing comes into or goes out of a pod in rarebit unless a policy below
 # allows it. Each path is allowed twice, where it leaves (egress, at the caller) and where it arrives (ingress, at
 # the callee), as Argo CD's own policies are (ADR 0160). kind's network plugin and prod's VPC CNI both enforce them
 # (ADR 0108). deploy/test/render.sh holds the list of every rule, and tries each path, allowed and refused.

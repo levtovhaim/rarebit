@@ -1,7 +1,7 @@
 # Runbook: a connection in the app namespace is refused
 
 - **Alert(s):** none of its own. A path the policies refuse shows up as the alert of the service that lost it: [`GameNotReady`](game.md#gamenotready) (Redis or the validator), [`ValidatorNotReady`](validator.md#validatornotready) (Postgres), [`ValidatorMigrateFailed`](validator.md#validatormigratefailed), the canary's, or a scrape target down in Prometheus.
-- **Service:** the platform: the NetworkPolicies of namespace `rarebit`, in [`deploy/platform/network-policies`](../../deploy/platform/network-policies) (ADR 0154), enforced by kindnet on kind and by the VPC CNI's agent in prod (ADR 0108)
+- **Service:** the platform: the NetworkPolicies of namespace `rarebit`, in [`deploy/platform/network-policies`](../../deploy/platform/network-policies) (ADR 0174), enforced by kindnet on kind and by the VPC CNI's agent in prod (ADR 0108)
 - **Severity:** as the service's alert
 - **Last fired on purpose:** not yet. The kind proof (Verify, below) refuses an off-path pod; the first prod `up` with the policies is their live proof (`eks.md` → Verify).
 
@@ -17,7 +17,7 @@ Depends on the path: the entry point lost means nobody can load the page or play
 
 ## Diagnose (first 5 minutes)
 
-1. A timeout to a name in the namespace right after a change to `deploy/apps`, `deploy/envs` or `deploy/platform/network-policies`: compare the call with the table in `deploy/test/render.sh` (search for "exactly ADR 0154's"). `make deploy` names the missing path when a `*_URL`, a Postgres Secret, a ServiceMonitor or an Ingress has none.
+1. A timeout to a name in the namespace right after a change to `deploy/apps`, `deploy/envs` or `deploy/platform/network-policies`: compare the call with the table in `deploy/test/render.sh` (search for "exactly ADR 0174's"). `make deploy` names the missing path when a `*_URL`, a Postgres Secret, a ServiceMonitor or an Ingress has none.
 2. What's there, read-only:
 
    ```bash

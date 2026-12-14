@@ -172,9 +172,9 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```bash
   kubectl get nodes -o wide                    # KERNEL-VERSION 5.10 or later on every node
   kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'   # aws-node aws-eks-nodeagent
-  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Loki's, Alloy's, the teardown trigger's, and the app namespace's thirteen (ADR 0154)
+  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Loki's, Alloy's, the teardown trigger's, and the app namespace's thirteen (ADR 0174)
   kubectl get policyendpoints -A               # one or more per NetworkPolicy: the policies reached the nodes
-  # The app namespace's own paths (ADR 0154), from the caller's pod: the game reaches Redis and the validator by their Services
+  # The app namespace's own paths (ADR 0174), from the caller's pod: the game reaches Redis and the validator by their Services
   kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://validator:8080/readyz',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # 200
   kubectl -n rarebit get pods                  # game, validator, web, redis, canary and rarebit-pg-1 Ready; validator-migrate Completed
   kubectl -n rarebit get backups              # today's base backup completed: Postgres reached S3 through Pod Identity's agent

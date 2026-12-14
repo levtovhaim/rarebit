@@ -1,4 +1,4 @@
-# 0154. The app namespace denies all traffic but its own paths, each allowed at both ends
+# 0174. The app namespace denies all traffic but its own paths, each allowed at both ends
 
 - **Status:** accepted
 - **Date:** 2026-12-14

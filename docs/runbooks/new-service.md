@@ -47,7 +47,7 @@ Two pull requests: the image repositories first, applied from main, then the ser
    - `ci/checks.yaml` and `.github/workflows/ci.yml`: its check, and ci-ok's `needs`;
    - the root Makefile: `make <name>`, `make <name>-image` and `make <name>-image-smoke`;
    - the previews ApplicationSet.
-4. **Its network** (ADR 0154): in the app namespace every pod is denied all traffic but DNS, Prometheus's scrape and the paths in `deploy/platform/network-policies`. Who calls the new service, and what it calls, are paths to add there, at both ends, with their lines in `deploy/test/render.sh`'s table (runbook `network-policies.md`). `make deploy` fails on a `*_URL` to another service that no path allows.
+4. **Its network** (ADR 0174): in the app namespace every pod is denied all traffic but DNS, Prometheus's scrape and the paths in `deploy/platform/network-policies`. Who calls the new service, and what it calls, are paths to add there, at both ends, with their lines in `deploy/test/render.sh`'s table (runbook `network-policies.md`). `make deploy` fails on a `*_URL` to another service that no path allows.
 5. **Check it:** `make <name> <name>-image-smoke`, then `make check` and `make deploy`.
 6. **Describe it** in `docs/architecture.md` (CLAUDE.md → Documentation map), commit (`feat: …`), push, and open the pull request. Its `image` job pushes to the repositories from step 2, and its preview runs `<name>` with the others (`pr-<number>`, docs/runbooks/previews.md).
 7. **Merge.** Main's build pushes `rarebit/<name>:main-<sha7>`, and the promotion pull request writes `deploy/envs/prod/<name>/image-tags.yaml` for the first time. It merges itself when ci-ok passes (ADR 0084).

@@ -1,4 +1,4 @@
-# NetworkPolicy, read offline (ADR 0154): whether a connection is allowed, and each policy as one line of text.
+# NetworkPolicy, read offline (ADR 0174): whether a connection is allowed, and each policy as one line of text.
 # deploy/test/render.sh loads it (jq -L deploy/test 'include "netpol"; ...') on the app namespace's policies.
 #
 # An endpoint is a pod, {"ns": <namespace>, "labels": {...}}, or an address outside every pod, {"ip": "a.b.c.d"}.

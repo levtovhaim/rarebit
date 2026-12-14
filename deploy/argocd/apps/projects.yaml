@@ -283,7 +283,7 @@ spec:
     - group: rbac.authorization.k8s.io
       kind: RoleBinding
 ---
-# What the platform puts into the app namespace: the namespace itself, its NetworkPolicies (ADR 0154), the Postgres
+# What the platform puts into the app namespace: the namespace itself, its NetworkPolicies (ADR 0174), the Postgres
 # cluster, its scheduled backup and the read-only role's login Secret (ADR 0155), and the Secrets External Secrets
 # copies from SSM (prod), nothing else. The services' own project (rarebit) has no NetworkPolicy: a service's values
 # can't widen the namespace's network.
@@ -311,7 +311,7 @@ spec:
       kind: Namespace
   namespaceResourceWhitelist:
     - group: networking.k8s.io
-      kind: NetworkPolicy # the namespace's network (ADR 0154)
+      kind: NetworkPolicy # the namespace's network (ADR 0174)
     - group: postgresql.cnpg.io
       kind: Cluster
     - group: postgresql.cnpg.io

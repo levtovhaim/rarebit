@@ -1,4 +1,4 @@
-# The app namespace's NetworkPolicies (deploy/platform/network-policies, ADR 0154): deny all, then each path the
+# The app namespace's NetworkPolicies (deploy/platform/network-policies, ADR 0174): deny all, then each path the
 # services, Postgres, Prometheus and the entry point use. A folder of manifests, the same in every environment.
 addon: network-policies
 namespace: rarebit
