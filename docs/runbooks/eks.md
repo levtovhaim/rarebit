@@ -180,9 +180,11 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   kubectl -n monitoring exec deploy/kube-prometheus-stack-grafana -c grafana-sc-dashboard -- python -c "import urllib.request;print(urllib.request.urlopen('http://kube-prometheus-stack-alertmanager:9093/-/ready',timeout=5).status)"   # 200
   # Prometheus, admitted (Watchdog arrives only through Prometheus):
   kubectl -n monitoring exec alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool --alertmanager.url=http://localhost:9093 alert query alertname=Watchdog   # one Watchdog
-  # Kyverno, which reaches only DNS and the Kubernetes API: its policies compiled, and no call of its timed out
+  # Kyverno, which reaches only DNS and the Kubernetes API: its policies compiled, its webhook answers the API server
+  # (a server-side dry run goes through admission and creates nothing), and no call of its timed out
   kubectl get validatingpolicies                             # READY True for each
-  kubectl -n kyverno logs deploy/kyverno-admission-controller --since=15m | grep -c -e 'i/o timeout' -e 'dial tcp'   # 0
+  kubectl -n rarebit run webhook-check --image=busybox:1.37 --restart=Never --dry-run=server   # refused: require-image-digest's message, not a timeout
+  kubectl -n kyverno logs -l app.kubernetes.io/component=admission-controller --prefix --since=15m | grep -c -e 'i/o timeout' -e 'dial tcp'   # 0
   # The paths no policy selects, still open: KEDA's metrics API (the API server calls it), the game's scaler
   kubectl get apiservice v1beta1.external.metrics.k8s.io   # AVAILABLE True
   kubectl -n rarebit get scaledobject game                 # READY True

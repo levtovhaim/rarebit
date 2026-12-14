@@ -7,6 +7,10 @@
 # Egress only. What reaches Kyverno is unchanged: the API server calling its webhooks, and Prometheus scraping it.
 # The API server is named the way Argo CD's policies name it (ADR 0160): the private ranges, on 443 (the kubernetes
 # Service, and EKS's endpoints in the VPC) and 6443 (kind's control plane), since its addresses aren't known here.
+# That still reaches any private address on those ports, other webhooks included; what it closes is the internet,
+# the node's metadata service and the Pod Identity agent, so Kyverno can't get AWS credentials either. Kyverno
+# verifying image signatures, or reading a registry, would need a change here. make deploy checks the rules, and
+# that no other add-on's NetworkPolicy widens them (deploy/test/render.sh).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

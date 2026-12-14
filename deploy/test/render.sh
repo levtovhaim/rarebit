@@ -624,6 +624,19 @@ for env in "${environments[@]}"; do
   [ "$got" = "$kyverno_egress_want" ] || shown=" (got: ${got//$'\n'/ | })"
   assert "$env/kyverno-network: one policy, every pod in kyverno, egress to kube-dns on 53 and the API server on 443 and 6443 only$shown" \
     test "$got" = "$kyverno_egress_want"
+  # NetworkPolicies add up: another one with egress in kyverno, from any add-on, would widen this one.
+  others=""
+  for f in "$envs/$env"/platform/*.yaml; do
+    a="$(yq '.addon' "$f")" ns="$(yq '.namespace' "$f")"
+    for out in "$tmp/addon_${env}_$a.yaml" "$tmp/folder_${env}_$a.yaml"; do
+      [ -e "$out" ] || continue
+      others+="$(yq ea -N "select(.kind == \"NetworkPolicy\" and (.metadata.namespace // \"$ns\") == \"kyverno\" and
+        ((.spec.policyTypes // [] | contains([\"Egress\"])) or (.spec | has(\"egress\"))) and .metadata.name != \"kyverno-egress\") |
+        \"$a/\" + .metadata.name" "$out") "
+    done
+  done
+  others="${others//[[:space:]]/ }"; others="${others## }"; others="${others%% }"
+  assert "$env/kyverno-network: no other add-on's NetworkPolicy lets Kyverno's pods out${others:+ (not: $others)}" test -z "${others// /}"
 done
 # KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
 # HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
