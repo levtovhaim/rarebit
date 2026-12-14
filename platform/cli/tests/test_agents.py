@@ -332,20 +332,11 @@ def test_a_tool_folder_that_is_a_link_is_not_reopened(tmp_path):
     assert agents.tool_read_roots(dirs, home) == [str(installs / "uv")]
 
 
-@pytest.mark.skipif(not POSIX, reason="symlinks as on the agents' Linux machine")
-def test_the_sandbox_reopens_a_tools_plugins_only_when_they_are_a_plain_folder(layout, tmp_path):
+def test_the_sandbox_reopens_no_plugin_folder_in_the_home_directory(layout, tmp_path):
     home = tmp_path / "operator"
-    plugins = home / ".tflint.d" / "plugins"
-    assert agents.plugin_read_roots(home) == []  # none on this machine
-    plugins.mkdir(parents=True)
-    assert agents.plugin_read_roots(home) == [str(plugins)]
-    assert agents.agent_settings(layout, 3, home)["sandbox"]["filesystem"]["allowRead"] == [str(plugins)]
-    assert agents.plugin_read_roots(home, [str(home / ".tflint.d")]) == []  # inside a hidden path
-    assert agents.plugin_read_roots(home, [str(plugins / "secret")]) == []  # around one
-    shutil.rmtree(plugins)
-    (home / ".aws").mkdir()
-    plugins.symlink_to(home / ".aws")  # a link would re-open what it points at
-    assert agents.plugin_read_roots(home) == []
+    # tflint's AWS ruleset is a mise tool (ADR 0180): an old download of it in the home directory stays hidden
+    (home / ".tflint.d" / "plugins").mkdir(parents=True)
+    assert agents.agent_settings(layout, 3, home)["sandbox"]["filesystem"]["allowRead"] == []
 
 
 def test_the_prompt_tells_agents_how_to_run_commands():
@@ -397,11 +388,15 @@ def test_protected_paths():
               "mise.lock", ".mise/locks/pipx-yamllint/1.38.0/uv.lock", "mise.local.toml", ".mise.local.toml",
               "mise.local.lock", ".mise.local.lock", "mise.ci.toml", "mise.ci.lock", ".miserc.toml",
               ".miserc.ci.toml", ".tool-versions", ".config/mise.toml", ".config/mise/config.toml",
-              "mise/config.toml"):
+              "mise/config.toml",
+              # git's attributes in any folder: they can hide a diff from review or a file's content from the checks
+              ".gitattributes", "apps/web/.gitattributes", "data/categories/.gitattributes",
+              "deploy/platform/dashboards/.gitattributes"):
         assert agents.protected(p), p
     for p in ("apps/game/src/metrics.ts", "data/categories/fruit.json", "deploy/platform/dashboards/game-overview.yaml",
               "deploy/previews.md", "docs/adr/0164-ci-installs-tools-only-from-mise-lock.md",
-              "docs/runbooks/validator.md", "native/hebrew-normalize/tests/normalize_test.cpp", "apps/game/README.md"):
+              "docs/runbooks/validator.md", "native/hebrew-normalize/tests/normalize_test.cpp", "apps/game/README.md",
+              "apps/web/x.gitattributes", "apps/web/.gitattributes.md", "docs/gitattributes.md"):
         assert not agents.protected(p), p
 
 
