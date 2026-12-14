@@ -51,8 +51,8 @@ None while they play: the game writes the stream whether ingest reads it or not.
 3. The group as Redis sees it (read-only):
 
    ```bash
-   kubectl -n rarebit exec deploy/redis -- sh -c 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning XINFO GROUPS rb:answers'
-   kubectl -n rarebit exec deploy/redis -- sh -c 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning XINFO CONSUMERS rb:answers ingest'
+   kubectl -n rarebit exec deploy/redis -- sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli XINFO GROUPS rb:answers'
+   kubectl -n rarebit exec deploy/redis -- sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli XINFO CONSUMERS rb:answers ingest'
    ```
 
 4. The rows, as the database's owner (read-only):
