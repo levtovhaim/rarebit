@@ -10,7 +10,7 @@
 **A preview** (ADRs 0080–0083, 0085) is a pull request's own environment, in namespace `pr-<number>` of a cluster that takes previews (kind, for now):
 
 1. CI builds the pull request's images, one for each service in `deploy/apps` that runs one of ours (`ci/services.sh preview-images`, ADR 0102), pushes them, and writes `pr-<number>.yaml` on the `previews` branch: the commit and each image by digest (ci.yml's `preview` job). The first time, it labels the pull request `preview`.
-2. Argo CD's `previews-base` and `previews` ApplicationSets see an open pull request with the label and a file, and make two Applications: `pr-<n>-base` (namespace, quota, network policies, Ingress, Postgres, Redis's password, from the cluster's own branch) and `pr-<n>` (the services, from the pull request's commit).
+2. Argo CD's `previews-base` and `previews` ApplicationSets see an open pull request with the label and a file, and make two Applications: `pr-<n>-base` (namespace, quota, network policies, the route, Postgres, Redis's password, from the cluster's own branch; on kind the route is in `preview-routes`, ADR 0166) and `pr-<n>` (the services, from the pull request's commit).
 3. When `pr-<n>` is Synced and Healthy, Argo CD comments the address on the pull request, as the previews GitHub App: `http://pr-<n>.preview.localhost:8090` on kind.
 4. Closing the pull request, or removing its label, deletes both Applications and with them the namespace and everything in it. The janitor (`.github/workflows/previews.yml`) drops the state file, and takes the label off a pull request idle for 48 hours.
 
@@ -38,7 +38,8 @@ None: previews are for contributors, and a stuck promotion leaves an environment
    - The services can't sync because the namespace doesn't exist: `pr-<n>-base` failed first; its message says why.
    - An image tag or commit shown as `invalid`: the state file didn't pass the checks (ADR 0082); push again, and read the `preview` job's log.
    - A sync message beginning `ValidatingAdmissionPolicy 'preview-fence'`: the pull request's chart wrote something the fence refuses (ADR 0086): another preview's namespace, a Service that isn't ClusterIP, a `cnpg.io/` label, or an image that isn't a PR image or Redis by digest. Its message says which; the fix is in the pull request.
-5. Healthy, but no comment: the notifications controller's log, `kubectl --context kind-rarebit -n argocd logs deploy/argocd-notifications-controller --since=30m`. "Bad credentials" or 404: the App's key, ID or installation in `argocd-notifications-secret`.
+5. Healthy, but the address answers 404 on kind: Traefik doesn't see the route. It's in `preview-routes`, not the preview's namespace (ADR 0166): `kubectl --context kind-rarebit -n preview-routes get ingress,service -l rarebit/preview=<n>` lists the Ingress `pr-<n>` (its address 127.0.0.1 once Traefik has it) and the Services `pr-<n>-game` and `pr-<n>-web`, each an ExternalName for the preview's own Service. Then Traefik's log: `kubectl --context kind-rarebit -n traefik logs deploy/traefik --since=10m`. A 502 or 504 instead of 404: the route is there and the preview's Service doesn't answer, so look at its pods.
+6. Healthy, but no comment: the notifications controller's log, `kubectl --context kind-rarebit -n argocd logs deploy/argocd-notifications-controller --since=30m`. "Bad credentials" or 404: the App's key, ID or installation in `argocd-notifications-secret`.
 
 **A closed pull request's preview still there after 10 minutes:**
 

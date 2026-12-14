@@ -41,6 +41,7 @@ Images and deployed services are found by their folders ([`ci/services.sh`](../.
 | A local stack with compose and nginx | [0024](../adr/0024-local-stack-with-compose-and-nginx.md) |
 | One script brings prod up and down, and `plat env` calls it | [0049](../adr/0049-prod-up-and-down-as-one-script.md) |
 | Local Kubernetes on kind | [0052](../adr/0052-local-kubernetes-on-kind.md) |
+| Traefik reads only the namespaces it serves; a preview's route on kind is in `preview-routes` | [0166](../adr/0166-traefik-reads-only-the-namespaces-it-serves.md) |
 | `plat` in Python with Typer, locked by uv | [0066](../adr/0066-plat-cli-in-python-with-typer-and-uv.md) |
 | New services from one template, found by their folders | [0102](../adr/0102-new-services-from-one-template-found-by-their-folders.md) |
 
@@ -55,7 +56,7 @@ Images and deployed services are found by their folders ([`ci/services.sh`](../.
 | A tool download fails | [ci-checks: what it means](../runbooks/ci-checks.md#what-it-means) |
 
 Known limits:
-- kind isn't EKS: Traefik stands in for the load balancer, there's no node autoscaling, and the script makes the secrets that External Secrets would.
+- kind isn't EKS: Traefik stands in for the load balancer, there's no node autoscaling, and the script makes the secrets that External Secrets would. Traefik routes only Ingresses in the two namespaces it reads, `rarebit` and `preview-routes`: one anywhere else answers 404 ([kind: first five minutes](../runbooks/kind.md#diagnose-first-5-minutes)).
 - Whoever can push to the branch a kind cluster follows controls that cluster ([kind runbook](../runbooks/kind.md#what-it-means)). Deploy only branches you trust.
 - `plat cost` isn't built yet.
 
