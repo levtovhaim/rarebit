@@ -604,6 +604,7 @@ done
 # runs, one egress policy covers every pod in its namespace, with exactly those two rules. Any other destination, a
 # port range, a rule with no "to" or no "ports" (everywhere, every port) reads differently here and fails.
 kyverno_egress() { # kyverno_egress <rendered folder>: each egress rule as "<destinations> -> <ports>", sorted
+  # shellcheck disable=SC2016 # ${1} is yq's capture group, not the shell's
   yq ea -N '[select(.kind == "NetworkPolicy")] | .[] | (.metadata.namespace + " " + (.spec | keys | sort | join(",")) + " " +
     (.spec.podSelector | to_json(0)) + " " + (.spec.policyTypes | join(","))), ([.spec.egress[] |
     ((.to // ["none"]) | map(select(. == "none") // (
