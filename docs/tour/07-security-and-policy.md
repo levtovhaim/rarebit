@@ -28,7 +28,7 @@ Who can change what, and what stops them.
 | The validator reads as a read-only role | a bug or an injection in the code that serves players can't change or drop the word lists | [0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md) |
 | Kyverno audits first | a rule proves itself before it blocks | [0054](../adr/0054-policies-as-code-with-kyverno-audit-first.md) |
 | The image rules enforce, and fail closed | a pod by tag or from another registry is refused even when it bypasses git, and a Kyverno outage can't skip the check; three replicas keep that outage rare | [0162](../adr/0162-the-image-rules-enforce-and-fail-closed.md) |
-| The ALB takes Ingresses only from the app namespace | an Ingress in any other namespace can't join the shared load balancer and take a host or a path from the game | [0171](../adr/0171-the-alb-belongs-to-the-app-namespace.md) |
+| The ALB takes Ingresses only from the app namespace | an Ingress in any other namespace can't join the shared load balancer and take a host or a path from the game | [0175](../adr/0175-the-alb-belongs-to-the-app-namespace.md) |
 | No binding to `cluster-admin` but the platform's own | one binding would outrank every other guard; `make deploy` covers the namespaces Kyverno doesn't see | [0157](../adr/0157-no-binding-to-cluster-admin.md) |
 | Native admission fences | a hard boundary, with no webhook to fail open | [0086](../adr/0086-a-native-admission-fence-for-previews.md), [0105](../adr/0105-keda-operator-fenced-by-a-native-admission-policy.md) |
 | NetworkPolicies enforced in prod | what kind enforces, prod enforces too | [0108](../adr/0108-prod-enforces-networkpolicies-with-the-vpc-cni.md) |

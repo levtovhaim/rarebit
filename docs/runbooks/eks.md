@@ -195,7 +195,7 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```
 
   Without a domain, the link is the ALB's own address over plain HTTP: resume tokens and answers travel unencrypted, so share it only for testing.
-- **The ALB belongs to the app namespace** (ADR 0171). Each line, then what it must show:
+- **The ALB belongs to the app namespace** (ADR 0175). Each line, then what it must show:
 
   ```bash
   kubectl get ingressclass alb -o jsonpath='{.spec.parameters.kind}/{.spec.parameters.name}{"\n"}'   # IngressClassParams/alb

@@ -1,4 +1,4 @@
-# 0171. The ALB belongs to the app namespace: its Ingress class admits only `rarebit`, in group `rarebit`
+# 0175. The ALB belongs to the app namespace: its Ingress class admits only `rarebit`, in group `rarebit`
 
 - **Status:** accepted
 - **Date:** 2026-12-14

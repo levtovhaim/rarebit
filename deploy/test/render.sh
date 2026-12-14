@@ -568,7 +568,7 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   assert "$env/kyverno: its reports controller may get, list and watch every kind a background policy matches${uncovered:+ (not: $uncovered)}" \
     test -n "$bound" -a -n "$granted" -a -z "$uncovered"
 done
-# The one ALB belongs to the app namespace (ADR 0171). An IngressGroup spans namespaces: an Ingress of class alb in
+# The one ALB belongs to the app namespace (ADR 0175). An IngressGroup spans namespaces: an Ingress of class alb in
 # any namespace, with the group's name, would join the ALB and could take a host or a path from the game or the web
 # UI. In each environment with the AWS Load Balancer Controller, the one class of that controller is the class the
 # services' Ingresses name, and it links IngressClassParams that admit only the namespace Argo CD deploys the
