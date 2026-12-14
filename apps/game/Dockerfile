@@ -13,8 +13,9 @@
 
 # ---- Build stage: install, compile, keep only the production dependencies ---------------------
 
-# Node 26.13.1 (the .mise.toml version) on Debian 13: this tag's build of 2026-11-11.
-FROM node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
+# Node 26.15.0 (the .mise.toml version) on Debian 13: this tag's first build, of 2026-12-09, younger than
+# the 7-day rule allows, for Node's security release (CVE-2026-143941 and others; see .mise.toml).
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
 
 # npm's update check would reach for the network in the offline steps below.
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
@@ -51,8 +52,9 @@ RUN --network=none { expr "$GIT_SHA" : '[0-9a-f]\{7\}$' >/dev/null \
 # npm, no package manager. Its entrypoint is /nodejs/bin/node; the nonroot variant's user is
 # 65532. This build: 2026-12-09, younger than the 7-day rule allows, for a security fix: libc6
 # 2.41-12+deb13u6 (CVE-2026-136270, DSA-6693-1), first shipped in it. It also brings Node 26.15.0
-# (a Node.js security release of 2026-12-07); its other packages are those of the build pinned
-# before (2026-12-05). Its Node is ahead of the build stage's 26.13.1, whose Node isn't in the image.
+# (a Node.js security release of 2026-12-09); its other packages are those of the build pinned
+# before (2026-12-05). Its Node is the same release as the build stage's, its own binary: the
+# builder's Node isn't in the image.
 FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9
 
 ARG GIT_SHA
