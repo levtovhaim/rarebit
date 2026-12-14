@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The CI queue-time check (ADR 0167): how long CI jobs wait for a runner, per runner label, read from the jobs API, and
-# one issue when a label waits past its limit in ci/queue-time.yaml. It's the alert the fallback runbook names
-# (docs/runbooks/ci-runner-fallback.md): it says when to look at RUNNER_FLEET, and never switches it itself.
+# The CI queue-time check (ADR 0167; its reads and its report bounded by ADR 0176): how long CI jobs wait for a
+# runner, per runner label, read from the jobs API, and one issue when a label waits past its limit in
+# ci/queue-time.yaml. It's the alert the fallback runbook names (docs/runbooks/ci-runner-fallback.md): it says when to
+# look at RUNNER_FLEET, and never switches it itself.
 #
 # A job's queue time is created_at -> started_at, as plat bench ci measures it (ADR 0065): from GitHub queueing the job
 # to a runner taking it. A job still queued counts with the time it has waited so far (a lower bound). The jobs are
@@ -66,6 +67,7 @@ problem="$(jq -rn --slurpfile c "$tmp/config-docs.json" --slurpfile p "$tmp/poli
   elif (.window_hours | count | not) then "window_hours must be a whole number of hours above 0"
   elif (.min_jobs | count | not) then "min_jobs must be a whole number above 0"
   elif (.stuck_minutes | count | not) then "stuck_minutes must be a whole number of minutes above 0"
+  elif (.max_runs | count | not) then "max_runs must be a whole number above 0"
   elif (.p95_minutes | type) != "object" then "p95_minutes must map each fleet to its OSes"
   elif ($pd | length) != 1 or ($pd[0] | type) != "object" or ($pd[0].fleets | type) != "object"
     then "the runner policy has no fleets"
@@ -81,26 +83,39 @@ jq '.[0]' "$tmp/policy-docs.json" >"$tmp/policy.json"
 window_hours="$(jq '.window_hours' "$tmp/config.json")"
 
 # The jobs: those of every run created in the window, and of every run still waiting or running, whatever its age (a
-# job can wait up to a day for a self-hosted runner), every attempt of each.
+# job can wait up to a day for a self-hosted runner), every attempt of each. A run that waits for a maintainer's
+# approval (a fork's pull request) has no jobs, and anyone can make one: those aren't read. At most max_runs runs are
+# read, one API call each, from a budget every workflow of the repository shares: the runs still waiting or running
+# first (a stuck job is in one), then the newest of the window (ADR 0176).
 jobs="${JOBS_FILE:-}"
+left_out=0
 if [ -z "$jobs" ]; then
   command -v gh >/dev/null || die "needs gh"
   since="$(date -u -d "@$((now - window_hours * 3600))" +%Y-%m-%dT%H:%M:%SZ)"
+  max_runs="$(jq '.max_runs' "$tmp/config.json")"
   api="repos/$GH_REPO/actions/runs"
-  : >"$tmp/runs"
+  ids='.workflow_runs[] | select(.conclusion != "action_required") | .id'
   # %3E%3D is >=, encoded: the created filter takes a range
-  for query in "created=%3E%3D$since" status=queued status=in_progress; do
-    gh api --paginate "$api?$query&per_page=100" --jq '.workflow_runs[].id' >>"$tmp/runs" ||
-      { echo "::error::couldn't list the runs ($query)"; exit 1; }
+  gh api --paginate "$api?created=%3E%3D$since&per_page=100" --jq "$ids" >"$tmp/window" ||
+    { echo "::error::couldn't list the runs created since $since"; exit 1; }
+  : >"$tmp/active"
+  for status in queued in_progress; do
+    gh api --paginate "$api?status=$status&per_page=100" --jq "$ids" >>"$tmp/active" ||
+      { echo "::error::couldn't list the $status runs"; exit 1; }
   done
+  sort -un "$tmp/active" | tail -n "$max_runs" >"$tmp/first"
+  room=$((max_runs - $(wc -l <"$tmp/first")))
+  { sort -un "$tmp/window" | grep -vxFf "$tmp/first" || true; } | tail -n "$room" >"$tmp/newest"
+  cat "$tmp/first" "$tmp/newest" >"$tmp/ids"
+  left_out=$(($(sort -un "$tmp/active" "$tmp/window" | wc -l) - $(wc -l <"$tmp/ids")))
   jobs="$tmp/jobs.json"
-  sort -un "$tmp/runs" | while read -r id; do
+  while read -r id; do
     [[ $id =~ ^[0-9]+$ ]] || continue
     gh api --paginate "$api/$id/jobs?filter=all&per_page=100" --jq '.jobs[]
       | {name, workflow_name, run_id, run_attempt, status, conclusion, labels, runner_name, runner_group_name,
          created_at, started_at, completed_at}' || exit 1
-  done | jq -s . >"$jobs" || { echo "::error::couldn't read the runs' jobs"; exit 1; }
-  echo "read $(jq length "$jobs") jobs of $(sort -u "$tmp/runs" | wc -l) runs since $since"
+  done <"$tmp/ids" | jq -s . >"$jobs" || { echo "::error::couldn't read the runs' jobs"; exit 1; }
+  echo "read $(jq length "$jobs") jobs of $(wc -l <"$tmp/ids") runs since $since; left out $left_out runs past max_runs"
 fi
 [ -f "$jobs" ] || die "no jobs file at $(printf '%q' "$jobs")"
 jq -e 'type == "array" and all(.[]; type == "object" and (.status | type) == "string" and (.created_at | type) == "string")' \
@@ -188,31 +203,46 @@ jq --slurpfile c "$tmp/config.json" --slurpfile p "$tmp/policy.json" --argjson n
     }' "$jobs" >"$tmp/verdict.json" || die "couldn't judge the jobs in $(printf '%q' "$jobs")"
 
 # The report, in Markdown: the table, the stuck jobs, what wasn't counted, and a last line the next run compares with.
-jq -r --arg url "${RUN_URL:-}" --argjson now "$now" '
+# Its size is bounded whatever the API returns (an issue body holds 65,536 characters): at most 50 label rows, those
+# with a finding first, and 20 stuck jobs; each name is at most 120 characters (clean, above; ADR 0176).
+jq -r --arg url "${RUN_URL:-}" --argjson now "$now" --argjson left_out "$left_out" '
   def dur: if . == null then "–" elif . < 60 then "\(.) s" else "\((. / 6 | floor) / 10) min" end;
   def code: "`\(.)`";
   def at: strftime("%Y-%m-%d %H:%M UTC");
-  "Runner queue time (created → started) for the jobs of the last \(.window_hours) hours, read at \($now | at)"
+  def found: .verdict == "over" or (.stuck | length) > 0;
+  (.rows | sort_by([(if found then 0 else 1 end), .label])) as $rows
+  | ([$rows[] | .label as $l | .stuck[] | . + {label: $l}]) as $stuck
+  | "Runner queue time (created → started) for the jobs of the last \(.window_hours) hours, read at \($now | at)"
     + (if $url != "" then ", run \($url)" else "" end)
     + ". The limits, and why: `ci/queue-time.yaml` (ADR 0167). What to do: `docs/runbooks/ci-runner-fallback.md`.",
   "",
-  (if (.rows | length) == 0 then "No job started, waited or was dropped in the window." else
+  (if ($rows | length) == 0 then "No job started, waited or was dropped in the window." else
   "| runner label | fleet | OS | classes on it | jobs | median | p95 | longest | p95 limit | no runner | verdict |",
   "|---|---|---|---|---|---|---|---|---|---|---|" end),
-  (.rows[] | "| \(.label | code) | \(.fleet) | \(.os) | \(if (.classes | length) > 0 then (.classes | join(", ")) else "–" end) | \(.jobs) | \(.median | dur) | \(.p95 | dur) | \(.longest | dur) | \(.limit | dur) | \(.no_runner) | \(if .verdict == "over" then "**over**" else .verdict end) |"),
-  (if any(.rows[]; (.stuck | length) > 0) then
+  ($rows[0:50][] | "| \(.label | code) | \(.fleet) | \(.os) | \(if (.classes | length) > 0 then (.classes | join(", ")) else "–" end) | \(.jobs) | \(.median | dur) | \(.p95 | dur) | \(.longest | dur) | \(.limit | dur) | \(.no_runner) | \(if .verdict == "over" then "**over**" else .verdict end) |"),
+  (if ($rows | length) > 50 then
+     "", "And \(($rows | length) - 50) more labels, not shown (\([$rows[50:][] | select(found)] | length) of them over their limit or stuck)."
+   else empty end),
+  (if ($stuck | length) > 0 then
      "", "Still waiting after \(.stuck_minutes) minutes, with no other job on their label started since they were queued:",
-     (.rows[] | .label as $l | .stuck[0:10][] | "- \(.name | code) (\(.workflow | code), run \(.run)) on \($l | code): \(.wait | dur) so far")
+     ($stuck[0:20][] | "- \(.name | code) (\(.workflow | code), run \(.run)) on \(.label | code): \(.wait | dur) so far"),
+     (if ($stuck | length) > 20 then "- and \(($stuck | length) - 20) more" else empty end)
    else empty end),
   "",
-  "A p95 is judged over \(.min_jobs) jobs or more (fewer: \"too few jobs\"). Not counted: \(.no_runner) jobs that never got a runner (GitHub cancelled them, or their run was cancelled, while they waited), shown per label under \"no runner\"; skipped jobs never asked for one.",
+  "A p95 is judged over \(.min_jobs) jobs or more (fewer: \"too few jobs\"). Not counted: \(.no_runner) jobs that never got a runner (GitHub cancelled them, or their run was cancelled, while they waited), shown per label under \"no runner\"; skipped jobs never asked for one; runs waiting for a maintainer'"'"'s approval have no jobs."
+    + (if $left_out > 0 then " Left out: the jobs of \($left_out) runs, the oldest of the window, past `max_runs`." else "" end),
   "",
-  "<!-- queue-time: \(if (.findings | length) > 0 then (.findings | join(" ") | gsub("[^A-Za-z0-9 :._,-]"; "_")) else "none" end) -->"
+  # One token per finding, with nothing but letters, digits and :._,- in it, so no label can pass for two findings;
+  # the first 50 and a count of the rest.
+  "<!-- queue-time: \(if (.findings | length) > 0
+      then (.findings[0:50] | map(gsub("[^A-Za-z0-9:._,-]"; "_")) | join(" "))
+        + (if (.findings | length) > 50 then " +\((.findings | length) - 50)" else "" end)
+      else "none" end) -->"
 ' "$tmp/verdict.json" >"$tmp/report.md"
 cat "$tmp/report.md"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$tmp/report.md" >>"$GITHUB_STEP_SUMMARY"; fi
 marker="$(tail -n 1 "$tmp/report.md")"
-jq -r '.findings[]' "$tmp/verdict.json" | while read -r finding; do
+jq -r '.findings[0:20][]' "$tmp/verdict.json" | while read -r finding; do
   echo "::warning::queue time: ${finding%%:*} on ${finding#*:} (docs/runbooks/ci-runner-fallback.md)"
 done
 
