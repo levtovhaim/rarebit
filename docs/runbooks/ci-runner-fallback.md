@@ -1,9 +1,9 @@
 # Runbook: CI jobs aren't picked up by their runner fleet
 
-- **Alert(s):** none yet; the CI queue-time check is planned (#67). Until then this shows up as jobs that stay queued, or as a failed `verify where the probes ran` job in the `runner policy` workflow, which also runs every Monday as a canary.
+- **Alert(s):** the issue `ci: runner queue time over its limit`, opened and commented on by the hourly `runner queue time` workflow (`ci/queue-time.sh`, limits in `ci/queue-time.yaml`, ADR 0167), with a warning on each of its runs that finds something. Also a failed `verify where the probes ran` job in the `runner policy` workflow, which runs every Monday as a canary.
 - **Service:** CI's runner fleets, routed by `ci/runner-policy.yaml` (ADR 0005)
 - **Severity:** ticket (CI is blocked for the affected classes; running environments aren't touched)
-- **Last fired on purpose:** 2026-11-27, on the `runner policy` workflow's first run (45956498946). With `RUNNER_FLEET=policy`, `heavy-build` on Linux ran in the `incredibuild` runner group (`Incredibuild-run-140364128517`) after a 41-second queue, and the other ten probes in `GitHub Actions`. After `gh variable set RUNNER_FLEET … --body github` and a full re-run of the same run, the resolver logged `RUNNER_FLEET=github` and all eleven ran in `GitHub Actions`; then the variable went back to `policy`. A full re-run reads the variables again, so the fix below needs no new commit.
+- **Last fired on purpose:** 2026-11-27, on the `runner policy` workflow's first run (45956498946). With `RUNNER_FLEET=policy`, `heavy-build` on Linux ran in the `incredibuild` runner group (`Incredibuild-run-140364128517`) after a 41-second queue, and the other ten probes in `GitHub Actions`. After `gh variable set RUNNER_FLEET … --body github` and a full re-run of the same run, the resolver logged `RUNNER_FLEET=github` and all eleven ran in `GitHub Actions`; then the variable went back to `policy`. A full re-run reads the variables again, so the fix below needs no new commit. The queue-time issue hasn't fired on live jobs yet; replayed on the jobs of 2026-12-02 to 2026-12-13 it finds `over` on `incredibuild-ubuntu-2404` at 2026-12-02 19:00Z (p95 41 min, GitHub's outage), `over` on `incredibuild-windows-2022` at 2026-12-03 17:00Z (p95 15.8 min), and `stuck` on `incredibuild-macos-latest` at the same hour (#271's probe, queued 5 hours).
 
 Each job takes its `runs-on` label from the resolver (`.github/workflows/_runners.yml`, `ci/resolve-runners.sh`), which reads the policy and two repository variables:
 
@@ -25,6 +25,12 @@ Classes in the policy's `github_only` list (`docker`, `tf-plan`: they hold AWS c
 | `verify where the probes ran` runs for 15 minutes or more | It waits for every probe that's still queued, so that a runner taking one late is still checked. GitHub drops a job it can't serve after 15 to 45 minutes; `verify` stops at 50 |
 | `verify where the probes ran` fails with `in runner group '…', expected '…'` | A job ran in a fleet other than the one the policy names: a label collision, or a runner registered under a label it shouldn't have. Find out who registered it before anything else |
 | Jobs on a label nobody serves stay queued for up to a day, with no error | A label in `fleets` that no runner serves. The resolver checks a label's form and, for `RUNNER_LABEL`, that it's listed, not that a runner serves it. Check `RUNNER_LABEL` first, then the policy's latest change |
+| The queue-time issue reports `over` on an `incredibuild-*` label | Its jobs' p95 wait in the last 6 hours is past the limit in `ci/queue-time.yaml` (10 minutes): the vendor fleet is slow or not taking jobs. The report names the classes on the label. If its jobs still start, only later, it's a slow day: watch the next comments. If the p95 keeps growing, or the label is also `stuck`, switch fleets (Fix) |
+| The queue-time issue reports `stuck` on a label | A job has waited 30 minutes and no job on its label started since: the label isn't served at all. On an `incredibuild-*` label in the policy, switch fleets (Fix). On a label outside the policy (a probe or a spike, like #271's), it's expected: cancel the run the report names when it's no longer needed |
+| The queue-time issue reports `over` on a GitHub-hosted label (`macos-26` above all) | GitHub's own pool is short (macOS waited past 10 minutes 5 times in 11 days, ADR 0167). Switching fleets wouldn't help: macOS has only `github`. No action unless it lasts; macOS builds run on `main` only (ADR 0103) |
+| The `runner queue time` run fails with `queue-time: …` (exit 2) | A bad input, named in the message: most likely a fleet or OS in `ci/runner-policy.yaml` with no limit in `ci/queue-time.yaml`. Add the limit, with its reason, in the same PR as the runner |
+| The `runner queue time` run fails with `couldn't list the …` or `couldn't read the runs' jobs` (exit 1) | The API didn't answer: GitHub's own outage, or the repository's rate limit (GITHUB_TOKEN's 1,000 calls an hour, shared by every workflow) was spent. The next hourly run reads the same window again; nothing to do unless it repeats. If it does, find what spends the calls before raising anything |
+| The report says `Left out: the jobs of N runs` | More runs were created in 6 hours than `max_runs` in `ci/queue-time.yaml` (300; the busiest 6 hours seen had 129): a burst of pull requests, or someone creating runs. The newest runs and every waiting one were still judged (ADR 0176). If it repeats, look at who started the runs (Actions → all workflows) before raising `max_runs` |
 
 ## Impact on players
 
@@ -34,7 +40,8 @@ None: CI is blocked, running environments aren't touched.
 
 All read-only.
 
-1. **Which jobs are waiting, and on which labels.** A run whose resolver finished shows as `in_progress` even while its jobs wait for a runner, so look at the jobs:
+1. **The queue-time report:** the latest comment on the open `ci: runner queue time over its limit` issue, or the summary of the latest `runner queue time` run, has a row per label (its classes, jobs, median, p95, longest, limit, dropped jobs) and the stuck jobs with their runs. To read it now, locally in WSL (read-only, with `gh`'s login): `GH_REPO=levtovhaim/rarebit REPORT=print bash ci/queue-time.sh`.
+2. **Which jobs are waiting, and on which labels.** A run whose resolver finished shows as `in_progress` even while its jobs wait for a runner, so look at the jobs:
 
    ```bash
    for run in $(gh run list --repo levtovhaim/rarebit --status in_progress --limit 50 --json databaseId --jq '.[].databaseId'); do
@@ -43,9 +50,9 @@ All read-only.
    done
    ```
 
-2. **The variables in effect:** `gh variable list --repo levtovhaim/rarebit`
-3. **The vendor:** the Incredibuild Console (runner status, the trial's end date), whether the GitHub App is still installed for this repository, and whether the `incredibuild` runner group still allows it (the organization's settings → Actions → Runner groups).
-4. **What the resolver would pick,** locally in WSL, where `mise install` provides `yq` and `jq`: `RUNNER_FLEET=<value> bash ci/resolve-runners.sh` prints the labels and a table of why.
+3. **The variables in effect:** `gh variable list --repo levtovhaim/rarebit`
+4. **The vendor:** the Incredibuild Console (runner status, the trial's end date), whether the GitHub App is still installed for this repository, and whether the `incredibuild` runner group still allows it (the organization's settings → Actions → Runner groups).
+5. **What the resolver would pick,** locally in WSL, where `mise install` provides `yq` and `jq`: `RUNNER_FLEET=<value> bash ci/resolve-runners.sh` prints the labels and a table of why.
 
 ## Fix
 
@@ -57,7 +64,7 @@ All read-only.
    gh variable set RUNNER_FLEET --repo levtovhaim/rarebit --body github
    ```
 
-2. Cancel every run with a waiting job (the run IDs from Diagnose step 1), wait until each is `completed`, and **re-run all its jobs**. Never "Re-run failed jobs" (or `gh run rerun --failed`): that keeps the resolver's old output, and the jobs go back to the same Incredibuild label.
+2. Cancel every run with a waiting job (the run IDs from Diagnose step 2), wait until each is `completed`, and **re-run all its jobs**. Never "Re-run failed jobs" (or `gh run rerun --failed`): that keeps the resolver's old output, and the jobs go back to the same Incredibuild label.
 
    ```bash
    for run in <run-id> <run-id>; do
@@ -73,7 +80,7 @@ A resolver error (exit 2) is fixed in its input: the variable, or the policy fil
 
 ## Verify
 
-Run the `runner policy` workflow: Actions → runner policy → Run workflow, or `gh workflow run "runner policy" --repo levtovhaim/rarebit --ref main` (it starts runs: rule 2). Every job passes, and the `verify where the probes ran` summary shows every probe in the `GitHub Actions` runner group.
+Run the `runner policy` workflow: Actions → runner policy → Run workflow, or `gh workflow run "runner policy" --repo levtovhaim/rarebit --ref main` (it starts runs: rule 2). Every job passes, and the `verify where the probes ran` summary shows every probe in the `GitHub Actions` runner group. Within the next hours, the `runner queue time` workflow comments on its issue that every label is back under its limit (the jobs that waited still count until they leave the 6-hour window); then close the issue.
 
 ## Roll back or escalate
 
@@ -82,6 +89,6 @@ Run the `runner policy` workflow: Actions → runner policy → Run workflow, or
 
 ## Prevention
 
-- The queue-time check is planned to open an issue when the CI queue-time p95 passes a threshold, and later to be an alert on the CI dashboard (#67). Until then, the weekly `runner policy` run is the canary.
+- The `runner queue time` workflow reads every job's wait each hour and opens one issue when a label's p95 passes its limit, or a job waits 30 minutes with nothing started on its label (ADR 0167). GitHub's schedule can start it late or skip an hour (ADR 0118); the weekly `runner policy` run stays as a second canary. A new runner in `ci/runner-policy.yaml` needs its limit, with a reason, in `ci/queue-time.yaml`: the check refuses to run without one.
 - The Incredibuild trial started on 2026-11-23. The vendor's trial status, read on 2026-12-03, gives its end as 2026-12-23. Decide before then whether to keep the fleet. If it ends without a decision, its jobs queue with no runner: move the policy first (Roll back above).
 - Only `heavy-build` on Linux (the `validator` check) and `e2e` on Linux and Windows (the `e2e` and `e2e-fake` checks) use the vendor; every other class and OS runs on GitHub-hosted runners. A vendor outage blocks those checks until `RUNNER_FLEET=github` is set, and the rest of CI keeps running.

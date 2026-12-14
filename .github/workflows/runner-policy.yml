@@ -3,8 +3,9 @@ name: runner policy
 # Proves that ci/runner-policy.yaml routes jobs where it says (ADR 0005): it resolves the labels, runs a
 # no-op job for every class and OS on its resolved runner, and checks on GitHub's side which runner
 # group took each job. Run it after changing the policy, RUNNER_FLEET or RUNNER_LABEL
-# (docs/runbooks/ci-runner-fallback.md): Actions → runner policy → Run workflow. The weekly run is the
-# canary for a fleet that stopped taking jobs, until the queue-time check exists (#67).
+# (docs/runbooks/ci-runner-fallback.md): Actions → runner policy → Run workflow. The weekly run is a
+# second canary for a fleet that stopped taking jobs, after the hourly queue-time check (queue-time.yml,
+# ADR 0167).
 #
 # Fork pull requests run only after a maintainer approves them (the repository's setting for all
 # external contributors); this workflow can start Incredibuild runners, so check a fork's
