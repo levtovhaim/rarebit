@@ -49,7 +49,7 @@
 /.miserc.toml              @haimlevtov
 /.miserc.*.toml            @haimlevtov
 # The lock: every tool's download URL and checksum, which CI installs only from (ADR 0164); .mise/
-# holds its sidecars (yamllint's locked Python packages)
+# holds its sidecars (the pipx tools' locked Python packages)
 /mise.lock                 @haimlevtov
 /mise.*.lock               @haimlevtov
 /.mise/                    @haimlevtov
