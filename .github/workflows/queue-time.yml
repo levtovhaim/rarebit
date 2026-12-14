@@ -1,0 +1,92 @@
+name: runner queue time
+
+# The CI queue-time check (ADR 0167): every hour, how long the last hours' jobs waited for a runner, per runner label
+# (ci/queue-time.sh, with the limits in ci/queue-time.yaml), and one issue when a label waits past its limit or a job
+# waits with nothing on its label starting. It's the alert docs/runbooks/ci-runner-fallback.md names; switching
+# RUNNER_FLEET stays a person's decision.
+#
+# It runs on the `gate` class, which never leaves GitHub-hosted runners: the check that tells a fleet isn't taking
+# jobs can't wait in that fleet's queue, whatever RUNNER_FLEET says (like runner-policy.yml's verify job).
+# Only main's code writes the issue. A pull request that changes the check, a run on any other branch, and a manual
+# run with dry-run run the same script with print only and no issues permission, so it's tried on the runner image's
+# yq and jq before it merges.
+
+on:
+  pull_request:
+    paths:
+      - ci/queue-time.sh
+      - ci/queue-time.yaml
+      - ci/runner-policy.yaml
+      - .github/workflows/queue-time.yml
+  schedule:
+    # Hourly, off the top of the hour, when GitHub's schedule is busiest. GitHub may still start a scheduled run
+    # late or drop it (ADR 0118): a missed hour is read by the next one, since each run reads a window of hours.
+    - cron: "41 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Print the verdict only; open or comment on no issue
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One at a time, so two runs can't both open the issue; a run that's waiting is replaced by the next one.
+concurrency:
+  group: queue-time-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  runners:
+    # zizmor suggests the self-repository form ($/...), but actionlint 1.7.12, the newest release, rejects it
+    # as a reusable workflow call; switch when actionlint supports it (#68).
+    uses: ./.github/workflows/_runners.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
+  report:
+    name: queue time, reported
+    needs: runners
+    if: github.ref == 'refs/heads/main' && !inputs.dry-run
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 10
+    permissions:
+      contents: read # a sparse checkout of ci/
+      actions: read # the runs' jobs
+      issues: write # the one issue
+    steps:
+      - name: Check out the check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+      - name: Read the queue times, and report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT: issue
+        run: bash ci/queue-time.sh
+
+  print:
+    name: queue time, printed
+    needs: runners
+    if: github.ref != 'refs/heads/main' || inputs.dry-run
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 10
+    permissions:
+      contents: read # a sparse checkout of ci/
+      actions: read # the runs' jobs
+    steps:
+      - name: Check out the check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+      - name: Read the queue times
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT: print
+        run: bash ci/queue-time.sh
