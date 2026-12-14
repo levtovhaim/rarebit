@@ -1,0 +1,6 @@
+# Kyverno's pods reach only DNS and the Kubernetes API (deploy/platform/kyverno-network, #78).
+addon: kyverno-network
+namespace: kyverno
+appProject: platform
+createNamespace: false
+manifests: deploy/platform/kyverno-network

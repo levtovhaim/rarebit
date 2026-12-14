@@ -600,6 +600,31 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   assert "$env/kyverno: its webhooks leave out its own namespace and kube-system" \
     kyverno_excludes "$(yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "kyverno") | .data.webhooks' "$out")"
 done
+# Kyverno's pods send only DNS and calls to the API server (deploy/platform/kyverno-network, #78): wherever Kyverno
+# runs, one egress policy covers every pod in its namespace, with exactly those two rules. Any other destination, a
+# port range, a rule with no "to" or no "ports" (everywhere, every port) reads differently here and fails.
+kyverno_egress() { # kyverno_egress <rendered folder>: each egress rule as "<destinations> -> <ports>", sorted
+  yq ea -N '[select(.kind == "NetworkPolicy")] | .[] | (.metadata.namespace + " " + (.spec | keys | sort | join(",")) + " " +
+    (.spec.podSelector | to_json(0)) + " " + (.spec.policyTypes | join(","))), ([.spec.egress[] |
+    ((.to // ["none"]) | map(select(. == "none") // (
+      if has("ipBlock") then "ip:" + .ipBlock.cidr + (.ipBlock.except // [] | join(",") | sub("^(.)", "!${1}"))
+      else "sel:" + ((.namespaceSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(",")) + "/" +
+        ((.podSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(",")) end)) | sort | join(" ")) +
+    " -> " + ((.ports // [{"protocol": "any"}]) | map(.protocol + "/" + (.port // "any" | tostring) +
+      (.endPort // "" | tostring | sub("^(.)", "-${1}"))) | sort | join(","))] | sort | join("; "))' "$1"
+}
+kyverno_egress_want="kyverno egress,podSelector,policyTypes {} Egress
+ip:10.0.0.0/8 ip:172.16.0.0/12 ip:192.168.0.0/16 -> TCP/443,TCP/6443; sel:kubernetes.io/metadata.name=kube-system/k8s-app=kube-dns -> TCP/53,UDP/53"
+for env in "${environments[@]}"; do
+  [ -e "$envs/$env/platform/kyverno.yaml" ] || continue
+  assert "$env/kyverno-network: Kyverno's egress policy is an add-on of this environment, into kyverno" \
+    test "$(yq '.manifests + " " + .namespace' "$envs/$env/platform/kyverno-network.yaml" 2>/dev/null)" = "deploy/platform/kyverno-network kyverno"
+  got="$(kyverno_egress "$tmp/folder_${env}_kyverno-network.yaml" 2>&1)"
+  shown=""
+  [ "$got" = "$kyverno_egress_want" ] || shown=" (got: ${got//$'\n'/ | })"
+  assert "$env/kyverno-network: one policy, every pod in kyverno, egress to kube-dns on 53 and the API server on 443 and 6443 only$shown" \
+    test "$got" = "$kyverno_egress_want"
+done
 # KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
 # HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
 # read of the API server's client CA. Anything else of KEDA's there would land in the cluster's own namespace.

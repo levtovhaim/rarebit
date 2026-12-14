@@ -172,7 +172,7 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```bash
   kubectl get nodes -o wide                    # KERNEL-VERSION 5.10 or later on every node
   kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'   # aws-node aws-eks-nodeagent
-  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Loki's, Alloy's and the teardown trigger's
+  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Kyverno's egress, Loki's, Alloy's and the teardown trigger's
   kubectl get policyendpoints -A               # one or more per NetworkPolicy: the policies reached the nodes
   # A pod no policy admits, refused (the request times out; before enforcement it printed 200):
   kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://kube-prometheus-stack-alertmanager.monitoring:9093/-/ready',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # TimeoutError
@@ -180,6 +180,9 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   kubectl -n monitoring exec deploy/kube-prometheus-stack-grafana -c grafana-sc-dashboard -- python -c "import urllib.request;print(urllib.request.urlopen('http://kube-prometheus-stack-alertmanager:9093/-/ready',timeout=5).status)"   # 200
   # Prometheus, admitted (Watchdog arrives only through Prometheus):
   kubectl -n monitoring exec alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool --alertmanager.url=http://localhost:9093 alert query alertname=Watchdog   # one Watchdog
+  # Kyverno, which reaches only DNS and the Kubernetes API: its policies compiled, and no call of its timed out
+  kubectl get validatingpolicies                             # READY True for each
+  kubectl -n kyverno logs deploy/kyverno-admission-controller --since=15m | grep -c -e 'i/o timeout' -e 'dial tcp'   # 0
   # The paths no policy selects, still open: KEDA's metrics API (the API server calls it), the game's scaler
   kubectl get apiservice v1beta1.external.metrics.k8s.io   # AVAILABLE True
   kubectl -n rarebit get scaledobject game                 # READY True

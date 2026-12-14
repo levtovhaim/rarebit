@@ -49,7 +49,7 @@ All three of Kyverno's admission controller replicas are gone or don't answer. T
    kubectl -n kyverno describe pod -l app.kubernetes.io/component=admission-controller | grep -A5 -E 'State|Events'
    kubectl -n kyverno logs deploy/kyverno-admission-controller --tail=50
    ```
-   Usual causes: out of memory (its limit is 384 MiB), no room on any node, or its image not pulled.
+   Usual causes: out of memory (its limit is 384 MiB), no room on any node, or its image not pulled. If its log shows `i/o timeout` or `dial tcp` to an address, its egress policy refused that call: Kyverno's pods reach only DNS and the Kubernetes API, through the private ranges on 443 and 6443 (`kubectl -n kyverno get networkpolicy kyverno-egress -o yaml`, `deploy/platform/kyverno-network`, #78). A Kubernetes API on another port, or a new destination Kyverno needs, is a reviewed change there, never a policy deleted by hand.
 2. Fix that cause. Once one replica answers, the controllers retry on their own. A ReplicaSet backs off after each refusal, so its pods can take a few minutes more to appear.
 3. **Only if Kyverno can't come back and the app needs a pod now** (a person's decision, rule 2): delete Kyverno's resource webhook configuration, `kubectl delete validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg`. Pods then start unchecked; Kyverno writes the configuration again when it starts, and its background scan reports anything that started meanwhile.
 
