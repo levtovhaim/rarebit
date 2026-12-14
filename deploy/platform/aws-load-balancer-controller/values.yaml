@@ -37,6 +37,23 @@ securityContext:
     drop:
       - ALL
 
+# Ingress class alb, and the parameters every Ingress of that class gets (ADR 0171). An IngressGroup spans
+# namespaces: without these, an Ingress of class alb in any namespace, with the group's name, would join the
+# one ALB and could take a host or a path from the game or the web UI. The controller reconciles an Ingress
+# of this class only in the app namespace (the API server sets kubernetes.io/metadata.name to the name, and
+# nobody can change it), and puts each one in group rarebit, whatever its own group.name annotation says.
+# The chart links the class to these parameters once their spec isn't empty.
+ingressClass: alb
+createIngressClassResource: true
+ingressClassParams:
+  create: true
+  spec:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rarebit
+    group:
+      name: rarebit
+
 # The controller doesn't take over Services of type LoadBalancer (it would make NLBs of them). The
 # shared chart only makes ClusterIP Services, so none of ours is one.
 enableServiceMutatorWebhook: false

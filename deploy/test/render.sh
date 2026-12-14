@@ -568,6 +568,50 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   assert "$env/kyverno: its reports controller may get, list and watch every kind a background policy matches${uncovered:+ (not: $uncovered)}" \
     test -n "$bound" -a -n "$granted" -a -z "$uncovered"
 done
+# The one ALB belongs to the app namespace (ADR 0171). An IngressGroup spans namespaces: an Ingress of class alb in
+# any namespace, with the group's name, would join the ALB and could take a host or a path from the game or the web
+# UI. In each environment with the AWS Load Balancer Controller, the one class of that controller is the class the
+# services' Ingresses name, and it links IngressClassParams that admit only the namespace Argo CD deploys the
+# services into (by kubernetes.io/metadata.name, which the API server sets to the name), and that put every Ingress of
+# the class in the group the services' Ingresses name. The chart sends the class and its parameters as one List.
+app_ns="$(yq '.spec.template.spec.destination.namespace' "$root/deploy/argocd/apps/services.yaml")"
+lbc_envs=0
+for f in "$envs"/*/platform/aws-load-balancer-controller.yaml; do
+  [ -e "$f" ] || continue
+  env="$(basename "$(dirname "$(dirname "$f")")")"
+  lbc_envs=$((lbc_envs + 1))
+  out="$tmp/addon_${env}_$(yq '.addon' "$f").yaml"
+  classes="$tmp/ingressclasses_$env.yaml"
+  yq e 'select(.kind == "List") | .items[] | split_doc' "$out" >"$classes" 2>/dev/null # with "---" between them
+  assert "$env/aws-load-balancer-controller: its IngressClass and IngressClassParams pass kubeconform" \
+    kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
+    -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$classes"
+  # The class and group the environment's Ingresses name: one each, or the checks below would compare nothing.
+  ingresses="$(for id in "${renders[@]}"; do
+    [ "${id%%/*}" = "$env" ] || continue
+    yq ea -o=json -I0 'select(.kind == "Ingress") | {"class": .spec.ingressClassName, "group": .metadata.annotations["alb.ingress.kubernetes.io/group.name"]}' "$tmp/${env}_${id#*/}.yaml"
+  done | jq -s -c 'map(select(has("class")))')"
+  class="$(jq -r '[.[].class] | unique | if length == 1 then .[0] else "" end' <<<"$ingresses")"
+  group="$(jq -r '[.[].group] | unique | if length == 1 then (.[0] // "") else "" end' <<<"$ingresses")"
+  assert "$env: its Ingresses name one class (${class:-not one}) and one group (${group:-not one})" test -n "$class" -a -n "$group"
+  # Every IngressClass of the controller anywhere in the environment's add-ons: only this one, or another class
+  # would reach the same ALB without the parameters.
+  alb_classes="$(yq ea -N '(select(.kind == "List") | .items[]), select(.kind != "List") | select(.kind == "IngressClass" and .spec.controller == "ingress.k8s.aws/alb") | .metadata.name' \
+    "$tmp/addon_${env}_"*.yaml "$tmp/folder_${env}_"*.yaml 2>/dev/null | sort | tr '\n' ' ')"
+  assert "$env: one IngressClass for the ALB controller, the one its Ingresses name (found: ${alb_classes:-none})" test "$alb_classes" = "$class "
+  params="$(yq e -N -o=json -I0 "select(.kind == \"IngressClass\" and .metadata.name == \"$class\") | .spec.parameters // {}" "$classes")"
+  [ -n "$params" ] || params="{}"
+  assert "$env: IngressClass $class links its IngressClassParams" \
+    test "$(jq -c '{apiGroup, kind, scope}' <<<"$params")" = '{"apiGroup":"elbv2.k8s.aws","kind":"IngressClassParams","scope":null}'
+  pname="$(jq -r '.name // ""' <<<"$params")"
+  spec="$(yq e -N -o=json -I0 "select(.kind == \"IngressClassParams\" and .metadata.name == \"$pname\") | .spec // {}" "$classes")"
+  [ -n "$spec" ] || spec="{}"
+  assert "$env: IngressClassParams ${pname:-?} admits Ingresses only in namespace $app_ns, by its name label" \
+    test "$(jq -c '.namespaceSelector' <<<"$spec")" = "{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$app_ns\"}}"
+  assert "$env: IngressClassParams ${pname:-?} puts every Ingress of the class in group ${group:-?}" \
+    test "$(jq -r '.group.name // ""' <<<"$spec")" = "$group"
+done
+assert "an environment binds the ALB's class to the app namespace (environments with the controller: $lbc_envs)" test "$lbc_envs" -ge 1
 # Kyverno's admission controller, now that two policies fail closed (ADR 0162): three replicas, Kyverno's minimum for
 # a highly available admission controller; a PodDisruptionBudget on them that keeps one serving through a drain and
 # never holds up one that isn't ready; no webhook forced to fail open over the policies' own choice; and its own

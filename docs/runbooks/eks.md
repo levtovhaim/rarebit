@@ -195,6 +195,22 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```
 
   Without a domain, the link is the ALB's own address over plain HTTP: resume tokens and answers travel unencrypted, so share it only for testing.
+- **The ALB belongs to the app namespace** (ADR 0171). Each line, then what it must show:
+
+  ```bash
+  kubectl get ingressclass alb -o jsonpath='{.spec.parameters.kind}/{.spec.parameters.name}{"\n"}'   # IngressClassParams/alb
+  kubectl get ingressclassparams alb -o jsonpath='{.spec.namespaceSelector.matchLabels}{" "}{.spec.group.name}{"\n"}'   # {"kubernetes.io/metadata.name":"rarebit"} rarebit
+  kubectl -n rarebit get ingress                                     # game and web, each with the ALB's address
+  ```
+
+  An Ingress of class `alb` in another namespace is admitted (the controller's webhook doesn't check the namespace), but never reaches the ALB: the controller skips it, with no event, and keeps reconciling the game's and the web UI's. To see it once (writes in prod: a person runs them, rule 2), create one in `default`, then delete it:
+
+  ```bash
+  kubectl -n default create ingress group-probe --class=alb --rule='/probe=web:8080' --annotation=alb.ingress.kubernetes.io/group.name=rarebit
+  kubectl -n default get ingress group-probe          # no ADDRESS, a minute later too
+  kubectl -n rarebit get ingress                      # game and web keep the ALB's address
+  kubectl -n default delete ingress group-probe
+  ```
 - **The nightly trigger** (ADR 0118): `kubectl -n teardown-trigger get externalsecret teardown-trigger-app` shows `SecretSynced` (or `SecretDeleted` before the trigger is set up), and `kubectl -n teardown-trigger get cronjob` shows `teardown-trigger` (not suspended) and `teardown-trigger-check` (suspended). To prove the App works without taking prod down, run the check (a write in prod: a person runs it, rule 2):
 
   ```bash
