@@ -172,8 +172,12 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```bash
   kubectl get nodes -o wide                    # KERNEL-VERSION 5.10 or later on every node
   kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'   # aws-node aws-eks-nodeagent
-  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Loki's, Alloy's and the teardown trigger's
+  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Loki's, Alloy's, the teardown trigger's, and the app namespace's thirteen (ADR 0174)
   kubectl get policyendpoints -A               # one or more per NetworkPolicy: the policies reached the nodes
+  # The app namespace's own paths (ADR 0174), from the caller's pod: the game reaches Redis and the validator by their Services
+  kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://validator:8080/readyz',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # 200
+  kubectl -n rarebit get pods                  # game, validator, web, redis, canary and rarebit-pg-1 Ready; validator-migrate Completed
+  kubectl -n rarebit get backups              # today's base backup completed: Postgres reached S3 through Pod Identity's agent
   # A pod no policy admits, refused (the request times out; before enforcement it printed 200):
   kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://kube-prometheus-stack-alertmanager.monitoring:9093/-/ready',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # TimeoutError
   # Grafana's pod, admitted (from its dashboard sidecar: Grafana's own image has no shell or HTTP tool, and the policy admits the pod):
@@ -186,7 +190,7 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   kubectl -n argocd get applications                       # every one Synced and Healthy
   ```
 
-  And the bots' game through the ALB (above) is `ok`: the game, the validator, Redis, Postgres and the ALB's health checks have no policy, so nothing changed for them. If a check fails, the add-on's node agent logs why: `kubectl -n kube-system logs ds/aws-node -c aws-eks-nodeagent`. To turn enforcement off again: `enableNetworkPolicy = "false"` in `infra/modules/eks`, then apply `prod/eks` (rule 2).
+  And the bots' game through the ALB (above) is `ok`, and the ALB's targets are healthy: the ALB reaches the game and the web UI from the two public subnets, the paths the app namespace's policies allow. A pod no path names, refused: runbook `network-policies.md` → Verify (its `kubectl run` is a write in `rarebit`: rule 2). If a check fails, the add-on's node agent logs why: `kubectl -n kube-system logs ds/aws-node -c aws-eks-nodeagent`. To turn enforcement off again: `enableNetworkPolicy = "false"` in `infra/modules/eks`, then apply `prod/eks` (rule 2).
 - **The link:** with a domain, `https://<domain>` (ADR 0125). `env.sh up` already checked the page, the redirect from HTTP and the HSTS header; by hand:
 
   ```bash
