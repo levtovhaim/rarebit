@@ -1,3 +1,3 @@
-# Promoted by CI (ci/promote.sh, ADR 0084): ingest, built from 7c6f98b4312a934c0fc5183412712f2c57c1bf5f.
+# Promoted by CI (ci/promote.sh, ADR 0084): ingest, built from d1ef87ee74a94421b86a33503ddac7d31eac8bbf.
 image:
-  tag: main-7c6f98b@sha256:66d30b9b99bde9dfe7f375689a8b2b180ac40e3732aedd0f5617fffb628e5f33
+  tag: main-d1ef87e@sha256:a9487578419cb0fe54e6ea54f12c90d68b1e2f922c479d168f4d6066c050b5ef
