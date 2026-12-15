@@ -40,6 +40,7 @@ How the platform watches the game, tells someone, and follows the players.
 | Slow answers burn the budget | a page for a fast burn, a ticket for a slow one | [answer SLO](../runbooks/answer-ack-slo.md#gameanswerackbudgetburn) |
 | No game pod is ready | a page; refused connections and Redis errors are tickets | [game: alerts](../runbooks/game.md#alerts) |
 | The validator is unready or a migrate fails | a page | [validator: alerts](../runbooks/validator.md#alerts) |
+| Ingest falls behind, stops, or drops answers | tickets; games play on, and the stream holds about the last 100,000 answers for ingest to catch up on | [ingest: what it means](../runbooks/ingest.md#what-it-means) |
 | Rounds don't finish correctly | the canary's games fail: a page after two in a row, or after 20 minutes without a passed game | [canary](../runbooks/canary.md#gamecanaryfailing) |
 | KEDA can't read its metric | the pod count holds; it never drops | [autoscaling: fallback](../runbooks/autoscaling.md#kedascaledobjectfallback) |
 | KEDA's metrics API is down | the HPA holds; deleted namespaces stay `Terminating` | [autoscaling: API down](../runbooks/autoscaling.md#kubeaggregatedapidown) |

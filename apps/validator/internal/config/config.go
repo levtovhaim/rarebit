@@ -27,6 +27,7 @@ type Config struct {
 	DataDir           string        // VALIDATOR_DATA_DIR, "/data" (migrate only)
 	MigrateDBWait     time.Duration // VALIDATOR_MIGRATE_DB_WAIT, 10m (0-30m): migrate waits this long for its database
 	ReaderRole        string        // VALIDATOR_READER_ROLE, "" (migrate only): the role serve connects as, which migrate grants read access; "" grants nothing
+	IngestRole        string        // VALIDATOR_INGEST_ROLE, "" (migrate only): the role the ingest service connects as, which migrate grants inserts into ingest.answers (ADR 0177); "" grants nothing
 	MaxAnswerRunes    int           // VALIDATOR_MAX_ANSWER_RUNES, 64 (1-256)
 	FuzzyCandidates   int           // VALIDATOR_FUZZY_CANDIDATES, 500 (1-5000)
 	DBMaxConns        int32         // DB_MAX_CONNS, 10 (1-100)
@@ -58,6 +59,14 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.ReaderRole != "" && !roleName.MatchString(c.ReaderRole) {
 		// An unquoted Postgres name, as CloudNativePG's roles are: no quoting rules to get wrong in a GRANT.
 		errs = append(errs, fmt.Errorf("VALIDATOR_READER_ROLE %q: want a lowercase Postgres role name (a-z, 0-9, _; at most 63)", c.ReaderRole))
+	}
+	c.IngestRole = getenv("VALIDATOR_INGEST_ROLE")
+	if c.IngestRole != "" && !roleName.MatchString(c.IngestRole) {
+		errs = append(errs, fmt.Errorf("VALIDATOR_INGEST_ROLE %q: want a lowercase Postgres role name (a-z, 0-9, _; at most 63)", c.IngestRole))
+	}
+	if c.IngestRole != "" && c.IngestRole == c.ReaderRole {
+		// One login for both would let the role that serves player input write, or ingest read the word lists.
+		errs = append(errs, fmt.Errorf("VALIDATOR_INGEST_ROLE and VALIDATOR_READER_ROLE are both %q: each service needs a role of its own", c.IngestRole))
 	}
 	c.MaxAnswerRunes = intIn(getenv, "VALIDATOR_MAX_ANSWER_RUNES", 64, 1, 256, &errs)
 	c.FuzzyCandidates = intIn(getenv, "VALIDATOR_FUZZY_CANDIDATES", 500, 1, 5000, &errs)

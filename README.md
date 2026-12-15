@@ -121,7 +121,7 @@ The second writes a Go HTTP service with the runtime contract, its image and tes
 
 | Path | What |
 |---|---|
-| `apps/` | the game server, the validator, the web UI and the bots |
+| `apps/` | the game server, the validator, the web UI, the bots and the ingest worker that stores answers for rarity |
 | `native/` | the C++ Hebrew normalization library and `rarebit-cli` |
 | `data/` | word lists and categories, changed only by pull request |
 | `infra/` | Terraform modules and the Terragrunt live layer |

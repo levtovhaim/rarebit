@@ -102,7 +102,7 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const entries = (await redis.xRange("rb:answers", "-", "+")) ?? [];
     expect(entries).toHaveLength(4);
     expect(entries[0]?.message).toMatchObject({ room: created.roomCode, round: "1", category: "country", letter: "א" });
-    expect(Object.keys(entries[0]!.message)).toEqual(["answer_id", "room", "room_type", "round", "category", "letter", "player", "answer", "verdict", "points", "at"]);
+    expect(Object.keys(entries[0]!.message)).toEqual(["answer_id", "room", "room_type", "round", "category", "letter", "player", "answer", "verdict", "points", "at", "key"]);
     expect(entries.map((e) => e.message.answer_id).sort()).toEqual(
       [1, 2].flatMap((round) => [created.playerId, joined.playerId].map((id) => `${created.roomCode}:${round}:${id}`)).sort(),
     );

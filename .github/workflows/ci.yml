@@ -324,6 +324,20 @@ jobs:
       runner-labels: ${{ needs.runners.outputs.labels }}
       os: ${{ matrix.os }}
 
+  ingest:
+    needs: [runners, changes]
+    if: contains(fromJSON(needs.changes.outputs.checks), 'ingest')
+    uses: ./.github/workflows/_make.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner-labels: ${{ needs.runners.outputs.labels }}
+      class: light
+      tools: go
+      # Made by plat new-service (ADR 0102): the tests, then the image's contract, run as Kubernetes runs it.
+      # ingest-integration: a throwaway Redis and Postgres, the validator's migrations applied (ADR 0177).
+      targets: ingest ingest-integration ingest-image-smoke
+
   # plat new-service adds each new service's check above this line (ADR 0102).
 
   # Each changed service's image: built, scanned, and pushed to ECR (ADR 0061). Not a check in
@@ -457,7 +471,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, validator, game, web, bots, e2e, e2e-fake, images, preview, promote]
+    needs: [runners, changes, gate-tests, lint, infra, plan, deploy, cli, native, validator, game, web, bots, e2e, e2e-fake, ingest, images, preview, promote]
     # always(), not !cancelled(): GitHub counts a skipped required check as passed, so ci-ok must run,
     # and fail, when the run is cancelled or a job it waits for failed.
     if: always()
