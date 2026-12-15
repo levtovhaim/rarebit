@@ -75,15 +75,18 @@ spec:
             number: '{{ .number }}'
             origin: '{{ or (index .metadata.annotations "rarebit/preview-origin") (fail "the cluster Secret has no rarebit/preview-origin annotation") | replace "*" (printf "pr-%v" .number) }}'
             ingressClassName: '{{ or (index .metadata.annotations "rarebit/preview-ingress-class") (fail "the cluster Secret has no rarebit/preview-ingress-class annotation") }}'
-      # Redis's password and the validator role's login are random at each render
-      # (deploy/preview/templates/redis-secret.yaml, validator-secret.yaml): the ones made when each Secret was
-      # created stay.
+      # Redis's password and the validator's and ingest's role logins are random at each render
+      # (deploy/preview/templates/redis-secret.yaml, validator-secret.yaml, ingest-secret.yaml): the ones made
+      # when each Secret was created stay.
       ignoreDifferences:
         - kind: Secret
           name: redis
           jsonPointers: [/data]
         - kind: Secret
           name: rarebit-pg-validator
+          jsonPointers: [/data]
+        - kind: Secret
+          name: rarebit-pg-ingest
           jsonPointers: [/data]
       syncPolicy:
         automated:
@@ -182,8 +185,14 @@ spec:
     {{- $origin := or (index .metadata.annotations "rarebit/preview-origin") (fail "the cluster Secret has no rarebit/preview-origin annotation") | replace "*" (printf "pr-%s" $n) }}
     spec:
       sources:
-      {{- range $svc := list "validator" "validator-migrate" "game" "web" "redis" }}
+      {{- range $svc := list "validator" "validator-migrate" "game" "web" "redis" "ingest" }}
       {{- $image := trimSuffix "-migrate" $svc }}
+      {{- /* A service the state's images leave out is newer than the pull request's commit, whose values
+        files don't have it yet: the preview runs without it, rather than failing whole (ADR 0168). */}}
+      {{- $images := dig "preview" "images" "" $ }}
+      {{- $absent := false }}
+      {{- if and (ne $svc "redis") (kindIs "map" $images) }}{{ if not (hasKey $images $image) }}{{ $absent = true }}{{ end }}{{ end }}
+      {{- if not $absent }}
       {{- $tag := dig "preview" "images" $image "" $ | toString }}
       {{- if not (regexMatch (printf "^pr-%s-%s@sha256:[0-9a-f]{64}$" $n (trunc 7 $sha)) $tag) }}{{ $tag = "invalid" }}{{ end }}
       {{- $values := dict "global" (dict "registry" $registry) }}
@@ -198,6 +207,7 @@ spec:
               - {{ printf "$values/deploy/apps/%s/values.yaml" $svc | toJson }}
               - {{ printf "$values/deploy/envs/preview/%s/values.yaml" $svc | toJson }}
             valuesObject: {{ $values | toJson }}
+      {{- end }}
       {{- end }}
         - repoURL: https://github.com/levtovhaim/rarebit.git
           targetRevision: {{ $sha | toJson }}

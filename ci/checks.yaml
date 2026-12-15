@@ -73,6 +73,7 @@ checks:
   game:
     - apps/game/
     - data/categories/ # a filter test checks that no list word is blocked
+    - apps/ingest/testdata/answer-event.json # a test checks the answer events against ingest's sample (ADR 0169)
   web:
     - apps/web/
     - apps/game/README.md # a web test checks every error code listed there has its UI text
@@ -98,3 +99,7 @@ checks:
     - tests/fake-game/
     - apps/web/ # the fake serves the built UI
     - data/categories/ # the fake checks answers against the word lists, and the tests answer from them
+  ingest:
+    - apps/ingest/ # made by plat new-service (ADR 0102)
+    # The integration tests apply the validator's migrations, which own the answers' table (ADR 0177)
+    - apps/validator/internal/migrate/migrations/

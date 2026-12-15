@@ -215,6 +215,34 @@ validator-image-smoke: validator-image ## Run the image non-root and read-only a
 # The services plat new-service made (ADR 0102): <name>, <name>-image and <name>-image-smoke for each, written
 # here, where the Makefile's code owners review them, never in a file under apps/.
 
+# ingest, made by plat new-service (ADR 0102)
+.PHONY: ingest ingest-integration ingest-image ingest-image-smoke
+INGEST_IMAGE ?= rarebit-ingest:dev
+
+ingest: ## Vet, test (race detector) and build apps/ingest into apps/ingest/build/
+	cd apps/ingest && go vet ./... && go vet -tags integration ./... && go test -race ./... && go build -o build/ingest .
+
+# The tables come from the validator's migrations (ADR 0177): the tests apply them from apps/validator.
+ingest-integration: ## Run ingest against a throwaway Redis and Postgres: the game's events in, rows out, kills, redeliveries (Docker)
+	. apps/validator/test/pg.sh; \
+	pg="rarebit-ingest-it-pg-$$$$"; redis="rarebit-ingest-it-redis-$$$$"; \
+	trap 'docker rm -fv "$$pg" "$$redis" >/dev/null 2>&1' EXIT; \
+	docker run -d --name "$$redis" -p 127.0.0.1::6379 $(REDIS_IMAGE) >/dev/null; \
+	pg_start "$$pg" $(POSTGRES_IMAGE); \
+	for _ in $$(seq 30); do docker exec "$$redis" redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done; \
+	redis_port="$$(docker port "$$redis" 6379/tcp | head -n1 | sed 's/.*://')"; \
+	cd apps/ingest && RAREBIT_REQUIRE_INTEGRATION=1 \
+		INGEST_TEST_DATABASE_URL="postgres://postgres:$$PG_PASSWORD@127.0.0.1:$$(pg_port "$$pg")/postgres?sslmode=disable" \
+		INGEST_TEST_REDIS_URL="redis://127.0.0.1:$$redis_port" \
+		go test -race -tags integration -count=1 ./...
+
+ingest-image: ## Build the ingest image (apps/ingest/Dockerfile; the context is the repo root)
+	$(IMAGE_SHA); \
+	docker build -f apps/ingest/Dockerfile --build-arg GIT_SHA="$$sha" -t "$(INGEST_IMAGE)" .
+
+ingest-image-smoke: ingest-image ## Run the ingest image non-root and read-only: the contract, the endpoints, the drain
+	bash apps/ingest/test/image-smoke.sh "$(INGEST_IMAGE)"
+
 # plat new-service adds each new service's targets above this line (ADR 0102).
 
 COMPOSE := docker compose -f compose/compose.yaml

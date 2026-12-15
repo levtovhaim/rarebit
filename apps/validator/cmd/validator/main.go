@@ -167,9 +167,12 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 		_ = conn.Close(closeCtx)
 	}()
 
-	if cfg.ReaderRole != "" {
-		err := migrate.WaitForRole(ctx, conn, cfg.ReaderRole, roleWait, func(next time.Duration) {
-			log.Warn("the reader role doesn't exist yet; trying again", "role", cfg.ReaderRole, "in", next.String())
+	for _, role := range []string{cfg.ReaderRole, cfg.IngestRole} {
+		if role == "" {
+			continue
+		}
+		err := migrate.WaitForRole(ctx, conn, role, roleWait, func(next time.Duration) {
+			log.Warn("a role migrate grants doesn't exist yet; trying again", "role", role, "in", next.String())
 		})
 		if err != nil {
 			return err
@@ -199,7 +202,22 @@ func runMigrate(ctx context.Context, cfg config.Config, log *slog.Logger) error 
 	if err != nil {
 		return fmt.Errorf("load the word lists: %w", err)
 	}
+	// The role the ingest service connects as inserts answers and nothing else (ADR 0177). After the word lists,
+	// so a problem with it never holds up a content release; it still fails the run, loudly.
+	if cfg.IngestRole != "" {
+		if err := migrate.GrantWriter(ctx, conn, cfg.IngestRole); err != nil {
+			return fmt.Errorf("grant the ingest role: %w", err)
+		}
+	}
+	// The answers' monthly partitions, after the word lists and never fatal: ingest keeps them too, at start and
+	// every hour, so a partition step that fails here (its lock held too long, say) never holds up a content
+	// release.
+	parts, err := migrate.MaintainPartitions(ctx, conn)
+	if err != nil {
+		log.Warn("keeping the answers' partitions failed; ingest keeps them too", "err", err)
+	}
 	log.Info("migrate done", "migrations_applied", applied, "content_changed", load.Changed, "reader_role", cfg.ReaderRole,
+		"ingest_role", cfg.IngestRole, "answer_partitions_created", parts.Created, "answer_partitions_dropped", parts.Dropped,
 		"key_version", content.ThisBuild().Key(), "key_sets_pruned", load.Pruned,
 		"categories", len(set.Categories), "words", set.Words, "content_sha256", set.SHA256)
 	return nil

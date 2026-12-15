@@ -363,7 +363,7 @@ spec:
     - group: postgresql.cnpg.io
       kind: ScheduledBackup # prod (ADR 0073)
     - group: ""
-      kind: Secret # rarebit-pg-validator, the read-only role's login (ADR 0155)
+      kind: Secret # rarebit-pg-validator and rarebit-pg-ingest, the two roles' logins (ADRs 0155, 0177)
     - group: external-secrets.io
       kind: ExternalSecret # prod (ADR 0071)
 ---

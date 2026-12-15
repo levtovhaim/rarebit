@@ -192,7 +192,7 @@ func TestWaitForRole(t *testing.T) {
 	t.Run("never there: fails once the next look would pass the wait", func(t *testing.T) {
 		f := &fakeRoles{}
 		err := WaitForRole(context.Background(), f, "validator", 0, func(time.Duration) { t.Error("onRetry called past the deadline") })
-		if err == nil || !strings.Contains(err.Error(), `the reader role "validator" doesn't exist after 0s`) || f.looks != 1 {
+		if err == nil || !strings.Contains(err.Error(), `the role "validator" doesn't exist after 0s`) || f.looks != 1 {
 			t.Errorf("WaitForRole = %v after %d looks; want the timeout after 1", err, f.looks)
 		}
 	})

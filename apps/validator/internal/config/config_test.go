@@ -43,6 +43,10 @@ func TestLoadRejects(t *testing.T) {
 		{"reader role in capitals", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": "Validator"}, "lowercase Postgres role name"},
 		{"reader role starting with a digit", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": "1reader"}, "VALIDATOR_READER_ROLE"},
 		{"reader role too long", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": strings.Repeat("r", 64)}, "at most 63"},
+		{"ingest role with a quote", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_INGEST_ROLE": `ingest"; DROP SCHEMA ingest; --`}, "VALIDATOR_INGEST_ROLE"},
+		{"ingest role in capitals", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_INGEST_ROLE": "Ingest"}, "lowercase Postgres role name"},
+		// One role for both services would let serve write, or ingest read the word lists.
+		{"ingest role is the reader role", map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": "app_user", "VALIDATOR_INGEST_ROLE": "app_user"}, "a role of its own"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -59,6 +63,15 @@ func TestLoadReaderRole(t *testing.T) {
 		c, err := Load(env(map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": role}))
 		if err != nil || c.ReaderRole != role {
 			t.Errorf("VALIDATOR_READER_ROLE %q: got %q, %v", role, c.ReaderRole, err)
+		}
+	}
+}
+
+func TestLoadIngestRole(t *testing.T) {
+	for _, role := range []string{"", "ingest", "_writer", strings.Repeat("w", 63)} {
+		c, err := Load(env(map[string]string{"DATABASE_URL": "postgres://x", "VALIDATOR_READER_ROLE": "validator", "VALIDATOR_INGEST_ROLE": role}))
+		if err != nil || c.IngestRole != role {
+			t.Errorf("VALIDATOR_INGEST_ROLE %q: got %q, %v", role, c.IngestRole, err)
 		}
 	}
 }

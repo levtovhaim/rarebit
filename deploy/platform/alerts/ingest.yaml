@@ -1,0 +1,67 @@
+# The ingest worker's alerts (docs/runbooks/ingest.md, ADR 0168): it moves the game's answers from the Redis stream
+# to Postgres, and these fire when it falls behind, drops answers it can never store, or isn't running at all. All
+# tickets, not pages: players never see ingest, but the stream lives in a Redis that keeps nothing on disk, so
+# answers ingest hasn't stored are lost at the next teardown or Redis restart. Each alert's runbook_url names its
+# section of the runbook, and deploy/test/alerts.sh checks that the section exists and that each alert both fires
+# and stays quiet in a unit test (deploy/test/alerts/ingest.test.yaml).
+#
+# None fires while the environment is being taken down: env.sh down first scales Argo CD's application controller to
+# 0, then deletes the services, ingest and Redis among them (as canary.yaml explains).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ingest
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: rarebit
+  annotations:
+    # Its kind comes from kube-prometheus-stack's CRDs: a first sync before they exist skips it, then retries.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    - name: ingest
+      rules:
+        # More than 1000 answers not yet read, or read and not acknowledged, for 15 minutes: ingest can't keep up,
+        # or can't store (Postgres down or refusing its role, a batch failing over and over). A game writes a few
+        # answers a second at most, so 1000 is minutes of answers, and 15 minutes is longer than any rollout.
+        - alert: IngestBehind
+          expr: |
+            (max by (namespace) (ingest_stream_lag_entries) > 1000
+              or max by (namespace) (ingest_stream_pending_entries) > 1000)
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Ingest in {{ $labels.namespace }} is {{ $value }} answers behind the game's stream."
+            description: "Answers wait in the Redis stream, unread or unacknowledged, for more than 15 minutes. Redis keeps nothing on disk: what ingest hasn't stored by the next teardown or Redis restart is lost."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestbehind
+        # Answers acknowledged without a row: malformed, outside the partitions' window, refused by Postgres, or
+        # trimmed from the stream before ingest read them. Each is gone for good, so any of them is worth a look: the
+        # game and the table disagree, the partitions aren't kept, or ingest fell 100,000 answers behind.
+        - alert: IngestDroppingAnswers
+          expr: |
+            sum by (namespace) (increase(ingest_entries_total{result=~"malformed|out_of_window|rejected|gone"}[30m])) > 0
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Ingest in {{ $labels.namespace }} dropped answers without storing them: {{ printf "%.0f" $value }} in 30 minutes.'
+            description: "Answer events were acknowledged without a row: ingest_entries_total by result says which kind (malformed, out_of_window, rejected, gone), and ingest's warning lines name the field or the constraint."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestdroppinganswers
+        # Prometheus hasn't scraped an ingest pod for 30 minutes: none is running or ready to be scraped, so nothing
+        # reads the stream and the two alerts above can't fire. absent() of a comparison keeps no labels, so the
+        # namespace is the rule's own (Alertmanager routes by it).
+        - alert: IngestDown
+          expr: |
+            absent(up{job="ingest", namespace="rarebit"} == 1)
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 30m
+          labels:
+            severity: warning
+            namespace: rarebit
+          annotations:
+            summary: "Prometheus hasn't scraped ingest for 30 minutes: nothing stores the game's answers."
+            description: "No successful scrape of ingest in namespace rarebit: its pods aren't running, its /metrics doesn't answer, or its ServiceMonitor is gone. Answers pile up in the Redis stream until it's back, and are lost at the next teardown."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestdown

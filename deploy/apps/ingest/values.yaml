@@ -1,0 +1,49 @@
+# ingest, made by plat new-service (ADR 0102): Reads the game's scored answers from the Redis stream and stores them in Postgres, with no room, player or address, for the rarity job.
+# Its settings are in apps/ingest/README.md (→ Settings the deployment must get right). DATABASE_URL is the
+# environment's (deploy/envs/<env>/ingest/values.yaml, extraEnv): a secretKeyRef to the role ingest's login,
+# rarebit-pg-ingest, which may only add answers (ADR 0177), never a value (the schema refuses one).
+owner: "haimlevtov" # catalog/ingest.yaml
+tier: "3"
+image:
+  repository: rarebit/ingest
+# Two consumers in one group: either can stop (a rollout, a node drain) while the other reads, and one takes over
+# what the other left unacked after CLAIM_IDLE (ADR 0178).
+replicas: 2
+port: 8080
+env:
+  # The game's Redis, as the game reaches it (deploy/apps/game/values.yaml): its password from the Secret redis,
+  # which REDIS_URL takes through $(REDIS_PASSWORD), so it's never written in values.
+  - name: REDIS_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: redis
+        key: password
+  - name: REDIS_URL
+    value: redis://:$(REDIS_PASSWORD)@redis:6379
+  # Go's heap target below the container's 64Mi limit, so it collects garbage before the kernel kills it
+  - name: GOMEMLIMIT
+    value: 48MiB
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 64Mi
+
+probes:
+  type: http
+  readiness:
+    path: /readyz        # 503 while draining, or while Redis or Postgres can't be used (or migrate hasn't granted)
+    timeoutSeconds: 2    # its checks take up to 0.8 s; Kubernetes' default of 1 s leaves no margin
+    periodSeconds: 5
+    failureThreshold: 3  # one slow check doesn't take a pod out
+  liveness:
+    path: /healthz       # the process answers: never a dependency's check
+    timeoutSeconds: 2
+    periodSeconds: 10
+    failureThreshold: 3
+lifecycle:
+  preStopSleepSeconds: 0 # DRAIN_DELAY (5 s) keeps it serving while the Service drops the pod: not both
+# > 0 preStop + 5 drain + 20 shutdown + 3 = 28, with a 2 s margin. The consumer's own drain (a read in flight, the
+# batch in hand stored and acked, leaving the group: 21 s at most) runs inside the drain and shutdown.
+terminationGracePeriodSeconds: 30
