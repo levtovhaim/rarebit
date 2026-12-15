@@ -12,6 +12,13 @@
 features:
   forceFailurePolicyIgnore:
     enabled: false
+  # PolicyExceptions (ADR 0165). Admission never applies one: enabled is false, the chart's default, written here
+  # so it stays. The reports controller's background scan applies them whatever that flag says, from every
+  # namespace unless one is named, so a PolicyException written anywhere could hide a pod from the PolicyReports.
+  # Named: Kyverno's own namespace, which no app or preview writes (of Argo CD's projects, platform and policies).
+  policyExceptions:
+    enabled: false
+    namespace: kyverno
 
 # Off: Helm hooks that run extra images at install, upgrade and uninstall. Argo CD owns upgrades, and a
 # kind cluster is deleted whole.
@@ -111,6 +118,10 @@ reportsController:
         # restrict-cluster-admin-bindings (ADR 0157)
         - apiGroups: [rbac.authorization.k8s.io]
           resources: [clusterrolebindings, rolebindings]
+        # the two image rules, which match the subresource kubectl debug writes (ADR 0165): the same Pod object the
+        # chart's roles already read, under the name Kyverno checks the rule's resources by
+        - apiGroups: [""]
+          resources: [pods/ephemeralcontainers]
   resources:
     requests:
       cpu: 20m

@@ -597,6 +597,14 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   assert "$env/kyverno: no webhook is forced to fail open (--forceFailurePolicyIgnore=false on the admission controller)" \
     yq ea -e "[$admission | .spec.template.spec.containers[] | select(.name == \"kyverno\") | .args[] |
       select(test(\"^--forceFailurePolicyIgnore\"))] | join(\" \") == \"--forceFailurePolicyIgnore=false\"" "$out"
+  # PolicyExceptions (ADR 0165): none at admission, and the background scan, which applies them whatever the first
+  # flag says, reads them from Kyverno's own namespace only. The chart passes both flags to these three controllers.
+  for ctl in admission background reports; do
+    assert "$env/kyverno: its $ctl controller runs with --enablePolicyException=false --exceptionNamespace=kyverno" \
+      yq ea -e "[select(.kind == \"Deployment\" and .metadata.name == \"kyverno-$ctl-controller\") | .spec.template.spec.containers[] |
+        .args[]? | select(test(\"^--(enablePolicyException|exceptionNamespace)\"))] |
+        join(\" \") == \"--enablePolicyException=false --exceptionNamespace=kyverno\"" "$out"
+  done
   assert "$env/kyverno: its webhooks leave out its own namespace and kube-system" \
     kyverno_excludes "$(yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "kyverno") | .data.webhooks' "$out")"
 done
@@ -929,7 +937,8 @@ assert "platform/policies: no call out of the object (http, resource, globalCont
 # Kyverno outage would skip it quietly; one that only audits fails open, so an outage never stops anything for a rule
 # that only reports. Each policy says which itself: Kyverno's default, Fail, would close the audits' webhooks too.
 # A denying policy matches pods in the app namespace and nothing else, so while Kyverno is down no other namespace's
-# pods wait for it: not Kyverno's own, not Argo CD's, not the operators'. The two image rules are the ones that deny.
+# pods wait for it: not Kyverno's own, not Argo CD's, not the operators'. It matches kubectl debug's way into a running
+# pod too, pods/ephemeralcontainers (ADR 0165). The two image rules are the ones that deny.
 # A ValidatingPolicy is alone in its file, so the checks below read every one: a second document would escape them.
 vpols=0 mismatched="" denying="" wide="" loose="" shared=""
 for f in "$policies"/*.yaml; do
@@ -945,7 +954,7 @@ for f in "$policies"/*.yaml; do
   yq -e '(.spec.matchConstraints.namespaceSelector | keys | join(",")) == "matchLabels" and
     (.spec.matchConstraints.namespaceSelector.matchLabels | to_entries | map(.key + "=" + .value) | join(",")) == "kubernetes.io/metadata.name=rarebit" and
     .spec.matchConstraints.objectSelector == null and
-    ([.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + "/" + (.resources | join(","))] | unique | join(" ")) == "/pods"' \
+    ([.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + "/" + (.resources | sort | join(","))] | unique | join(" ")) == "/pods,pods/ephemeralcontainers"' \
     "$f" >/dev/null 2>&1 || wide+="$(basename "$f" .yaml) "
   # Nothing else in its spec: each of these would switch the rule off at admission, or narrow it, without changing
   # the lines above (evaluation.admission.enabled false, a matchCondition, an excludeResourceRules, matchPolicy).
@@ -955,6 +964,7 @@ for f in "$policies"/*.yaml; do
     (.spec.matchConstraints.resourceRules | length) == 1 and
     (.spec.matchConstraints.resourceRules[0] | keys | sort | join(",")) == "apiGroups,apiVersions,operations,resources" and
     (.spec.matchConstraints.resourceRules[0].apiVersions | join(",")) == "v1" and
+    (.spec.matchConstraints.resourceRules[0].apiGroups | length) == 1 and
     (.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"' \
     "$f" >/dev/null 2>&1 || loose+="$(basename "$f" .yaml) "
 done
@@ -965,7 +975,8 @@ assert "platform/policies: a policy that denies has nothing in its spec that tur
   test -z "$loose"
 assert "platform/policies: the policies that deny are require-image-digest and restrict-image-registries (${denying:-none})" \
   test "$denying" = "require-image-digest restrict-image-registries "
-assert "platform/policies: a policy that denies matches pods in the app namespace only${wide:+ (not: $wide)}" test -z "$wide"
+assert "platform/policies: a policy that denies matches pods, and their ephemeral containers, in the app namespace only${wide:+ (not: $wide)}" \
+  test -z "$wide"
 # The evidence for those two (ADR 0162): every image a pod in the app namespace would run, in each environment with
 # the policies, passes both rules as the policies write them. That's each service as Argo CD renders it there (kind's
 # own images as its bootstrap names them, from its local registry, deploy/kind/kind.sh), Postgres's image, and the
