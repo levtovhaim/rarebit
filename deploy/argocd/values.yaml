@@ -135,18 +135,23 @@ controller:
     # The kinds Argo CD knows, which it gives Helm as .Capabilities, come from the events of a watch on CRDs. By
     # default it restarts each watch every 10 minutes, and drops the events it hasn't handled yet: on a new
     # cluster, every CRD still in the queue. The services then kept no ServiceMonitor and no ScaledObject for up
-    # to 12 hours, Synced and Healthy (ADR 0183). So: no such restart (a watch still resumes when its connection
+    # to 12 hours, Synced and Healthy (ADR 0183). So: no such timer (a watch still resumes when its connection
     # ends), and the whole cache, kinds included, read again every hour instead of every 12.
     - name: ARGOCD_CLUSTER_CACHE_WATCH_RESYNC_DURATION
       value: "0"
     - name: ARGOCD_CLUSTER_CACHE_RESYNC_DURATION
       value: 1h
+    # Go collects garbage by its heap's growth, not by the container's limit. While a new cluster's CRDs came in, the
+    # heap swung between about 400 and 970 MiB (kind, 2026-12-15), and at a 1 GiB limit the kernel had killed it the
+    # night before. About 80% of the limit below: from there Go collects before it grows. Change the two together.
+    - name: GOMEMLIMIT
+      value: 1228MiB
   resources:
     requests:
       cpu: 100m
       memory: 256Mi
     limits:
-      memory: 1Gi
+      memory: 1536Mi
 repoServer:
   resources:
     requests:

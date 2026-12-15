@@ -1,4 +1,4 @@
-# 0183. Argo CD never restarts its watches on a timer and reads the cluster's kinds again every hour, and an up waits for what the chart renders only for a kind it knows
+# 0183. Argo CD ends no single watch on a timer and reads the whole cluster again every hour, and an up waits for what the chart renders only for a kind it knows
 
 - **Status:** accepted
 - **Date:** 2026-12-15
@@ -16,10 +16,10 @@
 
 **Argo CD's controller** (`deploy/argocd/values.yaml`), on every cluster:
 
-- `ARGOCD_CLUSTER_CACHE_WATCH_RESYNC_DURATION=0`: no restart of a watch on a timer, so no queue is dropped by one. A watch whose connection ends still resumes from where it was.
+- `ARGOCD_CLUSTER_CACHE_WATCH_RESYNC_DURATION=0`: no timer on each watch, so none drops a queue. A watch whose connection ends still resumes from where it was.
 - `ARGOCD_CLUSTER_CACHE_RESYNC_DURATION=1h`: the whole cache, kinds included, is read again every hour instead of every 12. It bounds any kind missed another way (a watch that can't resume lists again, with the same gap).
 
-**An up ends only when each of those objects exists.** `platform/env.sh up` and `deploy/kind/kind.sh up` run `deploy/wait-add-on-kinds.sh`, which waits up to 10 minutes for each ServiceMonitor and ScaledObject the environment's values ask for, then fails, names what's missing and prints the remedy (restart the controller). The list is `ci/services.sh add-on-kinds <environment>`; the render test requires it to equal what the chart renders there, so a new service is in it without a step.
+**An up ends only when each of those objects exists.** `platform/env.sh up` and `deploy/kind/kind.sh up` run `deploy/wait-add-on-kinds.sh`, which waits up to 10 minutes for each ServiceMonitor and ScaledObject the environment's values ask for, then fails, names what's missing and prints the remedy (keep the controller's log, restart it). A cluster it can't read (an expired login, no route) is reported as that, not as missing objects. The list is `ci/services.sh add-on-kinds <environment>`; the render test requires it to equal what the chart renders there, so a new service is in it without a step.
 
 ## Alternatives considered
 
@@ -37,9 +37,11 @@
   - a new cluster's services are scraped, and the game scales, before its `up` says it's done;
   - the controller no longer lists every kind again every 10 minutes.
 - **Bad / risks:**
-  - the 10-minute list also corrected a cache that had drifted. That's now the hourly read's job, so a drift can last an hour;
+  - the 10-minute list also corrected a cache that had drifted, and recovered a watch the API server keeps refusing to resume. That's now the hourly read's job, so either can last an hour;
+  - the hourly read holds the controller's cache lock, so no Application is compared while it runs: FULLREAD;
+  - a game, validator or web pod that stops being scraped later still alerts nobody: only the canary and ingest have an alert for that;
   - an `up` that fails at this check leaves a running, billed environment that players can use: the message says what to run, and `up` again finishes it.
-- **Follow-ups:** when a release has the upstream fix, take the two settings out; the check stays.
+- **Follow-ups:** when a release has the upstream fix, take the two settings out; the check stays. An alert for any service that stops being scraped.
 
 ## How we'll know it was right
 

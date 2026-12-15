@@ -59,6 +59,7 @@ add_on_kinds() {
     [[ $svc =~ $name_re ]] || die "deploy/apps/$svc isn't a service name"
     layers=("$root/deploy/charts/service/values.yaml" "$f")
     [ ! -f "$root/deploy/envs/$env/$svc/values.yaml" ] || layers+=("$root/deploy/envs/$env/$svc/values.yaml")
+    # shellcheck disable=SC2016 # yq's own variable
     asks="$(yq ea -N '. as $layer ireduce ({}; . * $layer) |
       [.mode, .serviceMonitor.enabled, .autoscaling.enabled] | join(" ")' "${layers[@]}")"
     read -r mode monitor scaled <<<"$asks"

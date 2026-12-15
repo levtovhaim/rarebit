@@ -19,11 +19,13 @@ assert() { # assert <what> <command...>
 }
 
 mkdir "$tmp/bin"
-# kubectl: logs its arguments, and has the objects $tmp/have lists ("<kind> <name>" lines). Each sleep is one round
-# of the wait: it adds the next line of $tmp/later, if any.
+# kubectl: logs its arguments, and has the objects $tmp/have lists ("<kind> <name>" lines). It answers what's in
+# $tmp/error instead, when there's something, and fails. Each sleep is one round of the wait: it adds the next line of
+# $tmp/later, if any, and clears $tmp/error when $tmp/recovers exists.
 cat >"$tmp/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_DIR/log"
+[ ! -s "$STUB_DIR/error" ] || { cat "$STUB_DIR/error" >&2; exit 1; }
 grep -qxF "$6 $7" "$STUB_DIR/have" && { echo "$6/$7"; exit 0; }
 echo "Error from server (NotFound): $6 \"$7\" not found" >&2
 exit 1
@@ -31,6 +33,7 @@ STUB
 cat >"$tmp/bin/sleep" <<'STUB'
 #!/usr/bin/env bash
 echo "sleep $*" >>"$STUB_DIR/log"
+[ ! -e "$STUB_DIR/recovers" ] || : >"$STUB_DIR/error"
 [ -s "$STUB_DIR/later" ] || exit 0
 head -n1 "$STUB_DIR/later" >>"$STUB_DIR/have"
 sed -i 1d "$STUB_DIR/later"
@@ -42,6 +45,11 @@ run() { # run <arguments...>: the wait with the stubs; $out is what it printed, 
   rc=$?
 }
 
+: >"$tmp/error"
+# kubectl never waits on its own: every call is cut off, so the wait ends on time
+# shellcheck disable=SC2016 # the script's text, not expanded
+assert "every kubectl call has a time limit" \
+  test "$(grep -c '[^#]*kubectl --context "$ctx"' "$root/deploy/wait-add-on-kinds.sh")" = "$(grep -c 'timeout [0-9]* kubectl --context "$ctx"' "$root/deploy/wait-add-on-kinds.sh")"
 # Everything prod's values ask for, as "<kind> <service>"
 wanted="$(bash "$root/ci/services.sh" add-on-kinds prod | awk '{ print $2, $1 }')"
 assert "prod asks for the game's ServiceMonitor and ScaledObject" test "$(grep -c ' game$' <<<"$wanted")" = 2
@@ -71,8 +79,33 @@ grep -vx -e 'scaledobjects.keda.sh game' -e 'servicemonitors.monitoring.coreos.c
 run some-context prod 0
 assert "never there: exits 1 (rc $rc)" test "$rc" = 1
 assert "never there: names both, and only those ($out)" grep -qF 'still missing after 0 min: game (scaledobjects), web (servicemonitors)' <<<"$out"
-assert "never there: prints the restart, with the context" \
-  grep -qF 'kubectl --context some-context -n argocd rollout restart statefulset argocd-application-controller' <<<"$out"
+restart='kubectl --context some-context -n argocd rollout restart statefulset argocd-application-controller'
+logs='kubectl --context some-context -n argocd logs argocd-application-controller-0 > controller.log'
+assert "never there: keeps the log, then restarts, with the context" \
+  test "$(grep -nF "$logs" <<<"$out" | cut -d: -f1)" -lt "$(grep -nF "$restart" <<<"$out" | cut -d: -f1)"
+
+# The kind itself isn't there yet (its CRD isn't in): missing, like an object that isn't
+echo "error: the server doesn't have a resource type \"servicemonitors\"" >"$tmp/error"
+run some-context prod 0
+assert "no such kind: missing (rc $rc: $out)" test "$rc" = 1 -a -n "$(grep -F 'still missing' <<<"$out")"
+
+# A cluster it can't read says nothing about the objects: never "missing", and never the restart
+for e in 'error: You must be logged in to the server (Unauthorized)' \
+  'Unable to connect to the server: dial tcp 192.0.2.1:443: i/o timeout'; do
+  echo "$e" >"$tmp/error"
+  run some-context prod 0
+  assert "can't read ($e): exits 1 (rc $rc)" test "$rc" = 1
+  assert "can't read ($e): says so, with the answer ($out)" grep -qF "couldn't read the cluster after 0 min, so this says nothing about the services: $e" <<<"$out"
+  # shellcheck disable=SC2016 # expanded by the inner bash
+  assert "can't read ($e): nothing called missing, no restart" bash -c '! grep -qE "missing|rollout restart" <<<"$1"' _ "$out"
+  assert "can't read ($e): one read per round, not one per object" test "$(grep -c '^--context' "$tmp/log")" = 1
+done
+# It comes back: the wait goes on and passes
+printf '%s\n' "$wanted" >"$tmp/have"
+touch "$tmp/recovers"
+run some-context prod 1
+assert "a cluster that answers again: exits 0 (rc $rc: $out)" test "$rc" = 0
+rm -f "$tmp/recovers" "$tmp/error"
 
 # An environment it doesn't know, or one without the add-ons, is an error, never a pass
 run some-context nope 0
