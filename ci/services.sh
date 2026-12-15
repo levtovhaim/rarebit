@@ -7,6 +7,9 @@
 #                                        images (rarebit/<image>, no registry of its own): validator-migrate runs
 #                                        the validator's
 #   bash ci/services.sh preview-images   the images a preview runs: those of the deployed services
+#   bash ci/services.sh add-on-kinds <environment>
+#                                        "<service> <kind>" for each object the shared chart renders only once an
+#                                        add-on's CRDs are in: a ServiceMonitor, a ScaledObject (ADRs 0055, 0101)
 #
 # One per line, sorted. Run it from anywhere in the repository; needs mikefarah yq v4.
 set -euo pipefail
@@ -46,7 +49,29 @@ deployed() {
   done | sort
 }
 
-[ $# -eq 1 ] || die "usage: bash ci/services.sh images | deployed | preview-images"
+# The values as Argo CD layers them (deploy/argocd/apps/services.yaml): the chart's defaults, the service's, the
+# environment's. The render test checks this list against what the chart renders (deploy/test/render.sh).
+add_on_kinds() {
+  local env=$1 f svc layers asks mode monitor scaled
+  [[ $env =~ $name_re && -d "$root/deploy/envs/$env" ]] || die "no environment '$env' in deploy/envs"
+  for f in "$root"/deploy/apps/*/values.yaml; do
+    svc="$(basename "$(dirname "$f")")"
+    [[ $svc =~ $name_re ]] || die "deploy/apps/$svc isn't a service name"
+    layers=("$root/deploy/charts/service/values.yaml" "$f")
+    [ ! -f "$root/deploy/envs/$env/$svc/values.yaml" ] || layers+=("$root/deploy/envs/$env/$svc/values.yaml")
+    asks="$(yq ea -N '. as $layer ireduce ({}; . * $layer) |
+      [.mode, .serviceMonitor.enabled, .autoscaling.enabled] | join(" ")' "${layers[@]}")"
+    read -r mode monitor scaled <<<"$asks"
+    [[ $mode =~ ^[a-z]+$ && $monitor =~ ^(true|false)$ && $scaled =~ ^(true|false)$ ]] ||
+      die "deploy/apps/$svc in $env: can't read mode, serviceMonitor.enabled and autoscaling.enabled: '$asks'"
+    [ "$mode" = deployment ] || continue
+    [ "$monitor" = false ] || echo "$svc servicemonitors.monitoring.coreos.com"
+    [ "$scaled" = false ] || echo "$svc scaledobjects.keda.sh"
+  done | sort
+}
+
+usage="usage: bash ci/services.sh images | deployed | preview-images | add-on-kinds <environment>"
+if [ "${1:-}" = add-on-kinds ]; then [ $# -eq 2 ] || die "$usage"; else [ $# -eq 1 ] || die "$usage"; fi
 command -v yq >/dev/null || die "needs yq"
 case "$1" in
   images) images ;;
@@ -55,5 +80,6 @@ case "$1" in
     out="$(deployed)"
     cut -d' ' -f2 <<<"$out" | sort -u | grep . || true
     ;;
-  *) die "unknown list '$1': images, deployed or preview-images" ;;
+  add-on-kinds) add_on_kinds "$2" ;;
+  *) die "unknown list '$1': images, deployed, preview-images or add-on-kinds" ;;
 esac

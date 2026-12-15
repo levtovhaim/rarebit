@@ -131,6 +131,16 @@ notifications:
         send: [preview-failed]
 
 controller:
+  env:
+    # The kinds Argo CD knows, which it gives Helm as .Capabilities, come from the events of a watch on CRDs. By
+    # default it restarts each watch every 10 minutes, and drops the events it hasn't handled yet: on a new
+    # cluster, every CRD still in the queue. The services then kept no ServiceMonitor and no ScaledObject for up
+    # to 12 hours, Synced and Healthy (ADR 0183). So: no such restart (a watch still resumes when its connection
+    # ends), and the whole cache, kinds included, read again every hour instead of every 12.
+    - name: ARGOCD_CLUSTER_CACHE_WATCH_RESYNC_DURATION
+      value: "0"
+    - name: ARGOCD_CLUSTER_CACHE_RESYNC_DURATION
+      value: 1h
   resources:
     requests:
       cpu: 100m

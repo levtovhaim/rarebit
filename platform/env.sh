@@ -499,6 +499,9 @@ up() {
     curl -fsSI "${via[@]}" --max-time 10 "$origin/" | grep -qi '^strict-transport-security:' ||
       die "the page at $origin has no Strict-Transport-Security header"
   fi
+  # An Application without its ServiceMonitor or ScaledObject is Synced and Healthy all the same (ADR 0183).
+  step "Each service has its metrics and its scaling"
+  bash deploy/wait-add-on-kinds.sh "$ctx" prod || exit 1
   printf '\nRarebit is up: %s\n' "$origin"
   [ -z "$host" ] ||
     printf 'A browser that asked for the domain in the last minute may still get the standby page (DNS answers live 60 s)\n'
