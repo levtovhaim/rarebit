@@ -56,7 +56,9 @@ repos:
         name: check for added large files
         entry: check-added-large-files
         language: system
-        args: [--maxkb=500]
+        # --enforce-all: every file it's given, not only those staged as new. Without it the hook never fires
+        # in make check's --all-files run (in CI nothing is staged), so a large file merged without it.
+        args: [--maxkb=500, --enforce-all]
       - id: detect-private-key
         name: detect private key
         entry: detect-private-key
@@ -81,6 +83,14 @@ repos:
         language: system
         entry: 'yq -e ''explode(.) | (([.repos[] | select(.repo != "local")] | length == 0) and ([.repos[].hooks[].language] - ["system", "pygrep", "script", "unsupported", "unsupported_script", "fail"] | length == 0))'''
         files: ^\.pre-commit-config\.yaml$
+      - id: no-lfs-attributes
+        name: no file is marked for Git LFS
+        # A match is a problem. check-added-large-files skips every file whose `filter` attribute is lfs, so a
+        # .gitattributes line (at any depth, or an [attr] macro) would let a large file past it; the repository
+        # uses no LFS.
+        language: pygrep
+        entry: 'filter=lfs'
+        files: (^|/)\.gitattributes$
       - id: claude-end-of-file
         name: end of files in .claude/ (one newline, checked without writing)
         # A match is a problem: no newline at the end, more than one, or nothing but a newline.
@@ -210,8 +220,10 @@ repos:
         files: ^infra/live/.*\.hcl$
       - id: tflint
         name: tflint (infra/)
-        # --init installs the pinned AWS ruleset once (from GitHub); later runs find it in ~/.tflint.d.
-        entry: bash -c 'cd infra && tflint --init --config="$PWD/.tflint.hcl" >/dev/null && tflint --recursive --config="$PWD/.tflint.hcl"'
+        # The AWS ruleset is a mise tool, from mise.lock (ADR 0180): tflint loads it from the folder mise installed
+        # it in, and nothing is downloaded. Without it on PATH, or with a copy from anywhere but a mise install
+        # folder first on PATH (not checked against the lock), the hook fails.
+        entry: bash -c 'cd infra && p="$(command -v tflint-ruleset-aws)" && case "$p" in */installs/github-terraform-linters-tflint-ruleset-aws/*/tflint-ruleset-aws*) ;; *) false ;; esac || { echo "tflint-ruleset-aws is not on PATH from mise (got ${p:-nothing}), run mise install (ADR 0180)" >&2; exit 1; }; TFLINT_PLUGIN_DIR="$(dirname "$p")" tflint --recursive --config="$PWD/.tflint.hcl"'
         language: system
         files: ^infra/.*(\.tf|\.tflint\.hcl)$
         pass_filenames: false

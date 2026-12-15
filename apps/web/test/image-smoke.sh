@@ -17,6 +17,7 @@ trap 'on_err $LINENO' ERR
 
 image="${1:?usage: bash image-smoke.sh <image>}"
 max_mb="${MAX_IMAGE_MB:-24}" # unpacked: the slim base is 12.8 MB, the UI's files 2.5 MB
+here="$(cd "$(dirname "$0")" && pwd)"
 id="rarebit-web-smoke-$$"
 year=31536000
 download=""
@@ -103,6 +104,12 @@ grep -q ' srv/web/index\.html\.gz$' <<<"$listing" || fail "index.html isn't prec
 ! grep -qE ' srv/web/(src/|.*\.tsx?$)' <<<"$listing" || fail "sources in /srv/web"
 ! grep -qE '(^| )(usr/local/bin/node|opt/yarn)' <<<"$listing" || fail "Node is in the image"
 pass "the built files only, precompressed; no sources, no Node"
+# The build stage's Node is the release .mise.toml pins for the tools, so the UI is built as it's tested.
+want="$(sed -n 's/^node *= *"\([^"]*\)".*/\1/p' "$here/../../../.mise.toml")"
+[[ $want =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "no single node version in .mise.toml: \"$want\""
+build="$(sed -n 's/^FROM node:\([^-@ ]*\)-.* AS build$/\1/p' "$here/../Dockerfile")"
+[ "$build" = "$want" ] || fail "the build stage is node:$build, and .mise.toml pins $want: move them together"
+pass "the build stage's Node is $want, as .mise.toml pins"
 
 # Run it, hardened.
 revision="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
