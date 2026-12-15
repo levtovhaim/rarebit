@@ -32,6 +32,11 @@ done
 # fresh from GitHub or a registry, and without the lock mise would resolve everything fresh.
 [ -f mise.lock ] || { echo "::error::no mise.lock in $PWD: check it out (a sparse checkout must list it)"; exit 1; }
 export MISE_LOCKED=1
+# A pipx tool installs through uv from its locked sidecar, by hash. A package with no wheel for this platform
+# then fails the install (uv's --no-build) instead of being built from its source distribution: a build
+# fetches its build requirements (setuptools, Cython...) from PyPI, with no hash and no age floor, and runs
+# them here. Only for this install: in mise's [env] it would also stop uv from building platform/cli itself.
+export UV_NO_BUILD=1
 # Only .mise.toml, and so only mise.lock. Any other config file mise reads here (a committed
 # mise.local.toml, mise.<env>.toml from MISE_ENV or .miserc.toml, .tool-versions, .config/mise.toml, a
 # global config) pins tools of its own, and can bring a lock of its own (mise.local.lock) that
@@ -53,6 +58,8 @@ esac
 # An edited sidecar's message names the sidecar too, so the order of the two checks below matters.
 tampered='checksum mismatch|verification returned false|downgrade attack|invalid signature|digest mismatch'
 unlocked='is not in the lockfile|no lockfile URL found|dependency sidecar'
+# uv's words for a locked Python package with no wheel for this platform, under UV_NO_BUILD (uv 0.13.8).
+nowheel='building from source is disabled'
 log="$(mktemp)"
 plain="$(mktemp)"
 lock="$(mktemp)"
@@ -90,6 +97,10 @@ while :; do
   fi
   if grep -qaiE "$unlocked" "$plain"; then
     echo "::error::mise.lock (or its sidecar under .mise/locks) has no entry for a tool on this platform, so it isn't tried again: run mise lock (docs/runbooks/ci-checks.md)"
+    exit 1
+  fi
+  if grep -qaiE "$nowheel" "$plain"; then
+    echo "::error::a pipx tool's locked Python package has no wheel for this platform, and CI builds none from source, so it isn't tried again (docs/runbooks/ci-checks.md)"
     exit 1
   fi
   if [ "$try" -ge "$tries" ]; then
