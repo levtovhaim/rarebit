@@ -44,6 +44,7 @@ How the platform watches the game, tells someone, and follows the players.
 | Rounds don't finish correctly | the canary's games fail: a page after two in a row, or after 20 minutes without a passed game | [canary](../runbooks/canary.md#gamecanaryfailing) |
 | KEDA can't read its metric | the pod count holds; it never drops | [autoscaling: fallback](../runbooks/autoscaling.md#kedascaledobjectfallback) |
 | KEDA's metrics API is down | the HPA holds; deleted namespaces stay `Terminating` | [autoscaling: API down](../runbooks/autoscaling.md#kubeaggregatedapidown) |
+| Argo CD doesn't know an add-on's kind yet (a new cluster) | services run without metrics, and the game without its autoscaler, all Synced and Healthy: an `up` waits for both and fails without them ([ADR 0183](../adr/0183-argo-cd-rereads-the-kinds-hourly-and-an-up-waits-for-the-gated-objects.md)) | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | Loki or Alloy is down | Grafana shows no logs; `kubectl logs` still reads live pods; no alert yet | [logs: diagnose](../runbooks/logs.md#diagnose-first-5-minutes-no-logs-in-grafana) |
 
 ## Limits

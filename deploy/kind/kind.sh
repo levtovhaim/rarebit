@@ -297,6 +297,9 @@ EOF
   step "Check"
   curl -fsS --retry 10 --retry-delay 3 --retry-all-errors --max-time 5 "http://127.0.0.1:$port/" | grep -q 'id="root"' ||
     die "the page at http://127.0.0.1:$port doesn't answer (docs/runbooks/kind.md)"
+  # An Application without its ServiceMonitor or ScaledObject is Synced and Healthy all the same (ADR 0183).
+  step "Each service has its metrics and its scaling"
+  bash deploy/wait-add-on-kinds.sh "$ctx" kind || exit 1
   printf '\nRarebit on kind: http://127.0.0.1:%s\n' "$port"
   if [ "$previews" = true ]; then
     printf 'Previews: pull requests labeled preview, at %s (ECR token good for 12 hours: run up again to renew it)\n' "$preview_origin"

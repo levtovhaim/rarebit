@@ -73,6 +73,7 @@ infra: ## Check infra/ with no AWS credentials: validate and test each module (A
 
 deploy: ## Lint and unit-test the shared Helm chart, render every service, validate it with kubeconform and kube-linter
 	bash deploy/test/render.sh
+	bash deploy/test/add-on-kinds.sh
 
 # The CMake preset for this OS (native/CMakePresets.json): Windows sets OS=Windows_NT, macOS
 # reports Darwin, anything else (Linux, WSL) uses GCC. Override it, e.g. for the sanitizer

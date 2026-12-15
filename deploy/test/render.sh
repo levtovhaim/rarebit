@@ -389,6 +389,17 @@ for env in "${environments[@]}"; do
   fi
 done
 
+# What an up waits for (ci/services.sh add-on-kinds, deploy/wait-add-on-kinds.sh, ADR 0183) is what the chart renders
+# there: one missing from that list would go missing from the cluster unseen.
+for env in "${environments[@]}"; do
+  has_prometheus "$env" || has_keda "$env" || continue
+  rendered="$(cat "$tmp/${env}"_*.yaml 2>/dev/null | yq ea -N '[(select(.kind == "ServiceMonitor") | .metadata.name + " servicemonitors.monitoring.coreos.com"),
+    (select(.kind == "ScaledObject") | .metadata.name + " scaledobjects.keda.sh")] | .[]' | sort)"
+  listed_kinds="$(bash "$root/ci/services.sh" add-on-kinds "$env")"
+  assert "$env: an up waits for each ServiceMonitor and ScaledObject the chart renders there ($(grep -c . <<<"$rendered"))" \
+    test -n "$rendered" -a "$listed_kinds" = "$rendered"
+done
+
 # A ScaledObject's kind comes from KEDA's CRDs (ADR 0101), the same way: only an environment that runs KEDA has
 # one, and there the Deployment it scales has no replicas of its own, so Argo CD never resets what KEDA set.
 for env in "${environments[@]}"; do
