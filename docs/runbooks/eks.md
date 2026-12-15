@@ -172,7 +172,7 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```bash
   kubectl get nodes -o wide                    # KERNEL-VERSION 5.10 or later on every node
   kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'   # aws-node aws-eks-nodeagent
-  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Loki's, Alloy's, the teardown trigger's, and the app namespace's thirteen (ADR 0174)
+  kubectl get networkpolicies -A               # Alertmanager's, Argo CD's eight, Kyverno's egress, Loki's, Alloy's, the teardown trigger's, and the app namespace's thirteen (ADR 0174)
   kubectl get policyendpoints -A               # one or more per NetworkPolicy: the policies reached the nodes
   # The app namespace's own paths (ADR 0174), from the caller's pod: the game reaches Redis and the validator by their Services
   kubectl -n rarebit exec deploy/game -- /nodejs/bin/node -e "fetch('http://validator:8080/readyz',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.name))"   # 200
@@ -184,6 +184,14 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   kubectl -n monitoring exec deploy/kube-prometheus-stack-grafana -c grafana-sc-dashboard -- python -c "import urllib.request;print(urllib.request.urlopen('http://kube-prometheus-stack-alertmanager:9093/-/ready',timeout=5).status)"   # 200
   # Prometheus, admitted (Watchdog arrives only through Prometheus):
   kubectl -n monitoring exec alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool --alertmanager.url=http://localhost:9093 alert query alertname=Watchdog   # one Watchdog
+  # Kyverno, which may connect only to kube-dns and to private addresses on the API's ports: its policies compiled, its
+  # webhook answers the API server (a server-side dry run goes through admission and creates nothing), and no call of
+  # its timed out. The overrides make the pod pass the namespace's restricted Pod Security, which runs first and would
+  # refuse it before Kyverno is asked. One dry run reaches one admission replica: run it a few times.
+  kubectl get validatingpolicies                             # READY True for each
+  kubectl -n rarebit run webhook-check --image=busybox:1.37 --restart=Never --dry-run=server --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"webhook-check","image":"busybox:1.37","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'   # refused by Kyverno's webhook, vpol.validate.kyverno.svc-fail or -ignore (the image rules are in both, and either can answer first), with require-image-digest's and restrict-image-registries' messages; not a timeout
+  # every controller's whole log since then (with a selector, kubectl logs shows only each pod's last 10 lines unless told otherwise)
+  kubectl -n kyverno logs -l app.kubernetes.io/part-of=kyverno --all-containers --prefix --tail=-1 --since=15m | grep -c -e 'i/o timeout' -e 'dial tcp'   # 0
   # The paths no policy selects, still open: KEDA's metrics API (the API server calls it), the game's scaler
   kubectl get apiservice v1beta1.external.metrics.k8s.io   # AVAILABLE True
   kubectl -n rarebit get scaledobject game                 # READY True

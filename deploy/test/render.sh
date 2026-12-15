@@ -695,6 +695,71 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   assert "$env/kyverno: its webhooks leave out its own namespace and kube-system" \
     kyverno_excludes "$(yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "kyverno") | .data.webhooks' "$out")"
 done
+# Kyverno's pods send only DNS and calls to the API server (deploy/platform/kyverno-network, #78): wherever Kyverno
+# runs, one egress policy covers every pod in its namespace, with exactly those two rules. Any other destination, a
+# port range, a rule with no "to" or no "ports" (everywhere, every port) reads differently here and fails.
+# Each rendered file is read as Argo CD applies it: a List's items are objects of their own, and YAML merge keys are
+# applied (with --yaml-fix-merge-anchor-to-spec, as Kubernetes' YAML reader does), so neither can hide a rule.
+kyverno_docs='explode(.) | ((select(.kind == "List") | .items[]), select(.kind != "List"))'
+kyverno_egress() { # kyverno_egress <rendered folder>: its objects' kinds, then each policy and its rules, sorted
+  # shellcheck disable=SC2016 # ${1} is yq's capture group, not the shell's
+  yq ea -N --yaml-fix-merge-anchor-to-spec=true '['"$kyverno_docs"'] as $d | (($d | map(.kind) | sort | join(",")),
+    ($d | .[] | select(.kind == "NetworkPolicy") | ((.metadata.namespace + " " + (.spec | keys | sort | join(",")) + " " +
+    (.spec.podSelector | to_json(0)) + " " + (.spec.policyTypes | join(","))), ([.spec.egress[] |
+    ((.to // ["none"]) | map(select(. == "none") // (
+      if has("ipBlock") then "ip:" + .ipBlock.cidr + (.ipBlock.except // [] | join(",") | sub("^(.)", "!${1}"))
+      else "sel:" + ((.namespaceSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(",")) + "/" +
+        ((.podSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(",")) end)) | sort | join(" ")) +
+    " -> " + ((.ports // [{"protocol": "any"}]) | map(.protocol + "/" + (.port // "any" | tostring) +
+      (.endPort // "" | tostring | sub("^(.)", "-${1}"))) | sort | join(","))] | sort | join("; ")))))' "$1"
+}
+kyverno_egress_want="NetworkPolicy
+kyverno egress,podSelector,policyTypes {} Egress
+ip:10.0.0.0/8 ip:172.16.0.0/12 ip:192.168.0.0/16 -> TCP/443,TCP/6443; sel:kubernetes.io/metadata.name=kube-system/k8s-app=kube-dns -> TCP/53,UDP/53"
+for env in "${environments[@]}"; do
+  [ -e "$envs/$env/platform/kyverno.yaml" ] || continue
+  assert "$env/kyverno-network: Kyverno's egress policy is an add-on of this environment, into kyverno" \
+    test "$(yq '.manifests + " " + .namespace' "$envs/$env/platform/kyverno-network.yaml" 2>/dev/null)" = "deploy/platform/kyverno-network kyverno"
+  got="$(kyverno_egress "$tmp/folder_${env}_kyverno-network.yaml" 2>&1)"
+  shown=""
+  [ "$got" = "$kyverno_egress_want" ] || shown=" (got: ${got//$'\n'/ | })"
+  assert "$env/kyverno-network: one object, a policy on every pod in kyverno, egress to kube-dns on 53 and the API server on 443 and 6443 only$shown" \
+    test "$got" = "$kyverno_egress_want"
+  # NetworkPolicies add up: another one with egress in kyverno, from any add-on, would widen this one. Only
+  # kyverno-network's own kyverno-egress is left out; another add-on's object of that name is counted like any other.
+  egress_extra=()
+  for f in "$envs/$env"/platform/*.yaml; do
+    a="$(yq '.addon' "$f")" ns="$(yq '.namespace' "$f")"
+    own='false'
+    [ "$a" != kyverno-network ] || own='.metadata.name == "kyverno-egress"'
+    for out in "$tmp/addon_${env}_$a.yaml" "$tmp/folder_${env}_$a.yaml"; do
+      [ -e "$out" ] || continue
+      egress_found="$(yq ea -N --yaml-fix-merge-anchor-to-spec=true "$kyverno_docs | select(.kind == \"NetworkPolicy\" and
+        (.metadata.namespace // \"$ns\") == \"kyverno\" and
+        (((.spec.policyTypes // []) | contains([\"Egress\"])) or (.spec | has(\"egress\"))) and (($own) | not)) |
+        \"$a/\" + .metadata.name" "$out")" || egress_found="$a: unreadable"
+      [ -z "$egress_found" ] || { mapfile -t egress_list <<<"$egress_found"; egress_extra+=("${egress_list[@]}"); }
+    done
+  done
+  assert "$env/kyverno-network: no other add-on's NetworkPolicy lets Kyverno's pods out${egress_extra[*]:+ (not: ${egress_extra[*]})}" \
+    test "${#egress_extra[@]}" = 0
+  # The policy limits where Kyverno connects. Kyverno could still widen it through the API: no Kyverno role may
+  # create, change or delete NetworkPolicies (the chart's default lets the background controller, for generate rules).
+  # And a pod on the host's network is outside every NetworkPolicy, so none of Kyverno's may be.
+  kout="$tmp/addon_${env}_kyverno.yaml"
+  np_writers="$(yq ea -N -o=json -I0 --yaml-fix-merge-anchor-to-spec=true "$kyverno_docs | select(.kind == \"ClusterRole\" or .kind == \"Role\")" "$kout" |
+    jq -r '.metadata.name as $n | .rules[]? | select(((.apiGroups // []) | any(. == "networking.k8s.io" or . == "*")) and
+      ((.resources // []) | any(. == "networkpolicies" or . == "*")) and
+      ((.verbs // []) | any(. == "create" or . == "update" or . == "patch" or . == "delete" or . == "deletecollection" or . == "*"))) |
+      $n + " [" + (.verbs | join(",")) + "]"')" || np_writers="$kout: unreadable"
+  assert "$env/kyverno: no Kyverno role can create, change or delete NetworkPolicies${np_writers:+ (not: ${np_writers//$'\n'/ | })}" \
+    test -z "$np_writers"
+  hostnet="$(yq ea -N --yaml-fix-merge-anchor-to-spec=true "$kyverno_docs | select(.spec.template.spec.hostNetwork == true or
+    .spec.jobTemplate.spec.template.spec.hostNetwork == true or .spec.hostNetwork == true) | .kind + \"/\" + .metadata.name" "$kout")" ||
+    hostnet="$kout: unreadable"
+  assert "$env/kyverno: no Kyverno pod uses the host's network, where no NetworkPolicy reaches${hostnet:+ (not: ${hostnet//$'\n'/ | })}" \
+    test -z "$hostnet"
+done
 # KEDA (ADR 0101): its CRDs are never pruned (deleting the ScaledObject CRD deletes every ScaledObject and their
 # HPAs), and kube-system, which its project allows for one RoleBinding, gets that one: the metrics server's
 # read of the API server's client CA. Anything else of KEDA's there would land in the cluster's own namespace.
