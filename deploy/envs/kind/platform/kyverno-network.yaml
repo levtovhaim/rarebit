@@ -1,4 +1,5 @@
-# Kyverno's pods reach only DNS and the Kubernetes API (deploy/platform/kyverno-network, #78).
+# Kyverno's pods may connect only to kube-dns, and to private addresses on the Kubernetes API's ports
+# (deploy/platform/kyverno-network, #78).
 addon: kyverno-network
 namespace: kyverno
 appProject: platform

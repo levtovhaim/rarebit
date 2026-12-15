@@ -1,16 +1,25 @@
-# Kyverno's pods send only DNS and calls to the Kubernetes API (#78). Its controllers read and write the cluster
-# through the API server and nothing else: no policy may call out of the object it checks (http, resource,
-# globalContext, imagedata; ADR 0054, deploy/test/render.sh), and no policy verifies image signatures. So a
-# policy, or a Kyverno flaw, that tried to reach anything else is refused at the network too, not only in review.
-# Prod and kind enforce NetworkPolicies (ADR 0108).
+# Kyverno's pods may send only DNS queries to kube-dns and connections to private addresses on 443 and 6443, where
+# the Kubernetes API is (#78). Its controllers read and write the cluster through the API server and nothing else:
+# no policy may call out of the object it checks (http, resource, globalContext, imagedata; ADR 0054,
+# deploy/test/render.sh), and no policy verifies image signatures. So a policy, or a Kyverno flaw, that tried to
+# reach anything else is refused at the network too, not only in review. Prod and kind enforce NetworkPolicies
+# (ADR 0108).
 #
 # Egress only. What reaches Kyverno is unchanged: the API server calling its webhooks, and Prometheus scraping it.
 # The API server is named the way Argo CD's policies name it (ADR 0160): the private ranges, on 443 (the kubernetes
 # Service, and EKS's endpoints in the VPC) and 6443 (kind's control plane), since its addresses aren't known here.
-# That still reaches any private address on those ports, other webhooks included; what it closes is the internet,
-# the node's metadata service and the Pod Identity agent, so Kyverno can't get AWS credentials either. Kyverno
-# verifying image signatures, or reading a registry, would need a change here. make deploy checks the rules, and
-# that no other add-on's NetworkPolicy widens them (deploy/test/render.sh).
+# That still reaches any private address on those ports, other webhooks included. What it closes is direct
+# connections to the internet, the node's metadata service and the Pod Identity agent, so Kyverno can't get AWS
+# credentials either. DNS stays open, and kube-dns forwards names it doesn't serve, so data could still leave
+# inside queries. Kyverno verifying image signatures, or reading a registry, would need a change here.
+#
+# This limits where Kyverno connects, not what its API rights let it change. Its background controller may not write
+# NetworkPolicies (deploy/platform/kyverno/values.yaml), so it can't widen or remove this one. Its admission controller
+# still sees every write its webhooks match.
+#
+# make deploy checks the rules (Lists unpacked and YAML merge keys applied, as Argo CD would), that no other add-on's
+# NetworkPolicy widens them, that no Kyverno role can write NetworkPolicies, and that no Kyverno pod uses the host's
+# network, which no policy would cover (deploy/test/render.sh).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
