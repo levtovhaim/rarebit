@@ -108,39 +108,39 @@ url_api = "https://api.github.com/repos/mikefarah/yq/releases/assets/726219881"
 provenance = "cosign"
 
 [[tools."aqua:prometheus/alertmanager"]]
-version = "0.35.0"
+version = "0.35.1"
 backend = "aqua:prometheus/alertmanager"
-specifiers = ["0.35.0"]
+specifiers = ["0.35.1"]
 
 [tools."aqua:prometheus/alertmanager"."platforms.linux-arm64"]
-checksum = "sha256:b7a8a69f849c6f837348b05476195862152f9de8eae338eb36ab29801d341654"
+checksum = "sha256:780c75de6941bcb31f2663679d190c9b62a714f5de5fb1e449213b4240e1279c"
 checksum_source = "mise-versions"
-url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.0/alertmanager-0.35.0.linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/728226217"
+url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.1/alertmanager-0.35.1.linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/789111764"
 
 [tools."aqua:prometheus/alertmanager"."platforms.linux-x64"]
-checksum = "sha256:6c7752a903c40c8a749e0b29df9240437e4fbb8228068d0af8807377db32addd"
+checksum = "sha256:626bb9ae4486e14044705a6d6a0394f2ad8e3bf40df918f18f15b3d3775aa069"
 checksum_source = "mise-versions"
-url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.0/alertmanager-0.35.0.linux-amd64.tar.gz"
-url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/728226148"
+url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.1/alertmanager-0.35.1.linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/789111664"
 
 [tools."aqua:prometheus/alertmanager"."platforms.macos-arm64"]
-checksum = "sha256:06c0700ebdee77688eddc12e1c71c52e88efbb348f832ecb7a9ff699f9106fba"
+checksum = "sha256:c4d75dabccde271a4cb9d1df07386776070c0c60bc4e3e9888278067bba43455"
 checksum_source = "mise-versions"
-url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.0/alertmanager-0.35.0.darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/728225410"
+url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.1/alertmanager-0.35.1.darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/789110313"
 
 [tools."aqua:prometheus/alertmanager"."platforms.macos-x64"]
-checksum = "sha256:7b39d9f48640186e7af4cb92bcc071fecfad54f90b43d8cd7dac92f20f511df9"
+checksum = "sha256:cf13ed90ced6bbde4d5d4ada0dfe43a71a6c12eff4065755492826468b0d396a"
 checksum_source = "mise-versions"
-url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.0/alertmanager-0.35.0.darwin-amd64.tar.gz"
-url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/728225317"
+url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.1/alertmanager-0.35.1.darwin-amd64.tar.gz"
+url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/789110157"
 
 [tools."aqua:prometheus/alertmanager"."platforms.windows-x64"]
-checksum = "sha256:4f40c899c578b6b6279ea72afc204c594b2e6f1d69ebcf24029105fa37a4252f"
+checksum = "sha256:e90537203becefa6208b3d50e49a782b086955c4de4ccceeaa7be348c99fb45e"
 checksum_source = "mise-versions"
-url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.0/alertmanager-0.35.0.windows-amd64.tar.gz"
-url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/728228472"
+url = "https://github.com/prometheus/alertmanager/releases/download/v0.35.1/alertmanager-0.35.1.windows-amd64.tar.gz"
+url_api = "https://api.github.com/repos/prometheus/alertmanager/releases/assets/789114391"
 
 [[tools."aqua:prometheus/prometheus"]]
 version = "3.16.0"
