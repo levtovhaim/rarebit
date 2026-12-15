@@ -1,9 +1,9 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #473 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: 840d8bbbdd8a522e62b8cd17782e5122c023fef3
+  sha: 76106cf1753faa113e0c911489582800d5ac52d1
   images:
-    bots: pr-473-840d8bb@sha256:ee1654a3b00e6b5d4215a6d7cf09cca60aabb840d0ff34a920a74969e900b9c5
-    game: pr-473-840d8bb@sha256:bb87e315d7626e81777e1dfce03d4303540f3bc5d998d3977328cb7c24881b4d
-    validator: pr-473-840d8bb@sha256:b5f4589f09f2ebafa84bad1ac3fca605dfcc0af3be97706fa238b0b00115c4c3
-    web: pr-473-840d8bb@sha256:dc209fb8704fe66035f41e87b7aabd3818965ebedc0eaf8f86f70856f96c4307
+    bots: pr-473-76106cf@sha256:7635afd95b116d5ae3625737f4aad71ce65b9a7d0f65da78fbea4d4efb0ea20c
+    game: pr-473-76106cf@sha256:de89aa0b849b24230195f8ad9faf6dc67eb3773794be2d6a42bd544c44680d4f
+    validator: pr-473-76106cf@sha256:6b4da23b5309654f06c733a80b59d61887f7f2477d27692695229d14a795bc01
+    web: pr-473-76106cf@sha256:715074cd9707f666826d41be6447dfae18a328923bef01360529445a03daf1e7
