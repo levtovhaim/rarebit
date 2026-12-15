@@ -195,6 +195,32 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   ```
 
   Without a domain, the link is the ALB's own address over plain HTTP: resume tokens and answers travel unencrypted, so share it only for testing.
+- **The ALB belongs to the app namespace** (ADR 0175). Each line, then what it must show:
+
+  ```bash
+  kubectl get ingressclass alb -o jsonpath='{.spec.parameters.kind}/{.spec.parameters.name}{"\n"}'   # IngressClassParams/alb
+  kubectl get ingressclassparams alb -o jsonpath='{.spec.namespaceSelector.matchLabels}{" "}{.spec.group.name}{"\n"}'   # {"kubernetes.io/metadata.name":"rarebit"} rarebit
+  kubectl -n rarebit get ingress                                     # game and web, each with the ALB's address
+  ```
+
+  Outside `rarebit`, the API server refuses an Ingress for the ALB (`platform/policies/alb-ingress-fence.yaml`): with class `alb`, with the old `kubernetes.io/ingress.class: alb` annotation, with any `alb.ingress.kubernetes.io/` annotation, or with the controller's finalizers. Server-side dry runs change nothing; each must be refused with the fence's message (`ValidatingAdmissionPolicy 'alb-ingress-fence' … denied request`):
+
+  ```bash
+  kubectl get validatingadmissionpolicybinding alb-ingress-fence -o jsonpath='{.spec.validationActions}{"\n"}'   # ["Deny"]
+  kubectl get deploy -n aws-load-balancer-controller aws-load-balancer-controller -o jsonpath='{.spec.template.spec.containers[0].args}' | tr ',' '\n' | grep ingress-class-annotation   # --disable-ingress-class-annotation=true
+  kubectl -n default create ingress group-probe --class=alb --rule='/probe=web:8080' --dry-run=server -o name                    # refused: class alb
+  kubectl -n default create ingress group-probe --rule='/probe=web:8080' --annotation=kubernetes.io/ingress.class=alb --dry-run=server -o name   # refused: the old annotation
+  kubectl -n default create ingress group-probe --rule='/probe=web:8080' --annotation=alb.ingress.kubernetes.io/group.name=rarebit --dry-run=server -o name   # refused: the controller's annotation
+  printf '%s\n' 'apiVersion: networking.k8s.io/v1' 'kind: Ingress' 'metadata: {name: group-probe, namespace: default, finalizers: [group.ingress.k8s.aws/rarebit]}' \
+    'spec: {defaultBackend: {service: {name: web, port: {number: 8080}}}}' | kubectl create -f - --dry-run=server -o name    # refused: the group's finalizer
+  printf '%s\n' 'apiVersion: networking.k8s.io/v1' 'kind: Ingress' 'metadata: {name: group-probe, namespace: default, deletionTimestamp: "2026-01-01T00:00:00Z"}' \
+    'spec: {ingressClassName: alb, defaultBackend: {service: {name: web, port: {number: 8080}}}}' | kubectl create -f - --dry-run=server -o name   # refused: a create can't claim to be deleting
+  kubectl -n rarebit create ingress group-probe --class=alb --rule='/probe=web:8080' --dry-run=server -o name                    # ingress.networking.k8s.io/group-probe (admitted: dry run)
+  ```
+
+  The fence also covers the status subresource, whose writes can change an Ingress's annotations and finalizers. Checking that takes an Ingress that exists outside `rarebit`, so it's a write (a person runs it, rule 2): `kubectl -n default create ingress status-probe --rule='/p=web:8080'`, then `kubectl -n default patch ingress status-probe --subresource=status --type=merge -p '{"metadata":{"finalizers":["group.ingress.k8s.aws/rarebit"]}}' --dry-run=server -o name` must be refused, then `kubectl -n default delete ingress status-probe`.
+
+  Behind the fence, the class's parameters are the controller's own check: an Ingress of class `alb` outside `rarebit` that got in anyway is skipped, with no event, and gets no address. To clear a foreign Ingress that carries the ALB's finalizer (one written before the fence), delete it first, then remove the finalizer: the fence skips an Ingress being deleted, while an update that keeps its class or the controller's annotations is refused.
 - **The nightly trigger** (ADR 0118): `kubectl -n teardown-trigger get externalsecret teardown-trigger-app` shows `SecretSynced` (or `SecretDeleted` before the trigger is set up), and `kubectl -n teardown-trigger get cronjob` shows `teardown-trigger` (not suspended) and `teardown-trigger-check` (suspended). To prove the App works without taking prod down, run the check (a write in prod: a person runs it, rule 2):
 
   ```bash
