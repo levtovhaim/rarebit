@@ -55,8 +55,8 @@ func openRedis(url string, cfg config) (*redisStream, error) {
 	opt.MaxRetries = -1
 	opt.DialerRetries = 1 // one dial per call too: the loop's backoff is the only retry
 	opt.PoolSize = 4
-	opt.ClientName = "ingest"
-	opt.DisableIdentity = true // no CLIENT SETINFO on connect
+	opt.ClientName = cfg.Consumer // the pod's name: CLIENT LIST tells the pods apart
+	opt.DisableIdentity = true    // no CLIENT SETINFO on connect
 	return &redisStream{rdb: redis.NewClient(opt), stream: cfg.Stream, group: cfg.Group, consumer: cfg.Consumer}, nil
 }
 
@@ -117,42 +117,11 @@ func (s *redisStream) claim(ctx context.Context, minIdle time.Duration, start st
 }
 
 // parseAutoClaim reads XAUTOCLAIM's reply: the next cursor, the entries claimed, and (Redis 7 on) the ids of
-// the entries it found deleted, of which it returns the count.
+// the entries it found deleted, of which it returns the count. Redis has already taken those out of the pending
+// list, so the count comes back with any error about the rest of the reply: they're gone either way.
 func parseAutoClaim(res []any) ([]redis.XMessage, string, int, error) {
 	if len(res) < 2 || len(res) > 3 {
 		return nil, "", 0, fmt.Errorf("XAUTOCLAIM's reply has %d elements, want 2 or 3", len(res))
-	}
-	next, ok := res[0].(string)
-	if !ok {
-		return nil, "", 0, errors.New("XAUTOCLAIM's cursor isn't a string")
-	}
-	entries, ok := res[1].([]any)
-	if !ok && res[1] != nil {
-		return nil, "", 0, errors.New("XAUTOCLAIM's entries aren't a list")
-	}
-	msgs := make([]redis.XMessage, 0, len(entries))
-	for _, e := range entries {
-		pair, ok := e.([]any)
-		if !ok || len(pair) != 2 {
-			return nil, "", 0, errors.New("an XAUTOCLAIM entry isn't an id and its fields")
-		}
-		id, ok := pair[0].(string)
-		if !ok {
-			return nil, "", 0, errors.New("an XAUTOCLAIM entry's id isn't a string")
-		}
-		fields, _ := pair[1].([]any) // nil: an entry with no fields
-		if len(fields)%2 != 0 {
-			return nil, "", 0, errors.New("an XAUTOCLAIM entry has an odd number of field names and values")
-		}
-		values := make(map[string]any, len(fields)/2)
-		for i := 0; i < len(fields); i += 2 {
-			name, ok := fields[i].(string)
-			if !ok {
-				return nil, "", 0, errors.New("an XAUTOCLAIM entry's field name isn't a string")
-			}
-			values[name] = fields[i+1]
-		}
-		msgs = append(msgs, redis.XMessage{ID: id, Values: values})
 	}
 	gone := 0
 	if len(res) == 3 && res[2] != nil {
@@ -161,6 +130,48 @@ func parseAutoClaim(res []any) ([]redis.XMessage, string, int, error) {
 			return nil, "", 0, errors.New("XAUTOCLAIM's deleted ids aren't a list")
 		}
 		gone = len(deleted)
+	}
+	next, ok := res[0].(string)
+	if !ok {
+		return nil, "", gone, errors.New("XAUTOCLAIM's cursor isn't a string")
+	}
+	entries, ok := res[1].([]any)
+	if !ok && res[1] != nil {
+		return nil, "", gone, errors.New("XAUTOCLAIM's entries aren't a list")
+	}
+	msgs := make([]redis.XMessage, 0, len(entries))
+	for _, e := range entries {
+		if e == nil {
+			// Redis 6.2 claims a deleted entry as a nil: it's pending to this consumer now, and its own read
+			// returns it with no fields, which counts it gone.
+			continue
+		}
+		pair, ok := e.([]any)
+		if !ok || len(pair) != 2 {
+			return nil, "", gone, errors.New("an XAUTOCLAIM entry isn't an id and its fields")
+		}
+		id, ok := pair[0].(string)
+		if !ok {
+			return nil, "", gone, errors.New("an XAUTOCLAIM entry's id isn't a string")
+		}
+		// nil: an entry with no fields. Any other shape is an error, never read as no fields: that would count
+		// the entry gone and acknowledge it. Left pending, the consumer's own read parses it.
+		fields, ok := pair[1].([]any)
+		if !ok && pair[1] != nil {
+			return nil, "", gone, errors.New("an XAUTOCLAIM entry's fields aren't a list")
+		}
+		if len(fields)%2 != 0 {
+			return nil, "", gone, errors.New("an XAUTOCLAIM entry has an odd number of field names and values")
+		}
+		values := make(map[string]any, len(fields)/2)
+		for i := 0; i < len(fields); i += 2 {
+			name, ok := fields[i].(string)
+			if !ok {
+				return nil, "", gone, errors.New("an XAUTOCLAIM entry's field name isn't a string")
+			}
+			values[name] = fields[i+1]
+		}
+		msgs = append(msgs, redis.XMessage{ID: id, Values: values})
 	}
 	return msgs, next, gone, nil
 }

@@ -413,10 +413,9 @@ func TestAKilledPodsBatch(t *testing.T) {
 }
 
 // A container restarted in its pod comes back under the same name: it stores its own unacked entries first,
-// and an entry trimmed from the stream meanwhile is never stored, nor left pending. Which path drops it depends
-// on timing: the claim pass at start (XAUTOCLAIM takes a deleted entry out of the pending list whatever its
-// idle time), or the pod's read of its own entries (the entry comes back with no fields: counted gone). Either way
-// it counts as gone once.
+// and an entry trimmed from the stream meanwhile is never stored, nor left pending. The claim pass at start drops
+// it before the pod reads its own entries (XAUTOCLAIM takes a deleted entry out of the pending list whatever its
+// idle time), and it counts as gone once.
 func TestARestartedPodsOwnEntries(t *testing.T) {
 	e := newEnv(t)
 	events := e.publish(3, nil)
@@ -549,13 +548,15 @@ func TestATakenOverEntryTrimmedFirst(t *testing.T) {
 	}
 }
 
-// tcpProxy stands between a consumer and Redis, so a test can take Redis away from it and give it back.
+// tcpProxy stands between a consumer and Redis, so a test can take Redis away from it and give it back. It keeps
+// its listener the whole test: closed and opened again, its port could go to another connection meanwhile.
 type tcpProxy struct {
 	t      *testing.T
 	target string
 	addr   string
-	mu     sync.Mutex
 	ln     net.Listener
+	mu     sync.Mutex
+	down   bool // Redis away: a new connection is closed as soon as it's accepted
 	conns  map[net.Conn]struct{}
 }
 
@@ -565,69 +566,68 @@ func newTCPProxy(t *testing.T, target string) *tcpProxy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &tcpProxy{t: t, target: target, addr: ln.Addr().String(), conns: map[net.Conn]struct{}{}}
-	p.serve(ln)
-	t.Cleanup(p.cut)
+	p := &tcpProxy{t: t, target: target, addr: ln.Addr().String(), ln: ln, conns: map[net.Conn]struct{}{}}
+	go p.serve()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		p.cut()
+	})
 	return p
 }
 
-func (p *tcpProxy) serve(ln net.Listener) {
-	p.mu.Lock()
-	p.ln = ln
-	p.mu.Unlock()
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			up, err := net.Dial("tcp", p.target)
-			if err != nil {
-				_ = c.Close()
-				continue
-			}
-			p.mu.Lock()
-			if p.ln != ln { // cut while this one was dialing: it goes too
-				p.mu.Unlock()
-				_ = c.Close()
-				_ = up.Close()
-				continue
-			}
-			p.conns[c], p.conns[up] = struct{}{}, struct{}{}
-			p.mu.Unlock()
-			pipe := func(dst, src net.Conn) {
-				_, _ = io.Copy(dst, src)
-				_ = dst.Close()
-				_ = src.Close()
-			}
-			go pipe(up, c)
-			go pipe(c, up)
+func (p *tcpProxy) serve() {
+	for {
+		c, err := p.ln.Accept()
+		if err != nil {
+			return // closed at the test's end
 		}
-	}()
+		p.mu.Lock()
+		down := p.down
+		p.mu.Unlock()
+		if down {
+			_ = c.Close()
+			continue
+		}
+		up, err := net.Dial("tcp", p.target)
+		if err != nil {
+			_ = c.Close()
+			continue
+		}
+		p.mu.Lock()
+		if p.down { // cut while this one was dialing: it goes too
+			p.mu.Unlock()
+			_ = c.Close()
+			_ = up.Close()
+			continue
+		}
+		p.conns[c], p.conns[up] = struct{}{}, struct{}{}
+		p.mu.Unlock()
+		pipe := func(dst, src net.Conn) {
+			_, _ = io.Copy(dst, src)
+			_ = dst.Close()
+			_ = src.Close()
+		}
+		go pipe(up, c)
+		go pipe(c, up)
+	}
 }
 
-// cut closes the listener and every connection through it: Redis is gone for whoever used the proxy.
+// cut closes every connection through the proxy and refuses new ones: Redis is gone for whoever used it.
 func (p *tcpProxy) cut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.ln != nil {
-		_ = p.ln.Close()
-		p.ln = nil
-	}
+	p.down = true
 	for c := range p.conns {
 		_ = c.Close()
 	}
 	clear(p.conns)
 }
 
-// restore listens again on the same address.
+// restore lets connections through again.
 func (p *tcpProxy) restore() {
-	p.t.Helper()
-	ln, err := net.Listen("tcp", p.addr)
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	p.serve(ln)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down = false
 }
 
 // url is redisURL with the proxy's address in place of Redis's.
@@ -684,7 +684,11 @@ func TestTheDrainDuringABlockingRead(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
-			c, _, _, _ := e.consumerOn(e.redisURL, "pod-a", time.Minute, block)
+			name := "pod-drain-idle"
+			if tt.arrive {
+				name = "pod-drain-arrive"
+			}
+			c, _, _, _ := e.consumerOn(e.redisURL, name, time.Minute, block)
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			go func() { defer close(done); c.run(ctx) }()
@@ -694,7 +698,7 @@ func TestTheDrainDuringABlockingRead(t *testing.T) {
 					return false
 				}
 				for _, line := range strings.Split(list, "\n") {
-					if strings.Contains(line, " name=ingest ") && strings.Contains(line, " flags=b ") &&
+					if strings.Contains(line, " name="+name+" ") && strings.Contains(line, " flags=b ") &&
 						strings.Contains(line, " cmd=xreadgroup") {
 						return true
 					}

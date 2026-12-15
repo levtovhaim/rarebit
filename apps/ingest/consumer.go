@@ -184,6 +184,11 @@ func (c *consumer) claimIdle(ctx context.Context) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		msgs, next, gone, err := c.s.claim(ctx, c.cfg.ClaimIdle, start, c.cfg.BatchSize)
 		cancel()
+		if gone > 0 { // trimmed from the stream before the consumer that read them acked: Redis dropped them
+			c.m.entries.WithLabelValues(resultGone).Add(float64(gone))
+			c.log.Warn("entries another consumer left unacked were trimmed from the stream before they were stored",
+				"entries", gone)
+		}
 		if err != nil {
 			if noGroup(err) {
 				c.ensureGroup()
@@ -192,11 +197,6 @@ func (c *consumer) claimIdle(ctx context.Context) bool {
 			c.m.errors.WithLabelValues(opClaim).Inc()
 			c.log.Warn("taking over idle entries failed", "err", err)
 			return false
-		}
-		if gone > 0 { // trimmed from the stream before the consumer that read them acked: Redis dropped them
-			c.m.entries.WithLabelValues(resultGone).Add(float64(gone))
-			c.log.Warn("entries another consumer left unacked were trimmed from the stream before they were stored",
-				"entries", gone)
 		}
 		if len(msgs) > 0 {
 			c.m.redelivered.Add(float64(len(msgs)))

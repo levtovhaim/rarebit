@@ -57,7 +57,7 @@ Environment variables, checked at start: a bad value stops the process with ever
 
 | Metric | Labels | What |
 |---|---|---|
-| `ingest_entries_total` | `result` | entries acknowledged: `stored` (a new row), `duplicate` (its row was there: read again), `malformed`, `out_of_window`, `rejected` (Postgres refused the row), `gone` (deleted from the stream first) |
+| `ingest_entries_total` | `result` | entries acknowledged: `stored` (a new row), `duplicate` (its row was there: read again), `malformed`, `out_of_window`, `rejected` (Postgres refused the row), `gone` (deleted from the stream first; near, not exact: when a trim races a takeover, one entry can count twice, or on one pod while the other stored it) |
 | `ingest_entries_redelivered_total` | | entries read again: its own after a failure or a restart, or another consumer's, taken over |
 | `ingest_errors_total` | `op` | failed calls, each retried: `read`, `claim`, `store`, `ack`, `group`, `maintain`, `info` |
 | `ingest_batch_duration_seconds` | | storing and acknowledging one batch |
@@ -65,7 +65,7 @@ Environment variables, checked at start: a bad value stops the process with ever
 | `ingest_stream_pending_entries` | | entries the group read and hasn't acknowledged, every consumer's; NaN like the lag |
 | `ingest_partitions_until_seconds` | | the end of the partitions' window (Unix time): rows are stored up to it |
 
-Alerts on them: `IngestBehind`, `IngestDroppingAnswers` and `IngestDown` (`deploy/platform/alerts/ingest.yaml`, runbook `docs/runbooks/ingest.md`).
+Alerts on them: `IngestBehind`, `IngestDroppingAnswers`, `IngestLagUnknown` and `IngestDown`, and `IngestNotReady` on its pods' readiness (`deploy/platform/alerts/ingest.yaml`, runbook `docs/runbooks/ingest.md`).
 
 ## Deploy
 

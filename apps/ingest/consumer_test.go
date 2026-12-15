@@ -27,8 +27,9 @@ type fakeStream struct {
 	readErrs []error // returned by the next reads, one each
 	ackErrs  []error
 	infoErrs []error
-	gone     int // returned by the next claim: entries it found trimmed from the stream
-	groups   int // createGroup calls
+	claimErr error // returned by the next claim, with its gone count
+	gone     int   // returned by the next claim: entries it found trimmed from the stream
+	groups   int   // createGroup calls
 	left     bool
 }
 
@@ -83,9 +84,9 @@ func (f *fakeStream) read(_ context.Context, own bool, count int, block time.Dur
 func (f *fakeStream) claim(context.Context, time.Duration, string, int) ([]redis.XMessage, string, int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	gone := f.gone
-	f.gone = 0
-	return nil, "0-0", gone, nil
+	gone, err := f.gone, f.claimErr
+	f.gone, f.claimErr = 0, nil
+	return nil, "0-0", gone, err
 }
 
 func (f *fakeStream) ack(_ context.Context, ids []string) error {
@@ -346,14 +347,29 @@ func TestBackoff(t *testing.T) {
 // Another consumer's pending entries trimmed from the stream before it acked them: XAUTOCLAIM drops them from
 // the pending list and returns their ids apart, and each counts as gone, as when a consumer reads its own.
 func TestClaimCountsTrimmedEntriesAsGone(t *testing.T) {
-	s := newFakeStream()
-	s.gone = 2
-	c, m := testConsumer(s, newFakeSink())
-	if !c.claimIdle(context.Background()) {
-		t.Fatal("claimIdle failed")
-	}
-	if got := entries(m, resultGone); got != 2 {
-		t.Fatalf("gone = %d, want 2", got)
+	for _, tt := range []struct {
+		name   string
+		err    error
+		ok     bool
+		errors float64
+	}{
+		{"a reply read whole", nil, true, 0},
+		{"a reply whose entries failed to parse: Redis dropped the deleted ids all the same", errors.New("an XAUTOCLAIM entry isn't an id and its fields"), false, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFakeStream()
+			s.gone, s.claimErr = 2, tt.err
+			c, m := testConsumer(s, newFakeSink())
+			if got := c.claimIdle(context.Background()); got != tt.ok {
+				t.Fatalf("claimIdle = %v, want %v", got, tt.ok)
+			}
+			if got := entries(m, resultGone); got != 2 {
+				t.Fatalf("gone = %d, want 2", got)
+			}
+			if got := testutil.ToFloat64(m.errors.WithLabelValues(opClaim)); got != tt.errors {
+				t.Fatalf("claim errors = %v, want %v", got, tt.errors)
+			}
+		})
 	}
 }
 
