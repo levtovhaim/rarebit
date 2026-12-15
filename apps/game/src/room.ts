@@ -29,6 +29,11 @@ export interface ResultLine {
   final: "valid" | "invalid";
   points: number;
   strike: boolean;
+  /**
+   * The key the round was scored with (the validator's, or the filter's fallback starting with "~"), for the
+   * answers stream (ADR 0169). Absent in a room a game pod from before it wrote. Kept out of the players' snapshot.
+   */
+  key?: string;
 }
 
 export interface RoundResult {
@@ -121,6 +126,14 @@ export interface RoomSnapshot {
   rematch: { players: string[] } | null;
 }
 
+/**
+ * A round's result as players see it, in the snapshot and in `round:results`: without the keys the answers were
+ * scored with, which are for the answers stream only (ADR 0169).
+ */
+export function playersResult(result: RoundResult): RoundResult {
+  return { ...result, answers: result.answers.map(({ key: _key, ...line }) => line) };
+}
+
 export function snapshot(room: Room, now: number): RoomSnapshot {
   return {
     code: room.code,
@@ -149,7 +162,7 @@ export function snapshot(room: Room, now: number): RoomSnapshot {
             .filter((p) => p.verdict === "unknown")
             .map(({ playerId, nickname, answer }) => ({ playerId, nickname, answer }))
         : null,
-    lastResults: room.lastResults,
+    lastResults: room.lastResults && playersResult(room.lastResults),
     winners: room.winners,
     notice: room.notice,
     rematch: room.rematch ? { players: Object.keys(room.rematch.moved) } : null,

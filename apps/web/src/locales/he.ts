@@ -256,13 +256,17 @@ export const he = {
    *   apps/web/public/recover.js   what the browser keeps while the page reloads itself in a rollout (ADR 0147)
    *   deploy/apps/redis            Redis keeps nothing on disk
    *   deploy/apps/web              the load balancer's stickiness cookie
-   * Postgres holds the word lists only: answers aren't written there today.
+   *   apps/ingest/event.go         what ingest keeps of an answer event in Postgres: no room, player, nickname,
+   *                                points or address, the time to the hour, a key only as keptKey allows (ADR 0168)
+   *   apps/validator/internal/migrate/migrations/0003_ingest_answers.sql  the table, and maintain_partitions()'s
+   *                                retention: a month's rows go once 12 whole months have passed after it
+   *   deploy/platform/postgres     the database's backups (ADR 0073: an old generation's stay until deleted by hand)
    */
   legal: {
     /** The home screen's link. */
     link: "פרטיות ותנאי שימוש",
     title: "פרטיות ותנאי שימוש",
-    updated: "עדכון אחרון: 10 בדצמבר 2026",
+    updated: "עדכון אחרון: 13 בדצמבר 2026",
     intro: "טיק טאק אות הוא משחק מילים חינמי, בלי הרשמה ובלי חשבונות. כאן כתוב מה נשמר כשמשחקים, לכמה זמן, ומה הכללים.",
     sections: [
       {
@@ -272,7 +276,8 @@ export const he = {
           "חדר נשמר עד 10 דקות אחרי השינוי האחרון בו לפני שהמשחק מתחיל ואחרי שהוא נגמר, ועד שעתיים אחרי השינוי האחרון בזמן משחק. אחר כך הוא נמחק מעצמו.",
           "כל תשובה ששחקן שולח נכנסת גם לרשימת תשובות, לחישוב נדירות המילים: קוד החדר, הסיבוב, הקטגוריה, האות, התשובה, התוצאה, הניקוד, השעה ומזהה אקראי של השחקן בחדר, בלי הכינוי. הרשימה שומרת רק כ־100,000 תשובות אחרונות. תשובה שהמסנן חסם נכנסת אליה ריקה.",
           "החדרים ורשימת התשובות נשמרים בזיכרון בלבד, לא בדיסק: הם נמחקים גם כשהשרת שמחזיק אותם מופעל מחדש.",
-          "מסד הנתונים של המשחק מחזיק רק את רשימות המילים. תשובות לא נשמרות בו.",
+          "שירות נפרד מעתיק מרשימת התשובות למסד הנתונים של המשחק רק את מה שצריך לחישוב הנדירות: הקטגוריה, האות, התוצאה והשעה (בלי הדקות). את התשובה עצמה, בצורה המנורמלת שבה היא נבדקת מול רשימות המילים, הוא מעתיק רק כשהיא נמצאה ברשימות, או כשהתקבלה בהצבעה והיא כתובה באותיות עבריות בלבד. הוא לא מעתיק את קוד החדר, את מזהה השחקן, את הכינוי, את הניקוד או כתובת IP. כל שורה נושאת תמצית (hash) של מזהה התשובה במשחק, רק כדי שתשובה לא תיספר פעמיים; מי שיודע את קוד החדר, את מספר הסיבוב ואת מזהה השחקן יכול לחשב אותה.",
+          "השורות האלה נמחקות אחרי 13 חודשים לכל היותר (אם השרתים כבויים באותו זמן, כשהם מופעלים שוב). מסד הנתונים מגובה, וגיבויים ישנים עלולים להחזיק עותק של שורות גם אחרי שנמחקו ממנו.",
         ],
       },
       {

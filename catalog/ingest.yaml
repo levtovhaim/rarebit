@@ -1,0 +1,30 @@
+# Service catalog entry (catalog/README.md), made by plat new-service (ADR 0102).
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: ingest
+  description: "Reads the game's scored answers from the Redis stream and stores them in Postgres, with no room, player or address, for the rarity job."
+  labels:
+    tier: "3"
+  links:
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md
+      title: Runbook
+    - url: https://github.com/levtovhaim/rarebit/blob/main/apps/ingest/README.md
+      title: README
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/adr/0168-ingest-stores-one-row-per-answer-without-room-or-player.md
+      title: ADR 0168
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/adr/0177-migrate-owns-the-answers-table-and-ingest-writes-through-an-insert-only-role.md
+      title: ADR 0177
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/adr/0178-ingest-acknowledges-an-answer-only-after-it-is-committed.md
+      title: ADR 0178
+spec:
+  type: service
+  lifecycle: experimental
+  owner: user:haimlevtov
+  system: rarebit
+  # The game's Redis (its answer stream) and the Postgres cluster (ingest.answers, as the role ingest)
+  dependsOn:
+    - resource:redis
+    - resource:postgres
+# SLOs: none yet. Its indicators would be ingest_stream_lag_entries and the share of
+# ingest_entries_total that's stored or duplicate (catalog/README.md → SLOs).

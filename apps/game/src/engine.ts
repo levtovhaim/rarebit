@@ -9,7 +9,7 @@ import { filterCompact } from "./filter/normalize.js";
 import { playerId, roomCode, token, tokenHash } from "./ids.js";
 import type { Logger } from "./log.js";
 import { roundLabel, type GameMode, type Metrics } from "./metrics.js";
-import { snapshot, type PendingAnswer, type Room, type RoomType, type RoundResult } from "./room.js";
+import { playersResult, snapshot, type PendingAnswer, type Room, type RoomType, type RoundResult } from "./room.js";
 import {
   MAX_PLAYERS,
   MIN_PRIVATE_PLAYERS,
@@ -58,7 +58,8 @@ export function suggestible(raw: string): boolean {
  * A round's scored answers for the data pipeline (ADR 0148), from the room as its result is written: they go to
  * the stream in the same Redis step. Never a bot's (ADR 0127) or the synthetic canary's (ADR 0140): they'd skew
  * the rarity the pipeline computes. `answer_id` (room, round, player) is unique per answer, since a player id is
- * new for every seat: ingest keeps one row per id, so an entry it reads twice is stored once.
+ * new for every seat: ingest keeps one row per id, so an entry it reads twice is stored once. `key`, last, is the
+ * validator's comparison key the round was scored with (ADR 0169).
  */
 export function answerEvents(room: Room, at: number): AnswerEvent[] {
   const result = room.lastResults;
@@ -78,6 +79,9 @@ export function answerEvents(room: Room, at: number): AnswerEvent[] {
       verdict: line.verdict === "unknown" ? (line.final === "valid" ? "accepted" : "rejected") : line.verdict,
       points: String(line.points),
       at: new Date(at).toISOString(),
+      // The validator's key the answer was scored with (ADR 0169): ingest stores it as the normalized answer. Never
+      // the filter's fallback ("~…", when the validator was down): that's another kind of key, so none.
+      key: line.key && !line.key.startsWith("~") ? line.key : "",
     }));
 }
 
@@ -870,6 +874,7 @@ export function createEngine(d: EngineDeps) {
           final: s.final,
           points: s.points,
           strike: s.strike,
+          key: s.key,
         })),
       };
       return {
@@ -890,7 +895,7 @@ export function createEngine(d: EngineDeps) {
     // the players' figures.
     if (room.synthetic) d.metrics.syntheticRoundsTotal.inc();
     else count(room, scored);
-    d.emit(room.code, "round:results", { ...result, standings: table(room), serverNow: now() });
+    d.emit(room.code, "round:results", { ...playersResult(result), standings: table(room), serverNow: now() });
     broadcast(room);
   }
 

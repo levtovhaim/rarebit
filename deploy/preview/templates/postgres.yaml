@@ -33,6 +33,15 @@ spec:
         login: true
         passwordSecret:
           name: rarebit-pg-validator
+      # And the role ingest adds answers as (ADR 0177), with rarebit-pg-ingest (ingest-secret.yaml)
+      - name: ingest
+        ensure: present
+        comment: ingest, adds answers only (ADR 0177)
+        login: true
+        # Its pods hold 3 connections each (a pool of 2 and the readiness probe): 4 pods while a rollout surges.
+        connectionLimit: 12
+        passwordSecret:
+          name: rarebit-pg-ingest
   postgresql:
     parameters:
       # Within the small memory limit below; Postgres's default is 128MB

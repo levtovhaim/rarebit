@@ -305,12 +305,17 @@ def test_the_repositorys_checks_pass_after_each_step(repo):
     def checks():
         run = subprocess.run(["bash", "ci/test-changed-checks.sh"], cwd=repo, capture_output=True, text=True)
         assert run.returncode == 0, run.stdout + run.stderr
+
+    def preview_images():
+        return subprocess.run(["bash", "ci/services.sh", "preview-images"], cwd=repo, check=True,
+                              capture_output=True, text=True).stdout.split()
+    # The repository's own services, whatever they are today; bots among them, since the canary runs it (ADR 0140).
+    before = preview_images()
+    assert "bots" in before and "hello" not in before, before
     assert CliRunner().invoke(cli.app, STEP1).exit_code == 0
     checks()
     assert CliRunner().invoke(cli.app, STEP2).exit_code == 0
     checks()
-    images = subprocess.run(["bash", "ci/services.sh", "preview-images"], cwd=repo, check=True, capture_output=True,
-                            text=True).stdout.split()
-    assert images == ["bots", "game", "hello", "validator", "web"]  # bots: the canary runs it (ADR 0140)
+    assert preview_images() == sorted([*before, "hello"])
     make = subprocess.run(["make", "-n", "hello-image-smoke"], cwd=repo, capture_output=True, text=True)
     assert make.returncode == 0 and "docker build -f apps/hello/Dockerfile" in make.stdout, make.stdout + make.stderr

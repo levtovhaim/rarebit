@@ -1,0 +1,10 @@
+# A preview (ADR 0081): one pod, the pull request's own image, on the preview's own Redis and Postgres
+# (deploy/preview/templates). It connects as the role ingest, which may only add answers (ADR 0177): its connection
+# URL, password included, is in the Secret rarebit-pg-ingest (deploy/preview/templates/ingest-secret.yaml).
+replicas: 1
+extraEnv:
+  - name: DATABASE_URL
+    valueFrom:
+      secretKeyRef:
+        name: rarebit-pg-ingest
+        key: uri
