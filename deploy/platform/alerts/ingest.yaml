@@ -1,9 +1,9 @@
 # The ingest worker's alerts (docs/runbooks/ingest.md, ADR 0168): it moves the game's answers from the Redis stream
-# to Postgres, and these fire when it falls behind, drops answers it can never store, or isn't running at all. All
-# tickets, not pages: players never see ingest, but the stream lives in a Redis that keeps nothing on disk, so
-# answers ingest hasn't stored are lost at the next teardown or Redis restart. Each alert's runbook_url names its
-# section of the runbook, and deploy/test/alerts.sh checks that the section exists and that each alert both fires
-# and stays quiet in a unit test (deploy/test/alerts/ingest.test.yaml).
+# to Postgres, and these fire when it falls behind, drops answers it can never store, can't read the stream's
+# lag, or isn't ready or running at all. All tickets, not pages: players never see ingest, but the stream lives
+# in a Redis that keeps nothing on disk, so answers ingest hasn't stored are lost at the next teardown or Redis
+# restart. Each alert's runbook_url names its section of the runbook, and deploy/test/alerts.sh checks that the
+# section exists and that each alert both fires and stays quiet in a unit test (deploy/test/alerts/ingest.test.yaml).
 #
 # None fires while the environment is being taken down: env.sh down first scales Argo CD's application controller to
 # 0, then deletes the services, ingest and Redis among them (as canary.yaml explains).
@@ -23,11 +23,13 @@ spec:
       rules:
         # More than 1000 answers not yet read, or read and not acknowledged, for 15 minutes: ingest can't keep up,
         # or can't store (Postgres down or refusing its role, a batch failing over and over). A game writes a few
-        # answers a second at most, so 1000 is minutes of answers, and 15 minutes is longer than any rollout.
+        # answers a second at most, so 1000 is minutes of answers, and 15 minutes is longer than any rollout. The
+        # gauges read NaN after a failed read of the group, and max_over_time skips NaN samples, so a stall of a
+        # minute or two doesn't restart the 15 minutes.
         - alert: IngestBehind
           expr: |
-            (max by (namespace) (ingest_stream_lag_entries) > 1000
-              or max by (namespace) (ingest_stream_pending_entries) > 1000)
+            (max by (namespace) (max_over_time(ingest_stream_lag_entries[2m])) > 1000
+              or max by (namespace) (max_over_time(ingest_stream_pending_entries[2m])) > 1000)
               unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
           for: 15m
           labels:
@@ -50,6 +52,44 @@ spec:
             summary: 'Ingest in {{ $labels.namespace }} dropped answers without storing them: {{ printf "%.0f" $value }} in 30 minutes.'
             description: "Answer events were acknowledged without a row: ingest_entries_total by result says which kind (malformed, out_of_window, rejected, gone), and ingest's warning lines name the field or the constraint."
             runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestdroppinganswers
+        # Ingest's pods running but none ready for 15 minutes, on a Deployment older than 10 minutes that asks for at
+        # least one: Prometheus still scrapes pods that aren't ready (IngestDown stays quiet), and their /readyz says
+        # why: Redis or Postgres unreachable, the role can't insert, or the consumer never started (no group, no
+        # partitions). With no replicas asked for, nothing runs: that's IngestDown's.
+        - alert: IngestNotReady
+          expr: |
+            ((sum by (namespace) (kube_deployment_status_replicas_available{deployment="ingest"}) == 0
+              and on (namespace)
+            sum by (namespace) (kube_deployment_spec_replicas{deployment="ingest"}) > 0)
+              unless on (namespace)
+            max by (namespace) (kube_deployment_created{deployment="ingest"}) > time() - 600)
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No ingest pod in {{ $labels.namespace }} is ready: nothing stores the game's answers."
+            description: "Every ingest pod fails /readyz: Redis or Postgres unreachable, its role unable to insert into ingest.answers, or its consumer not started. Answers pile up in the Redis stream until it's back, and are lost at the next teardown."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestnotready
+        # Ingest's pods ready, but none can read the group's lag for 15 minutes: every pod's gauges read NaN, which
+        # IngestBehind can't compare. Redis answers ingest's PING (its readiness) and refuses or times out the stream
+        # commands: a Redis user without them, Redis too busy to answer within a call's timeout. Whether answers are
+        # stored meanwhile, nothing says. Not while no pod is ready: that's IngestNotReady's.
+        - alert: IngestLagUnknown
+          expr: |
+            ((count by (namespace) (ingest_stream_lag_entries)
+              unless on (namespace)
+            count by (namespace) (ingest_stream_lag_entries == ingest_stream_lag_entries))
+              and on (namespace)
+            sum by (namespace) (kube_deployment_status_replicas_available{deployment="ingest"}) > 0)
+              unless on () (max(kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}) == 0)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No ingest pod in {{ $labels.namespace }} can read the answer stream's lag: nothing says whether answers are stored."
+            description: "Every ingest pod is ready, and its lag and pending gauges have read NaN for 15 minutes: XINFO on the answer stream fails while Redis answers PING. ingest_errors_total by op says which calls fail, and ingest's warning lines give the error."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestlagunknown
         # Prometheus hasn't scraped an ingest pod for 30 minutes: none is running or ready to be scraped, so nothing
         # reads the stream and the two alerts above can't fire. absent() of a comparison keeps no labels, so the
         # namespace is the rule's own (Alertmanager routes by it).

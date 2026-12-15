@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"sync/atomic"
 	"time"
@@ -154,6 +155,9 @@ func (c *consumer) refreshInfo() {
 	if err != nil {
 		c.m.errors.WithLabelValues(opInfo).Inc()
 		c.log.Debug("reading the group's lag failed", "err", err)
+		// Unknown rather than the last value read: a lag nobody can read isn't a lag that stopped growing.
+		c.m.lag.Set(math.NaN())
+		c.m.pending.Set(math.NaN())
 		return
 	}
 	c.m.lag.Set(float64(lag))
@@ -178,8 +182,13 @@ func (c *consumer) claimIdle(ctx context.Context) bool {
 			return true
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-		msgs, next, err := c.s.claim(ctx, c.cfg.ClaimIdle, start, c.cfg.BatchSize)
+		msgs, next, gone, err := c.s.claim(ctx, c.cfg.ClaimIdle, start, c.cfg.BatchSize)
 		cancel()
+		if gone > 0 { // trimmed from the stream before the consumer that read them acked: Redis dropped them
+			c.m.entries.WithLabelValues(resultGone).Add(float64(gone))
+			c.log.Warn("entries another consumer left unacked were trimmed from the stream before they were stored",
+				"entries", gone)
+		}
 		if err != nil {
 			if noGroup(err) {
 				c.ensureGroup()

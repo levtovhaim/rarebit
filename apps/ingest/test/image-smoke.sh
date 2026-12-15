@@ -132,10 +132,11 @@ curl -fsS "$base/version" | grep -q "\"version\":\"$version\"" || fail "/version
 metrics="$(curl -fsS "$base/metrics")"
 grep -q '^ingest_http_requests_total{code="503",method="get",route="/readyz"} [1-9]' <<<"$metrics" ||
   fail "/metrics has no request counter for /readyz"
-for series in 'ingest_entries_total{result="stored"} 0' 'ingest_errors_total{op="group"} [1-9]' 'ingest_stream_lag_entries 0'; do
+for series in 'ingest_entries_total{result="stored"} 0' 'ingest_errors_total{op="group"} [1-9]' \
+  'ingest_stream_lag_entries NaN' 'ingest_stream_pending_entries NaN'; do
   grep -q "^$series" <<<"$metrics" || fail "/metrics has no $series"
 done
-pass "/version and /metrics answer; the consumer counts its failed calls to Redis"
+pass "/version and /metrics answer; the consumer counts its failed calls to Redis, and shows its lag as unknown"
 # Every line is JSON, on stdout: the consumer may log its failed calls to Redis before the server's first line.
 out="$(docker logs "${id}-serve" 2>/dev/null)"
 grep -q '^{.*"msg":"listening"' <<<"$out" || fail "no JSON log line says it's listening"

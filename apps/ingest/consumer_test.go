@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -25,7 +26,10 @@ type fakeStream struct {
 	acked    []string
 	readErrs []error // returned by the next reads, one each
 	ackErrs  []error
-	groups   int // createGroup calls
+	infoErrs []error
+	claimErr error // returned by the next claim, with its gone count
+	gone     int   // returned by the next claim: entries it found trimmed from the stream
+	groups   int   // createGroup calls
 	left     bool
 }
 
@@ -77,8 +81,12 @@ func (f *fakeStream) read(_ context.Context, own bool, count int, block time.Dur
 	return out, nil
 }
 
-func (f *fakeStream) claim(context.Context, time.Duration, string, int) ([]redis.XMessage, string, error) {
-	return nil, "0-0", nil
+func (f *fakeStream) claim(context.Context, time.Duration, string, int) ([]redis.XMessage, string, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gone, err := f.gone, f.claimErr
+	f.gone, f.claimErr = 0, nil
+	return nil, "0-0", gone, err
 }
 
 func (f *fakeStream) ack(_ context.Context, ids []string) error {
@@ -97,6 +105,9 @@ func (f *fakeStream) ack(_ context.Context, ids []string) error {
 func (f *fakeStream) info(context.Context) (int64, int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := pop(&f.infoErrs); err != nil {
+		return 0, 0, err
+	}
 	return int64(len(f.entries) - f.next), int64(len(f.pending)), nil
 }
 
@@ -330,5 +341,56 @@ func TestBackoff(t *testing.T) {
 	}
 	if len(seen) < 2 {
 		t.Fatalf("20 second waits were all %v: no jitter", seen)
+	}
+}
+
+// Another consumer's pending entries trimmed from the stream before it acked them: XAUTOCLAIM drops them from
+// the pending list and returns their ids apart, and each counts as gone, as when a consumer reads its own.
+func TestClaimCountsTrimmedEntriesAsGone(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		err    error
+		ok     bool
+		errors float64
+	}{
+		{"a reply read whole", nil, true, 0},
+		{"a reply whose entries failed to parse: Redis dropped the deleted ids all the same", errors.New("an XAUTOCLAIM entry isn't an id and its fields"), false, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFakeStream()
+			s.gone, s.claimErr = 2, tt.err
+			c, m := testConsumer(s, newFakeSink())
+			if got := c.claimIdle(context.Background()); got != tt.ok {
+				t.Fatalf("claimIdle = %v, want %v", got, tt.ok)
+			}
+			if got := entries(m, resultGone); got != 2 {
+				t.Fatalf("gone = %d, want 2", got)
+			}
+			if got := testutil.ToFloat64(m.errors.WithLabelValues(opClaim)); got != tt.errors {
+				t.Fatalf("claim errors = %v, want %v", got, tt.errors)
+			}
+		})
+	}
+}
+
+// The group's lag and pending entries are unknown (NaN) until the first read, and again after a read that
+// failed: a lag nobody reads is never shown as the last value read, or as none.
+func TestLagIsUnknownUntilRead(t *testing.T) {
+	s := newFakeStream(entry(t, "1-1"), entry(t, "1-2"), entry(t, "1-3"))
+	c, m := testConsumer(s, newFakeSink())
+	if !math.IsNaN(testutil.ToFloat64(m.lag)) || !math.IsNaN(testutil.ToFloat64(m.pending)) {
+		t.Fatalf("before the first read: lag %v, pending %v; want NaN", testutil.ToFloat64(m.lag), testutil.ToFloat64(m.pending))
+	}
+	c.refreshInfo()
+	if got := testutil.ToFloat64(m.lag); got != 3 {
+		t.Fatalf("lag = %v, want 3", got)
+	}
+	s.infoErrs = []error{errors.New("connection refused")}
+	c.refreshInfo()
+	if !math.IsNaN(testutil.ToFloat64(m.lag)) || !math.IsNaN(testutil.ToFloat64(m.pending)) {
+		t.Fatalf("after a failed read: lag %v, pending %v; want NaN", testutil.ToFloat64(m.lag), testutil.ToFloat64(m.pending))
+	}
+	if got := testutil.ToFloat64(m.errors.WithLabelValues(opInfo)); got != 1 {
+		t.Fatalf("info errors = %v, want 1", got)
 	}
 }

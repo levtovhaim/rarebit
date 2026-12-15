@@ -53,6 +53,27 @@ tests:
               description: "Answers wait in the Redis stream, unread or unacknowledged, for more than 15 minutes. Redis keeps nothing on disk: what ingest hasn't stored by the next teardown or Redis restart is lost."
               runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestbehind
 
+  # Behind, with one failed read of the group at minute 8 (both gauges NaN): the 15 minutes go on. Firing at 16.
+  - interval: 1m
+    input_series:
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "1500x7 NaN 1500x20"
+      - series: 'ingest_stream_pending_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "0x7 NaN 0x20"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x28"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: IngestBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "Ingest in rarebit is 1500 answers behind the game's stream."
+              description: "Answers wait in the Redis stream, unread or unacknowledged, for more than 15 minutes. Redis keeps nothing on disk: what ingest hasn't stored by the next teardown or Redis restart is lost."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestbehind
+
   # A rollout or a short Postgres outage: behind for 10 minutes, then caught up. Quiet. And behind during the
   # teardown (the controller at 0 from minute 2): quiet.
   - interval: 1m
@@ -164,4 +185,173 @@ tests:
     alert_rule_test:
       - eval_time: 60m
         alertname: IngestDown
+        exp_alerts: []
+
+  # IngestNotReady: no ingest pod ready from minute 20 on a Deployment created at minute 0. Pending under 15
+  # minutes, firing at 35. A preview with one ready pod is fine.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="ingest"}'
+        values: "2x19 0x30"
+      - series: 'kube_deployment_spec_replicas{namespace="rarebit", deployment="ingest"}'
+        values: "2x50"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="ingest"}'
+        values: "0x50"
+      - series: 'kube_deployment_status_replicas_available{namespace="pr-7", deployment="ingest"}'
+        values: "1x50"
+      - series: 'kube_deployment_spec_replicas{namespace="pr-7", deployment="ingest"}'
+        values: "1x50"
+      - series: 'kube_deployment_created{namespace="pr-7", deployment="ingest"}'
+        values: "0x50"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x50"
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: IngestNotReady
+        exp_alerts: [] # pending
+      - eval_time: 35m
+        alertname: IngestNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "No ingest pod in rarebit is ready: nothing stores the game's answers."
+              description: "Every ingest pod fails /readyz: Redis or Postgres unreachable, its role unable to insert into ingest.answers, or its consumer not started. Answers pile up in the Redis stream until it's back, and are lost at the next teardown."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestnotready
+
+  # A new Deployment that never gets ready: quiet for its first 10 minutes, then pending for 15, so it fires 25
+  # minutes after it was created.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="ingest"}'
+        values: "0x40"
+      - series: 'kube_deployment_spec_replicas{namespace="rarebit", deployment="ingest"}'
+        values: "2x40"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="ingest"}'
+        values: "0x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 24m
+        alertname: IngestNotReady
+        exp_alerts: [] # pending
+      - eval_time: 25m
+        alertname: IngestNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "No ingest pod in rarebit is ready: nothing stores the game's answers."
+              description: "Every ingest pod fails /readyz: Redis or Postgres unreachable, its role unable to insert into ingest.answers, or its consumer not started. Answers pile up in the Redis stream until it's back, and are lost at the next teardown."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestnotready
+
+  # Quiet: a new Deployment whose pods get ready at minute 8 (under 10 minutes old, it may wait for its role and
+  # the migration), and the teardown (the controller at 0, ingest's pods going away).
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="ingest"}'
+        values: "0x7 2x40"
+      - series: 'kube_deployment_spec_replicas{namespace="rarebit", deployment="ingest"}'
+        values: "2x40"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="ingest"}'
+        values: "0x48"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x48"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: IngestNotReady
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: IngestNotReady
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="ingest"}'
+        values: "0x60"
+      - series: 'kube_deployment_spec_replicas{namespace="rarebit", deployment="ingest"}'
+        values: "2x60"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="ingest"}'
+        values: "0x60"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: IngestNotReady
+        exp_alerts: []
+
+  # A Deployment scaled to 0 replicas: no pod is ready because none runs. Quiet: IngestDown's.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="ingest"}'
+        values: "0x60"
+      - series: 'kube_deployment_spec_replicas{namespace="rarebit", deployment="ingest"}'
+        values: "0x60"
+      - series: 'kube_deployment_created{namespace="rarebit", deployment="ingest"}'
+        values: "0x60"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x60"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: IngestNotReady
+        exp_alerts: []
+
+  # IngestLagUnknown: both pods ready, both gauges NaN from minute 5 (XINFO refused). Pending under 15 minutes,
+  # firing at 20.
+  - interval: 1m
+    input_series:
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "3x4 NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN"
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-z2k6m"}'
+        values: "3x4 NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN"
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="ingest"}'
+        values: "2x34"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x34"
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: IngestLagUnknown
+        exp_alerts: [] # pending
+      - eval_time: 20m
+        alertname: IngestLagUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "No ingest pod in rarebit can read the answer stream's lag: nothing says whether answers are stored."
+              description: "Every ingest pod is ready, and its lag and pending gauges have read NaN for 15 minutes: XINFO on the answer stream fails while Redis answers PING. ingest_errors_total by op says which calls fail, and ingest's warning lines give the error."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/ingest.md#ingestlagunknown
+
+  # Quiet: one pod still reads the lag (the other's NaN); no pod ready (IngestNotReady's); and the teardown.
+  - interval: 1m
+    input_series:
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN"
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-z2k6m"}'
+        values: "3x40"
+      - series: 'ingest_stream_lag_entries{namespace="pr-7", pod="ingest-5f8b4c-h3n9p"}'
+        values: "NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN"
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="ingest"}'
+        values: "2x40"
+      - series: 'kube_deployment_status_replicas_available{namespace="pr-7", deployment="ingest"}'
+        values: "0x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IngestLagUnknown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'ingest_stream_lag_entries{namespace="rarebit", pod="ingest-7c9d5b-q4w8e"}'
+        values: "NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN"
+      - series: 'kube_deployment_status_replicas_available{namespace="rarebit", deployment="ingest"}'
+        values: "1x40"
+      - series: 'kube_statefulset_replicas{namespace="argocd", statefulset="argocd-application-controller"}'
+        values: "1 1 0x38"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IngestLagUnknown
         exp_alerts: []

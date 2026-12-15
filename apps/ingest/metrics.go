@@ -1,6 +1,10 @@
 package main
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"math"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
 
 // What happened to each stream entry, as ingest_entries_total's result label.
 const (
@@ -62,6 +66,9 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		}),
 	}
 	reg.MustRegister(m.entries, m.redelivered, m.errors, m.batch, m.lag, m.pending, m.windowTo)
+	// Unknown until the first read of the group, rather than a lag of 0.
+	m.lag.Set(math.NaN())
+	m.pending.Set(math.NaN())
 	// Every series from the start, at 0, so a rate() over them works before the first event.
 	for _, r := range []string{resultStored, resultDuplicate, resultMalformed, resultOutOfWindow, resultRejected, resultGone} {
 		m.entries.WithLabelValues(r)
