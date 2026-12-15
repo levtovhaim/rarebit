@@ -28,6 +28,7 @@ Who can change what, and what stops them.
 | The validator reads as a read-only role | a bug or an injection in the code that serves players can't change or drop the word lists | [0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md) |
 | Kyverno audits first | a rule proves itself before it blocks | [0054](../adr/0054-policies-as-code-with-kyverno-audit-first.md) |
 | The image rules enforce, and fail closed | a pod by tag or from another registry is refused even when it bypasses git, and a Kyverno outage can't skip the check; three replicas keep that outage rare | [0162](../adr/0162-the-image-rules-enforce-and-fail-closed.md) |
+| PolicyExceptions only from Kyverno's namespace, the image rules on `kubectl debug` | an exception written elsewhere can't hide a pod from the reports, and an ephemeral container's image is checked at admission like any other | [0165](../adr/0165-policy-exceptions-from-kyvernos-namespace-and-the-image-rules-on-kubectl-debug.md) |
 | No binding to `cluster-admin` but the platform's own | one binding would outrank every other guard; `make deploy` covers the namespaces Kyverno doesn't see | [0157](../adr/0157-no-binding-to-cluster-admin.md) |
 | Native admission fences | a hard boundary, with no webhook to fail open | [0086](../adr/0086-a-native-admission-fence-for-previews.md), [0105](../adr/0105-keda-operator-fenced-by-a-native-admission-policy.md) |
 | NetworkPolicies enforced in prod | what kind enforces, prod enforces too | [0108](../adr/0108-prod-enforces-networkpolicies-with-the-vpc-cni.md) |
@@ -53,7 +54,7 @@ Who can change what, and what stops them.
 
 ## Limits
 
-- Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule accepts any AWS account's ECR in eu-central-1, and kind's registry in every environment; Kyverno accepts a PolicyException from any namespace (#433).
+- Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule accepts any AWS account's ECR in eu-central-1, the PR repositories as well as the main ones, and kind's registry in every environment (#433).
 - The app's own namespace has no NetworkPolicy (#72).
 - Grafana's images (Grafana, Loki, Alloy) still come from Docker Hub without an account, through the NAT instance's one address (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).
