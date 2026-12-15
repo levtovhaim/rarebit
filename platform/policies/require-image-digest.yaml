@@ -18,7 +18,9 @@ spec:
   # The app namespace only, never Kyverno's own or the cluster's. Kyverno puts this selector on the webhook it
   # registers for the policies that fail closed (vpol.validate.kyverno.svc-fail), so the API server never asks it
   # about another namespace's objects, and a Kyverno outage can't stop them. It also checks the pod controllers'
-  # templates (Deployments, Jobs, ...), which it generates from this rule.
+  # templates (Deployments, Jobs, ...), which it generates from this rule. pods/ephemeralcontainers is how kubectl
+  # debug adds a container to a running pod (ADR 0165): it's in the same rule as pods, the one shape Kyverno still
+  # generates the controllers' rules from.
   matchConstraints:
     namespaceSelector:
       matchLabels:
@@ -27,10 +29,8 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
-  # Every image the pod runs: its containers, its init containers, and any added by kubectl debug. That one comes
-  # through the pods/ephemeralcontainers subresource, which this rule doesn't match (#433): it shows in the pod's
-  # spec, so the background scan reports it, and Kyverno refuses the pod's later updates.
+        resources: [pods, pods/ephemeralcontainers]
+  # Every image the pod runs: its containers, its init containers, and any added by kubectl debug.
   variables:
     - name: images
       expression: >-
