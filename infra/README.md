@@ -36,7 +36,7 @@ infra/
         └── github-oidc/     unit: the CI roles ([runbook](../docs/runbooks/github-oidc.md))
 ```
 
-A **unit** is a directory under `live/` with a `terragrunt.hcl`. Each unit is its own state file, keyed by its path, so one unit's change can't touch another's resources. Moving a unit means moving its state first ([runbook](../docs/runbooks/terraform-state.md) → Move or rename a unit).
+A **unit** is a directory under `live/` with a `terragrunt.hcl`. Each unit is its own state file, keyed by its path, so one unit's change can't touch another's resources. Moving a unit means moving its state first ([runbook](../docs/runbooks/terraform-state.md) → Move or rename a unit); a pull request's plan fails while a moved unit's state hasn't followed (ADR 0173).
 
 ## Setup (once per machine)
 
@@ -82,7 +82,7 @@ The state bucket's unit is special the first time: its state starts in a local f
   - for every unit, the generated provider and backend are validated with a placeholder account ID and no backend, and the unit must refuse an empty account ID and wait 10 minutes for the state lock on apply, destroy and import.
 
   It needs network access the first time, to download the provider.
-- `make check` (the pre-commit hooks): `terraform fmt`, `terragrunt hcl format`, tflint (the `terraform` rules, all of them, and the AWS ruleset), `trivy config` with the checks built into the pinned Trivy (every severity fails; an accepted finding gets a `#trivy:ignore:<ID>` comment with its reason) and terraform-docs (each module README's inputs and outputs table is up to date). The first run downloads the tflint AWS ruleset from GitHub.
+- `make check` (the pre-commit hooks): `terraform fmt`, `terragrunt hcl format`, tflint (the `terraform` rules, all of them, and the AWS ruleset), `trivy config` with the checks built into the pinned Trivy (every severity fails; an accepted finding gets a `#trivy:ignore:<ID>` comment with its reason) and terraform-docs (each module README's inputs and outputs table is up to date). The tflint AWS ruleset is a mise tool, installed by `mise install` from `mise.lock` (ADR 0180).
 
 ## Adding a module or a unit
 

@@ -9,8 +9,11 @@ name: _tf-plan
 #   -lock=false (ADR 0038). The private state units (shared.hcl's private_state_units) are left out: the
 #   role is denied their state (ADR 0042). The plans leave the job with the account ID replaced by
 #   <account>, as an artifact: comments aren't masked like logs. Their JSON (for Infracost) has every value
-#   Terraform marks sensitive hidden first (ci/tf-plan-redact.jq, ADR 0179): `terraform show -json` holds
-#   them in clear, and a public repository's artifacts can be downloaded by any signed-in GitHub user.
+#   Terraform marks sensitive hidden first, with the code's literals that a sensitive declaration or mark
+#   covers (ci/tf-plan-redact.jq, ADRs 0179 and 0181): `terraform show -json` holds them in clear, and a
+#   public repository's artifacts can be downloaded by any signed-in GitHub user. Then
+#   it checks that no unit moved without its state (ci/tf-plan-moved-units.sh, ADR 0173), reading a removed
+#   unit's state with the base's code.
 # - comment: no role. Posts the plans as one comment (only ever its own, matched by author and marker),
 #   and Infracost's estimate as another, when the secret INFRACOST_API_KEY exists; never to Infracost Cloud.
 #
@@ -54,6 +57,7 @@ jobs:
     outputs:
       planned: ${{ steps.when.outputs.run }}
       failed: ${{ steps.plan.outputs.failed }}
+      moved: ${{ steps.moved.outputs.moved }}
     steps:
       - name: Only for a pull request from this repository
         id: when
@@ -74,6 +78,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The base's infrastructure code, to read the state of a unit this pull request removes (the moved-unit
+      # check below) as an apply of the base would. The check catches a mistake: like the plans, it runs in a
+      # job the pull request's author controls, so a hostile one can switch it off. The rest is what units read
+      # from the repository (prod/gitops: deploy/argocd; _global/standby-page: a chart template).
+      - name: Check out the base's infrastructure code
+        if: steps.when.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .base
+          sparse-checkout: |
+            infra
+            deploy/argocd
+            deploy/charts/service/templates
 
       - name: Install the tools
         if: steps.when.outputs.run == 'true'
@@ -98,6 +118,7 @@ jobs:
           mkdir -p "$out"
           private="$(sed -n 's/^ *private_state_units *= *\[\(.*\)\].*/\1/p' infra/live/_global/shared.hcl | tr -d '" ' | tr ',' '\n')"
           [ -n "$private" ] || { echo "::error::no private_state_units in infra/live/_global/shared.hcl"; exit 1; }
+          printf '%s\n' "$private" >"$RUNNER_TEMP/private-units"
           failed=0
           : >"$out/units"
           while IFS= read -r unit; do
@@ -127,6 +148,24 @@ jobs:
           sed -i "s/$RAREBIT_AWS_ACCOUNT_ID/<account>/g" "$out"/*
           ! grep -rqF "$RAREBIT_AWS_ACCOUNT_ID" "$out" || { echo "::error::the account ID is still in the plans"; exit 1; }
           echo "failed=$failed" >>"$GITHUB_OUTPUT"
+
+      # A unit's state key is its path: a unit moved before its state was moved plans to create everything again,
+      # while its resources stay under the old key (ADR 0173; runbook terraform-state.md → Move or rename a unit).
+      - name: Check that no unit moved without its state
+        id: moved
+        if: steps.when.outputs.run == 'true'
+        run: |
+          out="$RUNNER_TEMP/plans"
+          # Which removed units the role can't read is the base's list: the one the role's deny was applied from.
+          base_private="$(sed -n 's/^ *private_state_units *= *\[\(.*\)\].*/\1/p' .base/infra/live/_global/shared.hcl | tr -d '" ' | tr ',' '\n')"
+          [ -n "$base_private" ] || { echo "::error::no private_state_units in the base's infra/live/_global/shared.hcl"; exit 1; }
+          if PRIVATE_UNITS="$(cat "$RUNNER_TEMP/private-units")" BASE_PRIVATE_UNITS="$base_private" \
+            bash ci/tf-plan-moved-units.sh "$out" .base/infra/live infra/live; then
+            echo "moved=0" >>"$GITHUB_OUTPUT"
+          else
+            echo "moved=1" >>"$GITHUB_OUTPUT"
+          fi
+          ! grep -rqF "$RAREBIT_AWS_ACCOUNT_ID" "$out" || { echo "::error::the account ID is in the plans"; exit 1; }
 
       - name: Hand the plans to the comment
         if: steps.when.outputs.run == 'true'
@@ -175,6 +214,10 @@ jobs:
             echo
             echo "Read-only, as \`gha-tf-plan\` with \`-lock=false\`. Private state units aren't planned here (ADR 0042)."
             echo
+            if [ -f "$OUT/moved.md" ]; then
+              cat "$OUT/moved.md"
+              echo
+            fi
             while IFS= read -r unit; do
               f="$OUT/${unit//\//_}.txt"
               summary="$(grep -m1 -E '^(Plan:|No changes\.)' "$f" || echo 'the plan failed')"
@@ -237,3 +280,9 @@ jobs:
       - name: Fail when a plan failed
         if: needs.plan.outputs.failed == '1'
         run: exit 1
+
+      - name: Fail when a unit moved without its state
+        if: needs.plan.outputs.moved != '0'
+        run: |
+          echo "::error::a unit moved without its state, or the check couldn't tell: see the plan comment, and docs/runbooks/terraform-state.md → Move or rename a unit"
+          exit 1

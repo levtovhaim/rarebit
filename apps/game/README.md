@@ -307,13 +307,14 @@ Run it locally: `npm run build && REDIS_URL=redis://127.0.0.1:6379 VALIDATOR_URL
 
 ## Image
 
-[`Dockerfile`](Dockerfile) ([ADR 0022](../../docs/adr/0022-game-image-distroless-nodejs.md)): built on `node:26.13.1-trixie-slim` (`npm ci`, `tsc`, `npm prune --omit=dev`), run on `gcr.io/distroless/nodejs26-debian13:nonroot`. Both are pinned by digest. The build context is the repo root, limited to the six paths in [`Dockerfile.dockerignore`](Dockerfile.dockerignore).
+[`Dockerfile`](Dockerfile) ([ADR 0022](../../docs/adr/0022-game-image-distroless-nodejs.md)): built on `node:26.15.0-trixie-slim` (`npm ci`, `tsc`, `npm prune --omit=dev`), run on `gcr.io/distroless/nodejs26-debian13:nonroot`. Both are pinned by digest. The build context is the repo root, limited to the six paths in [`Dockerfile.dockerignore`](Dockerfile.dockerignore).
 
 The contract, checked by `make game-image-smoke`:
 - user `65532:65532` (numeric), a read-only root filesystem, no capabilities needed; no shell, no npm;
 - `ENTRYPOINT ["/nodejs/bin/node", "/app/dist/main.js"]`: Node is PID 1 and gets SIGTERM itself. Kubernetes `args:` are passed to the server; replacing it takes `command:`;
 - `/version` reports the `GIT_SHA` build arg (`make game-image` passes the commit, with `-dirty` for uncommitted changes);
 - the built server and its production dependencies only; nothing world-writable, setuid or setgid;
+- the image runs the Node release `.mise.toml` pins, and its build stage uses it too: a new digest of the runtime base that moves Node fails here until `.mise.toml` and the build stage move with it;
 - at most 230 MB unpacked (it's about 201 MB, 150 MB of which is the Node binary).
 
 Settings the deployment must get right:
