@@ -36,6 +36,7 @@ import shutil
 import signal
 import subprocess
 import time
+import unicodedata
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -78,9 +79,15 @@ PROTECTED_DIRS = (
 UNPROTECTED_DIRS = ("deploy/platform/dashboards/",)
 PROTECTED_FILES = (
     ".mise.toml", "mise.toml", "mise.lock", ".tool-versions", "Makefile", ".pre-commit-config.yaml",
+    "GNUmakefile", "makefile",  # GNU make reads either before Makefile: it would replace what `make check` runs
     "renovate.json", "CLAUDE.md", ".gitattributes", ".gitignore", ".gitleaks.toml", ".gitleaksignore",
     ".trivyignore", "zizmor.yml",
 )
+# Files protected in any folder, not only at the top, whatever their case (a checkout on Windows or macOS
+# reads .GitAttributes too): git applies a .gitattributes to the folder it's in, and one can hide a file's
+# diff from review (`-diff`, `linguist-generated`) or keep its content out of the repository and the checks
+# on it (`filter=lfs`).
+PROTECTED_NAMES = (".gitattributes",)
 # mise's other config and lock files at the top of the repository: a local or per-environment config (and
 # the lock each can have of its own) pins tools around .mise.toml and mise.lock, and .miserc.toml chooses
 # which environments' configs load.
@@ -88,9 +95,6 @@ PROTECTED_PATTERNS = ("mise.*.toml", ".mise.*.toml", "mise.*.lock", ".mise*.lock
 # Credentials and history in the home directory that no agent may read.
 HOME_SECRET_DIRS = (".aws", ".ssh", ".kube", ".docker", ".gnupg", ".config/gh", ".config/rarebit", ".claude")
 HOME_SECRET_FILES = (".git-credentials", ".netrc", ".gitconfig", ".npmrc", ".pypirc", ".bash_history", ".zsh_history")
-# Plugin binaries in the home directory that make check's tools need and no credential lives in: the AWS ruleset
-# that infra/.tflint.hcl pins.
-PLUGIN_DIRS = (".tflint.d/plugins",)
 # Control and bidirectional characters: they can hide or reorder text in a terminal or on GitHub.
 CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁦-⁩﻿]")
 
@@ -459,17 +463,6 @@ def tool_read_roots(dirs: list[str], home: Path, hidden: list[str] | tuple[str, 
     return sorted(roots)
 
 
-def plugin_read_roots(home: Path, hidden: list[str] | tuple[str, ...] = ()) -> list[str]:
-    """Plugins a tool keeps outside its install (PLUGIN_DIRS), re-opened read-only when the operator has them:
-    without them the tool downloads them again, from a host the sandbox doesn't allow (ADR 0116)."""
-    roots = []
-    for name in PLUGIN_DIRS:
-        path = home / name
-        if path.is_dir() and path.resolve() == path and not any(_overlaps(path, Path(h)) for h in hidden):
-            roots.append(str(path))
-    return roots
-
-
 def agent_settings(layout: Layout, number: int, home: Path, tool_dirs: list[str] | tuple[str, ...] = ()) -> dict:
     """The settings every agent runs with (passed with --settings; ADR 0091). Two layers:
     Claude Code's permission rules decide which tools and commands run at all (anything not allowed is
@@ -527,8 +520,9 @@ def agent_settings(layout: Layout, number: int, home: Path, tool_dirs: list[str]
             },
             "filesystem": {
                 "denyRead": hidden,
-                # The pinned tools' installs and plugins, read-only: the sandbox hides the home directory they live in.
-                "allowRead": tool_read_roots(list(tool_dirs), home, hidden) + plugin_read_roots(home, hidden),
+                # The pinned tools' installs, read-only: the sandbox hides the home directory they live in. tflint's
+                # AWS ruleset is one of them (ADR 0180), so nothing else in the home directory is re-opened.
+                "allowRead": tool_read_roots(list(tool_dirs), home, hidden),
                 # The clone is writable by default; besides it, only this agent's own caches.
                 "allowWrite": [str(cache)],
             },
@@ -734,7 +728,8 @@ def fetch_agent_branch(layout: Layout, number: int) -> str:
 
 
 def protected(path: str) -> bool:
-    return (path in PROTECTED_FILES or any(fnmatch.fnmatchcase(path, p) for p in PROTECTED_PATTERNS)
+    return (path in PROTECTED_FILES or path.rsplit("/", 1)[-1].casefold() in PROTECTED_NAMES
+            or any(fnmatch.fnmatchcase(path, p) for p in PROTECTED_PATTERNS)
             or (path.startswith(PROTECTED_DIRS) and not path.startswith(UNPROTECTED_DIRS)))
 
 
@@ -762,6 +757,12 @@ def commit_problems(on_main: bool, merges: list[str], commits: list[tuple[str, s
     odd = sorted({p for mode, p in changes if mode in ("120000", "160000")})
     if odd:
         problems.append(f"a symlink or submodule: {', '.join(odd[:8])}")
+    # a name that doesn't read as what it is: a right-to-left override reverses it on GitHub and in a terminal.
+    # Control, format (bidirectional marks, zero-width characters) and line or paragraph separator characters;
+    # Hebrew letters and points are none of these.
+    hidden = sorted({p for _, p in changes if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in p)})
+    if hidden:
+        problems.append(f"a path with control or bidirectional characters: {', '.join(ascii(p) for p in hidden[:8])}")
     return problems
 
 
@@ -773,10 +774,14 @@ def inspect_commits(layout: Layout, sha: str) -> tuple[bool, list[str], list[tup
     for line in git(["log", "--format=%an%x00%ae%x00%cn%x00%ce%x00%ct", f"main..{sha}"], m).splitlines():
         an, ae, cn, ce, ct = line.split("\x00")
         commits.append((an, ae, cn, ce, int(ct)))
-    changes = []
-    for line in git(["diff", "--raw", "--no-renames", f"main...{sha}"], m).splitlines():
-        meta, path = line.split("\t", 1)
-        changes.append((meta.split()[1], path))
+    # -z: each path as it is, not quoted. git quotes a name with a non-ASCII byte, a quote, a backslash or a
+    # control character, and a quoted "infra/…" doesn't start with infra/, so protected() would let it through.
+    fields = git(["diff", "--raw", "-z", "--no-renames", f"main...{sha}"], m).split("\x00")
+    if fields[-1] == "":
+        fields.pop()
+    if len(fields) % 2 or not all(f.startswith(":") for f in fields[::2]):
+        raise AgentError(f"can't read the changes of {sha[:12]}: git's listing isn't what plat expects")
+    changes = [(meta.split()[1], path) for meta, path in zip(fields[::2], fields[1::2], strict=True)]
     return on_main, merges, commits, changes
 
 
