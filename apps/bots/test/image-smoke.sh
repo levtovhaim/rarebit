@@ -16,6 +16,7 @@ trap 'on_err $LINENO' ERR
 
 image="${1:?usage: bash image-smoke.sh <image>}"
 max_mb="${MAX_IMAGE_MB:-200}" # unpacked
+here="$(cd "$(dirname "$0")" && pwd)"
 id="rarebit-bots-smoke-$$"
 hardened=(--read-only --cap-drop ALL --security-opt no-new-privileges)
 # Nothing answers there: a connection attempt waits for its timeout, so a run stays busy.
@@ -86,6 +87,15 @@ if docker run --rm --entrypoint sh "$image" -c true >/dev/null 2>&1; then
   fail "the image has a shell"
 fi
 pass "no shell"
+# The Node the image runs, and the one its build stage uses, are the release .mise.toml pins for the tools: the
+# runtime base brings its own Node, so a new digest of it that moves Node fails here until .mise.toml moves too.
+want="$(sed -n 's/^node *= *"\([^"]*\)".*/\1/p' "$here/../../../.mise.toml")"
+[[ $want =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "no single node version in .mise.toml: \"$want\""
+got="$(docker run --rm "${hardened[@]}" --entrypoint /nodejs/bin/node "$image" --version)"
+[ "$got" = "v$want" ] || fail "the image runs Node $got, and .mise.toml pins $want: move them together"
+build="$(sed -n 's/^FROM node:\([^-@ ]*\)-.* AS build$/\1/p' "$here/../Dockerfile")"
+[ "$build" = "$want" ] || fail "the build stage is node:$build, and .mise.toml pins $want: move them together"
+pass "Node $want in the image and its build stage, as .mise.toml pins"
 
 # The default command is synthetic, and the options are checked before anything connects.
 revision="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
