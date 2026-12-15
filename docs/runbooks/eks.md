@@ -181,9 +181,10 @@ make bots-image && docker run --rm rarebit-bots:dev synthetic --url "http://$alb
   # Prometheus, admitted (Watchdog arrives only through Prometheus):
   kubectl -n monitoring exec alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool --alertmanager.url=http://localhost:9093 alert query alertname=Watchdog   # one Watchdog
   # Kyverno, which reaches only DNS and the Kubernetes API: its policies compiled, its webhook answers the API server
-  # (a server-side dry run goes through admission and creates nothing), and no call of its timed out
+  # (a server-side dry run goes through admission and creates nothing), and no call of its timed out. The overrides
+  # make the pod pass the namespace's restricted Pod Security, which runs first and would refuse it before Kyverno is asked
   kubectl get validatingpolicies                             # READY True for each
-  kubectl -n rarebit run webhook-check --image=busybox:1.37 --restart=Never --dry-run=server   # refused: require-image-digest's message, not a timeout
+  kubectl -n rarebit run webhook-check --image=busybox:1.37 --restart=Never --dry-run=server --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"webhook-check","image":"busybox:1.37","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'   # refused: require-image-digest's message, not a timeout
   kubectl -n kyverno logs -l app.kubernetes.io/component=admission-controller --prefix --since=15m | grep -c -e 'i/o timeout' -e 'dial tcp'   # 0
   # The paths no policy selects, still open: KEDA's metrics API (the API server calls it), the game's scaler
   kubectl get apiservice v1beta1.external.metrics.k8s.io   # AVAILABLE True
