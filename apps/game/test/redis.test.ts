@@ -47,9 +47,20 @@ class FakeClient extends EventEmitter {
   sendCommand(args: string[]) {
     return args[0] === "PUBLISH" ? this.publish(args[1]!, args[2]!) : Promise.resolve(null);
   }
-  async subscribe(channel: string, listener: (message: string) => void) {
-    this.subscriptions.set(channel, listener);
+  /** What Redis does with a subscription, or with its end: confirms it, or (a rejection, or no answer) doesn't. */
+  confirms: (name: string) => Promise<void> = async () => {};
+  // As node-redis: a subscription is kept only once Redis has confirmed it.
+  async subscribe(channels: string | string[], listener: (message: string) => void) {
+    const names = [channels].flat();
+    await this.confirms(names[0]!);
+    for (const name of names) this.subscriptions.set(name, listener);
   }
+  pSubscribe = (pattern: string, listener: (message: string) => void) => this.subscribe(pattern, listener);
+  async unsubscribe(name: string) {
+    await this.confirms(name);
+    this.subscriptions.delete(name);
+  }
+  pUnsubscribe = (pattern: string) => this.unsubscribe(pattern);
 }
 
 function setup(timing = REDIS_TIMING) {
@@ -277,16 +288,100 @@ describe("the Redis connections", () => {
 
   it("subscribes the probe's channel again on new connections when the first try gets no answer", async () => {
     const s = setup();
-    const subscribe = s.sub.subscribe.bind(s.sub);
-    let hung = false;
     // The subscriber hangs right after its first handshake.
-    s.sub.subscribe = (channel, listener) => (hung ? subscribe(channel, listener) : ((hung = true), never()));
+    s.sub.confirms = () => (s.sub.connects === 1 ? never() : Promise.resolve());
     const done = s.conns.start();
     await vi.advanceTimersByTimeAsync(REDIS_TIMING.commandTimeoutMs + 200);
     await done;
     expect(s.reasons).toEqual(["timeout"]);
     expect(s.sub.connects).toBe(2);
     expect([...s.sub.subscriptions.keys()]).toEqual(["rb:probe:p"]);
+  });
+
+  /** The adapter's subscriptions, made as it makes them: their promises dropped. Says when subscribed() resolves. */
+  function adapterSubscribes(s: Awaited<ReturnType<typeof started>>) {
+    void s.conns.sub.pSubscribe("socket.io#/#*", () => {}, true);
+    void s.conns.sub.subscribe(["request", "response"], () => {}, true);
+    const state = { subscribed: false };
+    void s.conns.subscribed().then(() => (state.subscribed = true));
+    return state;
+  }
+  const all = ["rb:probe:p", "request", "response", "socket.io#/#*"];
+
+  it("makes the adapter's subscriptions again when the connection drops before Redis confirms them", async () => {
+    const s = await started();
+    s.sub.confirms = async () => {
+      throw new Error("Socket closed unexpectedly");
+    };
+    const state = adapterSubscribes(s);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(s.errors.map(String)).toEqual(Array(2).fill("Error: Socket closed unexpectedly")); // reported, not unhandled
+    // One of the two confirmed isn't enough.
+    s.sub.confirms = async (name) => {
+      if (name === "request") throw new Error("Socket closed unexpectedly");
+    };
+    await vi.advanceTimersByTimeAsync(REDIS_TIMING.retryMinMs);
+    expect(state.subscribed).toBe(false);
+    s.sub.confirms = async () => {};
+    await vi.advanceTimersByTimeAsync(REDIS_TIMING.retryMinMs);
+    expect(state.subscribed).toBe(true);
+    expect([...s.sub.subscriptions.keys()].sort()).toEqual(all);
+    expect(s.reasons).toEqual([]); // node-redis reconnects a connection that drops
+  });
+
+  it("makes the adapter's subscriptions again on new connections, replaced once, when Redis doesn't answer them", async () => {
+    const s = await started();
+    s.sub.confirms = () => (s.sub.connects === 1 ? never() : Promise.resolve());
+    const state = adapterSubscribes(s);
+    await vi.advanceTimersByTimeAsync(REDIS_TIMING.commandTimeoutMs - 10);
+    expect(state.subscribed).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.subscribed).toBe(true);
+    expect(s.reasons).toEqual(["timeout"]);
+    expect([...s.sub.subscriptions.keys()].sort()).toEqual(all);
+  });
+
+  it("stops making the adapter's subscriptions when closed, and says it isn't subscribed", async () => {
+    const s = await started();
+    s.sub.confirms = async () => {
+      throw new Error("Socket closed unexpectedly");
+    };
+    void s.conns.sub.pSubscribe("socket.io#/#*", () => {}, true);
+    const result = s.conns.subscribed().catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(10);
+    await s.conns.close();
+    await vi.advanceTimersByTimeAsync(REDIS_TIMING.retryMinMs + 100);
+    expect(String(await result)).toContain("closed before redis was ready");
+  });
+
+  it("isn't subscribed when Redis confirms only once it's closing", async () => {
+    const s = await started();
+    let confirm = () => {};
+    s.sub.confirms = () => new Promise<void>((resolve) => (confirm = resolve));
+    void s.conns.sub.pSubscribe("socket.io#/#*", () => {}, true);
+    const result = s.conns.subscribed().catch((err: unknown) => err);
+    s.sub.close = async () => confirm(); // a graceful close waits for the answers on their way
+    await s.conns.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(String(await result)).toContain("closed before redis was ready");
+  });
+
+  it("reports an unsubscribe that fails, and not once closed", async () => {
+    const s = await started();
+    s.sub.confirms = async () => {
+      throw new Error("Socket closed unexpectedly");
+    };
+    void s.conns.sub.unsubscribe("request");
+    void s.conns.sub.pUnsubscribe("socket.io#/#*");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.errors).toHaveLength(2);
+    let drop = (_: Error) => {};
+    s.sub.confirms = () => new Promise<void>((_, reject) => (drop = reject));
+    void s.conns.sub.unsubscribe("request");
+    await s.conns.close();
+    drop(new Error("Disconnects client"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.errors).toHaveLength(2); // the shutdown's own
   });
 
   it("warns once when Redis may evict keys, and when it can't tell", async () => {

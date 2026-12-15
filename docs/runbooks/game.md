@@ -17,10 +17,13 @@
   - a pod's event loop blocked for 1.2 s nine times in a row, in a timer, an I/O callback and an immediate in turn: no command failed and no connection replaced;
   - the publishing connection on one Redis and the subscribing one on another: replaced within a probe (`reason="split"`).
 
+  And 2026-12-15, in the same tests: a starting pod's subscribing connection dropped before Redis had confirmed its subscriptions: the pod subscribed again and only then was ready, and heard the other pod. Before that fix such a pod was ready and never heard the other pods again (#470).
+
 ## What it means
 
 - `/readyz` is 503 when:
   - the pod is draining (SIGTERM; expected during rollouts);
+  - or the pod is starting, and Redis hasn't confirmed its subscriptions to the other pods' broadcasts yet (it tries again until Redis does);
   - or one of its three Redis connections is down (while the pod replaces them after a failover or a hang, too: ADR 0163), or a write to Redis didn't succeed within 1 s (a read-only replica after a failover fails it too). A pod that isn't ready also refuses new WebSocket connections.
 - Rounds stall when no pod advances them:
   - no game pod has a working Redis connection;

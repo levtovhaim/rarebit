@@ -371,6 +371,7 @@ export function createGameServer(config: Config, log: Logger, opts: { validator?
       await connections.start();
       await syncClock();
       io.adapter(createAdapter(pub, sub));
+      await connections.subscribed(); // or players here would miss what the other pods broadcast
       started = true;
       log.info({ clock_offset_ms: clockOffset }, "connected to redis");
       every(SWEEP_MS, sweep);

@@ -1,8 +1,8 @@
 // The game through a Redis failover and a hung connection (ADR 0163). make game-integration starts a primary and a
 // replica on one Docker network, with a password, and sets TEST_REDIS_PRIMARY_URL / _HOST and TEST_REDIS_REPLICA_URL /
 // _HOST (the URLs from here, the hosts for REPLICAOF inside the network). The pods reach Redis through a TCP proxy
-// (test/tcp-proxy.ts): the failover's address switch, and a path that goes dead without a reset. The event-loop stall
-// test's pod doesn't: the proxy shares the stalled event loop.
+// (test/tcp-proxy.ts): the failover's address switch, a path that goes dead without a reset, and a connection that
+// drops at a chosen command. The event-loop stall test's pod doesn't: the proxy shares the stalled event loop.
 import { stat } from "node:fs";
 import { createClient } from "redis";
 import type { Socket } from "socket.io-client";
@@ -270,6 +270,32 @@ pairSuite()("the game through a Redis failover", { timeout: 90_000 }, () => {
     expect(await metric(a, "game_redis_errors_total")).toBe(errors); // not one command timed out
     expect(await metric(a, "game_redis_reconnects_total", 'reason="timeout"')).toBe(0);
     expect(await ready(a)).toBe(true);
+  });
+
+  it("hears the other pods though its connection dropped before Redis confirmed the adapter's subscriptions", async () => {
+    const dropped = proxy.cutAt("psubscribe"); // the adapter's, sent together: its pattern, then its three channels
+    let started = false;
+    const starting = pod("b").then((p) => ((started = true), p));
+    await dropped;
+    expect(started).toBe(false); // nor ready before they're confirmed
+    const b = await starting;
+    const a = await pod("a");
+    // The broadcasts: the guest joins on pod a, which tells the room; the host is on pod b.
+    const host = await player(b);
+    const created = await call(host, "room:create", { nickname: "דני" });
+    const joined = next(host, "room:state", (room) => room.players.length === 2);
+    expect((await call(await player(a), "room:join", { roomCode: created.roomCode, nickname: "רותי" })).ok).toBe(true);
+    await joined;
+    // The requests between pods: the host's seat resumes on pod a, which has pod b close its old connection.
+    const closed = new Promise((resolve) => host.once("disconnect", resolve));
+    const resumed = await call(await player(a), "room:resume", {
+      roomCode: created.roomCode,
+      playerId: created.playerId,
+      token: created.token,
+    });
+    expect(resumed.ok).toBe(true);
+    await closed;
+    expect(await metric(b, "game_redis_errors_total")).toBeGreaterThanOrEqual(1); // the drop, reported
   });
 
   it("replaces the connections when the publisher and the subscriber reach different servers", async () => {
