@@ -168,11 +168,10 @@ jobs:
       # Every tool a pre-commit hook in .pre-commit-config.yaml runs
       tools: >-
         pre-commit python uv node go jq aqua:mikefarah/yq gitleaks actionlint aqua:zizmorcore/zizmor
-        shellcheck hadolint pipx:yamllint pipx:pre-commit-hooks terraform terragrunt tflint trivy
-        aqua:terraform-docs/terraform-docs
+        shellcheck hadolint pipx:yamllint pipx:pre-commit-hooks terraform terragrunt tflint
+        github:terraform-linters/tflint-ruleset-aws trivy aqua:terraform-docs/terraform-docs
       # The gitleaks hook scans the commits since the merge base with origin/main.
       fetch-depth: 0
-      github-token: true
 
   infra:
     needs: [runners, changes]

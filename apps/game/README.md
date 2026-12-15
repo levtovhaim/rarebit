@@ -314,6 +314,7 @@ The contract, checked by `make game-image-smoke`:
 - `ENTRYPOINT ["/nodejs/bin/node", "/app/dist/main.js"]`: Node is PID 1 and gets SIGTERM itself. Kubernetes `args:` are passed to the server; replacing it takes `command:`;
 - `/version` reports the `GIT_SHA` build arg (`make game-image` passes the commit, with `-dirty` for uncommitted changes);
 - the built server and its production dependencies only; nothing world-writable, setuid or setgid;
+- the image runs the Node release `.mise.toml` pins, and its build stage uses it too: a new digest of the runtime base that moves Node fails here until `.mise.toml` and the build stage move with it;
 - at most 230 MB unpacked (it's about 201 MB, 150 MB of which is the Node binary).
 
 Settings the deployment must get right:
