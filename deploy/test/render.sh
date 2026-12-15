@@ -1903,6 +1903,195 @@ for set in - "${environments[@]}"; do
     test "$(jq "[.[].a // {} | keys[] | select(test(\"$path_rewrites\"))] | length" <<<"$ingresses")" = 0
 done
 
+# The app namespace's network (ADR 0174): deploy/platform/network-policies, in each environment that runs it. First
+# each policy as one line (deploy/test/netpol.jq): the list is the policy, so a rule added, widened or dropped fails.
+# Then connections, tried offline against the policies as rendered. Allowed: every path the services' renders imply
+# (a *_URL naming another service, a Postgres Secret, a ServiceMonitor's port, an Ingress's backend), and Postgres's
+# own (its operator, the API, S3). Refused: every other pair of a pod and a port the namespace listens on, from its
+# own pods, a pod no path names, a pod of another namespace, Prometheus and the entry points; and the internet. The
+# kind proof tries some of the same live (docs/runbooks/network-policies.md).
+public_subnets="$(grep -E '^[[:space:]]*public_subnets[[:space:]]*=' "$root/infra/live/prod/network/terragrunt.hcl" |
+  grep -oE '[0-9]+([.][0-9]+){3}/[0-9]+' | LC_ALL=C sort | paste -sd' ' -)"
+assert "infra/live/prod/network: two public subnets, where the ALB is (${public_subnets:-none})" test "$(wc -w <<<"$public_subnets")" = 2
+url_re='^[a-z][a-z0-9+.-]*://([^@/]*@)?([a-z0-9-]+)(:([0-9]+))?(/|$)'
+# np_pod <service>: its pods, as netpol.jq takes an endpoint (the namespace $ns, the labels its render gives them)
+np_pod() { yq ea -o=json -I=0 "select(.kind == \"Deployment\" or .kind == \"Job\") | {\"ns\": \"$ns\", \"labels\": .spec.template.metadata.labels}" "$tmp/${env}_$1.yaml"; }
+# np_port <service> <its Service's port, by number or name>: the container port behind it
+np_port() {
+  local t
+  t="$(yq ea -N "select(.kind == \"Service\") | .spec.ports[] | select((.port | tostring) == \"$2\" or .name == \"$2\") | .targetPort" "$tmp/${env}_$1.yaml")"
+  [[ $t =~ ^[0-9]+$ ]] || t="$(yq ea -N "select(.kind == \"Deployment\" or .kind == \"Job\") | .spec.template.spec.containers[].ports[]? | select(.name == \"$t\") | .containerPort" "$tmp/${env}_$1.yaml")"
+  printf '%s' "$t"
+}
+# np_case <allow|deny> <name> <from> <to> <port> [protocol]: one connection to try
+np_case() { printf '{"want":"%s","name":"%s","src":%s,"dst":%s,"port":%s,"proto":"%s"}\n' "$1" "$2" "$3" "$4" "$5" "${6:-TCP}" >>"$cases"; }
+np_envs=0
+for env in "${environments[@]}"; do
+  [ -f "$envs/$env/platform/network-policies.yaml" ] || continue
+  np_envs=$((np_envs + 1))
+  np_out="$tmp/folder_${env}_network-policies.yaml"
+  [ -s "$np_out" ] || { bad "$env/network-policies: not rendered"; continue; }
+  nps="$tmp/np_${env}.json"
+  yq ea -o=json -I=0 'select(.kind == "NetworkPolicy")' "$np_out" | jq -s . >"$nps"
+  ns="$(yq '.namespace' "$envs/$env/platform/network-policies.yaml")"
+  assert "$env/network-policies: in the namespace the services run in ($ns)" \
+    test "$ns" = "$(yq '.spec.template.spec.destination.namespace' "$root/deploy/argocd/apps/services.yaml")"
+  assert "$env/network-policies: NetworkPolicies only, each naming its types and no namespace (Argo CD puts them in $ns)" \
+    test "$(yq ea -N '[select(. != null) | select(.kind != "NetworkPolicy" or (.spec | has("policyTypes") | not) or (.metadata | has("namespace")))] | length' "$np_out")" = 0
+  assert "$env/network-policies: deny-all applies last and is pruned first (sync wave 1), every other policy in wave 0" \
+    test "$(jq -c 'map({key: .metadata.name, value: (.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0")}) | from_entries |
+      [.["deny-all"], ([to_entries[] | select(.key != "deny-all") | .value] | unique)]' "$nps")" = '["1",["0"]]'
+  np_table="$(jq -r -L "$here" 'include "netpol"; .[] | policy_text' "$nps" | LC_ALL=C sort)"
+  assert_shown "$env/network-policies: the rules are exactly ADR 0174's" diff <(cat <<'POLICIES'
+deny-all [Egress,Ingress] ALL
+dns [Egress] ALL; out to kube-system/k8s-app=kube-dns @ TCP/53,UDP/53
+game [Ingress] game; in from traefik/ | 10.40.0.0/24 | 10.40.1.0/24 @ TCP/8080; in from canary @ TCP/8080
+game-clients [Egress] canary; out to game @ TCP/8080
+metrics [Ingress] app.kubernetes.io/part-of=rarebit; in from monitoring/prometheus @ TCP/8080,TCP/9113
+postgres [Ingress] cnpg.io/cluster=rarebit-pg; in from ingest+validator+validator-migrate @ TCP/5432; in from cnpg-system/ @ TCP/8000; in from cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000
+postgres-clients [Egress] ingest+validator+validator-migrate; out to cnpg.io/cluster=rarebit-pg @ TCP/5432
+postgres-out [Egress] cnpg.io/cluster=rarebit-pg; out to cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000; out to 10.0.0.0/8 | 172.16.0.0/12 | 192.168.0.0/16 @ TCP/443,TCP/6443; out to 0.0.0.0/0 except 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16 @ TCP/443; out to 169.254.170.23/32 @ TCP/80
+redis [Ingress] redis; in from game+ingest @ TCP/6379
+redis-clients [Egress] game+ingest; out to redis @ TCP/6379
+validator [Ingress] validator; in from game @ TCP/8080
+validator-clients [Egress] game; out to validator @ TCP/8080
+web [Ingress] web; in from traefik/ | 10.40.0.0/24 | 10.40.1.0/24 @ TCP/8080
+POLICIES
+  ) <(printf '%s\n' "$np_table")
+  # The addresses the ALB sends from are prod's public subnets: a change to them in Terraform fails here first.
+  assert "$env/network-policies: the only addresses let in are prod's public subnets (infra/live/prod/network: $public_subnets)" \
+    test "$(jq -r '[.[].spec.ingress[]?.from[]? | .ipBlock.cidr // empty] | unique | join(" ")' "$nps")" = "$public_subnets"
+  # Prometheus's pods, as kube-prometheus-stack's own Alertmanager policy admits them (the path Watchdog takes, ADR 0108)
+  prom_ns="$(yq '.namespace' "$envs/$env/platform/kube-prometheus-stack.yaml" 2>/dev/null)"
+  prom="{\"ns\":\"$prom_ns\",\"labels\":{\"app.kubernetes.io/name\":\"prometheus\"}}"
+  assert "$env: Prometheus's pods are those kube-prometheus-stack's Alertmanager policy admits (app.kubernetes.io/name=prometheus)" bash -c \
+    "yq ea -N 'select(.kind == \"NetworkPolicy\") | .spec.ingress[]?.from[]?.podSelector.matchLabels | select(length == 1) | .[\"app.kubernetes.io/name\"]' '$tmp/addon_${env}_kube-prometheus-stack.yaml' | grep -qx prometheus"
+  cases="$tmp/np_cases_${env}.jsonl"
+  : >"$cases"
+  unset np_ok
+  declare -A np_ok=()
+  here_svcs=()
+  for svc in "${services[@]}"; do [ -s "$tmp/${env}_${svc}.yaml" ] && here_svcs+=("$svc"); done
+  pg="$(yq ea -N 'select(.kind == "Cluster") | .metadata.name' "$tmp/folder_${env}_postgres.yaml" 2>/dev/null)"
+  pg_pod="{\"ns\":\"$ns\",\"labels\":{\"cnpg.io/cluster\":\"$pg\",\"cnpg.io/podRole\":\"instance\"}}"
+  dns='{"ns":"kube-system","labels":{"k8s-app":"kube-dns"}}'
+  # The environment's entry points: Traefik's pods on kind; in prod the ALB, from an address in each public subnet
+  entries=()
+  entry_names=()
+  if [ -f "$envs/$env/platform/traefik.yaml" ]; then
+    entries+=("{\"ns\":\"$(yq '.namespace' "$envs/$env/platform/traefik.yaml")\",\"labels\":{\"app.kubernetes.io/name\":\"traefik\"}}")
+    entry_names+=("Traefik")
+  fi
+  if [ -f "$envs/$env/platform/aws-load-balancer-controller.yaml" ]; then
+    for cidr in $public_subnets; do
+      IFS=./ read -r a b c d _ <<<"$cidr"
+      entries+=("{\"ip\":\"$a.$b.$c.$((d + 10))\"}")
+      entry_names+=("the ALB in $cidr")
+    done
+  fi
+  sm_ports=()
+  for svc in "${here_svcs[@]}"; do
+    f="$tmp/${env}_${svc}.yaml"
+    me="$(np_pod "$svc")"
+    np_case allow "$svc to DNS over UDP" "$me" "$dns" 53 UDP
+    np_case allow "$svc to DNS over TCP" "$me" "$dns" 53 TCP
+    np_case deny "$svc to the internet" "$me" '{"ip":"1.1.1.1"}' 443
+    np_case deny "$svc to Alertmanager" "$me" "{\"ns\":\"$prom_ns\",\"labels\":{\"app.kubernetes.io/name\":\"alertmanager\"}}" 9093
+    while read -r name value; do
+      [ -n "$name" ] || continue
+      if [[ $value =~ $url_re ]] && [ -n "${BASH_REMATCH[4]}" ] && [ -s "$tmp/${env}_${BASH_REMATCH[2]}.yaml" ]; then
+        to="${BASH_REMATCH[2]}"
+        p="$(np_port "$to" "${BASH_REMATCH[4]}")"
+        np_ok["$svc>$to:$p"]=1
+        np_case allow "$svc to $to:$p ($name)" "$me" "$(np_pod "$to")" "$p"
+      else
+        bad "$env/$svc: $name isn't a service of the namespace by its short name, with a port: no policy lets it out ($value)"
+      fi
+    done < <(yq ea -N 'select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec.containers[].env[]? | select((.name | test("_URL$")) and has("value")) | .name + " " + .value' "$f")
+    while read -r secret; do
+      if [ -n "$pg" ] && [[ $secret == "$pg-"* ]]; then
+        np_ok["$svc>postgres:5432"]=1
+        np_case allow "$svc to postgres:5432 (Secret $secret)" "$me" "$pg_pod" 5432
+      fi
+    done < <(yq ea -N 'select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec.containers[].env[]? | .valueFrom.secretKeyRef.name // ""' "$f" | sort -u)
+    while read -r port; do
+      [ -n "$port" ] || continue
+      p="$(np_port "$svc" "$port")"
+      np_ok["prometheus>$svc:$p"]=1
+      sm_ports+=("$p")
+      np_case allow "Prometheus to $svc:$p (ServiceMonitor)" "$prom" "$me" "$p"
+    done < <(yq ea -N 'select(.kind == "ServiceMonitor") | .spec.endpoints[].port' "$f")
+    while read -r port; do
+      [ -n "$port" ] || continue
+      p="$(np_port "$svc" "$port")"
+      [ "${#entries[@]}" -gt 0 ] || bad "$env/$svc: an Ingress, and no entry point (Traefik, or the ALB's controller) in the environment"
+      np_ok["entry>$svc:$p"]=1
+      for i in "${!entries[@]}"; do np_case allow "${entry_names[$i]} to $svc:$p (Ingress)" "${entries[$i]}" "$me" "$p"; done
+    done < <(yq ea -N 'select(.kind == "Ingress") | .spec.rules[].http.paths[].backend.service.port.name' "$f" | sort -u)
+  done
+  sm_union="$(printf '%s\n' "${sm_ports[@]}" | sort -nu | paste -sd' ' -)"
+  assert "$env/network-policies: Prometheus is let in on exactly the ports the ServiceMonitors scrape (${sm_union:-none})" \
+    test "$(jq -r '[.[] | select(.metadata.name == "metrics") | .spec.ingress[].ports[].port] | sort | unique | map(tostring) | join(" ")' "$nps")" = "$sm_union"
+  if [ -n "$pg" ]; then
+    np_ok["postgres>postgres:5432"]=1
+    np_ok["postgres>postgres:8000"]=1
+    np_case allow "CloudNativePG's operator to postgres:8000" \
+      "{\"ns\":\"$(yq '.namespace' "$envs/$env/platform/cloudnative-pg.yaml")\",\"labels\":{\"app.kubernetes.io/name\":\"cloudnative-pg\"}}" "$pg_pod" 8000
+    np_case allow "postgres to DNS over UDP" "$pg_pod" "$dns" 53 UDP
+    np_case allow "postgres to the Kubernetes API's Service (kind)" "$pg_pod" '{"ip":"10.96.0.1"}' 443
+    np_case allow "postgres to the API server on kind's node" "$pg_pod" '{"ip":"172.18.0.2"}' 6443
+    np_case allow "postgres to the API server in a private subnet (prod)" "$pg_pod" '{"ip":"10.40.16.10"}' 443
+    np_case allow "postgres to S3" "$pg_pod" '{"ip":"52.219.170.1"}' 443
+    np_case allow "postgres to EKS Pod Identity's agent" "$pg_pod" '{"ip":"169.254.170.23"}' 80
+    np_case deny "postgres to the internet over HTTP" "$pg_pod" '{"ip":"52.219.170.1"}' 80
+    np_case deny "postgres to the instance metadata service" "$pg_pod" '{"ip":"169.254.169.254"}' 80
+  fi
+  np_case deny "a node or another namespace's pod in prod's private subnets to the game" '{"ip":"10.40.16.10"}' "$(np_pod game)" 8080
+  np_case deny "an address outside prod's public subnets to the web UI" '{"ip":"10.40.2.10"}' "$(np_pod web)" 8080
+  # Every pair: who calls (the namespace's pods, Postgres, Prometheus, the entry points, a pod no path names, a pod of
+  # another namespace) and what listens (each port of each pod here), refused unless a path above allows it.
+  # Prometheus's one policy admits it to every service's scraped ports.
+  callee_lines=()
+  for svc in "${here_svcs[@]}"; do
+    for p in $(yq ea -N 'select(.kind == "Deployment" or .kind == "Job") | .spec.template.spec.containers[].ports[]?.containerPort' "$tmp/${env}_${svc}.yaml"); do
+      callee_lines+=("$svc $p")
+    done
+  done
+  [ -n "$pg" ] && callee_lines+=("postgres 5432" "postgres 8000")
+  callers=("${here_svcs[@]}" postgres prometheus intruder elsewhere)
+  for i in "${!entries[@]}"; do callers+=("entry$i"); done
+  for c in "${callers[@]}"; do
+    case "$c" in
+      postgres) [ -n "$pg" ] || continue; np_from="$pg_pod" key=postgres ;;
+      prometheus) np_from="$prom" key=prometheus ;;
+      intruder) np_from="{\"ns\":\"$ns\",\"labels\":{\"app.kubernetes.io/name\":\"intruder\",\"app.kubernetes.io/part-of\":\"rarebit\"}}" key=intruder ;;
+      elsewhere) np_from="$(np_pod game | jq -c '.ns = "pr-12"')" key=elsewhere ;;
+      entry*) np_from="${entries[${c#entry}]}" key=entry ;;
+      *) np_from="$(np_pod "$c")" key="$c" ;;
+    esac
+    for line in "${callee_lines[@]}"; do
+      read -r t p <<<"$line"
+      if [ "$t" = postgres ]; then to="$pg_pod"; else to="$(np_pod "$t")"; fi
+      want=deny
+      [ -n "${np_ok["$key>$t:$p"]:-}" ] && want=allow
+      [ "$key" = prometheus ] && [ "$t" != postgres ] && [[ " $sm_union " == *" $p "* ]] && want=allow
+      np_case "$want" "$c to $t:$p" "$np_from" "$to" "$p"
+    done
+  done
+  # shellcheck disable=SC2016 # jq's own variables
+  results="$(jq -r -L "$here" --slurpfile p "$nps" --arg ns "$ns" 'include "netpol"; . as $c |
+    ($p[0] | allowed($ns; $c.src; $c.dst; $c.port; $c.proto)) as $ok |
+    if $ok == ($c.want == "allow") then "ok " + $c.name
+    else "FAIL " + $c.name + ": " + (if $ok then "allowed" else "refused" end) + ", should be " + (if $c.want == "allow" then "allowed" else "refused" end) end' "$cases")"
+  while read -r verdict rest; do
+    if [ "$verdict" = ok ]; then pass=$((pass + 1)); else bad "$env/network-policies: $rest"; fi
+  done <<<"$results"
+  tried="$(wc -l <"$cases")"
+  assert "$env/network-policies: each of the $tried connections tried has a verdict" test "$(grep -c . <<<"$results")" = "$tried"
+  assert "$env/network-policies: at least 80 connections tried ($tried)" test "$tried" -ge 80
+done
+assert "the app namespace's NetworkPolicies were checked in kind and prod ($np_envs)" test "$np_envs" -ge 2
+
 # --- Part 3: shutdown timing (each service's README), on deploy/apps ----------------------------------
 # seconds <duration>: a Go or plain number of seconds ("5s", "20s", "15") as an integer
 seconds() { [[ $1 =~ ^([0-9]+)s?$ ]] && echo "${BASH_REMATCH[1]}"; }
@@ -2156,9 +2345,24 @@ assert_shown "the chart's unit tests (helm-unittest)" untt --color=false "$chart
 # ct lint: helm lint --strict with each sample values file (deploy/test/ct.yaml), from the repo root.
 ct_lint() { (cd "$root" && ct lint --config deploy/test/ct.yaml); }
 assert_shown "ct lint, with each sample values file" ct_lint
-# kube-linter: every built-in check except those deploy/test/kube-linter.yaml excludes, on every render.
+# kube-linter: every built-in check except those deploy/test/kube-linter.yaml excludes, on every render, with the
+# default deny of the namespace it runs in (non-isolated-pod): a preview's base, else the app namespace's (ADR 0174).
+# Only the default deny (every pod, no rule): the other policies name pods of other renders and of Postgres, which
+# one render can't hold, so kube-linter's dangling-policy checks would fire on each; Part 1 tries those policies'
+# every path instead.
+default_deny='select(.kind == "NetworkPolicy" and ((.spec.podSelector // {}) | length) == 0 and ((.spec.ingress // []) | length) == 0 and ((.spec.egress // []) | length) == 0)'
 for id in "${renders[@]}"; do
-  assert_shown "$id passes kube-linter" kube-linter lint --config "$here/kube-linter.yaml" "$tmp/${id%%/*}_${id#*/}.yaml"
+  lint="$tmp/lint_${id%%/*}_${id#*/}.yaml"
+  {
+    cat "$tmp/${id%%/*}_${id#*/}.yaml"
+    printf -- '---\n'
+    if [ "${id%%/*}" = preview ]; then
+      yq ea "$default_deny" "$preview_out"
+    else
+      yq ea "$default_deny" "$root"/deploy/platform/network-policies/*.yaml
+    fi
+  } >"$lint"
+  assert_shown "$id passes kube-linter" kube-linter lint --config "$here/kube-linter.yaml" "$lint"
 done
 
 echo "deploy tests: $pass passed, $fail failed"
