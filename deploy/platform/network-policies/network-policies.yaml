@@ -152,7 +152,7 @@ spec:
         - protocol: TCP
           port: 8080
 ---
-# 5. The game's rooms in Redis, and its answers checked by the validator.
+# 5. The game's rooms in Redis, and its answers checked by the validator. Ingest reads the answers' stream from Redis.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -167,8 +167,10 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: game
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [game, ingest]
       ports:
         - protocol: TCP
           port: 6379
@@ -181,8 +183,10 @@ metadata:
     app.kubernetes.io/part-of: rarebit
 spec:
   podSelector:
-    matchLabels:
-      app.kubernetes.io/name: game
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [game, ingest]
   policyTypes: [Egress]
   egress:
     - to:
@@ -234,8 +238,8 @@ spec:
           port: 8080
 ---
 # 6. Postgres (the CloudNativePG cluster rarebit-pg, deploy/platform/postgres): the validator reads, its migrate Job
-#    writes the schema and the word lists; CloudNativePG's operator asks each instance for its status on 8000, and
-#    the cluster's own pods (instances, and the Jobs that make one) talk to each other.
+#    writes the schema and the word lists, ingest adds answers; CloudNativePG's operator asks each instance for its
+#    status on 8000, and the cluster's own pods (instances, and the Jobs that make one) talk to each other.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -253,7 +257,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/name
                 operator: In
-                values: [validator, validator-migrate]
+                values: [ingest, validator, validator-migrate]
       ports:
         - protocol: TCP
           port: 5432
@@ -285,7 +289,7 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/name
         operator: In
-        values: [validator, validator-migrate]
+        values: [ingest, validator, validator-migrate]
   policyTypes: [Egress]
   egress:
     - to:

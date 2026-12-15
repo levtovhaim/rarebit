@@ -11,6 +11,7 @@ Part of #72. Closes the follow-up [0108](0108-prod-enforces-networkpolicies-with
 - **No policy selected a pod in `rarebit`,** so every pod there accepted any connection and opened any: a pod of a preview, of another add-on or of the namespace itself could reach Redis (its password is the only lock), Postgres's port, the validator, and the internet. kube-linter's `non-isolated-pod` check was off, with "#72 adds them" as its reason.
 - **The paths, read from the code and the renders, not guessed:**
   - the game calls Redis (`REDIS_URL`, 6379) and the validator (`VALIDATOR_URL`, 8080); the canary plays the game through its Service (`BOTS_URL`, 8080);
+  - ingest reads the answers' stream from Redis (`REDIS_URL`, 6379) and adds rows in Postgres (`DATABASE_URL` from the Secret `rarebit-pg-ingest`, 5432);
   - the validator and its migrate Job reach Postgres (`DATABASE_URL` from the Secrets `rarebit-pg-validator` and `rarebit-pg-app`, 5432);
   - players reach the game and the web UI through the environment's entry point: Traefik in its namespace on kind, and in prod the ALB, which sends to the pods' own addresses (target type `ip`) from its interfaces in the two public subnets, health checks included;
   - Prometheus scrapes what the ServiceMonitors name: 8080, and the web UI's 9113;
@@ -26,8 +27,8 @@ Part of #72. Closes the follow-up [0108](0108-prod-enforces-networkpolicies-with
   - `deny-all`, applied in a later sync wave than the rest, and removed first by a prune. The rest come in one wave together: `dns` and `metrics` already isolate the chart's pods there, and their paths arrive in the same apply;
   - `dns` (every pod to kube-dns, 53 over UDP and TCP) and `metrics` (Prometheus to every pod the chart renders, on 8080 and 9113): the two a new service gets without asking;
   - `game` and `web`: the entry point on 8080: Traefik's namespace, or prod's two public subnets by address. Each peer matches nothing in the other environment. The game also admits the canary;
-  - `redis`, `validator` (from the game), `game-clients` (the canary's way out), `redis-clients` and `validator-clients` (the game's);
-  - `postgres` (the validator and the migrate Job on 5432, the operator's namespace on 8000, its own pods on both), `postgres-clients`, and `postgres-out`: its own pods; the API at a private address on 443 or 6443; S3 over public HTTPS (any public address on 443: S3 has no range a policy can name); Pod Identity's agent.
+  - `redis` (from the game and ingest), `validator` (from the game), `game-clients` (the canary's way out), `redis-clients` (the game's and ingest's) and `validator-clients` (the game's);
+  - `postgres` (ingest, the validator and the migrate Job on 5432, the operator's namespace on 8000, its own pods on both), `postgres-clients`, and `postgres-out`: its own pods; the API at a private address on 443 or 6443; S3 over public HTTPS (any public address on 443: S3 has no range a policy can name); Pod Identity's agent.
 - **Numbers, not port names,** in every rule: the same meaning on both plugins.
 - **`make deploy` holds the policy and tries it** (`deploy/test/render.sh`, with `deploy/test/netpol.jq`, which reads NetworkPolicy semantics offline):
   - every policy as one line, against the list above: a rule added, widened or dropped fails;
@@ -58,7 +59,7 @@ Part of #72. Closes the follow-up [0108](0108-prod-enforces-networkpolicies-with
   - **who can label a pod `cnpg.io/cluster: rarebit-pg` in `rarebit`** gets Postgres's paths: CloudNativePG's operator, and any project that may write a workload there (the services', KEDA's and logging's, all reviewed in git). The previews' fence refuses that label from anyone but the operator in `pr-*` only (ADR 0086);
   - **one more place to change** when a service gains a caller or a dependency, and `make deploy` names it.
 - **Follow-ups:**
-  - the ingest worker (#296) and the rarity job, once they land, each add their paths (Redis's stream, Postgres) here;
+  - the rarity job (#450), once it lands, adds its path to Postgres here;
   - the previews' fence's `cnpg.io/` rule extended to `rarebit`, so only the operator may label a workload as Postgres's;
   - Postgres's private-address rule narrowed to the API's own addresses, once prod shows which addresses the VPC CNI sees after the Service's translation;
   - `netpol.jq` matching ipBlocks against pod addresses too, so the refused checks see a wide ipBlock (today the rule table catches it);

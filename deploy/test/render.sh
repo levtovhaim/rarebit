@@ -1948,11 +1948,11 @@ dns [Egress] ALL; out to kube-system/k8s-app=kube-dns @ TCP/53,UDP/53
 game [Ingress] game; in from traefik/ | 10.40.0.0/24 | 10.40.1.0/24 @ TCP/8080; in from canary @ TCP/8080
 game-clients [Egress] canary; out to game @ TCP/8080
 metrics [Ingress] app.kubernetes.io/part-of=rarebit; in from monitoring/prometheus @ TCP/8080,TCP/9113
-postgres [Ingress] cnpg.io/cluster=rarebit-pg; in from validator+validator-migrate @ TCP/5432; in from cnpg-system/ @ TCP/8000; in from cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000
-postgres-clients [Egress] validator+validator-migrate; out to cnpg.io/cluster=rarebit-pg @ TCP/5432
+postgres [Ingress] cnpg.io/cluster=rarebit-pg; in from ingest+validator+validator-migrate @ TCP/5432; in from cnpg-system/ @ TCP/8000; in from cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000
+postgres-clients [Egress] ingest+validator+validator-migrate; out to cnpg.io/cluster=rarebit-pg @ TCP/5432
 postgres-out [Egress] cnpg.io/cluster=rarebit-pg; out to cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000; out to 10.0.0.0/8 | 172.16.0.0/12 | 192.168.0.0/16 @ TCP/443,TCP/6443; out to 0.0.0.0/0 except 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16 @ TCP/443; out to 169.254.170.23/32 @ TCP/80
-redis [Ingress] redis; in from game @ TCP/6379
-redis-clients [Egress] game; out to redis @ TCP/6379
+redis [Ingress] redis; in from game+ingest @ TCP/6379
+redis-clients [Egress] game+ingest; out to redis @ TCP/6379
 validator [Ingress] validator; in from game @ TCP/8080
 validator-clients [Egress] game; out to validator @ TCP/8080
 web [Ingress] web; in from traefik/ | 10.40.0.0/24 | 10.40.1.0/24 @ TCP/8080
