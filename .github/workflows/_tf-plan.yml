@@ -9,8 +9,9 @@ name: _tf-plan
 #   -lock=false (ADR 0038). The private state units (shared.hcl's private_state_units) are left out: the
 #   role is denied their state (ADR 0042). The plans leave the job with the account ID replaced by
 #   <account>, as an artifact: comments aren't masked like logs. Their JSON (for Infracost) has every value
-#   Terraform marks sensitive hidden first (ci/tf-plan-redact.jq, ADR 0179): `terraform show -json` holds
-#   them in clear, and a public repository's artifacts can be downloaded by any signed-in GitHub user. Then
+#   Terraform marks sensitive hidden first, with the code's literals that a sensitive declaration or mark
+#   covers (ci/tf-plan-redact.jq, ADRs 0179 and 0181): `terraform show -json` holds them in clear, and a
+#   public repository's artifacts can be downloaded by any signed-in GitHub user. Then
 #   it checks that no unit moved without its state (ci/tf-plan-moved-units.sh, ADR 0173), reading a removed
 #   unit's state with the base's code.
 # - comment: no role. Posts the plans as one comment (only ever its own, matched by author and marker),
