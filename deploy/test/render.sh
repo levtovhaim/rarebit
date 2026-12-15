@@ -572,6 +572,89 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   assert "$env/kyverno: its reports controller may get, list and watch every kind a background policy matches${uncovered:+ (not: $uncovered)}" \
     test -n "$bound" -a -n "$granted" -a -z "$uncovered"
 done
+# The one ALB belongs to the app namespace (ADR 0175). An IngressGroup spans namespaces: an Ingress of class alb in
+# any namespace, with the group's name, would join the ALB and could take a host or a path from the game or the web
+# UI. In each environment with the AWS Load Balancer Controller, the one class of that controller is the class the
+# services' Ingresses name, and it links IngressClassParams that admit only the namespace Argo CD deploys the
+# services into (by kubernetes.io/metadata.name, which the API server sets to the name), and that put every Ingress of
+# the class in the group the services' Ingresses name. The chart sends the class and its parameters as one List.
+app_ns="$(yq '.spec.template.spec.destination.namespace' "$root/deploy/argocd/apps/services.yaml")"
+lbc_envs=0
+for f in "$envs"/*/platform/aws-load-balancer-controller.yaml; do
+  [ -e "$f" ] || continue
+  env="$(basename "$(dirname "$(dirname "$f")")")"
+  lbc_envs=$((lbc_envs + 1))
+  out="$tmp/addon_${env}_$(yq '.addon' "$f").yaml"
+  classes="$tmp/ingressclasses_$env.yaml"
+  yq e 'select(.kind == "List") | .items[] | split_doc' "$out" >"$classes" 2>/dev/null # with "---" between them
+  assert "$env/aws-load-balancer-controller: its IngressClass and IngressClassParams pass kubeconform" \
+    kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
+    -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$classes"
+  # The class and group the environment's Ingresses name: one each, or the checks below would compare nothing.
+  ingresses="$(for id in "${renders[@]}"; do
+    [ "${id%%/*}" = "$env" ] || continue
+    yq ea -o=json -I0 'select(.kind == "Ingress") | {"class": .spec.ingressClassName, "group": .metadata.annotations["alb.ingress.kubernetes.io/group.name"]}' "$tmp/${env}_${id#*/}.yaml"
+  done | jq -s -c 'map(select(has("class")))')"
+  class="$(jq -r '[.[].class] | unique | if length == 1 then .[0] else "" end' <<<"$ingresses")"
+  group="$(jq -r '[.[].group] | unique | if length == 1 then (.[0] // "") else "" end' <<<"$ingresses")"
+  assert "$env: its Ingresses name one class (${class:-not one}) and one group (${group:-not one})" test -n "$class" -a -n "$group"
+  # Every IngressClass of the controller anywhere in the environment's add-ons: only this one, or another class
+  # would reach the same ALB without the parameters.
+  # (yq binds "," looser than "|": the two sources go in parentheses, or the List's items pass unfiltered)
+  alb_classes="$(yq ea -N '((select(.kind == "List") | .items[]), select(.kind != "List")) | select(.kind == "IngressClass" and .spec.controller == "ingress.k8s.aws/alb") | .metadata.name' \
+    "$tmp/addon_${env}_"*.yaml "$tmp/folder_${env}_"*.yaml 2>/dev/null | sort | tr '\n' ' ')"
+  assert "$env: one IngressClass for the ALB controller, the one its Ingresses name (found: ${alb_classes:-none})" test "$alb_classes" = "$class "
+  params="$(yq e -N -o=json -I0 "select(.kind == \"IngressClass\" and .metadata.name == \"$class\") | .spec.parameters // {}" "$classes")"
+  [ -n "$params" ] || params="{}"
+  assert "$env: IngressClass $class links its IngressClassParams" \
+    test "$(jq -c '{apiGroup, kind, scope}' <<<"$params")" = '{"apiGroup":"elbv2.k8s.aws","kind":"IngressClassParams","scope":null}'
+  pname="$(jq -r '.name // ""' <<<"$params")"
+  spec="$(yq e -N -o=json -I0 "select(.kind == \"IngressClassParams\" and .metadata.name == \"$pname\") | .spec // {}" "$classes")"
+  [ -n "$spec" ] || spec="{}"
+  assert "$env: IngressClassParams ${pname:-?} admits Ingresses only in namespace $app_ns, by its name label" \
+    test "$(jq -c '.namespaceSelector' <<<"$spec")" = "{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$app_ns\"}}"
+  assert "$env: IngressClassParams ${pname:-?} puts every Ingress of the class in group ${group:-?}" \
+    test "$(jq -r '.group.name // ""' <<<"$spec")" = "$group"
+  # The old class annotation skips the parameters: the controller refuses its new uses (and the fence below, every use
+  # outside the app namespace). Each flag is given once, so no later one overrides it (the last value wins), and the
+  # class the controller serves is the one the fence keys on.
+  lbc_args="$(yq ea -N -o=json -I0 '[select(.kind == "Deployment") | .spec.template.spec.containers[].args[]?]' "$out")"
+  assert "$env/aws-load-balancer-controller: the controller refuses new uses of kubernetes.io/ingress.class (--disable-ingress-class-annotation=true, once)" \
+    test "$(jq -c '[.[] | select(startswith("--disable-ingress-class-annotation"))]' <<<"$lbc_args")" = '["--disable-ingress-class-annotation=true"]'
+  assert "$env/aws-load-balancer-controller: it serves class ${class:-?} (--ingress-class, once)" \
+    test "$(jq -c '[.[] | select(test("^--ingress-class([= ]|$)"))]' <<<"$lbc_args")" = "[\"--ingress-class=${class:-?}\"]"
+done
+# The ALB's fence (platform/policies/alb-ingress-fence.yaml, ADR 0175): outside the app namespace, the API server refuses
+# (Deny, and Fail when it can't decide) every Ingress written with the ALB's class, its old annotation, its own
+# annotations or its finalizers, before the controller exists and whatever the controller's webhook does.
+# Compared whole (every field but the messages), so a copy that matches less, spares more, or refuses less fails.
+afence="$root/platform/policies/alb-ingress-fence.yaml"
+assert "platform/policies/alb-ingress-fence.yaml: a policy and its binding, nothing else" \
+  test "$(yq ea -N '[.kind] | sort | join(",")' "$afence")" = "ValidatingAdmissionPolicy,ValidatingAdmissionPolicyBinding"
+assert "platform/policies/alb-ingress-fence.yaml: its binding denies, on every request the policy matches" \
+  test "$(yq ea -N -o=json -I0 'select(.kind == "ValidatingAdmissionPolicyBinding") | {"name": .metadata.name, "spec": .spec}' "$afence")" = \
+  '{"name":"alb-ingress-fence","spec":{"policyName":"alb-ingress-fence","validationActions":["Deny"]}}'
+afence_want="$(jq -cnS --arg ns "$app_ns" --arg class "${class:-?}" '{"name": "alb-ingress-fence", "spec": {
+  "failurePolicy": "Fail",
+  "matchConstraints": {"resourceRules": [{"apiGroups": ["networking.k8s.io"], "apiVersions": ["*"],
+    "operations": ["CREATE", "UPDATE"], "resources": ["ingresses", "ingresses/status"]}]},
+  "matchConditions": [
+    {"name": "outside-the-app-namespace", "expression": ("request.namespace != \"" + $ns + "\"")},
+    {"name": "not-being-deleted", "expression": "!has(object.metadata.deletionTimestamp)"}],
+  "variables": [
+    {"name": "annotations", "expression": "has(object.metadata.annotations) ? object.metadata.annotations : {}"},
+    {"name": "finalizers", "expression": "has(object.metadata.finalizers) ? object.metadata.finalizers : []"}],
+  "validations": [
+    ("!has(object.spec.ingressClassName) || object.spec.ingressClassName != \"" + $class + "\""),
+    ("!(\"kubernetes.io/ingress.class\" in variables.annotations) || variables.annotations[\"kubernetes.io/ingress.class\"] != \"" + $class + "\""),
+    "variables.annotations.all(k, !k.startsWith(\"alb.ingress.kubernetes.io/\"))",
+    "variables.finalizers.all(f, !f.startsWith(\"group.ingress.k8s.aws/\") && !f.startsWith(\"ingress.k8s.aws/\"))"]}}')"
+afence_got="$(yq ea -N -o=json -I0 'select(.kind == "ValidatingAdmissionPolicy") | {"name": .metadata.name, "spec": (.spec | .validations |= map(.expression))}' "$afence" | jq -cS .)"
+assert "platform/policies/alb-ingress-fence.yaml: outside the app namespace ($app_ns), failing closed, on every Ingress and Ingress status created or updated, it refuses class ${class:-?}, the old class annotation naming it, the controller's annotations and its finalizers" \
+  test "$afence_got" = "$afence_want"
+assert "platform/policies/alb-ingress-fence.yaml: every refusal says why" \
+  yq ea -e 'select(.kind == "ValidatingAdmissionPolicy") | [.spec.validations[] | (.message // "") != ""] | all' "$afence"
+assert "an environment binds the ALB's class to the app namespace (environments with the controller: $lbc_envs)" test "$lbc_envs" -ge 1
 # Kyverno's admission controller, now that two policies fail closed (ADR 0162): three replicas, Kyverno's minimum for
 # a highly available admission controller; a PodDisruptionBudget on them that keeps one serving through a drain and
 # never holds up one that isn't ready; no webhook forced to fail open over the policies' own choice; and its own
@@ -601,6 +684,14 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   assert "$env/kyverno: no webhook is forced to fail open (--forceFailurePolicyIgnore=false on the admission controller)" \
     yq ea -e "[$admission | .spec.template.spec.containers[] | select(.name == \"kyverno\") | .args[] |
       select(test(\"^--forceFailurePolicyIgnore\"))] | join(\" \") == \"--forceFailurePolicyIgnore=false\"" "$out"
+  # PolicyExceptions (ADR 0165): none at admission, and the background scan, which applies them whatever the first
+  # flag says, reads them from Kyverno's own namespace only. The chart passes both flags to these three controllers.
+  for ctl in admission background reports; do
+    assert "$env/kyverno: its $ctl controller runs with --enablePolicyException=false --exceptionNamespace=kyverno" \
+      yq ea -e "[select(.kind == \"Deployment\" and .metadata.name == \"kyverno-$ctl-controller\") | .spec.template.spec.containers[] |
+        .args[]? | select(test(\"^--(enablePolicyException|exceptionNamespace)\"))] |
+        join(\" \") == \"--enablePolicyException=false --exceptionNamespace=kyverno\"" "$out"
+  done
   assert "$env/kyverno: its webhooks leave out its own namespace and kube-system" \
     kyverno_excludes "$(yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "kyverno") | .data.webhooks' "$out")"
 done
@@ -933,7 +1024,8 @@ assert "platform/policies: no call out of the object (http, resource, globalCont
 # Kyverno outage would skip it quietly; one that only audits fails open, so an outage never stops anything for a rule
 # that only reports. Each policy says which itself: Kyverno's default, Fail, would close the audits' webhooks too.
 # A denying policy matches pods in the app namespace and nothing else, so while Kyverno is down no other namespace's
-# pods wait for it: not Kyverno's own, not Argo CD's, not the operators'. The two image rules are the ones that deny.
+# pods wait for it: not Kyverno's own, not Argo CD's, not the operators'. It matches kubectl debug's way into a running
+# pod too, pods/ephemeralcontainers (ADR 0165). The two image rules are the ones that deny.
 # A ValidatingPolicy is alone in its file, so the checks below read every one: a second document would escape them.
 vpols=0 mismatched="" denying="" wide="" loose="" shared=""
 for f in "$policies"/*.yaml; do
@@ -949,7 +1041,7 @@ for f in "$policies"/*.yaml; do
   yq -e '(.spec.matchConstraints.namespaceSelector | keys | join(",")) == "matchLabels" and
     (.spec.matchConstraints.namespaceSelector.matchLabels | to_entries | map(.key + "=" + .value) | join(",")) == "kubernetes.io/metadata.name=rarebit" and
     .spec.matchConstraints.objectSelector == null and
-    ([.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + "/" + (.resources | join(","))] | unique | join(" ")) == "/pods"' \
+    ([.spec.matchConstraints.resourceRules[] | (.apiGroups | join(",")) + "/" + (.resources | sort | join(","))] | unique | join(" ")) == "/pods,pods/ephemeralcontainers"' \
     "$f" >/dev/null 2>&1 || wide+="$(basename "$f" .yaml) "
   # Nothing else in its spec: each of these would switch the rule off at admission, or narrow it, without changing
   # the lines above (evaluation.admission.enabled false, a matchCondition, an excludeResourceRules, matchPolicy).
@@ -959,6 +1051,7 @@ for f in "$policies"/*.yaml; do
     (.spec.matchConstraints.resourceRules | length) == 1 and
     (.spec.matchConstraints.resourceRules[0] | keys | sort | join(",")) == "apiGroups,apiVersions,operations,resources" and
     (.spec.matchConstraints.resourceRules[0].apiVersions | join(",")) == "v1" and
+    (.spec.matchConstraints.resourceRules[0].apiGroups | length) == 1 and
     (.spec.matchConstraints.resourceRules[0].operations | sort | join(",")) == "CREATE,UPDATE"' \
     "$f" >/dev/null 2>&1 || loose+="$(basename "$f" .yaml) "
 done
@@ -969,7 +1062,8 @@ assert "platform/policies: a policy that denies has nothing in its spec that tur
   test -z "$loose"
 assert "platform/policies: the policies that deny are require-image-digest and restrict-image-registries (${denying:-none})" \
   test "$denying" = "require-image-digest restrict-image-registries "
-assert "platform/policies: a policy that denies matches pods in the app namespace only${wide:+ (not: $wide)}" test -z "$wide"
+assert "platform/policies: a policy that denies matches pods, and their ephemeral containers, in the app namespace only${wide:+ (not: $wide)}" \
+  test -z "$wide"
 # The evidence for those two (ADR 0162): every image a pod in the app namespace would run, in each environment with
 # the policies, passes both rules as the policies write them. That's each service as Argo CD renders it there (kind's
 # own images as its bootstrap names them, from its local registry, deploy/kind/kind.sh), Postgres's image, and the
