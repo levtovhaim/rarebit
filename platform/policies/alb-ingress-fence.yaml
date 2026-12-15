@@ -9,8 +9,9 @@
 # So outside rarebit this refuses every Ingress written with class alb, with that annotation set to alb, with any of
 # the controller's own annotations, or with one of its finalizers. Native, like the other fences (ADRs 0086, 0105,
 # 0118): the API server checks every Ingress written, whoever writes it, before the controller even exists, with no
-# webhook to fail open. An Ingress being deleted isn't checked, so its finalizer can always go. kind runs no ALB
-# controller and its Ingresses are Traefik's: there it refuses nothing real.
+# webhook to fail open. That includes writes through the status subresource: an Ingress's status update resets only
+# its spec, so it can still change annotations and finalizers. An Ingress being deleted isn't checked, so its
+# finalizer can always go. kind runs no ALB controller and its Ingresses are Traefik's: there it refuses nothing real.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -22,7 +23,7 @@ spec:
       - apiGroups: ["networking.k8s.io"]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE]
-        resources: ["ingresses"]
+        resources: ["ingresses", "ingresses/status"]
   matchConditions:
     # The app namespace, where Argo CD deploys the services (deploy/argocd/apps/services.yaml); make deploy checks it
     - name: outside-the-app-namespace
