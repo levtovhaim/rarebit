@@ -38,12 +38,19 @@
   - the controller no longer lists every kind again every 10 minutes.
 - **Bad / risks:**
   - the 10-minute list also corrected a cache that had drifted, and recovered a watch the API server keeps refusing to resume. That's now the hourly read's job, so either can last an hour;
-  - the hourly read holds the controller's cache lock, so no Application is compared while it runs: FULLREAD;
+  - the hourly read holds the controller's cache lock, so no Application is compared while it runs: 8.4 s for a kind cluster with 77 CRDs on a busy machine (2026-12-15);
   - a game, validator or web pod that stops being scraped later still alerts nobody: only the canary and ingest have an alert for that;
   - an `up` that fails at this check leaves a running, billed environment that players can use: the message says what to run, and `up` again finishes it.
 - **Follow-ups:** when a release has the upstream fix, take the two settings out; the check stays. An alert for any service that stops being scraped.
 
 ## How we'll know it was right
 
-- MEASURED
+- **Measured on kind from zero, 2026-12-15, on a busy machine:**
+
+  | | CRDs installed | `ADDED` events handled | The services' 6 objects |
+  |---|---|---|---|
+  | Defaults (the night before) | 74 | 58 | none after 23 min |
+  | Watch timer at 60 s, to provoke it | 74 | 3 | none 15 min after both CRDs were in, the game Synced and Healthy; the check failed and named all 6; all there 3 min 41 s after the controller's restart |
+  | This decision | 74 | 74, the last one 14 min after the controller read the cluster | all 6 when the `up` ended |
+
 - If an `up` fails at this check, the settings didn't cover that case: keep the controller's log before restarting it.
