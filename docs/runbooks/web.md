@@ -54,7 +54,7 @@ The UI holds no state of its own beyond the player's seat in `localStorage`, so 
 
 ## Prevention
 
-- `make web-image-smoke` on every change to `apps/web`: the contract, the caching rules, the security headers, no inlined fonts, `recover.js` first in the page's head and served at any prefix, a missing asset's 404 with `no-store`, a graceful stop with a download in flight.
+- `make web-image-smoke` on every change to `apps/web`: the contract, the build stage's Node (the release `.mise.toml` pins), the caching rules, the security headers, no inlined fonts, `recover.js` first in the page's head and served at any prefix, a missing asset's 404 with `no-store`, a graceful stop with a download in flight.
 - The browser tests' `rollout.spec.ts` makes the page's files 404 and checks that the page reloads itself and the player keeps the seat.
 - `make smoke` checks that the local stack's nginx serves the UI at `/`.
 - The browser tests (`make e2e`, the `e2e` check: [e2e.md](e2e.md)) play the UI in Chromium, Firefox and WebKit, and fail on any CSP violation or uncaught error on the page, and on any WCAG 2 A or AA violation axe-core finds on a screen of a game ([ADR 0126](../adr/0126-axe-checks-every-screen-in-the-browser-tests.md)).

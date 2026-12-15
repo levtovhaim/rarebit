@@ -117,7 +117,7 @@ The built-in `scripted` strategy answers with a listed word 75% of the time, a m
 - User `65532:65532`, a read-only root filesystem, no shell; Node is PID 1, so SIGTERM stops new games and the summary is still printed.
 - About 180 MB unpacked, almost all of it the Node binary.
 
-`make bots-image-smoke` checks it without a game server: the user, size and file modes, production dependencies only, the word lists, no shell; no options → exit 2 with the version in the log; a game against nowhere → exit 1 (the lists loaded); no lists → exit 2; SIGTERM → one node process that prints its summary and exits within seconds. A real game against the image is `make smoke`.
+`make bots-image-smoke` checks it without a game server: the user, size and file modes, production dependencies only, the word lists, no shell, the Node release `.mise.toml` pins in the image and its build stage; no options → exit 2 with the version in the log; a game against nowhere → exit 1 (the lists loaded); no lists → exit 2; SIGTERM → one node process that prints its summary and exits within seconds. A real game against the image is `make smoke`.
 
 ## Build and test
 
