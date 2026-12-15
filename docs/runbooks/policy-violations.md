@@ -36,7 +36,7 @@ Something asked for a pod in `rarebit` whose image breaks an image rule, and Kyv
   kubectl -n rarebit describe replicaset <name>   # or the Job
   ```
 - **By hand** (`kubectl run`, `kubectl set image`, a manifest applied directly): the message comes back at once.
-- **`kubectl debug`** on a pod in `rarebit`: the ephemeral container's image goes through both rules too (ADR 0165), so a tag such as `busybox:1.37` is refused. Debug with an image by digest that the registry rule accepts, or from a pod outside `rarebit`.
+- **`kubectl debug`** on a pod in `rarebit`: the ephemeral container's image goes through both rules too (ADR 0165), so a tag such as `busybox:1.37` is refused. Debug with an image by digest that the registry rule accepts, or from a pod outside `rarebit`. Either way, pass `--profile=restricted`: the namespace's restricted Pod Security refuses `kubectl debug`'s default profile before Kyverno sees it.
 
 The running pods keep running; only the new ones wait.
 
