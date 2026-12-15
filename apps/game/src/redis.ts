@@ -87,11 +87,16 @@ export interface RedisDeps {
 export interface RedisConnections {
   /** The command connection, guarded: each call fails after commandTimeoutMs, and a READONLY reply replaces the connections. */
   command: Redis;
-  /** The adapter's connections, as they are: their failures show in the probe. */
+  /** The adapter's connections: their failures show in the probe. The adapter's subscriptions on `sub`: see subscribed(). */
   sub: Redis;
   pub: Redis;
   /** Connects the three (retrying until Redis answers) and starts the probe. Resolves once all three are ready. */
   start(): Promise<void>;
+  /**
+   * Resolves once Redis has confirmed every subscription made on `sub` so far: call it after creating the adapter, and
+   * call the pod ready only then. Before that, another pod's broadcast doesn't reach this one.
+   */
+  subscribed(): Promise<void>;
   /** All three connections ready, and none about to be replaced. */
   isUp(): boolean;
   /** The command connection ready, and not about to be replaced for a refused write or a timeout (what the sweep needs). */
@@ -181,6 +186,31 @@ export function superviseRedis(raw: { command: Redis; sub: Redis; pub: Redis }, 
     c.on("end", () => handshakeSince.delete(c));
   }
   raw.command.on("ready", () => void checkEvictionPolicy());
+
+  // The subscriber as the adapter uses it. The adapter drops the promise of each subscription, and node-redis keeps a
+  // subscription (and makes it again at a reconnect) only once Redis has confirmed it. So one whose connection dropped
+  // before that was an unhandled rejection, and lost: the pod was ready, and never heard another pod again. Here each
+  // is made again until Redis confirms it.
+  const own = {
+    subscribe: raw.sub.subscribe.bind(raw.sub),
+    pSubscribe: raw.sub.pSubscribe.bind(raw.sub),
+    unsubscribe: raw.sub.unsubscribe.bind(raw.sub),
+    pUnsubscribe: raw.sub.pUnsubscribe.bind(raw.sub),
+  };
+  const subscriptions: Promise<void>[] = [];
+  const kept = (subscribe: () => Promise<void>): Promise<void> => {
+    const confirmed = untilConfirmed(subscribe);
+    confirmed.catch(() => {}); // rejects only once closed, and subscribed() says so
+    subscriptions.push(confirmed);
+    return confirmed;
+  };
+  Object.assign(raw.sub, {
+    subscribe: (...args: Parameters<Redis["subscribe"]>) => kept(() => own.subscribe(...args)),
+    pSubscribe: (...args: Parameters<Redis["pSubscribe"]>) => kept(() => own.pSubscribe(...args)),
+    // Only as the pod stops (the adapter's close), and their promises are dropped too. The connection closes next.
+    unsubscribe: (...args: Parameters<Redis["unsubscribe"]>) => own.unsubscribe(...args).catch(report),
+    pUnsubscribe: (...args: Parameters<Redis["pUnsubscribe"]>) => own.pUnsubscribe(...args).catch(report),
+  });
 
   /**
    * Replaces the three connections: at once the first time, then (while it keeps happening, within calmMs) after
@@ -355,6 +385,26 @@ export function superviseRedis(raw: { command: Redis; sub: Redis; pub: Redis }, 
 
   const allReady = () => clients.every((c) => c.isReady);
 
+  /**
+   * Makes a subscription, again until Redis has confirmed it (on new connections if it timed out): from then on
+   * node-redis makes it again by itself at each reconnect. Rejects only once closed.
+   */
+  async function untilConfirmed(subscribe: () => Promise<void>): Promise<void> {
+    for (;;) {
+      while (!closed && (!allReady() || pending || replacing)) await sleep(50);
+      if (closed) throw new Error("closed before redis was ready");
+      try {
+        await within(timing.commandTimeoutMs, subscribe());
+        if (!closed) return; // a close lets a subscription on its way finish: not a start any more
+      } catch (err) {
+        if (closed) continue;
+        report(err);
+        if (err instanceof RedisTimeoutError) replace("timeout");
+        else await sleep(timing.retryMinMs);
+      }
+    }
+  }
+
   return {
     command,
     sub: raw.sub,
@@ -364,27 +414,15 @@ export function superviseRedis(raw: { command: Redis; sub: Redis; pub: Redis }, 
       started = true;
       for (const c of clients) c.connect().catch(report);
       loop(); // from the start, so a handshake that hangs now is retried too
-      // The probe's channel, resubscribed by node-redis with the adapter's at each reconnect, but only once Redis has
-      // confirmed it: a subscribe without an answer is tried again, on new connections if it timed out.
       const onEcho = (message: string) => {
         if (echo?.seq === message) echo.resolve();
       };
-      for (;;) {
-        while (!allReady() || pending || replacing) {
-          if (closed) throw new Error("closed before redis was ready");
-          await sleep(50);
-        }
-        try {
-          await within(timing.commandTimeoutMs, raw.sub.subscribe(channel, onEcho));
-          break;
-        } catch (err) {
-          if (closed) throw new Error("closed before redis was ready");
-          report(err);
-          if (err instanceof RedisTimeoutError) replace("timeout");
-          else await sleep(timing.retryMinMs);
-        }
-      }
+      await untilConfirmed(() => own.subscribe(channel, onEcho)); // the probe's channel
       listening = true;
+    },
+
+    async subscribed() {
+      await Promise.all(subscriptions);
     },
 
     isUp: () => started && !closed && !pending && !replacing && allReady(),
