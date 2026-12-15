@@ -1,0 +1,57 @@
+# The one ALB belongs to the app namespace (ADR 0175). The AWS Load Balancer Controller's IngressClassParams keep an
+# Ingress of class alb outside rarebit off the ALB, but not every way onto it:
+#   - an Ingress with no class name and the old kubernetes.io/ingress.class annotation set to alb: the controller
+#     reads the annotation first, without the class's parameters, and takes the group from the Ingress's own
+#     alb.ingress.kubernetes.io/group.name annotation (the controller's flag that turns the annotation off refuses
+#     only its new uses, and only while the controller's webhook runs);
+#   - an Ingress with the group's finalizer (group.ingress.k8s.aws/<group>): the controller counts it as a member
+#     whose class went wrong, and stops the whole group's reconcile.
+# So outside rarebit this refuses every Ingress written with class alb, with that annotation set to alb, with any of
+# the controller's own annotations, or with one of its finalizers. Native, like the other fences (ADRs 0086, 0105,
+# 0118): the API server checks every Ingress written, whoever writes it, before the controller even exists, with no
+# webhook to fail open. That includes writes through the status subresource: an Ingress's status update resets only
+# its spec, so it can still change annotations and finalizers. An Ingress being deleted isn't checked, so its
+# finalizer can always go. kind runs no ALB controller and its Ingresses are Traefik's: there it refuses nothing real.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: alb-ingress-fence
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: ["ingresses", "ingresses/status"]
+  matchConditions:
+    # The app namespace, where Argo CD deploys the services (deploy/argocd/apps/services.yaml); make deploy checks it
+    - name: outside-the-app-namespace
+      expression: 'request.namespace != "rarebit"'
+    - name: not-being-deleted
+      expression: '!has(object.metadata.deletionTimestamp)'
+  variables:
+    - name: annotations
+      expression: 'has(object.metadata.annotations) ? object.metadata.annotations : {}'
+    - name: finalizers
+      expression: 'has(object.metadata.finalizers) ? object.metadata.finalizers : []'
+  validations:
+    - expression: '!has(object.spec.ingressClassName) || object.spec.ingressClassName != "alb"'
+      message: Only the app namespace (rarebit) may use the ALB's Ingress class alb (ADR 0175)
+    - expression: >-
+        !("kubernetes.io/ingress.class" in variables.annotations) ||
+        variables.annotations["kubernetes.io/ingress.class"] != "alb"
+      message: The kubernetes.io/ingress.class annotation may not name alb outside the app namespace (ADR 0175)
+    - expression: 'variables.annotations.all(k, !k.startsWith("alb.ingress.kubernetes.io/"))'
+      message: The ALB controller's annotations (alb.ingress.kubernetes.io/) are for the app namespace's Ingresses only (ADR 0175)
+    - expression: >-
+        variables.finalizers.all(f, !f.startsWith("group.ingress.k8s.aws/") && !f.startsWith("ingress.k8s.aws/"))
+      message: The ALB controller's finalizers are for the app namespace's Ingresses only (ADR 0175)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: alb-ingress-fence
+spec:
+  policyName: alb-ingress-fence
+  validationActions: [Deny]
