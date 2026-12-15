@@ -18,6 +18,7 @@
 | `Failed to persist state` / `Failed to save state` at the end of an apply | The apply changed AWS, but writing the new state to S3 failed (expired credentials, network). Terraform wrote `errored.tfstate` instead: see the fix below. |
 | `permission denied` replacing `provider.generated.tf` or `backend_override.tf` | Terragrunt's working copy is on a Windows drive mounted into WSL, because `TG_DOWNLOAD_DIR` isn't set: you're outside the mise environment (`echo $TG_DOWNLOAD_DIR`). |
 | A plan that wants to create everything for a unit that exists | The unit was moved or renamed, so it's reading an empty state at its new key. Don't apply: see "Move or rename a unit". |
+| The pull request's `terraform plan` job fails with `a unit moved without its state`, and the plan comment opens with **A unit moved without its state** | The pull request adds a unit that plans to create everything on an empty state, and removes one whose state still holds resources (ADR 0173). Move the state first: see "Move or rename a unit". **The moved-unit check couldn't tell** instead: a removed unit's state couldn't be read; the job's log says why (credentials, the base's code no longer initializes). |
 | A plan that wants to recreate resources that exist | The state is wrong: a bad write, a wrong `import`, or state restored from the wrong version |
 
 ## Impact on players
@@ -99,12 +100,12 @@ Work inside the repo with mise active (`echo $TG_DOWNLOAD_DIR` prints `~/.cache/
 
 ### Move or rename a unit
 
-The state key is the unit's path (`<path>/terraform.tfstate`), so a unit that moves reads an empty state at its new key, and its plan wants to create everything again.
+The state key is the unit's path (`<path>/terraform.tfstate`), so a unit that moves reads an empty state at its new key, and its plan wants to create everything again. The pull request's plan job fails until the state has moved (ADR 0173): it adds a unit that plans to create everything, and removes one whose state still holds resources.
 
 1. Before moving: in the old directory, `terragrunt run -- state pull > "$d/unit.tfstate"` (with `d="$(mktemp -d)"`).
-2. Move the directory, in a PR of its own.
+2. Move the directory, in a PR of its own. Its plan job fails at first: that's the check above.
 3. **State-changing:** in the new directory, `terragrunt run -- state push "$d/unit.tfstate"`. The new key is empty, so the push needs no `-force`.
-4. `terragrunt plan` in the new directory says `No changes`. The old key stays in the bucket with its history; leave it.
+4. `terragrunt plan` in the new directory says `No changes`. Re-run the PR's plan job: it passes now. The old key stays in the bucket with its history; leave it.
 
 ### Bootstrap from nothing (a new account, or the bucket is gone)
 
@@ -137,4 +138,5 @@ If the bucket was lost, so is every other unit's state. Run the bootstrap above,
 - `make infra` runs with no AWS credentials, so a test can't reach AWS.
 - Every command that locks waits up to 10 minutes for the lock (`-lock-timeout=10m` in `infra/live/root.hcl`, issue #62), so two runs of a unit that meet go one after the other instead of the second failing. `platform/env.sh up` and `down` check every prod unit's lock before they change anything and stop at once with the `force-unlock` command, since a run that was cut off leaves its lock behind (postmortem 2026-12-10).
 - Pull request plans run as `gha-tf-plan` with `-lock=false` (ADR 0038): read-only everywhere, no writes at all, so a pull request can't delete or plant a lock. Applies take the lock and wait for it (`-lock-timeout`, issue #62).
+- A pull request that moves a unit without its state fails its plan job (`ci/tf-plan-moved-units.sh`, ADR 0173).
 - Reads and writes of state audited with CloudTrail data events, kept a year: who, from where, when ([runbook](audit-trail.md), ADR 0158).

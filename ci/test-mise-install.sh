@@ -21,7 +21,7 @@ bad() {
 
 # A fake mise. `current` prints a version, except for the tools in UNPINNED. `config ls --json` lists
 # .mise.toml, then each file named in EXTRA_CONFIG, as mise does. `install` prints a line that would be a
-# workflow command, records MISE_LOCKED in $STATE/locked, counts its calls in $STATE/installs and fails
+# workflow command, records MISE_LOCKED and UV_NO_BUILD in $STATE, counts its calls in $STATE/installs and fails
 # while the count is at most FAILS: with a failed-tool line like mise's (colors, then MSG), or, with
 # QUIET=1, without one. With TOUCH_LOCK=1, a successful install appends a line to mise.lock.
 mkdir -p "$tmp/bin"
@@ -46,6 +46,7 @@ case "$1" in
   install)
     echo '::notice::printed by mise'
     echo "${MISE_LOCKED-unset}" >"$STATE/locked"
+    echo "${UV_NO_BUILD-unset}" >"$STATE/nobuild"
     n=$(($(cat "$STATE/installs" 2>/dev/null || echo 0) + 1))
     echo "$n" >"$STATE/installs"
     if [ "$n" -le "${FAILS:-0}" ]; then
@@ -154,6 +155,13 @@ check "the last failure is an error" grep -q '^::error::mise install failed 2 ti
 dir="$tmp/locked"
 run "$dir"
 check "mise install gets MISE_LOCKED=1" grep -qx 1 "$dir/state/locked"
+check "mise install gets UV_NO_BUILD=1" grep -qx 1 "$dir/state/nobuild"
+dir="$tmp/nowheel"
+run "$dir" FAILS=99 \
+  MSG="error: Distribution pyyaml==6.0.4 can't be installed because it is marked as --no-build but has no binary distribution; Wheels are required for pyyaml because building from source is disabled"
+check "a package with no wheel: the error says so" \
+  grep -qF "::error::a pipx tool's locked Python package has no wheel for this platform" "$dir/out"
+check "a package with no wheel isn't tried again" grep -qx 1 "$dir/state/installs"
 dir="$tmp/nolock"
 run "$dir" NO_LOCK=1
 check "no lock: the error names it" grep -q '^::error::no mise.lock in ' "$dir/out"
