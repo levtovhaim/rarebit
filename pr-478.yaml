@@ -1,10 +1,10 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #478 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: 28f2b15a4c796f15ae0c48893aa6ad51bdd71ade
+  sha: f7e7bf42ba3381a3c0a89946323e943f25741ff8
   images:
-    bots: pr-478-28f2b15@sha256:ad8a53b166ef2dca4814ab9295a9dc8c457e4a326a47bc0cd917fa74d7cecff0
-    game: pr-478-28f2b15@sha256:863439c96520a3fd0349c75fd9eb085c61d6abfa6f3fa28203de3d53f5677411
-    ingest: pr-478-28f2b15@sha256:df3d95117110d0079b6c5ce9497009cd1f583c0b8de0f6a8aab73a89d5a12ea1
-    validator: pr-478-28f2b15@sha256:7daf8e0cd8b57d55cf2d9b94cf61f36d9f46a54bf2b2ba87b14950f9f112ab07
-    web: pr-478-28f2b15@sha256:6fc653982399c199f8134800798d7b6714300f794808702c4c886d7fc8c59d5a
+    bots: pr-478-f7e7bf4@sha256:0d0f973f08d1ef4787967f455674b2f7ba682296098a18a1fd8b7032c943f215
+    game: pr-478-f7e7bf4@sha256:cd7f730f9da7054ca771c53a039a6ec2e4e60f1074bf6a9d6dcec7934d861153
+    ingest: pr-478-f7e7bf4@sha256:7ea1f832cbf70d418cba118bfcc3df3de96147e78bfa49f8984b676f43a2d210
+    validator: pr-478-f7e7bf4@sha256:3315ce0ecdbde3771ece051c55c409e2c062e93d0fbeebe18397e3479f6b4687
+    web: pr-478-f7e7bf4@sha256:ccc464a41d9490995e366d880eec38343b2296666dbeda924de0c8fc80b2f8c4
