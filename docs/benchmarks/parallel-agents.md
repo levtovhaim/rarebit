@@ -1,5 +1,7 @@
 # Many agents at once: what it does to CI
 
+> History: every CI job runs on GitHub-hosted runners since 2026-12-22, so `github` is the only fleet left ([how it used to work](../legacy/incredibuild-runners.md)).
+
 **Status (2026-12-01):** the baseline, the limits and two passes of bursts with stand-in commits (no model) are measured. The first pass found four problems; the second, on `main` with their fixes, has no Linux or Windows failure in 9 bursts. It found that the GoogleTest retry from the first fix didn't retry, which is fixed in the change that adds pass 2. The agents' first live runs (2026-12-02, #159) opened their first pull request and found four problems between plat and Claude Code's sandbox (Results → Agents).
 
 The question: when N agents open pull requests at about the same time, where does CI slow down, on each runner fleet (`RUNNER_FLEET=github`, `incredibuild`, `policy`; ADR 0005), at N = 1, 5 and 10? How it's measured is ADR 0092. How the agents run is ADRs 0090 and 0091 and [docs/runbooks/agents.md](../runbooks/agents.md).

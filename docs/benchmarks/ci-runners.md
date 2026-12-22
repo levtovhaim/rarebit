@@ -1,5 +1,7 @@
 # CI runner evaluation
 
+> History: every CI job runs on GitHub-hosted runners since 2026-12-22 ([how it used to work](../legacy/incredibuild-runners.md)).
+
 Compares GitHub-hosted runners with Incredibuild runners for the job classes this repo will run. This first round is a **spike**: it records what each fleet offers and how it behaves on small, reproducible workloads, before any real CI exists. Later rounds use the real build: `runner-edge.yml` with `plat bench ci` (ADR 0065: start-up per fleet and OS, alone and in bursts, and an abseil-cpp compile, timed from the Actions API; #67). Its results are in [`ci-runner-findings.md`](ci-runner-findings.md).
 
 ## Setup

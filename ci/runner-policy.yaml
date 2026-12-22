@@ -1,68 +1,62 @@
 # Which runner each CI job class uses on each OS (ADR 0005). ci/resolve-runners.sh reads this file in
 # the reusable workflow _runners.yml, and every job takes its runs-on label from there. The one
-# exception is the runner measurements (spike-runner.yml, runner-edge.yml), which name each
-# fleet's labels on purpose to compare them. Overrides (repository variables,
-# docs/runbooks/ci-runner-fallback.md):
-#   RUNNER_FLEET=policy (the default) uses `classes` below; github or incredibuild forces that fleet for
-#     every class, on every OS where the fleet has a runner (macOS has only github);
+# exception is the runner measurements (spike-runner.yml, runner-edge.yml), which name the runners they
+# measure on purpose.
+#
+# Every class runs on GitHub-hosted runners since 2026-12-22 (ADR 0184). A second fleet, a vendor's on a
+# free trial, ran some of them until then: docs/legacy/incredibuild-runners.md says how, and how to add
+# a fleet here again.
+#
+# Overrides (repository variables, docs/runbooks/ci-runner-fallback.md):
+#   RUNNER_FLEET=policy (the default) uses `classes` below; the name of a fleet in `fleets` forces that
+#     fleet for every class, on every OS where it has a runner. Any other value stops the resolver;
 #   RUNNER_LABEL, when set, replaces the label of every Linux job. It must be a Linux label listed in
 #     `fleets`; with RUNNER_FLEET=github, only a github label applies.
 # Neither override moves a class listed in `github_only`.
 
 # The runner label of each fleet, per OS. Facts, not choices: a label no runner serves leaves a job
 # queued for up to a day, so every label here was seen running a job (docs/benchmarks/ci-runners.md;
-# macos-26 in the runner policy run 45956498946), and the Incredibuild ones are also listed in
-# .github/actionlint.yaml.
+# macos-26 in the runner policy run 45956498946). A fleet that isn't GitHub's also needs its labels in
+# .github/actionlint.yaml, its group below and its limits in ci/queue-time.yaml.
 fleets:
   github:
     linux: ubuntu-24.04
-    windows: windows-2022 # the same Windows Server version as Incredibuild's, so the two compare
-    macos: macos-26       # arm64; GA on 2026-02-26 (macos-14 was retired on 2026-11-02)
-  incredibuild:
-    linux: incredibuild-ubuntu-2404
-    windows: incredibuild-windows-2022 # 8 GB of memory, against 16 GB on windows-2022
-    # No macOS runner yet. The Console lists incredibuild-macos-latest, -26 and -15, but a probe job on
-    # incredibuild-macos-26 got no machine (run 47090295561, 2026-12-03). A label goes here, and in
-    # .github/actionlint.yaml, once a job has run on it; then e2e.macos below can move (ADR 0120).
+    windows: windows-2022
+    macos: macos-26 # arm64; GA on 2026-02-26 (macos-14 was retired on 2026-11-02)
 
 # The runner group GitHub reports for each fleet's jobs (the jobs API's runner_group_name, set on
 # GitHub's side, unlike a runner's own name). The runner policy workflow checks every job's group
 # against its fleet. Seen in run 45956498946.
 runner_groups:
   github: GitHub Actions
-  incredibuild: incredibuild
 
-# Classes that hold credentials (ADR 0005): they take AWS roles through OIDC (ADR 0038), and the roles
-# can't tell a token minted on the vendor's machine from one minted on GitHub's. And the class that
-# decides which checks run and whether a pull request may merge (ADR 0043). Neither override moves them.
+# Classes that never leave GitHub-hosted runners, whatever fleet is added: those that hold credentials
+# (ADR 0005), since they take AWS roles through OIDC (ADR 0038) and the roles can't tell a token minted
+# on a vendor's machine from one minted on GitHub's; and the class that decides which checks run and
+# whether a pull request may merge (ADR 0043). Neither override moves them.
 github_only:
   - docker # pushes images with the PR and main ECR roles
   - tf-plan # plans with gha-tf-plan
   - gate # ci.yml's changes and ci-ok jobs, and their scripts' tests
 
-# Which fleet each job class uses on each OS (ADR 0005).
+# Which fleet each job class uses on each OS (ADR 0005). The classes stay apart though they share one
+# fleet: they say what a job is, so moving one kind of job again is one line here.
 classes:
-  # heavy-build: compile-bound checks whose median run on GitHub-hosted Linux is over about 90 s, the
-  # break-even with an Incredibuild machine's start-up (ADR 0104). On 2026-12-01: validator, 101 s there and
-  # 35 s on Incredibuild. native's build and tests (29 s) fell short of it and moved to light.
-  heavy-build:
-    linux: incredibuild
-    windows: github # MSVC needs memory: 16 GB here, 8 GB on Incredibuild
-    macos: github # no Incredibuild runner
-  docker: # our image builds take a minute or two (an estimate; #67 measures it): shorter than the start-up
+  heavy-build: # compile-bound checks past about 90 s on Linux: validator, 101 s in the median (ADR 0104)
     linux: github
-  e2e: # browsers on three OSes
-    # Linux builds three images and drives three browsers against the stack, past the break-even (ADR 0119);
-    # it holds no credential. Linux and Windows also play the suite against the fake game (e2e-fake, ADR 0120),
-    # which needs no Docker; it holds no credential either.
-    linux: incredibuild
-    windows: incredibuild # peak 3.6 GB of 8 GB in use with three browsers (run 47104697418)
-    macos: github # no Incredibuild macOS runner has run a job yet (see fleets); moving it is this line
+    windows: github # MSVC needs memory: 16 GB
+    macos: github
+  docker: # our image builds
+    linux: github
+  e2e: # browsers on three OSes: the whole stack on Linux (ADR 0119), the fake game on all three (ADR 0120)
+    linux: github
+    windows: github
+    macos: github
   tf-plan: # Terraform plans: Linux, seconds of CPU
     linux: github
-  gate: # picks the checks and decides ci-ok (ADR 0043): seconds of work, never on a vendor's runner
+  gate: # picks the checks and decides ci-ok (ADR 0043): seconds of work
     linux: github
-  light: # lint, unit tests, native's builds (ADR 0104), the resolver's callers: start-up would dominate
+  light: # lint, unit tests, native's builds (ADR 0104), the resolver's callers
     linux: github
     windows: github
     macos: github

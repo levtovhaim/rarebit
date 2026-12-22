@@ -1,10 +1,5 @@
-# Runner labels actionlint can't know: Incredibuild's hosted runners, as listed in the Incredibuild
-# Console (see docs/benchmarks/ci-runners.md). Any other unknown label is a typo, and a job with a
-# label no runner serves stays queued.
+# Runner labels actionlint can't know: those of the fleets in ci/runner-policy.yaml that aren't GitHub's.
+# There are none (ADR 0184), so any label that isn't a GitHub-hosted one is a typo, or a label no runner
+# serves, and a job on it stays queued. ci/test-resolve-runners.sh holds this list to the policy's.
 self-hosted-runner:
-  labels:
-    - incredibuild-ubuntu-latest
-    - incredibuild-ubuntu-2404
-    - incredibuild-ubuntu-2204
-    - incredibuild-ubuntu-2404-arm
-    - incredibuild-windows-2022
+  labels: []

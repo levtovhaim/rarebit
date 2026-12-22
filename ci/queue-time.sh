@@ -125,8 +125,9 @@ jq -e 'type == "array" and all(.[]; type == "object" and (.status | type) == "st
 jq --slurpfile c "$tmp/config.json" --slurpfile p "$tmp/policy.json" --argjson now "$now" '
   $c[0] as $cfg | $p[0] as $pol
   | def t: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-    # a name from the API, safe in a Markdown table and in a comment: no control characters, no backtick, no pipe
-    def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("[`|]"; "'"'"'") | .[0:120];
+    # a name from the API, safe in a Markdown table, in a comment and in the log of a run: no control characters, no
+    # backtick, no pipe, and no "##[", which a runner reads as a workflow command anywhere in a line
+    def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("[`|]"; "'"'"'") | gsub("##\\["; "## [") | .[0:120];
     # nearest rank, in whole numbers: the ceil(p * n / 100)-th value of the sorted list
     def rank(p): if length == 0 then null else .[((p * length + 99) / 100 | floor) - 1] end;
   ($now - $cfg.window_hours * 3600) as $since
@@ -140,12 +141,16 @@ jq --slurpfile c "$tmp/config.json" --slurpfile p "$tmp/policy.json" --argjson n
   # for an approval of its environment (status waiting, pending or requested) does not.
   | map(select(.created_at | t <= $now))
   | map(
-      ((.labels // []) | map(tostring) | join(",") | clean) as $label
-      | (first($known[] | select(.label == $label)) // null) as $k
+      ((.labels // []) | map(tostring) | join(",") | clean) as $asked
+      # GitHub matches labels whatever their case, so Ubuntu-24.04 is the row of ubuntu-24.04.
+      | (first($known[] | select((.label | ascii_downcase) == ($asked | ascii_downcase))) // null) as $k
+      | ($k.label // $asked) as $label
+      # A label outside the policy: its runner group says its fleet; with no runner yet, a GitHub-hosted label is
+      # GitHub-shaped (ubuntu-22.04), and any other is no fleet of ours: no limit, but it can still be stuck.
       | {
           label: $label,
           fleet: ($k.fleet // $fleet_of_group[.runner_group_name // ""] //
-                  (if $label | startswith("incredibuild-") then "incredibuild" else "github" end)),
+                  (if $label | test("^(ubuntu|windows|macos)-"; "i") then "github" else "unknown" end)),
           os: ($k.os // ($label | ascii_downcase | if test("windows") then "windows" elif test("macos") then "macos" else "linux" end)),
           name: (.name // "?" | clean),
           workflow: (.workflow_name // "?" | clean),
@@ -171,7 +176,8 @@ jq --slurpfile c "$tmp/config.json" --slurpfile p "$tmp/policy.json" --argjson n
                or (.state == "no runner" and (.completed // .created) >= $since)))
   | . as $jobs
   | (group_by(.label) | map(
-      .[0] as $first
+      # A job with no runner yet may not say its fleet, and one on the same label that ran does.
+      ((map(select(.fleet != "unknown")) | first) // .[0]) as $first
       | ([.[] | select(.wait != null) | .wait] | sort) as $waits
       | (($cfg.p95_minutes[$first.fleet] // {})[$first.os] // null) as $limit_min
       | {

@@ -7,8 +7,10 @@
 # Environment:
 #   E2E_FAKE_PORT     the fake's port on 127.0.0.1 (default 8081)
 #   E2E_PROJECTS      the suite's projects, separated by spaces (default: chromium firefox webkit)
+#   E2E_ROUND_SECONDS a round's length, 3 to 14 (default 5, the stack's; CI's Windows runner plays 8)
 #   E2E_BROWSER_DEPS  --with-deps to install the browsers' system libraries too (Linux CI; uses sudo)
-#   RUNNER_TEMP       set in CI: the browsers go to the job's own temporary folder, as in `make e2e`
+#   RUNNER_TEMP       set in CI: the browsers go to the job's own temporary folder, as in `make e2e`, and on
+#                     Windows (RUNNER_OS) their profiles too
 #
 # Prints the machine (cores, memory, disk), each phase's seconds and the whole machine's peak memory in use.
 set -euo pipefail
@@ -28,6 +30,9 @@ read -ra projects <<<"${E2E_PROJECTS:-chromium firefox webkit}"
 for p in "${projects[@]}"; do
   case "$p" in chromium | firefox | webkit) ;; *) die "E2E_PROJECTS: unknown project '$p' (chromium, firefox, webkit)" ;; esac
 done
+# Over 14, a round's last five seconds come later than motion.spec.ts waits for them.
+round_seconds="${E2E_ROUND_SECONDS:-5}"
+[[ $round_seconds =~ ^([3-9]|1[0-4])$ ]] || die "E2E_ROUND_SECONDS must be a number of seconds from 3 to 14"
 deps=()
 case "${E2E_BROWSER_DEPS:-}" in
   "") ;;
@@ -36,6 +41,14 @@ case "${E2E_BROWSER_DEPS:-}" in
 esac
 if [ -n "${RUNNER_TEMP:-}" ]; then
   export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+  if [ "${RUNNER_OS:-}" = Windows ]; then
+    # The browsers' profiles too: GitHub's Windows runner has %TEMP% on C:, the system's disk, and the job's
+    # folder on D:. A new Firefox writes about 95 MB of profile, and when Windows itself keeps C: busy in the
+    # same seconds, the pages stand still (docs/runbooks/e2e.md, "Slow machine").
+    mkdir -p "$RUNNER_TEMP/tmp"
+    TEMP="$(cygpath -w "$RUNNER_TEMP/tmp")"
+    export TEMP TMP="$TEMP"
+  fi
 fi
 
 tmp="$(mktemp -d)"
@@ -96,8 +109,8 @@ phase "install the fake (tests/fake-game) and the suite (tests/e2e)"
 (cd tests/e2e && npx --no-install playwright install ${deps[@]+"${deps[@]}"} "${projects[@]}")
 
 phase "start the fake on 127.0.0.1:$port"
-# The settings of the stack's e2e run (ADR 0119): short games, so a game is two 5-second rounds.
-node tests/fake-game/server.mjs --port "$port" --web apps/web/dist --round-seconds 5 --rounds 2 >"$tmp/fake.log" 2>&1 &
+# Short games, as in the stack's e2e run (ADR 0119): two rounds, of 5 seconds unless the machine needs longer.
+node tests/fake-game/server.mjs --port "$port" --web apps/web/dist --round-seconds "$round_seconds" --rounds 2 >"$tmp/fake.log" 2>&1 &
 fake=$!
 ready=no
 for _ in $(seq 1 60); do

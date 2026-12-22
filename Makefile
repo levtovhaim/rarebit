@@ -4,10 +4,10 @@ SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 MAKEFLAGS += --no-builtin-rules
-# The goals of one command run in the order given, even when MAKEFLAGS asks for parallel jobs (as on
-# Incredibuild's runners): CI runs `make game game-integration` and `make game bots bots-integration`,
-# and the integration tests need what make game and make bots install. Inside a recipe, the tools
-# (cmake --build, go test, npm) still run in parallel.
+# The goals of one command run in the order given, even when MAKEFLAGS asks for parallel jobs (as a vendor's
+# CI runners did, docs/legacy/incredibuild-runners.md): CI runs `make game game-integration` and
+# `make game bots bots-integration`, and the integration tests need what make game and make bots install.
+# Inside a recipe, the tools (cmake --build, go test, npm) still run in parallel.
 .NOTPARALLEL:
 
 .PHONY: help check infra deploy cli native hebrew-lib validator validator-integration validator-image validator-image-smoke game game-integration game-image game-image-smoke bots bots-integration bots-image bots-image-smoke web web-image web-image-smoke up smoke e2e e2e-fake down kind-up kind-smoke kind-down

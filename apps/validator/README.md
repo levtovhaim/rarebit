@@ -200,7 +200,7 @@ curl -s -X POST localhost:8080/v1/validate -d '{"category":"country","letter":"×
 ## Container image
 
 [`Dockerfile`](Dockerfile) builds in two stages ([ADR 0017](../../docs/adr/0017-validator-image-distroless-cc.md)):
-- **The builder** (`golang:1.27.4-trixie`) builds the library and the binary.
+- **The builder** (`golang:1.27.5-trixie`) builds the library and the binary.
 - **The runtime image** (`gcr.io/distroless/cc-debian13:nonroot`) adds to its base:
   - the binary, as `/validator`;
   - the word lists, read-only, in `/data/categories` ([ADR 0018](../../docs/adr/0018-word-lists-in-the-validator-image.md)).

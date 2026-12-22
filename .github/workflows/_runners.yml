@@ -19,7 +19,7 @@ name: _runners
 #
 # Every job's runs-on comes from here, except this file's own job (the resolver can't route itself)
 # and the runner measurements (spike-runner.yml, and runner-edge.yml's measured jobs, which take the
-# policy's `fleets` labels), which name each fleet's labels on purpose. ci/test-resolve-runners.sh fails
+# policy's `fleets` labels), which name the runners they measure on purpose. ci/test-resolve-runners.sh fails
 # on any other runs-on that doesn't read this workflow's labels.
 
 on:

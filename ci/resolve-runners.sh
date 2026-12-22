@@ -10,20 +10,29 @@
 #   pairs   [{"class":...,"os":...}]         every class and OS, for a matrix
 #
 # Inputs (environment):
-#   RUNNER_FLEET   policy (also when unset or empty), github or incredibuild
+#   RUNNER_FLEET   policy (also when unset or empty), or the name of a fleet in the policy (github)
 #   RUNNER_LABEL   when set, the label for every Linux job: one of the Linux labels in `fleets`.
 #                  With RUNNER_FLEET=github, only a github label applies (the kill switch wins).
 #   RUNNER_POLICY  the policy file (default: runner-policy.yaml next to this script)
 # Classes listed in `github_only` always run on github, whatever the two variables say.
 #
 # Exits 2 on anything unexpected: an unknown fleet, an unknown or malformed label, a class that names
-# a fleet or an OS without a runner, a github_only class mapped elsewhere, more than one YAML document.
+# a fleet or an OS without a runner, no github_only list, a github_only class mapped elsewhere, more than one
+# YAML document.
 # A wrong label leaves a job queued with no error at all, so the resolver fails instead of guessing.
 set -euo pipefail
 
 die() {
   printf 'resolve-runners: %s\n' "$*" >&2
   exit 2
+}
+
+# A refused value as the message shows it: quoted, and with no "##[" in it, which a runner reads as a workflow
+# command anywhere in a line (%q leaves it alone in a value that has a control character).
+shown() {
+  local quoted
+  quoted="$(printf '%q' "$1")"
+  printf '%s' "${quoted//'##['/'## ['}"
 }
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -37,12 +46,10 @@ command -v jq >/dev/null || die "needs jq"
 jq_version="$(jq --version)"
 [ -f "$policy" ] || die "no policy file at $(printf '%q' "$policy")"
 
-case "$fleet" in
-  policy | github | incredibuild) ;;
-  *) die "RUNNER_FLEET is $(printf '%q' "$fleet"): use policy, github or incredibuild" ;;
-esac
+# The policy file says which fleets there are (below); here, only that it's a name.
+[[ "$fleet" =~ ^[a-z][a-z0-9-]*$ ]] || die "RUNNER_FLEET is $(shown "$fleet"): use policy, or a fleet in the policy file"
 if [ -n "$override" ] && ! [[ "$override" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-  die "RUNNER_LABEL $(printf '%q' "$override") isn't a runner label"
+  die "RUNNER_LABEL $(shown "$override") isn't a runner label"
 fi
 
 # One document only: a second one would print a second line of JSON, and a malformed GITHUB_OUTPUT.
@@ -56,21 +63,22 @@ records="$(jq -c --arg fleet "$fleet" --arg override "$override" '
   def label_ok: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$");
   .fleets as $fleets
   | .runner_groups as $groups
-  | (.github_only // []) as $github_only
+  | .github_only as $github_only
   | if ($fleets | type) != "object" or ($fleets.github | type) != "object" then
       error("the policy has no fleets.github") else . end
   | if ([$fleets[] | type == "object"] | all) | not then error("every fleet maps OS to label") else . end
+  | if $fleets | has("policy") then error("a fleet can\u0027t be named policy: RUNNER_FLEET=policy means this file") else . end
   | if ([$fleets[][] | label_ok] | all) | not then error("a label in fleets is not a runner label") else . end
   | if ($groups | type) != "object" or ([$fleets | keys[] as $f | $groups[$f] | type == "string"] | all | not) then
       error("runner_groups names no group for some fleet") else . end
-  | if ($github_only | type) != "array" or ([$github_only[] | type == "string"] | all | not) then
-      error("github_only is a list of class names") else . end
+  | if ($github_only | type) != "array" or $github_only == [] or ([$github_only[] | type == "string"] | all | not) then
+      error("github_only must be a list of class names, with at least one") else . end
   | if (.classes | type) != "object" or (.classes | length) == 0 then
       error("the policy has no classes") else . end
   | if ($github_only - (.classes | keys)) != [] then
       error("github_only names a class that does not exist: \($github_only - (.classes | keys) | join(", "))") else . end
   | if $fleet != "policy" and ($fleets[$fleet] | type) != "object" then
-      error("RUNNER_FLEET=\($fleet), but the policy has no fleet \($fleet)") else . end
+      error("RUNNER_FLEET=\($fleet), but the policy has no fleet \($fleet): use policy, or one of \($fleets | keys | join(", "))") else . end
   | ([$fleets | to_entries[] | select(.value.linux) | {key: .value.linux, value: .key}] | from_entries) as $linux_label_fleet
   | if $override != "" and ($linux_label_fleet[$override] == null) then
       error("RUNNER_LABEL \($override) is not a Linux label in fleets: use one of \($linux_label_fleet | keys | join(", "))") else . end

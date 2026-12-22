@@ -57,7 +57,8 @@ async function look(page: Page): Promise<Look> {
 test("with reduced motion nothing moves, and the last seconds still stand out", async ({ host, guest }) => {
   await host.page.emulateMedia({ reducedMotion: "reduce" });
   await guest.page.emulateMedia({ reducedMotion: "no-preference" });
-  // The browser tests play 5-second rounds: a round is in its last seconds from its start.
+  // The browser tests play short rounds: a round is in its last five seconds from its start, or soon after
+  // (8-second rounds on Windows in CI), and look() waits for them.
   await startGame(host, guest);
 
   const [still, moving] = await Promise.all([look(host.page), look(guest.page)]);

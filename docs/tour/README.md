@@ -5,7 +5,7 @@ One short page per area. Each says what it is, why it was built that way (with i
 | # | Area | What it covers |
 |---|---|---|
 | 1 | [CI golden path](01-ci-golden-path.md) | `make check`, the checks each path needs, `ci-ok`, image builds |
-| 2 | [CI runners and the Incredibuild evaluation](02-ci-runners.md) | the runner policy, its overrides, and the measured break-even |
+| 2 | [CI runners](02-ci-runners.md) | the runner policy, its overrides, what the checks take, and [the two fleets it had until December 2026](../legacy/incredibuild-runners.md) |
 | 3 | [Infrastructure as code](03-infrastructure-as-code.md) | Terraform modules, the Terragrunt layer, state, OIDC roles, plans on pull requests |
 | 4 | [Runtime on EKS](04-runtime-on-eks.md) | bringing prod up and down, Karpenter, secrets, Postgres backups, the teardown |
 | 5 | [GitOps, promotion and previews](05-gitops-promotion-previews.md) | Argo CD from git, promotion by digest, a preview per pull request |
