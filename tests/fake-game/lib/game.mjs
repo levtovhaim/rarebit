@@ -25,8 +25,8 @@ export const GRACE_MS = 250;
 
 /**
  * The fake's clock when none is given: the wall time the process started at, moved on by a monotonic
- * timer, so a step of the machine's clock can't move it. An Incredibuild Windows machine starts its jobs
- * with the clock 13-15 s slow and corrects it in one step in the job's first minute
+ * timer, so a step of the machine's clock can't move it. The Windows runners CI used until December 2026
+ * started their jobs with the clock 13-15 s slow and corrected it in one step in the job's first minute
  * (docs/benchmarks/ci-runner-lifecycle.md, finding 6); Node takes the step up at its next resync. On
  * Date.now(), a round running then had its deadline jump into the past, and an answer sent with seconds
  * left on the page was refused as too late (pull request #280; run 48237566951). Deadlines and serverNow

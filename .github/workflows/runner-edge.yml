@@ -1,17 +1,19 @@
 name: runner-edge
 
-# The runner measurements (ADR 0065): GitHub-hosted against Incredibuild runners, on each OS each fleet
-# has, with the policy's own labels (ci/runner-policy.yaml, `fleets`). The jobs time nothing themselves:
-# `plat bench ci` reads every job's and step's timestamps from the Actions API afterwards.
+# The runner measurements (ADR 0065): every OS of every fleet in the policy, with its own labels
+# (ci/runner-policy.yaml, `fleets`): GitHub-hosted runners only since ADR 0184. A fleet added to the policy
+# is compared with them by the next run. The jobs time nothing themselves: `plat bench ci` reads every
+# job's and step's timestamps from the Actions API afterwards.
 #
 # - startup: empty jobs, a burst of them at once per runner: how long a job waits for a machine, alone
 #   and when many start together (the queue time the policy's heavy-build choice rests on, ADR 0005).
 # - compile: abseil-cpp, pinned by commit, built with every core: CPU and disk. A re-run of the same
-#   workflow run ("Re-run all jobs") repeats it warm, for whatever the vendor's own cache keeps.
+#   workflow run ("Re-run all jobs") repeats it warm, for whatever a fleet's own cache keeps.
 #
-# On demand and weekly only, never on a pull request: these jobs run on the vendor's runners, and a fork's
-# pull request runs the fork's own workflow files (the control is the repository's approval setting for
-# outside contributors, as for spike-runner.yml). No secrets, no OIDC token, no cache.
+# On demand only: the weekly run compared two fleets, and there is one (ADR 0184). Never on a pull request:
+# these jobs run on every fleet of the policy, a vendor's too when there is one, and a fork's pull request
+# runs the fork's own workflow files (the control is the repository's approval setting for outside
+# contributors, as for spike-runner.yml). No secrets, no OIDC token, no cache.
 
 on:
   workflow_dispatch:
@@ -21,8 +23,6 @@ on:
         type: choice
         options: ["1", "10", "20"]
         default: "10"
-  schedule:
-    - cron: "47 6 * * 1" # Mondays, after the runner policy's canary (runner-policy.yml)
 
 permissions: {}
 
@@ -68,14 +68,12 @@ jobs:
           # shellcheck disable=SC2016 # $fleet is a yq variable, not a shell one
           targets="$(yq -o=json -I0 '[.fleets | to_entries[] | .key as $fleet | .value | to_entries[] | {"fleet": $fleet, "os": .key, "label": .value}]' ci/runner-policy.yaml)"
           # The kill switch (docs/runbooks/ci-runner-fallback.md): with RUNNER_FLEET=github, nothing runs on
-          # the vendor's runners, measurements included.
+          # another fleet's runners, measurements included.
           if [ "$RUNNER_FLEET" = github ]; then
             targets="$(jq -c '[.[] | select(.fleet == "github")]' <<<"$targets")"
             echo "::warning::RUNNER_FLEET=github: measuring the GitHub-hosted runners only"
           fi
-          # A manual run starts the burst it was given; the weekly run has no input, so 1: each fleet's
-          # start-up alone, cheaply, as a trend.
-          burst="${BURST_INPUT:-1}"
+          burst="$BURST_INPUT"
           [[ $burst =~ ^(1|10|20)$ ]] || { echo "::error::burst must be 1, 10 or 20, not '$burst'"; exit 1; }
           echo "targets=$targets" >>"$GITHUB_OUTPUT"
           echo "copies=$(jq -cn --argjson n "$burst" '[range(1; $n + 1)]')" >>"$GITHUB_OUTPUT"

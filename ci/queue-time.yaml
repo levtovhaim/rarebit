@@ -1,11 +1,12 @@
 # The limits of the CI queue-time check (ADR 0167): .github/workflows/queue-time.yml runs ci/queue-time.sh every hour
 # with these. Each value has its reason; change one in a pull request, with the numbers behind it. The numbers below
 # are from every job of 2026-12-02 05:07Z to 2026-12-13 00:29Z (738 runs, 13,100 jobs), read as this check reads them:
-# an hourly 6-hour window, each label's p95 judged over 5 jobs or more.
+# an hourly 6-hour window, each label's p95 judged over 5 jobs or more. Some of those jobs ran on a second fleet,
+# Incredibuild's, which left the policy on 2026-12-22 (ADR 0184); a line below says so where a value came from it.
 
 # How far back the check reads: the jobs that started, or were dropped, in the last 6 hours, and every job still
-# waiting for a runner, whatever its age. Long enough to hold 5 or more jobs on each Incredibuild label most working
-# hours (the `validator` and browser-test jobs); short enough that a fleet that recovered stops showing within a
+# waiting for a runner, whatever its age. Long enough to hold 5 or more jobs on each label most working hours (set
+# for the Incredibuild labels, the least used); short enough that a fleet that recovered stops showing within a
 # morning, and that an hourly run reads few runs (one API call per run).
 window_hours: 6
 
@@ -22,9 +23,10 @@ max_runs: 300
 min_jobs: 5
 
 # A job still waiting this long, with no other job on its label started since it was queued: the label isn't being
-# served. 30 minutes is past the longest start seen on a working fleet (Incredibuild Windows, 23 minutes; Linux waited
-# 41 minutes only through GitHub's outage of 2026-12-02), and about when GitHub starts dropping a job on its own
-# macOS pool (15 to 45 minutes). A self-hosted label nobody serves keeps a job queued up to a day, with no error.
+# served. 30 minutes is about when GitHub starts dropping a job on its own macOS pool (15 to 45 minutes), and was past
+# the longest start seen on a working fleet (Incredibuild Windows, 23 minutes). A label nobody serves keeps a job
+# queued up to a day, with no error. So does a job on an `incredibuild-*` label once the trial is over (2026-12-23),
+# for example in a re-run of a run from before 2026-12-22.
 stuck_minutes: 30
 
 # The p95 wait for a runner, in minutes, above which a label is reported, per fleet and OS. Every OS of every fleet in
@@ -39,10 +41,3 @@ p95_minutes:
     # macOS waits are routine: a 6-hour p95 past 10 minutes in 5 stretches of the 11 days, past 15 in one. GitHub
     # starts dropping macOS jobs at 15 minutes (ADR 0103 runs them on main only for that reason).
     macos: 15
-  incredibuild:
-    # Past 10 minutes, a job waits longer than the slower fleet would have taken to run it, at any check's median
-    # (ADR 0104's break-even is about 90 s; the browser tests run 2–3 minutes), and it fails runner-policy.yml's
-    # verify (ci/probe-verdict.sh, 10 minutes). In the 11 days: 4 stretches on Linux (one was GitHub's outage of
-    # 2026-12-02) and 3 on Windows (one was the 16-minute starts of 2026-12-03).
-    linux: 10
-    windows: 10

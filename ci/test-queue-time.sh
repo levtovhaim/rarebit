@@ -35,21 +35,21 @@ stuck_minutes: 30
 max_runs: 300
 p95_minutes:
   github: {linux: 5, windows: 5, macos: 15}
-  incredibuild: {linux: 10, windows: 10}
+  vendor: {linux: 10, windows: 10}
 EOF
 pol="$tmp/policy.yaml"
 cat >"$pol" <<'EOF'
 fleets:
   github: {linux: ubuntu-24.04, windows: windows-2022, macos: macos-26}
-  incredibuild: {linux: incredibuild-ubuntu-2404, windows: incredibuild-windows-2022}
-runner_groups: {github: GitHub Actions, incredibuild: incredibuild}
+  vendor: {linux: vendor-linux, windows: vendor-windows}
+runner_groups: {github: GitHub Actions, vendor: vendor}
 classes:
-  heavy-build: {linux: incredibuild, windows: github, macos: github}
-  e2e: {linux: incredibuild, windows: incredibuild}
+  heavy-build: {linux: vendor, windows: github, macos: github}
+  e2e: {linux: vendor, windows: vendor}
   gate: {linux: github}
 EOF
-ib=incredibuild-ubuntu-2404
-ibw=incredibuild-windows-2022
+vendor_linux=vendor-linux
+vendor_windows=vendor-windows
 gh_linux=ubuntu-24.04
 now="$(jq -rn '"2026-12-10T12:00:00Z" | fromdateiso8601')"
 
@@ -126,62 +126,65 @@ expect() {
 }
 
 # --- Part 1: the verdict --------------------------------------------------------------------------------------
-expect "20 quick starts: nothing to report" none "$(rep 20 ran $ib 30)"
-if row $ib | grep -qF '| 20 | 30 s | 30 s | 30 s | 10 min | 0 | ok |'; then ok; else bad "the row has the count, median, p95, longest, limit"; row $ib >&2; fi
-if row $ib | grep -qF '| e2e, heavy-build |'; then ok; else bad "the row names the classes the policy sends to the label"; fi
+expect "20 quick starts: nothing to report" none "$(rep 20 ran $vendor_linux 30)"
+if row $vendor_linux | grep -qF '| 20 | 30 s | 30 s | 30 s | 10 min | 0 | ok |'; then ok; else bad "the row has the count, median, p95, longest, limit"; row $vendor_linux >&2; fi
+if row $vendor_linux | grep -qF '| e2e, heavy-build |'; then ok; else bad "the row names the classes the policy sends to the label"; fi
 
 # The p95 of 20 waits is the 19th (nearest rank): one slow start in 20 is the 5% it leaves out, two are not.
-expect "a p95 at the limit isn't over it" none "$(rep 18 ran $ib 30)" "$(rep 2 ran $ib 600)"
-expect "a p95 a second past the limit is over it" "over:$ib" "$(rep 18 ran $ib 30)" "$(rep 2 ran $ib 601)"
-expect "one slow start in 20: not over" none "$(rep 19 ran $ib 30)" "$(ran $ib 3000)"
-expect "two slow starts in 20: over" "over:$ib" "$(rep 18 ran $ib 30)" "$(rep 2 ran $ib 3000)"
-if row $ib | grep -qF '| 20 | 30 s | 50 min | 50 min | 10 min | 0 | **over** |'; then ok; else bad "an over row shows its p95 and says over"; row $ib >&2; fi
+expect "a p95 at the limit isn't over it" none "$(rep 18 ran $vendor_linux 30)" "$(rep 2 ran $vendor_linux 600)"
+expect "a p95 a second past the limit is over it" "over:$vendor_linux" "$(rep 18 ran $vendor_linux 30)" "$(rep 2 ran $vendor_linux 601)"
+expect "one slow start in 20: not over" none "$(rep 19 ran $vendor_linux 30)" "$(ran $vendor_linux 3000)"
+expect "two slow starts in 20: over" "over:$vendor_linux" "$(rep 18 ran $vendor_linux 30)" "$(rep 2 ran $vendor_linux 3000)"
+if row $vendor_linux | grep -qF '| 20 | 30 s | 50 min | 50 min | 10 min | 0 | **over** |'; then ok; else bad "an over row shows its p95 and says over"; row $vendor_linux >&2; fi
 # Nearest rank rounds up: the p95 of 10 is the 10th, their longest.
-expect "one slow start in 10: the p95 of 10 is their longest" "over:$ib" "$(rep 9 ran $ib 30)" "$(ran $ib 3000)"
-if grep -qxF "::warning::queue time: over on $ib (docs/runbooks/ci-runner-fallback.md)" "$tmp/out"; then ok; else bad "a finding is a warning on the run"; fi
+expect "one slow start in 10: the p95 of 10 is their longest" "over:$vendor_linux" "$(rep 9 ran $vendor_linux 30)" "$(ran $vendor_linux 3000)"
+if grep -qxF "::warning::queue time: over on $vendor_linux (docs/runbooks/ci-runner-fallback.md)" "$tmp/out"; then ok; else bad "a finding is a warning on the run"; fi
 
-expect "4 jobs, all slow: too few to judge" none "$(rep 4 ran $ib 3000)"
-if row $ib | grep -qF '| too few jobs |'; then ok; else bad "a label under min_jobs says too few jobs"; fi
-expect "5 jobs, all slow: judged, over" "over:$ib" "$(rep 5 ran $ib 3000)"
+expect "4 jobs, all slow: too few to judge" none "$(rep 4 ran $vendor_linux 3000)"
+if row $vendor_linux | grep -qF '| too few jobs |'; then ok; else bad "a label under min_jobs says too few jobs"; fi
+expect "5 jobs, all slow: judged, over" "over:$vendor_linux" "$(rep 5 ran $vendor_linux 3000)"
 
 expect "GitHub's Linux limit is its own: 5 minutes" "over:$gh_linux" "$(rep 10 ran $gh_linux 301)"
 expect "GitHub's Linux at 5 minutes: not over" none "$(rep 10 ran $gh_linux 300)"
-expect "each label is judged on its own" "over:$ibw" "$(rep 10 ran $ib 590)" "$(rep 10 ran $ibw 610)"
+expect "each label is judged on its own" "over:$vendor_windows" "$(rep 10 ran $vendor_linux 590)" "$(rep 10 ran $vendor_windows 610)"
 
-expect "slow starts before the window aren't counted" none "$(rep 10 ran $ib 3000 420)" "$(rep 10 ran $ib 30 60)"
-if row $ib | grep -qF '| 10 | 30 s |'; then ok; else bad "only the jobs that started in the window are counted"; row $ib >&2; fi
+expect "slow starts before the window aren't counted" none "$(rep 10 ran $vendor_linux 3000 420)" "$(rep 10 ran $vendor_linux 30 60)"
+if row $vendor_linux | grep -qF '| 10 | 30 s |'; then ok; else bad "only the jobs that started in the window are counted"; row $vendor_linux >&2; fi
 
-expect "a job waiting 31 minutes, with nothing started on its label: stuck" "stuck:$ibw" "$(waiting $ibw 1860 probe)"
-if grep -qF -- "- \`probe\` (\`ci\`, run 2) on \`$ibw\`: 31 min so far" "$tmp/out"; then ok; else bad "a stuck job is listed with its run and its wait"; fi
-expect "a job waiting 29 minutes: not stuck yet" none "$(waiting $ibw 1740)"
+expect "a job waiting 31 minutes, with nothing started on its label: stuck" "stuck:$vendor_windows" "$(waiting $vendor_windows 1860 probe)"
+if grep -qF -- "- \`probe\` (\`ci\`, run 2) on \`$vendor_windows\`: 31 min so far" "$tmp/out"; then ok; else bad "a stuck job is listed with its run and its wait"; fi
+expect "a job waiting 29 minutes: not stuck yet" none "$(waiting $vendor_windows 1740)"
 expect "a job waiting 31 minutes, while its label started another since: not stuck" none \
-  "$(waiting $ibw 1860)" "$(ran $ibw 30 10)"
-expect "a job waiting 31 minutes, its label's last start before it: stuck" "stuck:$ibw" \
-  "$(waiting $ibw 1860)" "$(ran $ibw 30 40)"
-expect "a stuck label and an over label, sorted" "over:$ib stuck:$ibw" "$(rep 5 ran $ib 3000)" "$(waiting $ibw 1860)"
-expect "jobs still waiting count toward the p95 with their wait so far" "over:$ib" "$(rep 5 waiting $ib 700)"
+  "$(waiting $vendor_windows 1860)" "$(ran $vendor_windows 30 10)"
+expect "a job waiting 31 minutes, its label's last start before it: stuck" "stuck:$vendor_windows" \
+  "$(waiting $vendor_windows 1860)" "$(ran $vendor_windows 30 40)"
+expect "a stuck label and an over label, sorted" "over:$vendor_linux stuck:$vendor_windows" "$(rep 5 ran $vendor_linux 3000)" "$(waiting $vendor_windows 1860)"
+expect "jobs still waiting count toward the p95 with their wait so far" "over:$vendor_linux" "$(rep 5 waiting $vendor_linux 700)"
 
-expect "jobs that never got a runner aren't counted" none "$(rep 20 ran $ib 30)" "$(rep 3 dropped $ib)"
-if row $ib | grep -qF '| 20 | 30 s | 30 s | 30 s | 10 min | 3 | ok |'; then ok; else bad "the dropped jobs are counted apart, under no runner"; row $ib >&2; fi
+expect "jobs that never got a runner aren't counted" none "$(rep 20 ran $vendor_linux 30)" "$(rep 3 dropped $vendor_linux)"
+if row $vendor_linux | grep -qF '| 20 | 30 s | 30 s | 30 s | 10 min | 3 | ok |'; then ok; else bad "the dropped jobs are counted apart, under no runner"; row $vendor_linux >&2; fi
 if grep -qF 'Not counted: 3 jobs that never got a runner' "$tmp/out"; then ok; else bad "the report says what it didn't count"; fi
-expect "a dropped job is neither waiting nor stuck" none "$(rep 5 dropped $ib 1)"
-expect "a job dropped before the window isn't shown" none "$(rep 20 ran $ib 30)" "$(dropped $ib 420)"
-if row $ib | grep -qF '| 10 min | 0 | ok |'; then ok; else bad "a job dropped before the window isn't under no runner"; fi
-expect "skipped jobs never asked for a runner" none "$(rep 5 skipped $ib)"
-if ! row $ib >/dev/null; then ok; else bad "skipped jobs make no row"; fi
-expect "a job held for its environment's approval isn't waiting for a runner" none "$(rep 5 held $ib 3000)"
+expect "a dropped job is neither waiting nor stuck" none "$(rep 5 dropped $vendor_linux 1)"
+expect "a job dropped before the window isn't shown" none "$(rep 20 ran $vendor_linux 30)" "$(dropped $vendor_linux 420)"
+if row $vendor_linux | grep -qF '| 10 min | 0 | ok |'; then ok; else bad "a job dropped before the window isn't under no runner"; fi
+expect "skipped jobs never asked for a runner" none "$(rep 5 skipped $vendor_linux)"
+if ! row $vendor_linux >/dev/null; then ok; else bad "skipped jobs make no row"; fi
+expect "a job held for its environment's approval isn't waiting for a runner" none "$(rep 5 held $vendor_linux 3000)"
 
 # The verdict depends on NOW alone: a later job doesn't exist yet, and one that started later was still waiting.
-expect "a job created after now is left out" none "$(rep 10 ran $ib 30 -10)"
-if ! row $ib >/dev/null; then ok; else bad "a job created after now makes no row"; fi
-expect "a job that started after now was waiting at now" "stuck:$ibw" "$(ran $ibw 4000 -10)"
+expect "a job created after now is left out" none "$(rep 10 ran $vendor_linux 30 -10)"
+if ! row $vendor_linux >/dev/null; then ok; else bad "a job created after now makes no row"; fi
+expect "a job that started after now was waiting at now" "stuck:$vendor_windows" "$(ran $vendor_windows 4000 -10)"
 
 # A label outside the policy (a probe, a spike) is judged with its fleet's and OS's limit, if there is one.
 expect "a label outside the policy: its runner group says its fleet" over:other-label \
-  "$(rep 5 ran other-label 3000 | jq -c '.runner_group_name = "incredibuild"')"
-if row other-label | grep -qF '| incredibuild | linux | – | 5 |'; then ok; else bad "an unknown label: fleet from its group, OS from its name, no class"; row other-label >&2; fi
-expect "a label no runner serves is stuck, limit or not" stuck:incredibuild-macos-26 "$(waiting incredibuild-macos-26 7200)"
-if row incredibuild-macos-26 | grep -qF '| incredibuild | macos |' && row incredibuild-macos-26 | grep -qF '| no limit |'; then ok; else bad "an unknown incredibuild- label is that fleet's, its OS from its name, with no limit"; row incredibuild-macos-26 >&2; fi
+  "$(rep 5 ran other-label 3000 | jq -c '.runner_group_name = "vendor"')"
+if row other-label | grep -qF '| vendor | linux | – | 5 |'; then ok; else bad "an unknown label: fleet from its group, OS from its name, no class"; row other-label >&2; fi
+expect "a label no runner serves is stuck, limit or not" stuck:vendor-macos-26 "$(waiting vendor-macos-26 7200)"
+if row vendor-macos-26 | grep -qF '| unknown | macos |' && row vendor-macos-26 | grep -qF '| no limit |'; then ok; else bad "a label in no fleet, with no runner: fleet unknown, its OS from its name, no limit"; row vendor-macos-26 >&2; fi
+expect "slow starts on a label in no fleet: no limit to be over" none "$(rep 10 ran someone-elses 3000)"
+expect "a GitHub-hosted label outside the policy has GitHub's limit" over:ubuntu-22.04 "$(rep 5 ran ubuntu-22.04 301)"
+if row ubuntu-22.04 | grep -qF '| github | linux | – | 5 |'; then ok; else bad "a GitHub-shaped label is github's, with no class"; row ubuntu-22.04 >&2; fi
 
 # A name in the report can't break its table or its code spans, or start a line, such as a marker line.
 expect "names from the API can't break the report" "stuck:a_b" \
@@ -191,8 +194,8 @@ if grep -qF -- "- \`x'y'z w\` (\` <!-- queue-time: none -->\`, run 2) on \`a'b\`
 if [ "$(grep -c '^<!-- queue-time: ' "$tmp/out")" = 1 ]; then ok; else bad "a name can't add a marker line"; fi
 # A label with a space or a tab in it is one finding in the marker, so it can't pass for two (a planted marker would
 # silence a real finding's comment).
-expect "a label can't pass for two findings in the marker" "stuck:a_stuck:$ibw" "$(waiting $'a\tstuck:'"$ibw" 1860)"
-expect "nor with a space" "stuck:a_stuck:$ibw" "$(waiting "a stuck:$ibw" 1860)"
+expect "a label can't pass for two findings in the marker" "stuck:a_stuck:$vendor_windows" "$(waiting $'a\tstuck:'"$vendor_windows" 1860)"
+expect "nor with a space" "stuck:a_stuck:$vendor_windows" "$(waiting "a stuck:$vendor_windows" 1860)"
 
 # The report's size is bounded whatever the API returns: an issue body holds 65,536 characters. 400 labels of 120
 # characters, each with 2 stuck jobs whose names are 120 characters too.
@@ -211,7 +214,7 @@ if [ "$(grep -c "^| \`x" "$tmp/out")" = 50 ] && grep -qF 'And 350 more labels, n
 if [ "$(grep -c '^- `x' "$tmp/out")" = 20 ] && grep -qxF -- '- and 780 more' "$tmp/out"; then ok; else bad "at most 20 stuck jobs listed, and a count of the rest"; fi
 if [ "$(findings | wc -w)" = 51 ] && findings | grep -qE ' \+350$'; then ok; else bad "the marker holds the first 50 findings and a count of the rest"; fi
 # Rows with a finding come first, so the cap never hides one behind quiet labels.
-judge "$(jobs_file "$(rep 20 ran aaa-label 30 | jq -c '.runner_group_name = "incredibuild"')" "$(rep 5 ran zzz-label 3000 | jq -c '.runner_group_name = "incredibuild"')")"
+judge "$(jobs_file "$(rep 20 ran aaa-label 30 | jq -c '.runner_group_name = "vendor"')" "$(rep 5 ran zzz-label 3000 | jq -c '.runner_group_name = "vendor"')")"
 # shellcheck disable=SC2016 # literal backticks: Markdown code spans
 if [ "$(grep -m1 '^| `' "$tmp/out" | grep -oE '`[a-z-]+`')" = '`zzz-label`' ]; then ok; else bad "the rows with a finding come first"; cat "$tmp/out" >&2; fi
 
@@ -237,8 +240,8 @@ limits() {
   printf '%s\n' "$2" >"$tmp/bad.yaml"
   refused "$1" QUEUE_TIME_CONFIG="$tmp/bad.yaml"
 }
-limits "a fleet and OS of the policy with no limit" "$(sed '/incredibuild:/s/, windows: 10//' "$cfg")"
-if grep -qF 'incredibuild.windows' "$tmp/out"; then ok; else bad "the refusal names the fleet and OS with no limit"; fi
+limits "a fleet and OS of the policy with no limit" "$(sed '/vendor:/s/, windows: 10//' "$cfg")"
+if grep -qF 'vendor.windows' "$tmp/out"; then ok; else bad "the refusal names the fleet and OS with no limit"; fi
 limits "min_jobs 0" "$(sed 's/^min_jobs: 5/min_jobs: 0/' "$cfg")"
 limits "no max_runs" "$(sed '/^max_runs:/d' "$cfg")"
 limits "window_hours not whole" "$(sed 's/^window_hours: 6/window_hours: 1.5/' "$cfg")"
@@ -256,6 +259,12 @@ done
 # The limits and policy that ship: they load, and every fleet and OS of the policy has a limit.
 judge "$empty" QUEUE_TIME_CONFIG="$here/queue-time.yaml" RUNNER_POLICY="$here/runner-policy.yaml"
 if [ "$rc" = 0 ] && [ "$(findings)" = none ]; then ok; else bad "the shipped limits cover the shipped policy (exit $rc)"; cat "$tmp/out" >&2; fi
+
+# With the shipped files, a job still waiting on a label of the fleet that left the policy (a re-run of an old run,
+# ADR 0184) is reported: nothing will ever start it.
+judge "$(jobs_file "$(waiting incredibuild-ubuntu-2404 1860)" "$(rep 5 ran ubuntu-24.04 3)")" \
+  QUEUE_TIME_CONFIG="$here/queue-time.yaml" RUNNER_POLICY="$here/runner-policy.yaml"
+if [ "$rc" = 0 ] && [ "$(findings)" = stuck:incredibuild-ubuntu-2404 ]; then ok; else bad "a job waiting on a label of the fleet that left is stuck (exit $rc)"; cat "$tmp/out" >&2; fi
 
 # --- Part 3: the issue, against a fake gh ---------------------------------------------------------------------
 mkdir -p "$tmp/bin"
@@ -322,9 +331,9 @@ comments() {
   done
   printf '%s' "$out"
 }
-over="$(jobs_file "$(rep 5 ran $ib 3000)")"
-calm="$(jobs_file "$(rep 5 ran $ib 30)")"
-over_marker="<!-- queue-time: over:$ib -->"
+over="$(jobs_file "$(rep 5 ran $vendor_linux 3000)")"
+calm="$(jobs_file "$(rep 5 ran $vendor_linux 30)")"
+over_marker="<!-- queue-time: over:$vendor_linux -->"
 open7='[{"number":7,"title":"ci: runner queue time over its limit"}]'
 
 report "$calm"
@@ -384,12 +393,12 @@ fetch() {
 }
 fetch FAKE_RUNS='{"workflow_runs":[{"id":11},{"id":12},{"id":13,"conclusion":"action_required"}]}' \
   FAKE_ACTIVE_RUNS='{"workflow_runs":[{"id":12}]}' FAKE_JOBS="$(jq -c '{jobs: .}' "$over")"
-if [ "$rc" = 0 ] && [ "$(findings)" = "over:$ib" ]; then ok; else bad "the jobs read from the API are judged (exit $rc)"; cat "$tmp/out" >&2; fi
+if [ "$rc" = 0 ] && [ "$(findings)" = "over:$vendor_linux" ]; then ok; else bad "the jobs read from the API are judged (exit $rc)"; cat "$tmp/out" >&2; fi
 if called '^api --paginate repos/o/r/actions/runs\?created=%3E%3D2026-12-10T06:00:00Z&per_page=100 '; then ok; else bad "the runs created in the window are listed"; cat "$tmp/gh/calls" >&2; fi
 if called '^api --paginate repos/o/r/actions/runs\?status=queued&' && called '^api --paginate repos/o/r/actions/runs\?status=in_progress&'; then ok; else bad "the runs still waiting or running are listed, whatever their age"; fi
 if [ "$(grep -c '/jobs?filter=all&per_page=100 ' "$tmp/gh/calls")" = 2 ]; then ok; else bad "each run's jobs are read once, every attempt (filter=all)"; cat "$tmp/gh/calls" >&2; fi
 if ! called '/13/jobs'; then ok; else bad "a run waiting for a maintainer's approval has no jobs: it isn't read"; fi
-if row $ib | grep -qF '| 10 |'; then ok; else bad "both runs' jobs are counted"; fi
+if row $vendor_linux | grep -qF '| 10 |'; then ok; else bad "both runs' jobs are counted"; fi
 if ! grep -qF 'Left out:' "$tmp/out"; then ok; else bad "nothing past max_runs: nothing left out"; fi
 fetch FAKE_API_FAILS=1
 if [ "$rc" = 1 ]; then ok; else bad "the runs can't be listed: exit 1 (exit $rc)"; fi

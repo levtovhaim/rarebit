@@ -19,8 +19,8 @@ name: _make
 # directories go on PATH: no mise shims, and nothing from .mise.toml's [env] (AWS_PROFILE and the
 # Terragrunt settings are for people's
 # machines; a shim would set them for every tool it runs). Nothing is restored from the Actions cache:
-# a job on a vendor runner can write cache entries whatever this file says, so no job reads one (ADR
-# 0044). This workflow never gets id-token: write; a job that takes an AWS role has its own workflow.
+# a job on a vendor's runner could write cache entries whatever this file says, so no job reads one (ADR
+# 0044; the rule stays with no vendor in the policy, ADR 0184). This workflow never gets id-token: write; a job that takes an AWS role has its own workflow.
 
 on:
   workflow_call:

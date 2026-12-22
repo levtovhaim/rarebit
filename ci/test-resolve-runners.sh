@@ -55,38 +55,44 @@ refute() {
 cat >"$tmp/policy.yaml" <<'EOF'
 fleets:
   github: {linux: gh-linux, windows: gh-windows, macos: gh-macos}
-  incredibuild: {linux: ib-linux, windows: ib-windows}
-runner_groups: {github: GH, incredibuild: IB}
+  vendor: {linux: vendor-linux, windows: vendor-windows}
+runner_groups: {github: GH, vendor: VG}
 github_only: [secret]
 classes:
-  big: {linux: incredibuild, windows: github, macos: github}
+  big: {linux: vendor, windows: github, macos: github}
   small: {linux: github}
   secret: {linux: github}
 EOF
 P="RUNNER_POLICY=$tmp/policy.yaml"
-by_policy='{"big":{"linux":"ib-linux","windows":"gh-windows","macos":"gh-macos"},"small":{"linux":"gh-linux"},"secret":{"linux":"gh-linux"}}'
+by_policy='{"big":{"linux":"vendor-linux","windows":"gh-windows","macos":"gh-macos"},"small":{"linux":"gh-linux"},"secret":{"linux":"gh-linux"}}'
 all_github='{"big":{"linux":"gh-linux","windows":"gh-windows","macos":"gh-macos"},"small":{"linux":"gh-linux"},"secret":{"linux":"gh-linux"}}'
 
 check "unset RUNNER_FLEET uses the policy" 0 "$by_policy" "$P"
 check "empty RUNNER_FLEET uses the policy" 0 "$by_policy" "$P" RUNNER_FLEET=
 check "RUNNER_FLEET=policy uses the policy" 0 "$by_policy" "$P" RUNNER_FLEET=policy
 check "RUNNER_FLEET=github moves every class and OS to github" 0 "$all_github" "$P" RUNNER_FLEET=github
-check "RUNNER_FLEET=incredibuild moves what it can; macOS and github_only stay on github" 0 \
-  '{"big":{"linux":"ib-linux","windows":"ib-windows","macos":"gh-macos"},"small":{"linux":"ib-linux"},"secret":{"linux":"gh-linux"}}' "$P" RUNNER_FLEET=incredibuild
+check "RUNNER_FLEET=vendor moves what it can; macOS and github_only stay on github" 0 \
+  '{"big":{"linux":"vendor-linux","windows":"vendor-windows","macos":"gh-macos"},"small":{"linux":"vendor-linux"},"secret":{"linux":"gh-linux"}}' "$P" RUNNER_FLEET=vendor
 check "RUNNER_LABEL replaces the Linux labels, except github_only" 0 \
-  '{"big":{"linux":"ib-linux","windows":"gh-windows","macos":"gh-macos"},"small":{"linux":"ib-linux"},"secret":{"linux":"gh-linux"}}' "$P" RUNNER_LABEL=ib-linux
+  '{"big":{"linux":"vendor-linux","windows":"gh-windows","macos":"gh-macos"},"small":{"linux":"vendor-linux"},"secret":{"linux":"gh-linux"}}' "$P" RUNNER_LABEL=vendor-linux
 check "RUNNER_LABEL can be a github Linux label" 0 \
   '{"big":{"linux":"gh-linux","windows":"gh-windows","macos":"gh-macos"},"small":{"linux":"gh-linux"},"secret":{"linux":"gh-linux"}}' "$P" RUNNER_LABEL=gh-linux
-check "the kill switch wins over a vendor RUNNER_LABEL" 0 "$all_github" "$P" RUNNER_FLEET=github RUNNER_LABEL=ib-linux
+check "the kill switch wins over a vendor RUNNER_LABEL" 0 "$all_github" "$P" RUNNER_FLEET=github RUNNER_LABEL=vendor-linux
 check "a github RUNNER_LABEL still applies with RUNNER_FLEET=github" 0 "$all_github" "$P" RUNNER_FLEET=github RUNNER_LABEL=gh-linux
-check "RUNNER_LABEL wins over RUNNER_FLEET=incredibuild on Linux" 0 \
-  '{"big":{"linux":"gh-linux","windows":"ib-windows","macos":"gh-macos"},"small":{"linux":"gh-linux"},"secret":{"linux":"gh-linux"}}' "$P" RUNNER_FLEET=incredibuild RUNNER_LABEL=gh-linux
-check "refuses an unknown RUNNER_FLEET" 2 "" "$P" RUNNER_FLEET=GitHub
+check "RUNNER_LABEL wins over RUNNER_FLEET=vendor on Linux" 0 \
+  '{"big":{"linux":"gh-linux","windows":"vendor-windows","macos":"gh-macos"},"small":{"linux":"gh-linux"},"secret":{"linux":"gh-linux"}}' "$P" RUNNER_FLEET=vendor RUNNER_LABEL=gh-linux
+check "refuses a RUNNER_FLEET that isn't a fleet's name" 2 "" "$P" RUNNER_FLEET=GitHub
+check "refuses a RUNNER_FLEET with a space" 2 "" "$P" "RUNNER_FLEET=vendor github"
+check "refuses a RUNNER_FLEET with a line break" 2 "" "$P" RUNNER_FLEET=$'github\n::warning::from the variable'
+assert "and never prints it raw, where a line of it could be a workflow command" \
+  bash -c "! grep -q '^::warning::from the variable' '$tmp/err'"
+check "refuses a RUNNER_FLEET the policy has no fleet for" 2 "" "$P" RUNNER_FLEET=someone-else
+assert "and says which values it takes" grep -q 'the policy has no fleet someone-else: use policy, or one of github, vendor' "$tmp/err"
 check "refuses a RUNNER_LABEL with a space" 2 "" "$P" "RUNNER_LABEL=ubuntu latest"
 # shellcheck disable=SC2016 # a literal ${{ }} on purpose: a variable that holds an expression must be refused
 check "refuses a RUNNER_LABEL with an expression" 2 "" "$P" 'RUNNER_LABEL=${{ github.actor }}'
 check "refuses a RUNNER_LABEL that isn't in fleets (self-hosted matches any runner)" 2 "" "$P" RUNNER_LABEL=self-hosted
-assert "and says which labels it takes" grep -q 'RUNNER_LABEL self-hosted is not a Linux label in fleets: use one of gh-linux, ib-linux' "$tmp/err"
+assert "and says which labels it takes" grep -q 'RUNNER_LABEL self-hosted is not a Linux label in fleets: use one of gh-linux, vendor-linux' "$tmp/err"
 check "refuses a RUNNER_LABEL that isn't a Linux label" 2 "" "$P" RUNNER_LABEL=gh-windows
 check "refuses a missing policy file" 2 "" "RUNNER_POLICY=$tmp/none.yaml"
 
@@ -96,15 +102,15 @@ refuse() { # refuse <name> <policy YAML> [VAR=value ...]
   printf '%s\n' "$yaml" >"$tmp/broken.yaml"
   check "$name" 2 "" "RUNNER_POLICY=$tmp/broken.yaml" "$@"
 }
-G='runner_groups: {github: GH, incredibuild: IB}'
+G='runner_groups: {github: GH, vendor: VG}'
 refuse "refuses a class that names an unknown fleet" \
   "fleets: {github: {linux: gh}}
 $G
 classes: {a: {linux: someone-else}}"
 refuse "refuses a fleet without a runner for the OS" \
-  "fleets: {github: {linux: gh, macos: m}, incredibuild: {linux: ib}}
+  "fleets: {github: {linux: gh, macos: m}, vendor: {linux: vl}}
 $G
-classes: {a: {macos: incredibuild}}"
+classes: {a: {macos: vendor}}"
 refuse "refuses an OS name it doesn't know" \
   "fleets: {github: {linux: gh}}
 $G
@@ -118,22 +124,22 @@ refuse "refuses a class without an OS" \
 $G
 classes: {a: {}}"
 refuse "refuses a policy without a github fleet" \
-  "fleets: {incredibuild: {linux: ib}}
+  "fleets: {vendor: {linux: vl}}
 $G
-classes: {a: {linux: incredibuild}}"
+classes: {a: {linux: vendor}}"
 refuse "refuses a fleet label that isn't a runner label" \
   "fleets: {github: {linux: 'ubuntu 24.04'}}
 $G
 classes: {a: {linux: github}}"
 refuse "refuses a fleet without a runner group" \
-  "fleets: {github: {linux: gh}, incredibuild: {linux: ib}}
+  "fleets: {github: {linux: gh}, vendor: {linux: vl}}
 runner_groups: {github: GH}
 classes: {a: {linux: github}}"
 refuse "refuses a github_only class that the policy sends elsewhere" \
-  "fleets: {github: {linux: gh}, incredibuild: {linux: ib}}
+  "fleets: {github: {linux: gh}, vendor: {linux: vl}}
 $G
 github_only: [a]
-classes: {a: {linux: incredibuild}}"
+classes: {a: {linux: vendor}}"
 refuse "refuses a github_only entry that isn't a class" \
   "fleets: {github: {linux: gh}}
 $G
@@ -145,10 +151,18 @@ $G
 classes: {a: {linux: github}}
 ---
 classes: {b: {linux: github}}"
-refuse "refuses RUNNER_FLEET=incredibuild when the policy has no such fleet" \
+refuse "refuses a fleet named policy: RUNNER_FLEET=policy means the file" \
+  "fleets: {github: {linux: gh}, policy: {linux: vl}}
+runner_groups: {github: GH, policy: VG}
+classes: {a: {linux: github}}"
+refuse "refuses a vendor RUNNER_LABEL when the policy has no such fleet, with the kill switch on too" \
   "fleets: {github: {linux: gh}}
 $G
-classes: {a: {linux: github}}" RUNNER_FLEET=incredibuild
+classes: {a: {linux: github}}" RUNNER_FLEET=github RUNNER_LABEL=vendor-linux
+refuse "refuses RUNNER_FLEET=vendor when the policy has no such fleet" \
+  "fleets: {github: {linux: gh}}
+$G
+classes: {a: {linux: github}}" RUNNER_FLEET=vendor
 
 # The step outputs: four lines, each name=<one line of JSON>.
 env -u RUNNER_FLEET -u RUNNER_LABEL -u GITHUB_ACTIONS GITHUB_OUTPUT="$tmp/out" GITHUB_STEP_SUMMARY="$tmp/summary" \
@@ -156,13 +170,13 @@ env -u RUNNER_FLEET -u RUNNER_LABEL -u GITHUB_ACTIONS GITHUB_OUTPUT="$tmp/out" G
 assert "GITHUB_OUTPUT gets labels, fleets, groups and pairs, one line each" \
   test "$(cut -d= -f1 "$tmp/out" | paste -sd, -)" = labels,fleets,groups,pairs
 assert "the fleets output names the fleet each job lands on" \
-  test "$(sed -n 's/^fleets=//p' "$tmp/out" | jq -r '.big.linux + "," + .big.windows + "," + .secret.linux')" = incredibuild,github,github
+  test "$(sed -n 's/^fleets=//p' "$tmp/out" | jq -r '.big.linux + "," + .big.windows + "," + .secret.linux')" = vendor,github,github
 assert "the groups output names the runner group each job must report" \
-  test "$(sed -n 's/^groups=//p' "$tmp/out" | jq -r '.big.linux + "," + .small.linux')" = IB,GH
+  test "$(sed -n 's/^groups=//p' "$tmp/out" | jq -r '.big.linux + "," + .small.linux')" = VG,GH
 assert "the pairs output lists every class and OS" \
   test "$(sed -n 's/^pairs=//p' "$tmp/out" | jq -c 'map(.class + "/" + .os) | sort')" = '["big/linux","big/macos","big/windows","secret/linux","small/linux"]'
 # shellcheck disable=SC2016 # the backticks are the table's Markdown, matched literally
-assert "the job summary has the table" grep -q '| big | linux | incredibuild | incredibuild | `ib-linux` | policy |' "$tmp/summary"
+assert "the job summary has the table" grep -q '| big | linux | vendor | vendor | `vendor-linux` | policy |' "$tmp/summary"
 
 # --- Part 2: the workflows -----------------------------------------------------------------------
 # Every runs-on reads the resolver's labels (needs.runners.outputs.labels, or inputs.runner-labels in a
@@ -176,19 +190,30 @@ assert "every runs-on outside _runners.yml, spike-runner.yml and runner-edge.yml
   test -z "$other"
 [ -z "$other" ] || echo "  runs-on not from the resolver: $other" >&2
 
-# runner-edge.yml runs on the vendor's runners on purpose, so it holds nothing worth taking there.
+# No workflow names a label of the vendor fleet that ended with its trial (ADR 0184): nothing serves those
+# labels, so a job on one would wait a day with no error.
+gone="$(grep -nE '^[^#]*incredibuild-' "$workflows"/*.yml || true)"
+assert "no workflow asks for an incredibuild-* label" test -z "$gone"
+[ -z "$gone" ] || echo "  a label nothing serves: $gone" >&2
+
+# runner-edge.yml measures every fleet of the policy, a vendor's too when there is one, so it holds nothing
+# worth taking there.
 edge="$workflows/runner-edge.yml"
 refute "runner-edge.yml uses no secrets" grep -q 'secrets\.' "$edge"
 refute "runner-edge.yml asks for no OIDC token" grep -q 'id-token' "$edge"
 refute "runner-edge.yml grants no write permission" grep -qE ':[[:space:]]*write' "$edge"
 refute "runner-edge.yml never runs on a pull request" grep -qE '^[[:space:]]*pull_request' "$edge"
 
-# --- Part 3: the real policy (ADR 0005) ----------------------------------------------------------
+# --- Part 3: the real policy (ADRs 0005, 0184) ---------------------------------------------------
 q() { yq -o=json "$1" "$real"; }
 
 check "the real policy resolves (policy)" 0 "" RUNNER_FLEET=policy
 check "the real policy resolves (github)" 0 "" RUNNER_FLEET=github
-check "the real policy resolves (incredibuild)" 0 "" RUNNER_FLEET=incredibuild
+check "the real policy resolves (RUNNER_LABEL=ubuntu-24.04)" 0 "" RUNNER_LABEL=ubuntu-24.04
+check "the real policy refuses RUNNER_FLEET=incredibuild: nothing serves its labels since the trial ended" 2 "" RUNNER_FLEET=incredibuild
+assert "and says which values it takes" grep -q 'the policy has no fleet incredibuild: use policy, or one of github' "$tmp/err"
+check "the real policy refuses a vendor RUNNER_LABEL" 2 "" RUNNER_LABEL=incredibuild-ubuntu-2404
+check "with the kill switch on too" 2 "" RUNNER_FLEET=github RUNNER_LABEL=incredibuild-ubuntu-2404
 
 assert "the classes are heavy-build, docker, e2e, tf-plan, gate and light" \
   test "$(q '.classes | keys | sort' | jq -c .)" = '["docker","e2e","gate","heavy-build","light","tf-plan"]'
@@ -198,23 +223,15 @@ assert "tf-plan runs on Linux only: Terraform plans are Linux jobs" \
   test "$(q '.classes["tf-plan"] | keys' | jq -c .)" = '["linux"]'
 assert "docker runs on Linux only: the images are Linux images" \
   test "$(q '.classes.docker | keys' | jq -c .)" = '["linux"]'
-assert "e2e on Linux goes to Incredibuild: three image builds and three browsers, past the break-even (ADR 0119)" \
-  test "$(q '.classes.e2e.linux')" = '"incredibuild"'
-assert "e2e isn't github_only: the browser tests hold no credential (ADR 0119)" \
-  test "$(q '[(.github_only // [])[] | select(. == "e2e")] | length')" = 0
-assert "e2e on Windows goes to Incredibuild: the fake needs no Docker, and the job holds no credential (ADR 0120)" \
-  test "$(q '.classes.e2e.windows')" = '"incredibuild"'
-assert "e2e on macOS stays GitHub-hosted: no Incredibuild macOS runner has run a job (ADR 0120)" \
-  test "$(q '.classes.e2e.macos')" = '"github"'
-assert "Incredibuild has no macOS label until one has run a job (ADR 0120)" \
-  test "$(q '.fleets.incredibuild | has("macos")')" = false
-assert "heavy-build on Linux goes to Incredibuild: about 1.9 times faster on CPU-bound builds" \
-  test "$(q '.classes["heavy-build"].linux')" = '"incredibuild"'
-assert "light goes to GitHub-hosted on every OS: the start-up outweighs a light job" \
-  test "$(q '[.classes.light[] | . == "github"] | all')" = true
-assert "macOS goes to GitHub-hosted: Incredibuild has no macOS runner" \
-  test "$(q '[.classes[] | select(has("macos")) | .macos == "github"] | all')" = true
-assert "docker and tf-plan are github_only: they will take AWS roles, and a token minted on the vendor's machine works as well as one minted on GitHub's (ADR 0038)" \
+assert "GitHub-hosted runners are the only fleet (ADR 0184)" \
+  test "$(q '.fleets | keys' | jq -c .)" = '["github"]'
+assert "every class goes to GitHub-hosted runners on every OS (ADR 0184)" \
+  test "$(q '.classes' | jq -c '[.[][]] | unique')" = '["github"]'
+assert "heavy-build, e2e and light run on all three OSes" \
+  test "$(q '.classes' | jq -c '[."heavy-build", .e2e, .light] | map(keys) | unique')" = '[["linux","macos","windows"]]'
+assert "heavy-build and e2e aren't github_only: they hold no credential, so a fleet added later may run them (ADR 0119)" \
+  test "$(q '[(.github_only // [])[] | select(. == "e2e" or . == "heavy-build")] | length')" = 0
+assert "docker and tf-plan are github_only: they take AWS roles, and a token minted on a vendor's machine works as well as one minted on GitHub's (ADR 0038)" \
   test "$(q '[(.github_only // [])[] | select(. == "docker" or . == "tf-plan")] | length')" = 2
 assert "gate is github_only and Linux only: a vendor's runner never picks the checks or decides ci-ok (ADR 0043)" \
   test "$(q '.' | jq '((.github_only // []) | index("gate")) != null and (.classes.gate | keys) == ["linux"]')" = true
@@ -222,16 +239,19 @@ assert "the github fleet's labels are GitHub-hosted labels" \
   test "$(q '[.fleets.github[] | test("^(ubuntu|windows|macos)-[0-9]")] | all')" = true
 assert "every fleet has a runner group" \
   test "$(q '[.fleets | keys[]] - (.runner_groups | keys) | length')" = 0
-assert "the kill switch leaves no Incredibuild label, even with a vendor RUNNER_LABEL set" \
-  bash -c "test \"\$(RUNNER_FLEET=github RUNNER_LABEL=incredibuild-ubuntu-2404 bash '$resolver' 2>/dev/null | jq '[.[][] | startswith(\"incredibuild\")] | any')\" = false"
-for label in $(q '.fleets.incredibuild[]' | jq -r '.'); do
-  assert "actionlint knows $label" grep -qx -- "    - $label" "$lint"
+for mode in policy github; do
+  assert "RUNNER_FLEET=$mode resolves to GitHub-hosted labels only" \
+    bash -c "test \"\$(RUNNER_FLEET=$mode bash '$resolver' 2>/dev/null | jq '[.[][] | test(\"^(ubuntu|windows|macos)-[0-9]\")] | length > 0 and all')\" = true"
 done
+# actionlint's list of labels it can't know is exactly the labels of the fleets that aren't GitHub's: one too
+# few fails a workflow that names it, one too many hides a label nothing serves.
+assert "actionlint knows the other fleets' labels, and no more" \
+  test "$(yq -o=json '.["self-hosted-runner"].labels' "$lint" | jq -c 'sort')" = "$(q '[.fleets | to_entries[] | select(.key != "github") | .value[]]' | jq -c 'sort')"
 
 # --- Part 4: the verify job's verdict on the probes (ci/probe-verdict.sh) -------------------------
 verdict="$here/probe-verdict.sh"
 now="$(jq -n '"2026-11-30T14:45:00Z" | fromdateiso8601')"
-groups='{"heavy-build":{"linux":"incredibuild","macos":"GitHub Actions"},"e2e":{"macos":"GitHub Actions"},"light":{"macos":"GitHub Actions"}}'
+groups='{"heavy-build":{"linux":"vendor","macos":"GitHub Actions"},"e2e":{"macos":"GitHub Actions"},"light":{"macos":"GitHub Actions"}}'
 
 # probe <name> <status> <conclusion> <label> <runner> <group> <minutes since created>: one job as the
 # jobs API returns it; an empty conclusion, runner or group is null, as for a job with no runner.
@@ -241,10 +261,10 @@ probe() {
       {name: $n, status: $s, conclusion: ($c | orNull), labels: [$l], runner_name: ($r | orNull),
        runner_group_name: ($g | orNull), created_at: ($now - $ago * 60 | todateiso8601)}'
 }
-ib_ok="$(probe "heavy-build on linux" completed success incredibuild-ubuntu-2404 Incredibuild-run-1 incredibuild 2)"
-ib_queued_5="$(probe "heavy-build on linux" queued "" incredibuild-ubuntu-2404 "" "" 5)"
-ib_queued_11="$(probe "heavy-build on linux" queued "" incredibuild-ubuntu-2404 "" "" 11)"
-ib_wrong_group="$(probe "heavy-build on linux" completed success incredibuild-ubuntu-2404 "GitHub Actions 9" "GitHub Actions" 2)"
+vendor_ok="$(probe "heavy-build on linux" completed success vendor-linux vendor-run-1 vendor 2)"
+vendor_queued_5="$(probe "heavy-build on linux" queued "" vendor-linux "" "" 5)"
+vendor_queued_11="$(probe "heavy-build on linux" queued "" vendor-linux "" "" 11)"
+vendor_wrong_group="$(probe "heavy-build on linux" completed success vendor-linux "GitHub Actions 9" "GitHub Actions" 2)"
 light_ok="$(probe "light on macos" completed success macos-26 "GitHub Actions 1" "GitHub Actions" 15)"
 light_running="$(probe "light on macos" in_progress "" macos-26 "GitHub Actions 1" "GitHub Actions" 11)"
 light_failed="$(probe "light on macos" completed failure macos-26 "GitHub Actions 1" "GitHub Actions" 15)"
@@ -281,38 +301,38 @@ raw_verdict() {
   if [ "$rc" = "$want_exit" ]; then pass=$((pass + 1)); else bad "$name: exit $rc, want $want_exit ($(tail -n1 "$tmp/verdict"))"; fi
 }
 
-verdict "every probe passed in its group: pass" 0 "" "$ib_ok" "$light_ok" "$heavy_mac_ok" "$e2e_mac_ok"
-WANT=4 verdict "a probe the API doesn't list yet: wait" 75 "" "$ib_ok" "$light_ok" "$heavy_mac_ok"
-verdict "a probe queued for 5 minutes: wait" 75 "" "$ib_queued_5" "$light_ok" "$heavy_mac_ok"
+verdict "every probe passed in its group: pass" 0 "" "$vendor_ok" "$light_ok" "$heavy_mac_ok" "$e2e_mac_ok"
+WANT=4 verdict "a probe the API doesn't list yet: wait" 75 "" "$vendor_ok" "$light_ok" "$heavy_mac_ok"
+verdict "a probe queued for 5 minutes: wait" 75 "" "$vendor_queued_5" "$light_ok" "$heavy_mac_ok"
 verdict "the vendor's probe queued for 11 minutes, alone on its label: its fleet isn't taking jobs" 1 \
-  "isn't taking jobs: heavy-build on linux" "$ib_queued_11" "$light_ok" "$heavy_mac_ok"
+  "isn't taking jobs: heavy-build on linux" "$vendor_queued_11" "$light_ok" "$heavy_mac_ok"
 verdict "two macOS probes queued for 11 minutes while the third passed: wait, since a late runner must still be checked" 75 "" \
-  "$ib_ok" "$light_ok" "$heavy_mac_queued_11" "$e2e_mac_queued_11"
+  "$vendor_ok" "$light_ok" "$heavy_mac_queued_11" "$e2e_mac_queued_11"
 verdict "the same two dropped by GitHub, as on 2026-11-30: pass" 0 \
   "::warning::heavy-build on macos: GitHub dropped it without a runner on macos-26; light on macos passed" \
-  "$ib_ok" "$light_ok" "$heavy_mac_dropped" "$e2e_mac_dropped"
+  "$vendor_ok" "$light_ok" "$heavy_mac_dropped" "$e2e_mac_dropped"
 assert "and each gets a warning" test "$(grep -c '::warning::' "$tmp/verdict")" = 2
 verdict "a dropped probe with no other probe passing on its label: fail" 1 "heavy-build on macos: cancelled" \
-  "$ib_ok" "$heavy_mac_dropped"
+  "$vendor_ok" "$heavy_mac_dropped"
 verdict "a probe that 'succeeded' without a runner: fail" 1 "heavy-build on macos: success in runner group ''" \
-  "$ib_ok" "$light_ok" "$(probe "heavy-build on macos" completed success macos-26 "" "" 15)"
+  "$vendor_ok" "$light_ok" "$(probe "heavy-build on macos" completed success macos-26 "" "" 15)"
 verdict "queued for 11 minutes while another probe on its label is still running: wait" 75 "" \
-  "$ib_ok" "$light_running" "$heavy_mac_queued_11"
-verdict "a probe in the wrong runner group: fail" 1 "expected 'incredibuild'" "$ib_wrong_group" "$light_ok"
-verdict "a failed probe: fail" 1 "light on macos: failure" "$ib_ok" "$light_failed"
-GROUPS_JSON='{"heavy-build":{"linux":"incredibuild"},"e2e":{"macos":"other"},"light":{"macos":"GitHub Actions"}}' \
+  "$vendor_ok" "$light_running" "$heavy_mac_queued_11"
+verdict "a probe in the wrong runner group: fail" 1 "expected 'vendor'" "$vendor_wrong_group" "$light_ok"
+verdict "a failed probe: fail" 1 "light on macos: failure" "$vendor_ok" "$light_failed"
+GROUPS_JSON='{"heavy-build":{"linux":"vendor"},"e2e":{"macos":"other"},"light":{"macos":"GitHub Actions"}}' \
   verdict "a probe on the same label passed, but in another expected group: no proof" 1 "isn't taking jobs: e2e on macos" \
-  "$ib_ok" "$light_ok" "$e2e_mac_queued_11"
+  "$vendor_ok" "$light_ok" "$e2e_mac_queued_11"
 verdict "a probe the policy has no group for: fail" 1 "expected 'no group: not in the policy'" \
-  "$ib_ok" "$(probe "docker on linux" completed success ubuntu-24.04 "GitHub Actions 5" "" 2)"
+  "$vendor_ok" "$(probe "docker on linux" completed success ubuntu-24.04 "GitHub Actions 5" "" 2)"
 verdict "a runner whose name carries a field separator can't rewrite the verdict" 1 "in runner group 'Default'" \
-  "$ib_ok" "$(probe "light on macos" completed success macos-26 $'rogue\x1fcovered' Default 15)"
+  "$vendor_ok" "$(probe "light on macos" completed success macos-26 $'rogue\x1fcovered' Default 15)"
 verdict "nor one whose name carries a newline" 1 "in runner group 'Default'" \
-  "$ib_ok" "$(probe "light on macos" completed success macos-26 $'rogue\ncovered\x1fx' Default 15)"
+  "$vendor_ok" "$(probe "light on macos" completed success macos-26 $'rogue\ncovered\x1fx' Default 15)"
 raw_verdict "empty input: fail, not pass" 1 ""
 raw_verdict "input that isn't an array: fail" 1 '{"jobs": []}'
-raw_verdict "WANT of 0: refused" 1 "[$ib_ok]" WANT=0
-verdict "the job summary gets the table" 0 "" "$ib_ok" "$light_ok" "$heavy_mac_dropped"
+raw_verdict "WANT of 0: refused" 1 "[$vendor_ok]" WANT=0
+verdict "the job summary gets the table" 0 "" "$vendor_ok" "$light_ok" "$heavy_mac_dropped"
 assert "with the probe GitHub dropped" grep -q '| heavy-build on macos | dropped by GitHub | | GitHub Actions | light on macos passed on macos-26 |' "$tmp"/summary-*
 assert "the runner policy workflow runs on a change to the verdict" grep -qx '      - ci/probe-verdict.sh' "$workflows/runner-policy.yml"
 # shellcheck disable=SC2016 # the ${{ }} is the workflow's expression, matched literally

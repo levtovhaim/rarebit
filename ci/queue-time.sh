@@ -142,10 +142,12 @@ jq --slurpfile c "$tmp/config.json" --slurpfile p "$tmp/policy.json" --argjson n
   | map(
       ((.labels // []) | map(tostring) | join(",") | clean) as $label
       | (first($known[] | select(.label == $label)) // null) as $k
+      # A label outside the policy: its runner group says its fleet; with no runner yet, a GitHub-hosted label is
+      # GitHub-shaped (ubuntu-22.04), and any other is no fleet of ours: no limit, but it can still be stuck.
       | {
           label: $label,
           fleet: ($k.fleet // $fleet_of_group[.runner_group_name // ""] //
-                  (if $label | startswith("incredibuild-") then "incredibuild" else "github" end)),
+                  (if $label | test("^(ubuntu|windows|macos)-") then "github" else "unknown" end)),
           os: ($k.os // ($label | ascii_downcase | if test("windows") then "windows" elif test("macos") then "macos" else "linux" end)),
           name: (.name // "?" | clean),
           workflow: (.workflow_name // "?" | clean),

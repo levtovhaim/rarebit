@@ -4,11 +4,11 @@ name: runner policy
 # no-op job for every class and OS on its resolved runner, and checks on GitHub's side which runner
 # group took each job. Run it after changing the policy, RUNNER_FLEET or RUNNER_LABEL
 # (docs/runbooks/ci-runner-fallback.md): Actions → runner policy → Run workflow. The weekly run is a
-# second canary for a fleet that stopped taking jobs, after the hourly queue-time check (queue-time.yml,
-# ADR 0167).
+# second canary for a label that stopped taking jobs (GitHub retires runner images too), after the hourly
+# queue-time check (queue-time.yml, ADR 0167).
 #
 # Fork pull requests run only after a maintainer approves them (the repository's setting for all
-# external contributors); this workflow can start Incredibuild runners, so check a fork's
+# external contributors); a fork's version of the policy can name any label, so check its
 # .github/workflows/ and ci/ changes before approving.
 
 on:
@@ -84,7 +84,7 @@ jobs:
   # GitHub's side, so unlike a runner's own name, a runner can't claim another fleet's. The verdict is
   # ci/probe-verdict.sh: a probe still queued after 10 minutes, with no other probe passing on its label,
   # fails this job, because its fleet isn't taking jobs (the fallback runbook). It runs on `gate`, which
-  # is github_only: the vendor's machine never judges the vendor's routing, whatever RUNNER_FLEET says.
+  # is github_only: a vendor's machine never judges its own routing, whatever fleet is added.
   # 50 minutes: GitHub dropped unserved jobs after 15 to 45 minutes (2026-11-30), and a probe still
   # queued is waited for.
   verify:

@@ -1,15 +1,17 @@
-# CI runner evaluation (spike): the same measurements on GitHub-hosted and Incredibuild runners.
-# `measure` compares ubuntu-24.04 with its Incredibuild counterpart; `probe` checks which other
-# Incredibuild runners (Arm, Windows) actually exist, next to their GitHub-hosted counterparts.
+# CI runner evaluation (spike): the same measurements on each runner in the matrices. `measure` times CPU,
+# disk, network and Docker on Linux x64; `probe` prints what the other runners (Arm, Windows) are.
 # First run = cold. Re-run the same workflow run ("Re-run all jobs") for the warm numbers.
-# Results and interpretation: docs/benchmarks/ci-runners.md
+# In November 2026 it compared GitHub-hosted runners with Incredibuild's (docs/benchmarks/ci-runners.md,
+# docs/legacy/incredibuild-runners.md). That trial has ended and nothing serves those labels, so it runs on
+# GitHub-hosted runners only (ADR 0184). To compare another vendor's, add its labels to the matrices, and to
+# .github/actionlint.yaml.
 name: runner-spike
 
 # On demand only: the evaluation is done, so it no longer runs on every PR that edits this file.
-# This doesn't stop outside code on the vendor's runners. A fork PR runs the fork's own workflow
-# files, so it could add a trigger back or a new workflow with an incredibuild-* label. The
-# control for that is the repository setting that requires approval before workflows run for
-# external contributors: before approving one, check its .github/workflows/ changes and runs-on labels.
+# This doesn't decide which runners outside code gets. A fork PR runs the fork's own workflow files, so it
+# could add a trigger back or a new workflow with any label. The control for that is the repository setting
+# that requires approval before workflows run for external contributors: before approving one, check its
+# .github/workflows/ changes and runs-on labels.
 on:
   workflow_dispatch:
 
@@ -34,8 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Incredibuild maps each GitHub-hosted label to its own (Incredibuild Console, 2026-11-23).
-        runner: [ubuntu-24.04, incredibuild-ubuntu-2404]
+        runner: [ubuntu-24.04]
     env:
       RUNNER_UNDER_TEST: ${{ matrix.runner }}
     defaults:
@@ -170,15 +171,15 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   probe:
-    # Does the runner exist, and what is it? The docs say Ubuntu x64 only; the Console also lists
-    # Arm and Windows labels. A label that no runner serves leaves this job queued: that is the answer.
+    # Does the runner exist, and what is it? A label that no runner serves leaves this job queued: that is
+    # the answer.
     name: probe (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        runner: [incredibuild-ubuntu-2404-arm, ubuntu-24.04-arm, incredibuild-windows-2022, windows-2022]
+        runner: [ubuntu-24.04-arm, windows-2022]
     env:
       RUNNER_UNDER_TEST: ${{ matrix.runner }}
     defaults:

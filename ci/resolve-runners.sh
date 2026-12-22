@@ -10,7 +10,7 @@
 #   pairs   [{"class":...,"os":...}]         every class and OS, for a matrix
 #
 # Inputs (environment):
-#   RUNNER_FLEET   policy (also when unset or empty), github or incredibuild
+#   RUNNER_FLEET   policy (also when unset or empty), or the name of a fleet in the policy (github)
 #   RUNNER_LABEL   when set, the label for every Linux job: one of the Linux labels in `fleets`.
 #                  With RUNNER_FLEET=github, only a github label applies (the kill switch wins).
 #   RUNNER_POLICY  the policy file (default: runner-policy.yaml next to this script)
@@ -37,10 +37,8 @@ command -v jq >/dev/null || die "needs jq"
 jq_version="$(jq --version)"
 [ -f "$policy" ] || die "no policy file at $(printf '%q' "$policy")"
 
-case "$fleet" in
-  policy | github | incredibuild) ;;
-  *) die "RUNNER_FLEET is $(printf '%q' "$fleet"): use policy, github or incredibuild" ;;
-esac
+# The policy file says which fleets there are (below); here, only that it's a name.
+[[ "$fleet" =~ ^[a-z][a-z0-9-]*$ ]] || die "RUNNER_FLEET is $(printf '%q' "$fleet"): use policy, or a fleet in the policy file"
 if [ -n "$override" ] && ! [[ "$override" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
   die "RUNNER_LABEL $(printf '%q' "$override") isn't a runner label"
 fi
@@ -60,6 +58,7 @@ records="$(jq -c --arg fleet "$fleet" --arg override "$override" '
   | if ($fleets | type) != "object" or ($fleets.github | type) != "object" then
       error("the policy has no fleets.github") else . end
   | if ([$fleets[] | type == "object"] | all) | not then error("every fleet maps OS to label") else . end
+  | if $fleets | has("policy") then error("a fleet can\u0027t be named policy: RUNNER_FLEET=policy means this file") else . end
   | if ([$fleets[][] | label_ok] | all) | not then error("a label in fleets is not a runner label") else . end
   | if ($groups | type) != "object" or ([$fleets | keys[] as $f | $groups[$f] | type == "string"] | all | not) then
       error("runner_groups names no group for some fleet") else . end
@@ -70,7 +69,7 @@ records="$(jq -c --arg fleet "$fleet" --arg override "$override" '
   | if ($github_only - (.classes | keys)) != [] then
       error("github_only names a class that does not exist: \($github_only - (.classes | keys) | join(", "))") else . end
   | if $fleet != "policy" and ($fleets[$fleet] | type) != "object" then
-      error("RUNNER_FLEET=\($fleet), but the policy has no fleet \($fleet)") else . end
+      error("RUNNER_FLEET=\($fleet), but the policy has no fleet \($fleet): use policy, or one of \($fleets | keys | join(", "))") else . end
   | ([$fleets | to_entries[] | select(.value.linux) | {key: .value.linux, value: .key}] | from_entries) as $linux_label_fleet
   | if $override != "" and ($linux_label_fleet[$override] == null) then
       error("RUNNER_LABEL \($override) is not a Linux label in fleets: use one of \($linux_label_fleet | keys | join(", "))") else . end

@@ -12,9 +12,9 @@ name: _build-service
 #
 # Two jobs, so that nothing a build runs can get at AWS:
 # - build: builds the image, checks it names its commit, scans it, and hands it to push as an artifact, with
-#   the artifact's sha256 as a job output. Every job in the run holds the run's artifact token, a vendor
-#   runner's job too, and could replace the artifact; a job's outputs only that job sets, so push loads only
-#   the bytes whose hash build gave.
+#   the artifact's sha256 as a job output. Every job in the run holds the run's artifact token and could
+#   replace the artifact; a job's outputs only that job sets, so push loads only the bytes whose hash build
+#   gave.
 #   No OIDC token: a compromised tool here (make, trivy, mise's downloads) can't take a role.
 # - push: only when a role was chosen. Takes the role, then runs the AWS CLI and Docker, nothing else.
 #

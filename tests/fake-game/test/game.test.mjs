@@ -403,8 +403,8 @@ test("a rematch: a player who moved, then left the new room's lobby, gets a new 
   assert.deepEqual(engine.room(code).rematch.moved, { [players[0]]: first.player.id, [players[1]]: again.player.id });
 });
 
-// The fake's default clock (steadyNow): a step of the machine's clock mid-round, like the one an
-// Incredibuild Windows machine makes in a job's first minute, doesn't end the round early (#360).
+// The fake's default clock (steadyNow): a step of the machine's clock mid-round, like the one CI's Windows
+// machines made in a job's first minute, doesn't end the round early (#360).
 test("the default clock: a step of the machine's clock mid-round doesn't make an answer late", async (t) => {
   const play = (clock) => {
     const engine = createEngine({ categories, config: { ...config, roundSeconds: 5 }, emit: recorder().emit, ...clock });
