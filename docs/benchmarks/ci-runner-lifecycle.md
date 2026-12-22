@@ -1,5 +1,7 @@
 # Incredibuild runners from the outside: the wait, the machine and the cache
 
+> History: every CI job runs on GitHub-hosted runners since 2026-12-22 ([how it used to work](../legacy/incredibuild-runners.md)).
+
 [`e2e-runners.md`](e2e-runners.md) found that the wait for a machine is the Incredibuild fleet's main cost, and that no macOS job ever got one. This page looks for the causes from the outside: what happens between a job being queued and its first step, what the machine is like when it comes, and what our pipeline does when it doesn't.
 
 - It covers one account on a free trial: ten days of CI jobs and one afternoon of probes.

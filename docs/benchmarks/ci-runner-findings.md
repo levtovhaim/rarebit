@@ -1,5 +1,7 @@
 # CI runner findings (v1)
 
+> History: every CI job runs on GitHub-hosted runners since 2026-12-22 ([how it used to work](../legacy/incredibuild-runners.md)).
+
 What the runner measurements ([ADR 0065](../adr/0065-runner-measurements-from-the-actions-api.md)) found, comparing GitHub-hosted runners with Incredibuild's, the fleet being evaluated. The method, the setup and the first spike are in [`ci-runners.md`](ci-runners.md).
 
 **Source:** five runs of [`runner-edge.yml`](../../.github/workflows/runner-edge.yml) on `main` at `ca8cff4`, on 2026-11-30 between 14:58 and 17:14 UTC, with `RUNNER_FLEET=policy`. They covered bursts of 1, 1, 10, 10 and 20 empty jobs per runner, and each burst-1 run was re-run once for the warm numbers. Runs: [46444817098](https://github.com/levtovhaim/rarebit/actions/runs/46444817098), [46448737914](https://github.com/levtovhaim/rarebit/actions/runs/46448737914), [46454136388](https://github.com/levtovhaim/rarebit/actions/runs/46454136388), [46458216974](https://github.com/levtovhaim/rarebit/actions/runs/46458216974), [46462267626](https://github.com/levtovhaim/rarebit/actions/runs/46462267626). Every job is a row in [`data/runner-edge.csv`](data/runner-edge.csv) (248 jobs), written by `plat bench ci --runs 5`.

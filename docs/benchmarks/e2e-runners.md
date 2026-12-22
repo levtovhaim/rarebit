@@ -1,5 +1,7 @@
 # Browser tests on the runner fleets (first day)
 
+> History: every CI job runs on GitHub-hosted runners since 2026-12-22 ([how it used to work](../legacy/incredibuild-runners.md)).
+
 What the browser tests' CI jobs took on their first day:
 - the `e2e` check: the whole stack, on Incredibuild Linux ([ADR 0119](../adr/0119-browser-tests-play-the-whole-stack-on-incredibuild-linux.md));
 - the `e2e-fake` check: the same tests against a fake game server, on Incredibuild Linux and Windows, and on GitHub-hosted macOS on `main` ([ADR 0120](../adr/0120-browser-tests-on-windows-and-macos-play-a-fake-game.md)).

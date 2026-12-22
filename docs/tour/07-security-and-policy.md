@@ -23,7 +23,7 @@ Who can change what, and what stops them.
 | Official images from ECR Public, Redis without modules | no Docker Hub limit shared through the NAT instance's one address on the game's path, and Redis runs only the code the game calls | [0153](../adr/0153-docker-official-images-from-ecr-public.md) |
 | Account ID out of git, private state units | the repository and its CI logs are public | [0035](../adr/0035-account-id-out-of-git.md), [0042](../adr/0042-private-state-units.md) |
 | Write-only secrets in SSM | no value in git, a plan or Terraform state | [0071](../adr/0071-secrets-from-ssm-through-external-secrets.md) |
-| No Actions cache | a job on a vendor's runner could poison what other runs restore | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
+| No Actions cache | one job could poison what other runs restore, and a vendor's runner could do it whatever the workflow says | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
 | Tools only from `mise.lock` | a release file replaced after it was locked fails the install instead of running in CI | [0164](../adr/0164-ci-installs-tools-only-from-mise-lock.md) |
 | The validator reads as a read-only role | a bug or an injection in the code that serves players can't change or drop the word lists | [0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md) |
 | Ingest adds answers through an insert-only role, as rows with no room, player or address | a bug in it can't read, change or delete the answers, and a row names no player or game, only a hash that its players could compute | [0168](../adr/0168-ingest-stores-one-row-per-answer-without-room-or-player.md), [0177](../adr/0177-migrate-owns-the-answers-table-and-ingest-writes-through-an-insert-only-role.md) |

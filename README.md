@@ -15,7 +15,7 @@ Each round shows a Hebrew letter and a category, and every player has 20 seconds
 | Area | In one line | Read |
 |---|---|---|
 | CI golden path | Every pull request runs `make check` and the checks its paths need, summed up in one required check, `ci-ok` | [tour](docs/tour/01-ci-golden-path.md) |
-| CI runners | Each job's runner comes from one policy file: Incredibuild for long Linux builds and for the browser tests on Linux and Windows, GitHub-hosted for the rest and for every job that holds credentials | [tour](docs/tour/02-ci-runners.md) |
+| CI runners | Each job's runner comes from one policy file. Every job runs on GitHub-hosted runners; until December 2026 the longest ones ran on [a second fleet](docs/legacy/incredibuild-runners.md) | [tour](docs/tour/02-ci-runners.md) |
 | Infrastructure as code | Plain Terraform modules, a thin Terragrunt layer, state in S3, AWS reached through OIDC with no stored keys | [tour](docs/tour/03-infrastructure-as-code.md) |
 | Runtime on EKS | Prod comes up and goes down with one command; Karpenter nodes, secrets from SSM, Postgres restored from S3 on every `up` | [tour](docs/tour/04-runtime-on-eks.md) |
 | GitOps, promotion and previews | Argo CD deploys from git; a GitHub App promotes each main build by digest; a preview per labeled pull request | [tour](docs/tour/05-gitops-promotion-previews.md) |
@@ -53,10 +53,10 @@ The end-to-end picture, with the runners and the agents: [docs/diagrams/ci-end-t
 | What | Number | Source |
 |---|---|---|
 | Prod up, and down again | about 25 and 20 minutes | [EKS runbook](docs/runbooks/eks.md) |
-| Incredibuild against GitHub-hosted, same compile | 2.7× faster on Linux (8 vCPUs against 4), 1.9× on Windows (4 against 4) | [runner findings](docs/benchmarks/ci-runner-findings.md) |
-| Waiting for a runner | about 1 minute in the median on Incredibuild, 2–3 seconds on GitHub-hosted; on 2026-12-03, 6 of 19 Incredibuild jobs waited about 5 minutes or more | [runner findings](docs/benchmarks/ci-runner-findings.md), [browser tests](docs/benchmarks/e2e-runners.md) |
-| The browser tests on Incredibuild, run time, median | the whole stack on Linux 141 s (11 jobs); the fake game on Windows 83 s, three browsers peaking at 3.7 of 8 GB | [browser tests](docs/benchmarks/e2e-runners.md) |
-| The `validator` check, queue and run, median | 54 s on Incredibuild, 108 s on GitHub-hosted | [ADR 0104](docs/adr/0104-incredibuild-for-checks-past-the-break-even.md) |
+| Incredibuild (until 2026-12-22) against GitHub-hosted, same compile | 2.7× faster on Linux (8 vCPUs against 4), 1.9× on Windows (4 against 4) | [runner findings](docs/benchmarks/ci-runner-findings.md) |
+| Waiting for a runner | 2–3 seconds on GitHub-hosted; on Incredibuild, 13 seconds in the median and 6.6 minutes at p95 on Linux, over 11 days | [runner findings](docs/benchmarks/ci-runner-findings.md), [ADR 0167](docs/adr/0167-ci-queue-time-check-per-runner-label.md) |
+| The `validator` check, queue and run, median | 125 s on GitHub-hosted, 54 s on Incredibuild on an ordinary day | [moved checks](docs/benchmarks/moved-checks.md) |
+| The browser tests on the whole stack, queue and run, median | 426 s on GitHub-hosted, 249 s on Incredibuild on an ordinary day | [moved checks](docs/benchmarks/moved-checks.md) |
 | Ten pull requests at once, to the last `ci-ok` | 6.0 min on GitHub-hosted, 8.0 on Incredibuild | [agent bursts](docs/benchmarks/parallel-agents.md) |
 | 600 players on EKS | 6 ready game pods in 90 s; answers acknowledged at p95 in about 4.8 ms, against an SLO of 250 ms | [load test](docs/benchmarks/game-load.md) |
 
@@ -128,7 +128,7 @@ The second writes a Go HTTP service with the runtime contract, its image and tes
 | `deploy/` | the shared Helm chart, Argo CD's applications, per-environment values, previews, kind |
 | `platform/` | `plat`, the platform's command line, and `env.sh` |
 | `ci/`, `.github/workflows/` | the checks, the runner policy and the reusable workflows |
-| `docs/` | [tour](docs/tour/README.md), [architecture](docs/architecture.md), [decisions](docs/adr/README.md), [runbooks](docs/runbooks/), [postmortems](docs/postmortems/), [benchmarks](docs/benchmarks/), [cost](docs/cost.md), [diagrams](docs/diagrams/) |
+| `docs/` | [tour](docs/tour/README.md), [architecture](docs/architecture.md), [decisions](docs/adr/README.md), [runbooks](docs/runbooks/), [postmortems](docs/postmortems/), [benchmarks](docs/benchmarks/), [cost](docs/cost.md), [diagrams](docs/diagrams/), [legacy](docs/legacy/incredibuild-runners.md) (CI's second fleet, until December 2026) |
 
 ## Contributing
 
