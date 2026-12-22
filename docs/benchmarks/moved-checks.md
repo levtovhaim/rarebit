@@ -8,7 +8,7 @@ Three checks ran on Incredibuild's hosted runners until 2026-12-22: `validator`,
 - **Three samples:**
   - **Ordinary days:** pull request runs created 2026-12-10 to 12-12, on Incredibuild.
   - **A busy day:** 2026-12-14 08:06 to 12-15 07:35 UTC, on Incredibuild, with many pull requests at once.
-  - **GitHub-hosted:** the runs of the pull request that made the move, 2026-12-22.
+  - **GitHub-hosted:** the first runs of the pull request that made the move, 2026-12-22 12:56 to 14:06 UTC.
 - **Medians and p95** are nearest rank, over jobs that passed. Rows: [`data/moved-checks-2026-12.csv`](data/moved-checks-2026-12.csv).
 
 ## Results
@@ -34,7 +34,7 @@ The wait at p95:
 ## What they say
 
 1. **On an ordinary day, Incredibuild finished every one of these checks sooner.** Moving costs about 71 s on `validator`, and 3.0 minutes on `e2e`, 2.9 on `e2e-fake` on Linux and 1.2 on Windows. They run at the same time, so a pull request waits for the slowest one.
-2. **On the busy day the wait took part of that back.** `validator` took longer there than it does here. `e2e` was still about a minute quicker in the median, but one job in twenty waited 24 minutes or more. GitHub's Linux and Windows jobs waited 2–3 s in the median in the same hours, and 48 s at p95.
+2. **On the busy day the wait took part of that back.** `validator` took longer there than it does here. `e2e` was still about a minute quicker in the median, but one job in twenty waited 24 minutes or more. GitHub's Linux and Windows jobs waited 2 s in the median and 9–10 s at p95, over 11 days in December ([ADR 0167](../adr/0167-ci-queue-time-check-per-runner-label.md)).
 3. **A pull request waits longest for the browser tests now.** They were already the longest checks; the difference shows there first.
 4. **`validator`'s speed was partly a shared cache** of Go packages and test results ([lifecycle, finding 8](ci-runner-lifecycle.md#the-machine)). GitHub's runners start with empty caches (ADR 0044).
 5. **GitHub's Windows runner needed longer rounds.** One of its first three `e2e-fake` runs failed: a 5-second round ended while Firefox was still starting up. The fake game plays 8-second rounds there since, and the check has passed ([runbook](../runbooks/e2e.md), "Slow machine"). No Windows run on Incredibuild in these samples failed.

@@ -75,7 +75,7 @@ It's one pull request, with an ADR. The steps are the same for any vendor whose 
 4. **Give it limits in [`ci/queue-time.yaml`](../../ci/queue-time.yaml),** each with its reason. The check refuses to run without them. Incredibuild's were 10 minutes on Linux and on Windows.
 5. **Put its labels in [`.github/actionlint.yaml`](../../.github/actionlint.yaml),** exactly the ones in the policy.
 6. **Measure before moving anything:** run [`runner-edge.yml`](../../.github/workflows/runner-edge.yml), which reads the fleets from the policy, then `plat bench ci`. `plat` knows Incredibuild's runner group and labels; another vendor's need a line in `platform/cli/src/plat/bench.py`.
-7. **Move one class** by changing its line under `classes`, and update the tests that hold the policy to ADR 0184 (`ci/test-resolve-runners.sh`, part 3). `docker`, `tf-plan` and `gate` stay in `github_only`.
+7. **Move one class** by changing its line under `classes`, and update the tests that hold the repository to ADR 0184, in `ci/test-resolve-runners.sh`: part 3, and for Incredibuild itself part 2's "no workflow asks for an incredibuild-* label". `docker`, `tf-plan` and `gate` stay in `github_only`.
 8. **Run the `runner policy` workflow** and check that its `verify` job shows the class in the vendor's runner group.
 
 The change that removed the fleet is the best list of the places to touch: `git log --oneline -- docs/legacy/incredibuild-runners.md` finds it.
