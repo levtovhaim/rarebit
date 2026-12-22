@@ -13,7 +13,7 @@
 
 # ---- Build stage: the C++ library, then the Go binary linked against it ----------------------
 
-# Go 1.27.5 on Debian 13 (this build: 2026-12-11). The runtime image is Debian 13 too, so the glibc and libstdc++ the
+# Go 1.27.5 on Debian 13 (this build: 2026-12-08). The runtime image is Debian 13 too, so the glibc and libstdc++ the
 # binary links against at build time are the ones it finds at runtime.
 FROM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS build
 

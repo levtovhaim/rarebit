@@ -86,6 +86,12 @@ check "refuses a RUNNER_FLEET with a space" 2 "" "$P" "RUNNER_FLEET=vendor githu
 check "refuses a RUNNER_FLEET with a line break" 2 "" "$P" RUNNER_FLEET=$'github\n::warning::from the variable'
 assert "and never prints it raw, where a line of it could be a workflow command" \
   bash -c "! grep -q '^::warning::from the variable' '$tmp/err'"
+# The runner also reads the older ##[command] form, anywhere in a line.
+for var in RUNNER_FLEET RUNNER_LABEL; do
+  check "refuses a $var with a ##[command] in it" 2 "" "$P" "$var="$'x\n##[set-output name=labels]{"secret":{"linux":"evil"}}'
+  assert "and names $var in the message" grep -q "^resolve-runners: $var " "$tmp/err"
+  refute "and never prints $var's ##[ whole" grep -qF '##[' "$tmp/err"
+done
 check "refuses a RUNNER_FLEET the policy has no fleet for" 2 "" "$P" RUNNER_FLEET=someone-else
 assert "and says which values it takes" grep -q 'the policy has no fleet someone-else: use policy, or one of github, vendor' "$tmp/err"
 check "refuses a RUNNER_LABEL with a space" 2 "" "$P" "RUNNER_LABEL=ubuntu latest"
@@ -96,73 +102,88 @@ assert "and says which labels it takes" grep -q 'RUNNER_LABEL self-hosted is not
 check "refuses a RUNNER_LABEL that isn't a Linux label" 2 "" "$P" RUNNER_LABEL=gh-windows
 check "refuses a missing policy file" 2 "" "RUNNER_POLICY=$tmp/none.yaml"
 
-refuse() { # refuse <name> <policy YAML> [VAR=value ...]
-  local name=$1 yaml=$2
-  shift 2
+refuse() { # refuse <name> <the reason it gives> <policy YAML> [VAR=value ...]
+  local name=$1 reason=$2 yaml=$3
+  shift 3
   printf '%s\n' "$yaml" >"$tmp/broken.yaml"
   check "$name" 2 "" "RUNNER_POLICY=$tmp/broken.yaml" "$@"
+  assert "$name: and says why" grep -qF -- "$reason" "$tmp/err"
 }
-G='runner_groups: {github: GH, vendor: VG}'
-refuse "refuses a class that names an unknown fleet" \
+# What every policy below has, so that each is refused for the one thing that's wrong with it.
+G='runner_groups: {github: GH, vendor: VG}
+github_only: [keep]'
+K='keep: {linux: github}'
+refuse "refuses a class that names an unknown fleet" "names fleet someone-else, which isn't in fleets" \
   "fleets: {github: {linux: gh}}
 $G
-classes: {a: {linux: someone-else}}"
-refuse "refuses a fleet without a runner for the OS" \
+classes: {$K, a: {linux: someone-else}}"
+refuse "refuses a fleet without a runner for the OS" "fleet vendor has no macos runner" \
   "fleets: {github: {linux: gh, macos: m}, vendor: {linux: vl}}
 $G
-classes: {a: {macos: vendor}}"
-refuse "refuses an OS name it doesn't know" \
+classes: {$K, a: {macos: vendor}}"
+refuse "refuses an OS name it doesn't know" "names OS linux-arm" \
   "fleets: {github: {linux: gh}}
 $G
-classes: {a: {linux-arm: github}}"
-refuse "refuses a policy without classes" \
+classes: {$K, a: {linux-arm: github}}"
+refuse "refuses a policy without classes" "the policy has no classes" \
   "fleets: {github: {linux: gh}}
 $G
 classes: {}"
-refuse "refuses a class without an OS" \
+refuse "refuses a class without an OS" "class a names no OS" \
   "fleets: {github: {linux: gh}}
 $G
-classes: {a: {}}"
-refuse "refuses a policy without a github fleet" \
+classes: {$K, a: {}}"
+refuse "refuses a policy without a github fleet" "the policy has no fleets.github" \
   "fleets: {vendor: {linux: vl}}
 $G
-classes: {a: {linux: vendor}}"
-refuse "refuses a fleet label that isn't a runner label" \
+classes: {$K, a: {linux: vendor}}"
+refuse "refuses a fleet label that isn't a runner label" "a label in fleets is not a runner label" \
   "fleets: {github: {linux: 'ubuntu 24.04'}}
 $G
-classes: {a: {linux: github}}"
-refuse "refuses a fleet without a runner group" \
+classes: {$K, a: {linux: github}}"
+refuse "refuses a fleet without a runner group" "runner_groups names no group for some fleet" \
   "fleets: {github: {linux: gh}, vendor: {linux: vl}}
 runner_groups: {github: GH}
-classes: {a: {linux: github}}"
-refuse "refuses a github_only class that the policy sends elsewhere" \
+github_only: [keep]
+classes: {$K, a: {linux: github}}"
+refuse "refuses a github_only class that the policy sends elsewhere" "class a is github_only, but the policy sends it to vendor" \
   "fleets: {github: {linux: gh}, vendor: {linux: vl}}
-$G
+runner_groups: {github: GH, vendor: VG}
 github_only: [a]
 classes: {a: {linux: vendor}}"
-refuse "refuses a github_only entry that isn't a class" \
+refuse "refuses a github_only entry that isn't a class" "github_only names a class that does not exist: nobody" \
   "fleets: {github: {linux: gh}}
-$G
+runner_groups: {github: GH, vendor: VG}
 github_only: [nobody]
 classes: {a: {linux: github}}"
-refuse "refuses a policy file with two YAML documents" \
+# Without the list, RUNNER_FLEET=vendor would move the classes that hold credentials or decide merges.
+for only in "" "github-only: [a]" "github_only: []" "github_only:" "github_only: a"; do
+  refuse "refuses a policy with no github_only list ('$only')" "github_only must be a list of class names, with at least one" \
+    "fleets: {github: {linux: gh}, vendor: {linux: vl}}
+runner_groups: {github: GH, vendor: VG}
+$only
+classes: {a: {linux: github}}" RUNNER_FLEET=vendor
+done
+refuse "refuses a policy file with two YAML documents" "the policy file has 2 YAML documents" \
   "fleets: {github: {linux: gh}}
 $G
-classes: {a: {linux: github}}
+classes: {$K, a: {linux: github}}
 ---
 classes: {b: {linux: github}}"
-refuse "refuses a fleet named policy: RUNNER_FLEET=policy means the file" \
+refuse "refuses a fleet named policy: RUNNER_FLEET=policy means the file" "a fleet can't be named policy" \
   "fleets: {github: {linux: gh}, policy: {linux: vl}}
 runner_groups: {github: GH, policy: VG}
-classes: {a: {linux: github}}"
+github_only: [keep]
+classes: {$K, a: {linux: github}}"
 refuse "refuses a vendor RUNNER_LABEL when the policy has no such fleet, with the kill switch on too" \
+  "RUNNER_LABEL vendor-linux is not a Linux label in fleets" \
   "fleets: {github: {linux: gh}}
 $G
-classes: {a: {linux: github}}" RUNNER_FLEET=github RUNNER_LABEL=vendor-linux
-refuse "refuses RUNNER_FLEET=vendor when the policy has no such fleet" \
+classes: {$K, a: {linux: github}}" RUNNER_FLEET=github RUNNER_LABEL=vendor-linux
+refuse "refuses RUNNER_FLEET=vendor when the policy has no such fleet" "the policy has no fleet vendor" \
   "fleets: {github: {linux: gh}}
 $G
-classes: {a: {linux: github}}" RUNNER_FLEET=vendor
+classes: {$K, a: {linux: github}}" RUNNER_FLEET=vendor
 
 # The step outputs: four lines, each name=<one line of JSON>.
 env -u RUNNER_FLEET -u RUNNER_LABEL -u GITHUB_ACTIONS GITHUB_OUTPUT="$tmp/out" GITHUB_STEP_SUMMARY="$tmp/summary" \
@@ -183,7 +204,9 @@ assert "the job summary has the table" grep -q '| big | linux | vendor | vendor 
 # reusable workflow), on one line. The exceptions name labels on purpose (ADR 0005): the resolver's own
 # job, the spike, and runner-edge.yml's measured jobs, whose labels are the policy's `fleets` (ADR 0065).
 resolved='runs-on:[[:space:]]*\$\{\{[[:space:]]*fromJSON\((needs\.runners\.outputs\.labels|inputs\.runner-labels)\)'
-other="$(grep -nE '^[[:space:]]*runs-on:' "$workflows"/*.yml | grep -vE "$resolved" |
+# grep over every workflow file, .yml and .yaml: GitHub runs both.
+in_workflows() { grep -rnE --include='*.yml' --include='*.yaml' -- "$1" "$workflows"; }
+other="$(in_workflows '^[[:space:]]*runs-on:' | grep -vE "$resolved" |
   grep -vE '/(_runners|spike-runner)\.yml:' |
   grep -vE '/runner-edge\.yml:[0-9]+:[[:space:]]*runs-on:[[:space:]]*\$\{\{[[:space:]]*matrix\.target\.label[[:space:]]*\}\}[[:space:]]*$' || true)"
 assert "every runs-on outside _runners.yml, spike-runner.yml and runner-edge.yml's measured jobs reads the resolver's labels" \
@@ -192,7 +215,7 @@ assert "every runs-on outside _runners.yml, spike-runner.yml and runner-edge.yml
 
 # No workflow names a label of the vendor fleet that ended with its trial (ADR 0184): nothing serves those
 # labels, so a job on one would wait a day with no error.
-gone="$(grep -nE '^[^#]*incredibuild-' "$workflows"/*.yml || true)"
+gone="$(in_workflows '^[^#]*incredibuild-' || true)"
 assert "no workflow asks for an incredibuild-* label" test -z "$gone"
 [ -z "$gone" ] || echo "  a label nothing serves: $gone" >&2
 

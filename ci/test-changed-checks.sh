@@ -296,7 +296,7 @@ done
 for w in "${wiring[@]}"; do
   assert "$w has no continue-on-error" test "$(grep -c 'continue-on-error' "$root/$w")" = 0
 done
-# A vendor runner can write Actions cache entries whatever a workflow says, so no job restores one
+# A vendor's runner could write Actions cache entries whatever a workflow says, so no job restores one
 # (ADR 0044). The runner measurements (spike-runner.yml) keep their own, read only by themselves. The setup
 # actions restore a package cache unless told not to: the one allowed is setup-node with its package cache
 # off and no cache input (Node on Windows, ADR 0120). Owner and repository names match in any case, as GitHub

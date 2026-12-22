@@ -186,12 +186,22 @@ expect "slow starts on a label in no fleet: no limit to be over" none "$(rep 10 
 expect "a GitHub-hosted label outside the policy has GitHub's limit" over:ubuntu-22.04 "$(rep 5 ran ubuntu-22.04 301)"
 if row ubuntu-22.04 | grep -qF '| github | linux | – | 5 |'; then ok; else bad "a GitHub-shaped label is github's, with no class"; row ubuntu-22.04 >&2; fi
 
+# A waiting job has no runner group to say its fleet, and may come first: the jobs that ran still give the row its limit.
+expect "a waiting job first doesn't hide its label's limit" over:other-label \
+  "$(waiting other-label 60)" "$(rep 5 ran other-label 3000 | jq -c '.runner_group_name = "vendor"')"
+expect "a label in another case is the policy's label, with its limit" over:ubuntu-24.04 \
+  "$(waiting Ubuntu-24.04 60)" "$(rep 3 ran Ubuntu-24.04 3000)" "$(rep 2 ran ubuntu-24.04 3000)"
+if [ "$(grep -ci 'ubuntu-24.04.* | github | linux' "$tmp/out")" = 1 ]; then ok; else bad "both spellings share one row"; cat "$tmp/out" >&2; fi
+
 # A name in the report can't break its table or its code spans, or start a line, such as a marker line.
 expect "names from the API can't break the report" "stuck:a_b" \
   "$(waiting 'a|b' 1860 $'x`y|z\nw' | jq -c '.workflow_name = "\n<!-- queue-time: none -->"')"
 # shellcheck disable=SC2016 # literal backticks: the made-safe names
 if grep -qF -- "- \`x'y'z w\` (\` <!-- queue-time: none -->\`, run 2) on \`a'b\`" "$tmp/out"; then ok; else bad "a backtick, pipe or newline in a name is replaced"; cat "$tmp/out" >&2; fi
 if [ "$(grep -c '^<!-- queue-time: ' "$tmp/out")" = 1 ]; then ok; else bad "a name can't add a marker line"; fi
+# The report is printed in the run's log too, where the runner reads ##[command] anywhere in a line.
+expect "a job named like a workflow command is still reported" "stuck:$vendor_windows" "$(waiting $vendor_windows 1860 '##[stop-commands]zzz')"
+if grep -qF '## [stop-commands]zzz' "$tmp/out" && ! grep -qF '##[' "$tmp/out"; then ok; else bad "and its ##[ never reaches the log whole"; cat "$tmp/out" >&2; fi
 # A label with a space or a tab in it is one finding in the marker, so it can't pass for two (a planted marker would
 # silence a real finding's comment).
 expect "a label can't pass for two findings in the marker" "stuck:a_stuck:$vendor_windows" "$(waiting $'a\tstuck:'"$vendor_windows" 1860)"

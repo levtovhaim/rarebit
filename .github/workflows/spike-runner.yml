@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   REDIS_REPO: https://github.com/redis/redis
   REDIS_COMMIT: 1a2574ce1551d3de6e0b4a56756c0fdbc6659e4f # tag 8.10.3
   BASE_IMAGE: busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec # 1.37.0
