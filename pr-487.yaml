@@ -1,10 +1,10 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #487 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: 58421ef1881d0f730b6f749b0594af533f6e81c8
+  sha: bb6a380ce0243383ee49ee021bed622ff12ecc7a
   images:
-    bots: pr-487-58421ef@sha256:6227c6a02827d47866e7df26e292a8a8f92652385ed8816df2a768317d5a0ca9
-    game: pr-487-58421ef@sha256:2a1935af07f19a1365cfd28929605cb948cb050d973a965fbdd0aa5cd64a1ad3
-    ingest: pr-487-58421ef@sha256:62452c0f16a0d0fd9edd92deb6ac7c9d7d5588835bb8d3c229bee936a2787a7c
-    validator: pr-487-58421ef@sha256:35ce3e3e37691bdb188e30599349bf8607acbd3a3bbcf3d1d490b5c133d9074c
-    web: pr-487-58421ef@sha256:d5de06b43f94319f42ddcb21dd833f4b43040679a609be369e82ebcf2a9884cf
+    bots: pr-487-bb6a380@sha256:31d0622b8098717531598caf50bc68e4e10df46493e5373228fc382e4839967e
+    game: pr-487-bb6a380@sha256:4dcf99da78b7d35407ea47fe6d26f6a11542f30be960b400e021dee9e49b9783
+    ingest: pr-487-bb6a380@sha256:eee65dee97d50c4a9f101b1f05f72747c8f06a729c3ea8435af0a431823527c4
+    validator: pr-487-bb6a380@sha256:704b710216e8e11b2e1673bfd286f75cc0db94aecbad74a6e4a17cacf174c70e
+    web: pr-487-bb6a380@sha256:a144afedab53b4c09381e72819f6a3c632cde3ed44985620395e6d70c79afd84
