@@ -73,8 +73,8 @@ jobs:
           E2E_PROJECTS: ${{ inputs.projects }}
           # The browsers' system libraries come from apt on Linux; Windows and macOS need none.
           E2E_BROWSER_DEPS: ${{ inputs.os == 'linux' && '--with-deps' || '' }}
-          # Two Firefoxes starting at once on the Windows runner's 4 cores took all of a 5-second round to
-          # read it and type an answer, so rounds are longer there (docs/runbooks/e2e.md, "Slow machine").
+          # Firefox's first steps on the Windows runner took all of a 5-second round to read it and type an
+          # answer, so rounds are longer there (docs/runbooks/e2e.md, "Slow machine").
           E2E_ROUND_SECONDS: ${{ inputs.os == 'windows' && '8' || '5' }}
         run: bash tests/fake-game/run-e2e.sh
 

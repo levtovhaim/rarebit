@@ -28,7 +28,7 @@
 - **No workflow names an Incredibuild label.** `.github/actionlint.yaml` lists no vendor label, so lint fails on one, and `ci/test-resolve-runners.sh` fails if a workflow names one or if that list and the policy differ.
 - **The queue-time check (ADR 0167) keeps limits for GitHub's fleet only.** It calls a label in no fleet `unknown`, and still reports a job stuck on one.
 - **The measurements stay, on demand.** `runner-edge.yml` loses its weekly run, which compared two fleets. `spike-runner.yml` names only GitHub-hosted labels. `plat bench` still reads the old jobs as Incredibuild's.
-- **The fake game plays 8-second rounds on Windows in CI,** not 5: on GitHub's slower Windows runner, a 5-second round ended before the test had typed its answer in one of the first three runs. No test checks a round's length.
+- **The browser tests get two settings for GitHub's Windows runner:** 8-second rounds in the fake game, not 5, and the browsers' profiles on the job's disk, not the system's. Without them, 2 of the first 6 runs failed while Firefox was starting ([measurements](../benchmarks/moved-checks.md#why-the-browser-tests-stalled-on-githubs-windows-runner)). No test checks a round's length.
 - **The rules a vendor's machine made necessary stay too:** no Actions cache (ADR 0044), and an image pushed only when its sha256 is the one its build job gave (ADR 0120).
 - **The old setup is written down** in [docs/legacy/incredibuild-runners.md](../legacy/incredibuild-runners.md), with its diagrams, its numbers and the steps to add a vendor's fleet again.
 

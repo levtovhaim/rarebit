@@ -9,7 +9,8 @@
 #   E2E_PROJECTS      the suite's projects, separated by spaces (default: chromium firefox webkit)
 #   E2E_ROUND_SECONDS a round's length, 3 to 14 (default 5, the stack's; CI's Windows runner plays 8)
 #   E2E_BROWSER_DEPS  --with-deps to install the browsers' system libraries too (Linux CI; uses sudo)
-#   RUNNER_TEMP       set in CI: the browsers go to the job's own temporary folder, as in `make e2e`
+#   RUNNER_TEMP       set in CI: the browsers go to the job's own temporary folder, as in `make e2e`, and on
+#                     Windows (RUNNER_OS) their profiles too
 #
 # Prints the machine (cores, memory, disk), each phase's seconds and the whole machine's peak memory in use.
 set -euo pipefail
@@ -40,6 +41,14 @@ case "${E2E_BROWSER_DEPS:-}" in
 esac
 if [ -n "${RUNNER_TEMP:-}" ]; then
   export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+  if [ "${RUNNER_OS:-}" = Windows ]; then
+    # The browsers' profiles too: GitHub's Windows runner has %TEMP% on C:, the system's disk, and the job's
+    # folder on D:. A new Firefox writes about 95 MB of profile, and when Windows itself keeps C: busy in the
+    # same seconds, the pages stand still (docs/runbooks/e2e.md, "Slow machine").
+    mkdir -p "$RUNNER_TEMP/tmp"
+    TEMP="$(cygpath -w "$RUNNER_TEMP/tmp")"
+    export TEMP TMP="$TEMP"
+  fi
 fi
 
 tmp="$(mktemp -d)"

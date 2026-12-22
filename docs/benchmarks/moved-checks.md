@@ -37,11 +37,31 @@ The wait at p95:
 2. **On the busy day the wait took part of that back.** `validator` took longer there than it does here. `e2e` was still about a minute quicker in the median, but one job in twenty waited 24 minutes or more. GitHub's Linux and Windows jobs waited 2 s in the median and 9–10 s at p95, over 11 days in December ([ADR 0167](../adr/0167-ci-queue-time-check-per-runner-label.md)).
 3. **A pull request waits longest for the browser tests now.** They were already the longest checks; the difference shows there first.
 4. **`validator`'s speed was partly a shared cache** of Go packages and test results ([lifecycle, finding 8](ci-runner-lifecycle.md#the-machine)). GitHub's runners start with empty caches (ADR 0044).
-5. **GitHub's Windows runner needed longer rounds.** One of its first three `e2e-fake` runs failed: a 5-second round ended while Firefox was still starting up. The fake game plays 8-second rounds there since, and the check has passed ([runbook](../runbooks/e2e.md), "Slow machine"). No Windows run on Incredibuild in these samples failed.
+5. **GitHub's Windows runner needed two changes.** 2 of its first 6 `e2e-fake` runs failed in the first tests after Firefox started. The next section says why. No Windows run on Incredibuild in these samples failed.
+
+## Why the browser tests stalled on GitHub's Windows runner
+
+Both failures looked the same: for some seconds every step of the page took far longer than usual, with the processor nearly idle. Four sets of runs on 2026-12-22 (72 jobs, [rows](data/windows-disk-2026-12-22.csv)) measured the disks and then kept `C:` busy on purpose. "Steps" is the median time a later test spent on typing and clicking.
+
+| `C:` | Temporary files on | Rounds | Failed | Steps |
+|---|---|---|---|---|
+| no added load | `C:` | 8 s | 1 of 9 | 0.6 s |
+| no added load | `D:` | 8 s | 0 of 9 | 0.7 s |
+| some load, uneven | `C:` | 8 s | 0 of 6 | 0.7 s |
+| some load, uneven | `D:` | 8 s | 0 of 6 | 0.5 s |
+| some load, uneven | `D:` | 5 s | 4 of 6 | 0.5 s |
+| overloaded (36–59 requests waiting) | `C:` | 8 s | 4 of 9 | 2.2 s |
+| overloaded | `D:` | 8 s | 3 of 18 | 0.7 s |
+| overloaded, each browser opened once before the suite | `D:` | 8 s | 2 of 9 | 0.7 s |
+
+- **The disk was the limit.** In the one failure with no added load, `C:` had up to 22 requests waiting, against 7 to 14 in the eight runs that passed. Windows' own servicing had started in the same seconds as Firefox.
+- **The browsers' profiles moved to `D:`,** the job's disk. That takes about 95 MB of writes off `C:` while Firefox starts, and later tests no longer notice a busy `C:`. Firefox still loads system files from there, so the first tests can stall when it's overloaded.
+- **8-second rounds are needed too.** With 5 seconds, 4 of 6 runs failed under a load that 8-second rounds passed 12 times out of 12.
+- **Opening the browsers once before the suite** made no clear difference, so it isn't done.
 
 ## Limits
 
 - **The GitHub sample is small,** one afternoon and one pull request. Two of its jobs failed and aren't in the medians: the Windows one above, and an `e2e` whose image build asked for a BusyBox package Alpine had withdrawn.
 - **The tests differ a little between the samples:** the suite was 96 tests on 2026-12-22, and changes merged between the samples.
-- **The Windows runs on GitHub mix 5-second and 8-second rounds.**
+- **The Windows runs on GitHub mix 5-second and 8-second rounds,** and all had their temporary files on `C:`.
 - **These aren't the numbers of 2026-12-03** in [the browser tests' page](e2e-runners.md): the suite has grown about fourfold since.
