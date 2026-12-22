@@ -1,3 +1,3 @@
-# Promoted by CI (ci/promote.sh, ADR 0084): validator-migrate, built from 023172766be47dd8343400b0a877a45ff8090997.
+# Promoted by CI (ci/promote.sh, ADR 0084): validator-migrate, built from 6b3048a6fb6d89eea027952cfb572f92f754a7fb.
 image:
-  tag: main-0231727@sha256:b41a048700a1736a4c7ded7232f1acc6265da1a1445134949d1fefc563bd399c
+  tag: main-6b3048a@sha256:d945c5b1a3648b220a8e7f8acb5d110826eac1af0a5ea5406888da27ff260bf9
