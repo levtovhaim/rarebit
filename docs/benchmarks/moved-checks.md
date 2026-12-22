@@ -59,6 +59,8 @@ Both failures looked the same: for some seconds every step of the page took far 
 - **8-second rounds are needed too.** With 5 seconds, 4 of 6 runs failed under a load that 8-second rounds passed 12 times out of 12.
 - **Opening the browsers once before the suite** made no clear difference, so it isn't done.
 
+**With both settings the whole check then ran 18 times** on that runner, with no added load (run 51091137903). Firefox's tests passed in all 18. One run failed on something else: WebKit's pages stopped drawing during one test ([runbook](../runbooks/e2e.md#what-it-means)).
+
 ## Limits
 
 - **The GitHub sample is small,** one afternoon and one pull request. Two of its jobs failed and aren't in the medians: the Windows one above, and an `e2e` whose image build asked for a BusyBox package Alpine had withdrawn.
