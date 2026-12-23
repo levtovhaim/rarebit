@@ -74,6 +74,7 @@ The registrar is Name.com. The domain uses custom name servers there, which poin
 
    ```bash
    cd ../dns && terragrunt apply     # Plan: 1 to add, 1 to change, 0 to destroy
+   cd ../../../..                    # back to the repo root
    ```
 
    Added: `aws_route53_record.server[0]`, whose address shows as `(sensitive value)`. Changed: `aws_route53_record.caa[0]`. Check, a minute later (up to 15 if the resolver asked between the two applies):
