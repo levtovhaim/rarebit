@@ -526,7 +526,7 @@ refuses "up when the changes don't reach the storage" "don't reach the backup st
 # A backup on a server that's gone: the wait says so, instead of blaming the backup
 waiting() {
   kc() { case "$*" in *"apply -f -"*) cat >/dev/null ;; *"get backups"*"-o jsonpath"*) return 1 ;; *) echo '{"items":[]}' ;; esac; }
-  sleep() { :; }
+  sleep() { SECONDS=$((SECONDS + 100)); }
   backup_now
 }
 refuses "a backup whose server is gone" "lost the connection" in_server waiting
