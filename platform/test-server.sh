@@ -4,7 +4,7 @@
 # the network. Each guard is tried both ways, with what it must refuse and what it must let through.
 #
 # What the sourced functions use looks unused, unset or unreachable to shellcheck, and some texts here are meant literally.
-# shellcheck disable=SC2016,SC2034,SC2088,SC2154,SC2329
+# shellcheck disable=SC2016,SC2034,SC2088,SC2119,SC2120,SC2154,SC2329
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -41,12 +41,16 @@ in_node() {
 passes() {
   local name=$1
   shift
-  if "$@"; then ok; else bad "$name: $(tail -n 3 "$tmp/out" | tr '\n' ' ')"; fi
+  "$@" # on a line of its own: in a condition, bash would turn the functions' set -e off
+  local rc=$?
+  if [ "$rc" = 0 ]; then ok; else bad "$name: $(tail -n 3 "$tmp/out" | tr '\n' ' ')"; fi
 }
 refuses() {
   local name=$1 want=$2
   shift 2
-  if "$@"; then bad "$name: it was let through"
+  "$@"
+  local rc=$?
+  if [ "$rc" = 0 ]; then bad "$name: it was let through"
   elif grep -qF -- "$want" "$tmp/out"; then ok
   else bad "$name: refused, but not with \"$want\": $(tail -n 3 "$tmp/out" | tr '\n' ' ')"; fi
 }
@@ -114,6 +118,44 @@ refuses "use_cluster: another context" "isn't the one install wrote" in_server u
 refuses "use_cluster: a second context" "isn't the one install wrote" in_server use_with '.contexts += [{"name": "prod", "context": {"cluster": "prod", "user": "prod"}}]'
 refuses "use_cluster: another server" "isn't the one install wrote" in_server use_with '.clusters[0].cluster.server = "https://192.0.2.99:6443"'
 refuses "use_cluster: TLS not checked" "isn't the one install wrote" in_server use_with '.clusters[0].cluster.insecure-skip-tls-verify = true'
+# The kubeconfig comes from the server: it may hold certificates and a key, nothing that makes kubectl run a command
+# here, send a file of this machine's, or go through another address
+from_server() { # from_server <yq edit of what the server sends>
+  k3s_yaml | yq "$1" | write_kubeconfig
+}
+passes "the server's kubeconfig as k3s writes it" in_server from_server .
+refuses "a kubeconfig that runs a command here" "nothing was written" in_server from_server '.users[0].user = {"exec": {"apiVersion": "client.authentication.k8s.io/v1", "command": "id"}}'
+refuses "a kubeconfig that adds a command to the key" "nothing was written" in_server from_server '.users[0].user.exec = {"command": "id"}'
+refuses "a kubeconfig that sends a file of this machine's" "nothing was written" in_server from_server '.users[0].user.tokenFile = "/etc/hostname"'
+refuses "a kubeconfig that names a proxy" "nothing was written" in_server from_server '.clusters[0].cluster.proxy-url = "http://192.0.2.99"'
+# --- The server's own key: compared by a person once, before the first login ---------------------------------
+first_contact() { # first_contact <terminal: 0 yes, 1 no> <what's typed> [no answer on port 22]
+  t_terminal=$1 t_silent=${3:-}
+  rm -f "$known_hosts"
+  has_terminal() { return "$t_terminal"; }
+  ssh-keyscan() { [ -n "$t_silent" ] || echo "192.0.2.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g"; }
+  trust_server <<<"$2"
+  [ -s "$known_hosts" ] || die "no key was kept"
+}
+passes "the server's key is kept once it's confirmed" in_server first_contact 0 yes
+if grep -qE 'SHA256:[A-Za-z0-9+/]{43}' "$tmp/out"; then ok; else bad "the server's key wasn't shown: $(cat "$tmp/out")"; fi
+refuses "the server's key isn't confirmed" "nothing was sent" in_server first_contact 0 y
+refuses "the server's key with nobody to ask" "in a terminal" in_server first_contact 1 yes
+refuses "no answer on port 22" "doesn't answer on port 22" in_server first_contact 0 yes silent
+connect_unknown() {
+  rm -f "$known_hosts"
+  ssh() { echo "ssh was called"; }
+  connect
+}
+refuses "a login to a server whose key isn't known" "run bash platform/server.sh install first" in_server connect_unknown
+if grep -q 'ssh was called' "$tmp/out"; then bad "ssh ran before the server's key was known"; else ok; fi
+ssh_line() { # what every ssh call gets
+  ssh_options
+  printf '%s\n' "${ssh_opts[@]}"
+}
+passes "ssh's options" in_server ssh_line
+if grep -qx 'StrictHostKeyChecking=yes' "$tmp/out" && grep -qx 'BatchMode=yes' "$tmp/out" && [ "$(sed -n '1,2p' "$tmp/out" | paste -sd' ')" = "-F none" ]; then ok; else bad "ssh's options: $(paste -sd' ' "$tmp/out")"; fi
+if grep -nE '(^|[^a-z_.-])ssh -' "$here/server.sh" | grep -vE 'ssh -F none|^[0-9]+: *#|ssh -i ' >"$tmp/strays"; then bad "an ssh call without -F none: $(cat "$tmp/strays")"; else ok; fi
 use_open() {
   k3s_yaml | write_kubeconfig
   chmod 644 "$kubeconfig"
@@ -202,6 +244,7 @@ password_no_openssl() {
 }
 refuses "an empty password" "openssl made no password" in_server password_no_openssl
 traced() {
+  has_terminal() { return 0; }
   set -x
   secrets
 }
@@ -248,7 +291,7 @@ refuses "dns: a resolver's failure isn't an empty answer" "no answer" in_server 
 
 # --- up ----------------------------------------------------------------------------------------------------------
 # up with every step after its own checks stubbed. HEAD_IS and REMOTE_IS: the checkout's and origin's commits.
-up_with() {
+stub_git() {
   git() {
     case "$1" in
       ls-remote) printf '%s\trefs/heads/main\n' "${REMOTE_IS:-1111}" ;;
@@ -256,29 +299,75 @@ up_with() {
       status) printf '%s' "${CHANGES:-}" ;;
     esac
   }
+}
+up_with() {
+  stub_git
   connect() { :; }
   use_cluster() { :; }
   check_domain() { echo "domain checked"; }
   has_secret() { [[ " ${SECRETS-rarebit/redis monitoring/grafana-admin} " == *" $1/$2 "* ]]; }
   namespaces() { :; }
-  hm() { echo "hm $*"; }
-  kc() { cat; }
+  hm() { echo "hm $*" >&2; } # its output goes nowhere
+  kc() { if [ "$3" = delete ]; then echo "kc $*"; else cat; fi; }
   wait_synced() { echo "waits: $*"; }
+  on_server() { echo 2026-01-02T03:04:05Z; }
   check_page() { echo "page checked"; }
   certificate() { echo "x|y"; }
   up "$@"
 }
 passes "up waits for every application" in_server up_with
-if grep -qE '^waits: 25 root namespace traefik .*web$' "$tmp/out" && grep -qx 'page checked' "$tmp/out"; then ok; else bad "up waited for: $(grep waits: "$tmp/out")"; fi
+if grep -qE '^waits: 25 2026-01-02T03:04:05Z root namespace traefik .*web$' "$tmp/out" && grep -qx 'page checked' "$tmp/out"; then ok; else bad "up waited for: $(grep waits: "$tmp/out")"; fi
 if grep -qx '    rarebit/env: ovh' "$tmp/out" && grep -qx '    rarebit/revision: "main"' "$tmp/out" && grep -qx '    rarebit/registry: "ghcr.io/levtovhaim"' "$tmp/out"; then ok; else bad "the cluster's settings"; fi
+# Helm's record of a run that was cut off goes first, and no other Secret
+if [ "$(grep -nE '^(kc|hm) ' "$tmp/out" | sed 's/^[0-9]*://' | cut -d' ' -f1-4 | paste -sd,)" = "kc -n argocd delete,hm upgrade --install argocd" ] &&
+  grep -qF "delete secret -l owner=helm,name=argocd,status in (pending-install,pending-upgrade,pending-rollback)" "$tmp/out"; then ok; else bad "Helm's cut-off run: $(grep -E '^(kc|hm) ' "$tmp/out")"; fi
 passes "up --only waits for those" in_server up_with --only namespace,traefik,web
-if grep -qx 'waits: 25 root namespace traefik web' "$tmp/out" && grep -qx 'domain checked' "$tmp/out"; then ok; else bad "up --only waited for: $(grep waits: "$tmp/out")"; fi
+if grep -qx 'waits: 25 2026-01-02T03:04:05Z root namespace traefik web' "$tmp/out" && grep -qx 'domain checked' "$tmp/out"; then ok; else bad "up --only waited for: $(grep waits: "$tmp/out")"; fi
 refuses "up --only with a name that isn't one" "there's no application wbe" in_server up_with --only namespace,wbe
 refuses "up with an unknown argument" "usage:" in_server up_with --force
 HEAD_IS=2222 refuses "up from a checkout that's behind" "git pull" in_server up_with
 CHANGES=" M deploy/argocd/values.yaml" refuses "up from a checkout with changes" "aren't on origin/main" in_server up_with
 SECRETS="" refuses "up without the passwords" "run bash platform/server.sh secrets first" in_server up_with
 RAREBIT_SERVER_REVISION='$(id)' refuses "up with a branch that isn't a name" "isn't a branch name" in_server up_with
+# Argo CD's applications, as "name sync health branch compared-at": waited for until each is done, on this branch, since then
+waits() { # waits <lines of applications> <application...>: wait_synced, with that answer at every look; - no answer
+  t_apps=$1
+  shift
+  sleep() { SECONDS=$((SECONDS + 400)); }
+  kc() {
+    [ "$t_apps" != - ] || return 1
+    awk -v repo="$(yq 'select(.kind == "Application") | .spec.source.repoURL' deploy/argocd/root.yaml)" 'BEGIN {printf "{\"items\":["} NF {
+      printf "%s{\"metadata\":{\"name\":\"%s\"},\"spec\":{\"sources\":[{\"repoURL\":\"https://charts.example.com\",\"targetRevision\":\"1.2.3\"},{\"repoURL\":\"%s\",\"targetRevision\":\"%s\"}]},\"status\":{\"reconciledAt\":\"%s\",\"sync\":{\"status\":\"%s\"},\"health\":{\"status\":\"%s\"}}}", (n++ ? "," : ""), $1, repo, $4, $5, $2, $3
+    } END {printf "]}"}' <<<"$t_apps"
+  }
+  wait_synced 25 2026-01-02T03:04:05Z "$@"
+}
+now=2026-01-02T03:05:00Z
+passes "every application is done" in_server waits "root Synced Healthy main $now"$'\n'"web Synced Healthy main $now"$'\n'"game OutOfSync Missing main $now" root web
+refuses "one isn't healthy" "web=Synced/Progressing" in_server waits "root Synced Healthy main $now"$'\n'"web Synced Progressing main $now" root web
+refuses "one isn't there" "web=not created yet" in_server waits "root Synced Healthy main $now" root web
+refuses "done, but before this run" "web=not compared with git yet" in_server waits "web Synced Healthy main 2026-01-02T03:04:00Z" web
+refuses "done, on another branch" "web=still on another branch" in_server waits "web Synced Healthy feat/x $now" web
+refuses "the connection is lost" "lost the connection" in_server waits - web
+if grep -q 'not Synced' "$tmp/out"; then bad "a lost connection is blamed on the applications"; else ok; fi
+
+# install runs the folder as root on the server: from an up-to-date, unchanged checkout only
+install_from() {
+  stub_git
+  trust_server() { :; }
+  connect() { :; }
+  tar() { echo "sent"; }
+  on_server() { cat; }
+  write_kubeconfig() { cat; }
+  use_cluster() { :; }
+  check_ports() { :; }
+  install
+}
+passes "install from the branch's latest commit" in_server install_from
+if grep -qx sent "$tmp/out"; then ok; else bad "install sent nothing"; fi
+HEAD_IS=2222 refuses "install from a checkout that's behind" "git pull" in_server install_from
+CHANGES=" M platform/server/node.sh" refuses "install from a checkout with changes" "aren't on origin/main" in_server install_from
+if grep -qx sent "$tmp/out"; then bad "install sent a changed checkout"; else ok; fi
 passes "up --no-domain-check leaves the domain and the page alone" in_server up_with --no-domain-check
 if grep -qE 'domain checked|page checked' "$tmp/out"; then bad "up --no-domain-check checked them"; else ok; fi
 
@@ -303,7 +392,8 @@ download() { # download <what arrives> <the pinned checksum>
 }
 passes "fetch installs a file with the pinned checksum" in_node download "$tmp/release" "$sum"
 if [ "$(cat "$tmp/bin/k3s" 2>/dev/null)" = "the binary" ] && [ "$(stat -c %a "$tmp/bin/k3s")" = 755 ]; then ok; else bad "fetch didn't install the file"; fi
-if in_node download "$tmp/release" "$sum"; then bad "fetch says it changed a file that was right"; elif [ -s "$tmp/curls" ]; then bad "fetch downloaded a file that was right"; else ok; fi
+passes "fetch leaves a file that's right" in_node download "$tmp/release" "$sum"
+if [ -s "$tmp/curls" ]; then bad "fetch downloaded a file that was right"; else ok; fi
 printf 'another binary' >"$tmp/tampered"
 printf 'v0' >"$tmp/bin/k3s"
 refuses "fetch: a download with another checksum" "doesn't have the pinned checksum" in_node download "$tmp/tampered" "$sum"
@@ -320,6 +410,71 @@ passes "ufw on: the rules are added" in_node firewall_is "Status: active"
 if [ "$(paste -sd, "$tmp/ufw")" = "allow 80/tcp,allow 443/tcp,allow from 10.42.0.0/16,allow from 10.43.0.0/16" ]; then ok; else bad "ufw's rules: $(paste -sd, "$tmp/ufw")"; fi
 refuses "ufw off" "ufw is off" in_node firewall_is "Status: inactive"
 if [ -s "$tmp/ufw" ]; then bad "rules were added to a ufw that's off"; else ok; fi
+# k3s's files and its start, in a folder of the test's own, with a k3s that is a script. NRESTARTS: how often systemd has
+# started it again, a word per question; STOPPED=1: it isn't running; DOWN=1: its kubelet doesn't answer.
+fake_k3s() {
+  printf '#!/usr/bin/env bash\ncase "$*" in\n  --version) echo "k3s version %s (0)" ;;\n  "kubectl get --raw "*) [ -z "$DOWN" ] && printf ok ;;\n  "secrets-encrypt status") echo "Encryption Status: Enabled" ;;\nesac\n' "$1"
+}
+mkdir -p "$tmp/node/var/lib/rancher/k3s/server/db"
+on_node() { # on_node <k3s version> <function...>: those functions, on that folder
+  root="$tmp/node" k3s_version=$1
+  shift
+  fake_k3s "$k3s_version" >"$tmp/release-k3s"
+  echo images >"$tmp/release-images"
+  k3s_sha256="$(sha256sum "$tmp/release-k3s" | cut -d' ' -f1)" images_sha256="$(sha256sum "$tmp/release-images" | cut -d' ' -f1)"
+  curl() {
+    while [ "$1" != -o ]; do shift; done
+    case "$3" in *images*) cp "$tmp/release-images" "$2" ;; *) cp "$tmp/release-k3s" "$2" ;; esac
+  }
+  install() { mkdir -p "$(dirname "${@: -1}")" && cp "${@: -2:1}" "${@: -1}"; }
+  sysctl() { :; }
+  sleep() { SECONDS=$((SECONDS + 100)); }
+  timeout() { shift && "$@"; }
+  read -ra t_restarts <<<"${NRESTARTS:-0 0}"
+  printf '%s\n' "${t_restarts[@]}" >"$tmp/nrestarts"
+  : >"$tmp/systemctl"
+  systemctl() {
+    echo "$*" >>"$tmp/systemctl"
+    case "$1" in
+      is-active) [ -z "${STOPPED:-}" ] ;;
+      show) head -n 1 "$tmp/nrestarts" && sed -i 1d "$tmp/nrestarts" ;;
+    esac
+  }
+  local step
+  for step in "$@"; do "$step"; done
+}
+restarted() { grep -qx 'restart k3s.service' "$tmp/systemctl"; }
+old=v1.37.3+k3s1 new=v1.38.0+k3s1
+passes "k3s on a new server" in_node on_node "$old" k3s_files k3s_runs
+if restarted && [ ! -e "$tmp/node/etc/rarebit/k3s-restart-due" ] && [ ! -e "$tmp/node/var/lib/rancher/k3s/before-upgrade" ] &&
+  [ -x "$tmp/node/usr/local/bin/k3s" ] && cmp -s "$here/server/k3s-config.yaml" "$tmp/node/etc/rancher/k3s/config.yaml"; then ok; else bad "k3s on a new server: $(paste -sd, "$tmp/systemctl")"; fi
+passes "k3s, with nothing to change" in_node on_node "$old" k3s_files k3s_runs
+if restarted; then bad "k3s was restarted with nothing to change"; else ok; fi
+STOPPED=1 passes "k3s, stopped" in_node on_node "$old" k3s_files k3s_runs
+if grep -qx 'start k3s.service' "$tmp/systemctl"; then ok; else bad "a stopped k3s wasn't started"; fi
+# A run cut between a file and the restart, and then, worse, at the line that says the file was written
+echo "# old" >>"$tmp/node/etc/rancher/k3s/config.yaml"
+passes "a run cut before the restart" in_node on_node "$old" k3s_files
+passes "the run after it" in_node on_node "$old" k3s_files k3s_runs
+if restarted; then ok; else bad "a run cut before the restart loses it"; fi
+echo "# old" >>"$tmp/node/etc/rancher/k3s/config.yaml"
+cut_run() {
+  say() { exit 141; } # what a closed pipe does
+  on_node "$old" k3s_files
+}
+if in_node cut_run; then bad "the cut run wasn't cut"; else ok; fi
+passes "the run after a cut in the middle" in_node on_node "$old" k3s_files k3s_runs
+if restarted; then ok; else bad "a run cut in the middle loses the restart"; fi
+NRESTARTS="0 2" refuses "a k3s that starts and stops again" "starts and stops again" in_node on_node "$new" k3s_files k3s_runs
+if [ -e "$tmp/node/etc/rarebit/k3s-restart-due" ]; then ok; else bad "a failed start is forgotten"; fi
+if [ "$(cat "$tmp/node/var/lib/rancher/k3s/before-upgrade/version")" = "$old" ] && [ -d "$tmp/node/var/lib/rancher/k3s/before-upgrade/server" ] &&
+  [ "$("$tmp/node/var/lib/rancher/k3s/before-upgrade/k3s" --version)" = "k3s version $old (0)" ]; then ok; else bad "an upgrade keeps no way back"; fi
+if [ "$(grep -nE '^(stop|restart) k3s' "$tmp/systemctl" | cut -d: -f2 | paste -sd,)" = "stop k3s.service,restart k3s.service" ]; then ok; else bad "an upgrade's order: $(paste -sd, "$tmp/systemctl")"; fi
+export DOWN=1
+refuses "a kubelet that doesn't answer" "isn't Ready" in_node on_node "$new" k3s_files k3s_runs
+export DOWN=
+passes "the upgrade, run again" in_node on_node "$new" k3s_files k3s_runs
+if [ "$(cat "$tmp/node/var/lib/rancher/k3s/before-upgrade/version")" = "$old" ] && [ ! -e "$tmp/node/etc/rarebit/k3s-restart-due" ]; then ok; else bad "the upgrade, run again, lost the way back"; fi
 # The pinned files: a checksum is 64 hex digits, and the port rules are what ADR 0187 says
 if grep -qE '^k3s_sha256=[0-9a-f]{64}$' "$here/server/node.sh" && grep -qE '^images_sha256=[0-9a-f]{64}$' "$here/server/node.sh"; then ok; else bad "node.sh pins both downloads by sha256"; fi
 

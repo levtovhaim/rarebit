@@ -40,8 +40,11 @@ certificatesResolvers:
   letsencrypt:
     acme:
       storage: /data/acme.json
-      # true, not {}: the chart leaves an empty setting out, and Traefik would then never ask
-      tlsChallenge: true
+      # The delay: Traefik asks as soon as it starts, some seconds before its pod is ready and gets connections, and
+      # a check that finds the port closed counts against a limit of 5 an hour. (An empty {} here would be left out by
+      # the chart, and Traefik would never ask.)
+      tlsChallenge:
+        delay: 15s
 # The certificate and the account's key stay on a volume, through every restart: Let's Encrypt issues the same name
 # five times a week at most. Argo CD never deletes it.
 persistence:
@@ -49,10 +52,17 @@ persistence:
   storageClass: local-path
   annotations:
     argocd.argoproj.io/sync-options: Delete=false,Prune=false
-# One pod at a time writes that file, so an update stops the old pod first: a few seconds without the page, and the
-# players' browsers reconnect.
+# An update starts the new pod before it stops the old one, so an image that can't be pulled or a setting that doesn't
+# load leaves the old one serving. For that minute two pods share the volume, which one node allows.
 updateStrategy:
-  type: Recreate
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+# Room before the kubelet counts it among the pods to stop first when memory is short
+resources:
+  requests:
+    memory: 128Mi
 providers:
   kubernetesIngress:
     # No previews here, so no Service that names a host outside the cluster

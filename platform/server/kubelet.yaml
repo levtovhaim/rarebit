@@ -16,6 +16,9 @@ evictionHard:
   nodefs.available: 10%
   nodefs.inodesFree: 5%
   imagefs.available: 10%
+# No shutdownGracePeriod: after a reboot the same pods start again as they are. With it, the kubelet would end each pod
+# as Failed at shutdown, and the way back would hang on every controller making a new one, the database's operator
+# too. Without it, systemd still sends each container's processes a SIGTERM and waits 90 seconds.
 # The disk also holds the database and the logs: old images go early, and a pod's log is 30 MB at most
 imageGCHighThresholdPercent: 70
 imageGCLowThresholdPercent: 55

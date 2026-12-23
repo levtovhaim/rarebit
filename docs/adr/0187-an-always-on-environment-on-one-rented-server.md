@@ -18,20 +18,22 @@
 **A new environment, `ovh`, on a one-node k3s cluster that `platform/server.sh` sets up from a person's machine.** Argo CD deploys the rest from git, as everywhere.
 
 - **k3s v1.37.3+k3s1, one node, its own datastore (SQLite).** Kubernetes 1.37 is prod's minor and kind's; `make deploy` fails when they differ.
+  - Before an upgrade, the old binary and the database are copied aside with k3s stopped: a k3s database only moves forward.
   - `platform/server/node.sh` downloads the binary and the archive of k3s's own images from the release, and checks each against a sha256 in the repo. No install script is piped into a shell, and no system image comes from Docker Hub.
   - Off: the bundled Traefik (ours is in git), the service load balancer and the Helm controller. On: encryption of Secrets in the datastore.
   - 1.3 GiB of memory is kept from the pods for k3s and Ubuntu, and the kubelet evicts pods at 200 MiB free, before the kernel picks a victim. **No swap:** it would hide a shortage as slowness in a game with a timer, and every workload has a memory limit already.
 - **Nothing but SSH, HTTP and HTTPS answers from the internet, by three layers:**
-  1. **the fence**, an nftables table (`platform/server/edge.nft`) that sees each new connection before any address is rewritten, and drops all but TCP 22, 80 and 443. It loads before the network is up, and k3s requires its unit, so k3s never runs without it;
+  1. **the fence**, an nftables table (`platform/server/edge.nft`) that sees each new connection before any address is rewritten, and drops all but TCP 22, 80 and 443 to the server's own addresses. It loads before the network is up, and k3s loads it again at each start: if it doesn't load, k3s doesn't start, and tries again every 5 seconds;
   2. **k3s asks for nothing else:** no service load balancer, and NodePorts only from 80 to 443. `make deploy` fails when anything but Traefik asks for a port of the node;
   3. **`ufw`** stays on, with k3s's documented rules for the pods and the Services.
 
   `server.sh install` ends by trying the closed ports from outside.
-- **The Kubernetes API is reached through SSH.** The script opens a tunnel, uses its own kubeconfig file (mode 600, outside the repo), and refuses one that names another context, another server or no CA.
+- **The Kubernetes API is reached through SSH.** The script opens a tunnel and uses its own kubeconfig file (mode 600, outside the repo). It refuses one that names another context or another server, or that holds anything but certificates and a key: the file comes from the server, and a kubeconfig can also name a command to run. A person compares the server's own SSH key once, before the first login.
 - **Inside the cluster the API server has a private address**, 10.44.0.1 on the loopback interface. By default pods reach it at the node's address, which is public here, and the NetworkPolicies of Argo CD and Postgres allow it at private addresses only (ADRs 0160, 0174). The policies stay as they are.
 - **Traefik is the way in, on NodePorts 80 and 443** (`deploy/platform/traefik/values-ovh.yaml`):
   - `externalTrafficPolicy: Local`, so the sender's address arrives unchanged, and no trusted forwarded headers, so a player can't write their own;
-  - Let's Encrypt's certificate for `tiktakot.app` and no other name, by the TLS-ALPN challenge on 443, kept on a volume that Argo CD never deletes;
+  - Let's Encrypt's certificate for `tiktakot.app` and no other name, by the TLS-ALPN challenge on 443, kept on a volume that Argo CD never deletes. It waits 15 seconds before it lets Let's Encrypt look, since its pod gets no connection before it's ready;
+  - an update starts the new pod before it stops the old one, so an image that can't be pulled leaves the old one serving. One node lets two pods share the volume;
   - TLS 1.2 and up, HTTP that only redirects, and HSTS for one day, as the ALB sends it, set once on the entry points and not on each Ingress.
 - **The chart's Ingress carries the ALB's annotations for class `alb` only.** Traefik's Ingresses, kind's included, have none. Traefik tries the longest path first, so `/socket.io` needs no order.
 - **No sticky cookie.** It kept a page and its files on one version during a rollout. The page now reloads itself when it meets two (ADR 0147), as kind has always run, and without the cookie the site sets none.
@@ -59,9 +61,12 @@
 - **Bad / risks:**
   - **one machine:** a reboot, a k3s upgrade gone wrong or a dead disk is an outage. A second replica protects against a bad pod, not against the node;
   - **the server is ours to patch:** Ubuntu's security updates are automatic, a kernel's needs a reboot (the runbook), and k3s is upgraded by hand;
-  - an update of Traefik closes every connection for some seconds: one pod at a time may write the certificate's file. Players reconnect;
+  - an update of Traefik ends the connections of the pod it replaces, and the players' browsers reconnect; for that minute two pods could both write the certificate's file, and at worst one renewal is asked for twice;
+  - at a reboot the pods get a SIGTERM and 90 seconds from systemd, but no drain of their own: the kubelet's graceful shutdown would leave each of them Failed, and the way back would depend on every controller making a new one;
   - Let's Encrypt has limits (5 failures an hour, 5 certificates a week for one name), and Traefik doesn't soon ask again after a refusal, so `up` checks the domain's records before Traefik starts;
   - someone with the SSH key and `sudo` has the whole cluster;
+  - **Traefik can read every Secret in `rarebit`** (ADR 0166 accepted that for kind; here Traefik faces the internet). Code running in its pod would get Redis's password, the backup storage's key and the database owner's login. So the backup key must not be able to destroy backups: ADR 0188 sets that. Routes in a file, with no access to the Kubernetes API, would close it, at the price of a second way to write a route;
+  - the Secrets' encryption key is on the same disk as the database: it protects a copied file, not a copied disk;
   - IPv4 only: the domain must have no AAAA record.
 - **Follow-ups:** the rest of the services, their data and its backups, the metrics and the alerts on this environment are the next change (ADR 0188). Until it's in, the services that need them show as failing there.
 

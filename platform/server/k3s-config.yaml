@@ -7,7 +7,8 @@ disable:
   - traefik
   - servicelb
 disable-helm-controller: true
-# Secrets are encrypted in the database file, so a copy of it, or of the disk image without the key, doesn't hold them
+# Secrets are encrypted in the database file, so a copy of that file alone doesn't show them. The key is on the same
+# disk: whoever has the whole disk, or the provider's image of it, has both.
 secrets-encryption: true
 secrets-encryption-provider: secretbox
 # The address of the Kubernetes API inside the cluster: a private one, on the loopback interface (k3s.service). By

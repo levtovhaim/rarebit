@@ -17,7 +17,9 @@ table inet rarebit_edge {
     # The host itself, and the pods (k3s's bridge). Any other interface, a new one included, is the outside.
     iifname { "lo", "cni0" } accept
     ct state established,related accept
-    tcp dport { 22, 80, 443 } accept
+    # At an address of the server's own: a neighbour on the provider's network could otherwise send to a Service's
+    # or a pod's address on one of these ports, and the kernel would forward it
+    fib daddr . iif type local tcp dport { 22, 80, 443 } accept
     # The addresses the provider gives the server: DHCP and DHCPv6 answers
     udp sport 67 udp dport 68 accept
     udp sport 547 udp dport 546 accept

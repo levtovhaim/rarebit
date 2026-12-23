@@ -15,10 +15,10 @@ One rented server runs k3s, a one-node Kubernetes. Argo CD on it deploys [`deplo
 |---|---|
 | `bash platform/server.sh install` | The fence, `ufw`'s rules and k3s; also the k3s upgrade |
 | `bash platform/server.sh secrets` | Asks for the alerts' addresses and the backup storage's key, and makes Redis's and Grafana's passwords once |
-| `bash platform/server.sh up` | Argo CD, the cluster's settings, the root application; then waits for all of it and checks the page |
+| `bash platform/server.sh up` | Argo CD, the cluster's settings, the root application; then waits for all of it and checks the page. `--only namespace,traefik,web` waits for those three only |
 | `bash platform/server.sh status` | Read-only: the machine, the applications, the pods that aren't ready, memory, the certificate, the last backup |
 
-The first three change the server: a person runs them (CLAUDE.md, rule 2). Each can run again.
+The first three change the server: a person runs them (CLAUDE.md, rule 2). Each can run again, also after it was cut off at any point: a lost connection, Ctrl-C, a power cut.
 
 **What answers from the internet:** TCP 22, 80 and 443. The Kubernetes API doesn't, so `kubectl` goes through SSH. For a look around, on the server itself:
 
@@ -69,7 +69,7 @@ Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw
    bash platform/server.sh install
    ```
 
-   About 5 minutes. The first connection prints the server's own key: compare it with `sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server's console. It ends with `closed from here: 6443 …`.
+   About 5 minutes. The first time, it shows the server's own key and waits: run `sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server's console (the provider's panel), and type `yes` only if the two are the same. It ends with `closed from here, over IPv4: 6443 …`.
 
 4. ```bash
    bash platform/server.sh secrets
@@ -80,10 +80,10 @@ Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw
 5. The domain's records, at whoever serves its DNS: one A record with the server's address, no AAAA record, and a CAA record that allows `letsencrypt.org` (or none).
 
 6. ```bash
-   bash platform/server.sh up
+   bash platform/server.sh up --only namespace,traefik,web
    ```
 
-   10 to 20 minutes the first time. It stops before Argo CD if the domain doesn't point here yet. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
+   Until the rest of the environment is in git (ADR 0188), only these three can become healthy; after that, without `--only`. 10 to 20 minutes the first time. It stops before Argo CD if the domain doesn't point here yet. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
 
 ## Rebuild from an empty server
 
@@ -98,7 +98,7 @@ For a server that's lost, broken into, or that you no longer trust:
 
 3. **Install**, above, from step 3.
 
-New passwords for Redis and Grafana are fine: nothing outside the cluster knows the old ones. If the old server was broken into, make a new Slack webhook and a new backup key too, and delete the old ones where they were made. The certificate is issued anew; Let's Encrypt allows that 5 times a week.
+New passwords for Redis and Grafana are fine: nothing outside the cluster knows the old ones. If the old server was broken into, reinstall it (step 1) before you run any of the script's commands against it, compare the new server's key as **Install** says, then make a new Slack webhook and a new backup key, and delete the old ones where they were made. The certificate is issued anew; Let's Encrypt allows that 5 times a week.
 
 ## Diagnose (first 5 minutes)
 
@@ -144,7 +144,20 @@ The fence, k3s and every pod come back by themselves. The page is away until Tra
    bash platform/server.sh install
    ```
 
-The pods keep running while k3s restarts. **Going back isn't supported:** the datastore only moves forward. If the new version doesn't start, the way back is **Rebuild**.
+The pods keep running while k3s stops, is copied and starts again; for that minute or two there's no Kubernetes API.
+
+**If the new version doesn't start,** go back to the copy `install` made of the old one: its binary, its database and its keys. What changed in the cluster since then is lost, and Argo CD makes it again from git. On the server:
+
+```bash
+sudo cat /var/lib/rancher/k3s/before-upgrade/version
+sudo systemctl stop k3s
+sudo mv /var/lib/rancher/k3s/server /var/lib/rancher/k3s/server-failed
+sudo cp -a /var/lib/rancher/k3s/before-upgrade/server /var/lib/rancher/k3s/server
+sudo cp -a /var/lib/rancher/k3s/before-upgrade/k3s /usr/local/bin/k3s
+sudo systemctl start k3s
+```
+
+Then revert the pull request, so the next `install` doesn't upgrade again, and delete `server-failed` once all is well.
 
 ### Lost access
 
@@ -154,16 +167,23 @@ The pods keep running while k3s restarts. **Going back isn't supported:** the da
 - **The panel's rescue mode** boots another system with this one's disk attached, to copy files off it.
 - **The key itself is lost:** the console, or rescue mode, to add a new one to the user's `~/.ssh/authorized_keys`.
 
+### A key leaked
+
+Someone else may have the SSH key, or `server.kubeconfig`:
+
+1. **The SSH key:** make a new one, add it to the user's `~/.ssh/authorized_keys` on the server, check that it logs in, then delete the old line. Point `RAREBIT_SERVER_KEY` at the new one.
+2. **The kubeconfig** is an administrator's certificate, good for about a year, and Kubernetes can't revoke one. It's of use only through SSH, or from a pod. If the SSH key leaked with it, someone could have used both: **Rebuild**.
+
 ### The fence
 
-If `install` ends with `open to the internet, and must not be: …`, something listens there that the fence lets through. On the server:
+If `install` ends with `open to the internet, and must not be: …`, or `status` says `fence: NOT LOADED`, the table is missing or was changed (`nft flush ruleset` empties it, and so does starting `nftables.service`). `bash platform/server.sh install` loads it again. What's there now, on the server:
 
 ```bash
 sudo nft list table inet rarebit_edge
 systemctl status rarebit-edge
 ```
 
-The counter on the last line is how many connections it has dropped. `ufw`'s log has `[UFW BLOCK]` lines for forwarded packets too: Kubernetes' own rules let those through after `ufw` logged them.
+The counter on the last line is how many connections it has dropped, over IPv4 and IPv6. `ufw`'s log has `[UFW BLOCK]` lines for forwarded packets too: Kubernetes' own rules let those through after `ufw` logged them.
 
 ### The disk is full
 
@@ -177,7 +197,16 @@ sudo k3s kubectl get pvc -A
 
 - **Images:** `sudo k3s crictl rmi --prune` deletes those no container uses.
 - **Logs:** `sudo journalctl --vacuum-size=200M`.
+- **`before-upgrade`**, next to them, is the copy from the last k3s upgrade: `sudo rm -r /var/lib/rancher/k3s/before-upgrade` once the new version has run for a while.
 - **`storage`** is the volumes: the database, the metrics, the certificate. Never delete there by hand.
+
+### Argo CD gave up
+
+| You see | Why | Do |
+|---|---|---|
+| `up` ends with `lost the connection to the server` | The SSH tunnel is gone: this machine slept, or its network did | Run `up` again. Argo CD goes on by itself meanwhile |
+| `validator-migrate` Degraded, its Job `Failed` | The Job ran before its database was there, or its 6 tries failed (`sudo k3s kubectl -n rarebit logs job/<name>`). Its name is a hash of its template, so nothing makes a new one | Fix the cause, then delete the Job (this changes the cluster, so a person runs it): `sudo k3s kubectl -n rarebit delete job -l app.kubernetes.io/name=validator-migrate`. Argo CD makes a new one |
+| An application `OutOfSync`, its last sync `Failed`, and no new attempt | It used up its retries (about 20 minutes), and Argo CD doesn't try the same commit again by itself; `up` again doesn't either | Merge the fix, or start a sync in Argo CD's UI |
 
 ### The certificate isn't issued
 

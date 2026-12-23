@@ -4,7 +4,8 @@ Description=Only ports 22, 80 and 443 from the internet (ADR 0187)
 DefaultDependencies=no
 Wants=network-pre.target
 Before=network-pre.target shutdown.target
-After=local-fs.target
+# nftables.service, if someone turns it on, starts by emptying every table
+After=local-fs.target nftables.service
 Conflicts=shutdown.target
 
 [Service]

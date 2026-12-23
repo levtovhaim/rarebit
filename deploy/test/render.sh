@@ -1110,11 +1110,11 @@ if [ -s "$server_traefik" ]; then
     [ \"\$(grep -ic 'tls.domains' <<<\"\$targs\")\" = 1 ] && ! grep -qi 'caServer' <<<\"\$targs\"" _ "$targs"
   # In the arguments, not the values: the chart leaves out a setting that is empty, and a resolver without a challenge
   # never asks for a certificate
-  assert "ovh/traefik: Let's Encrypt checks the domain over 443 (the TLS-ALPN challenge), and no other way" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--certificatesresolvers.letsencrypt.acme.tlschallenge=true' &&
+  assert "ovh/traefik: Let's Encrypt checks the domain over 443 (the TLS-ALPN challenge), and no other way" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--certificatesresolvers.letsencrypt.acme.tlschallenge.delay=15s' &&
     ! grep -qiE 'acme[.](httpchallenge|dnschallenge)' <<<\"\$targs\"" _ "$targs"
-  assert "ovh/traefik: the certificate is on a volume Argo CD never deletes, written by one pod at a time" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--certificatesresolvers.letsencrypt.acme.storage=/data/acme.json' &&
+  assert "ovh/traefik: the certificate is on a volume Argo CD never deletes, and an update keeps the old pod until the new one is ready" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--certificatesresolvers.letsencrypt.acme.storage=/data/acme.json' &&
     yq e -N 'select(.kind == \"PersistentVolumeClaim\") | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]' '$server_traefik' | grep -qx 'Delete=false,Prune=false' &&
-    [ \"\$(yq e -N 'select(.kind == \"Deployment\") | .spec | .strategy.type + \" \" + (.replicas | tostring) + \" \" + ([.template.spec.volumes[] | select(has(\"persistentVolumeClaim\")) | .persistentVolumeClaim.claimName] | join(\",\"))' '$server_traefik')\" = 'Recreate 1 traefik' ]" _ "$targs"
+    [ \"\$(yq e -N 'select(.kind == \"Deployment\") | .spec | .strategy.type + \" \" + (.strategy.rollingUpdate.maxUnavailable | tostring) + \" \" + (.replicas | tostring) + \" \" + ([.template.spec.volumes[] | select(has(\"persistentVolumeClaim\")) | .persistentVolumeClaim.claimName] | join(\",\"))' '$server_traefik')\" = 'RollingUpdate 0 1 traefik' ]" _ "$targs"
   # HSTS as the ALB sends it (the chart's Ingress), and TLS 1.2 and up: its file provider's rules, and the entry point
   # that uses them. A middleware the entry point names and the file doesn't define closes every route.
   rules="$(yq e -N 'select(.kind == "ConfigMap" and .metadata.name == "traefik-file-provider") | .data["config.yml"]' "$server_traefik")"
@@ -1125,14 +1125,16 @@ if [ -s "$server_traefik" ]; then
   # the fence lets in what Traefik opens, and SSH.
   assert "platform/server/k3s-config.yaml: NodePorts 80-443, no bundled Traefik and no service load balancer" \
     yq -e '."service-node-port-range" == "80-443" and ((.disable | sort | join(",")) == "servicelb,traefik")' "$server/k3s-config.yaml"
-  assert "platform/server/edge.nft: the fence lets in TCP 22, 80 and 443, and no other port" \
-    test "$(grep -E '^[[:space:]]*tcp dport' "$server/edge.nft" | tr -s ' ')" = " tcp dport { 22, 80, 443 } accept"
+  # Every rule of it, in order: one more accept, or no drop at the end, and it's no fence
+  assert "platform/server/edge.nft: the fence lets in TCP 22, 80 and 443, and drops every other new connection" \
+    test "$(sed -n '/chain prerouting/,/^  }/p' "$server/edge.nft" | grep -vE '^ *(#|chain|})' | sed 's/^ *//' | paste -sd'|')" = \
+    'type filter hook prerouting priority mangle; policy accept;|iifname { "lo", "cni0" } accept|ct state established,related accept|fib daddr . iif type local tcp dport { 22, 80, 443 } accept|udp sport 67 udp dport 68 accept|udp sport 547 udp dport 546 accept|meta l4proto { tcp, udp, sctp } counter drop'
   # Any other Service that asks for a port of the node's gets one from that range, past ufw, and the fence is all
   # that stops it: none may ask.
   asks=""
   for f in "$tmp"/addon_ovh_*.yaml "$tmp"/folder_ovh_*.yaml "$tmp"/ovh_*.yaml; do
     [ -e "$f" ] && [ "$f" != "$server_traefik" ] || continue
-    if ! found="$(yq ea -N -o=json -I=0 'select(. != null)' "$f" | jq -r 'select(if .kind == "Service" then .spec.type == "NodePort" or .spec.type == "LoadBalancer"
+    if ! found="$(yq ea -N -o=json -I=0 'select(. != null)' "$f" | jq -r 'select(if .kind == "Service" then .spec.type == "NodePort" or .spec.type == "LoadBalancer" or ((.spec.externalIPs // []) | length > 0)
         else [.spec.template.spec?, .spec.jobTemplate.spec.template.spec? | values] | any(.hostNetwork == true or any((.containers + (.initContainers // []))[].ports[]?; has("hostPort"))) end)
       | .kind + "/" + .metadata.name')"; then found="unreadable: ${f##*/}"; fi
     asks+="${found:+$found }"

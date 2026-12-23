@@ -25,13 +25,15 @@ env_name=ovh
 ctx=rarebit-server
 domain=tiktakot.app
 registry=ghcr.io/levtovhaim
+revision="${RAREBIT_SERVER_REVISION:-main}" # the branch this server runs
 local_port=16443 # this machine's end of the tunnel to the API server
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/rarebit"
 kubeconfig="$config_dir/server.kubeconfig"
 argocd_chart=deploy/argocd/chart.yaml
 # Ports that must not answer from the internet: the API server, the kubelet, kube-proxy's health, k3s's own API port,
-# etcd, Kubernetes' usual NodePorts, and what the add-ons serve inside the cluster
-closed_ports=(6443 6444 10250 10256 2379 30080 30443 8080 9090 9100)
+# etcd, Kubernetes' usual NodePorts, some of this server's own NodePort range (80-443), and what the add-ons serve
+# inside the cluster
+closed_ports=(6443 6444 10250 10256 2379 30080 30443 81 111 442 8080 9090 9100)
 
 die() {
   printf 'server: %s\n' "$*" >&2
@@ -81,17 +83,31 @@ is_ipv4() {
 }
 
 # --- The connection -------------------------------------------------------------------------------------
-# One SSH connection for the whole run, closed at its end. The server's own key is remembered at the first connection,
-# in a file of this script's, and a different one is refused after that: ssh stops, and says so.
+# One SSH connection for the whole run, closed at its end. Only a server whose own key is in this script's file gets
+# one: install asks a person to compare the key once, before the first login, and ssh refuses any other after that.
+known_hosts="$config_dir/server.known_hosts"
+has_terminal() { [ -t 0 ]; }
+trust_server() {
+  local new="$known_hosts.new" reply=""
+  [ ! -s "$known_hosts" ] || return 0
+  has_terminal || die "this machine doesn't know the server's own key yet: run install in a terminal, which asks about it"
+  if ! ssh-keyscan -T 15 -t ed25519 "$RAREBIT_SERVER_IP" >"$new" 2>/dev/null || [ ! -s "$new" ]; then
+    rm -f "$new"
+    die "the server doesn't answer on port 22 (docs/runbooks/server.md, lost access)"
+  fi
+  printf '  The server shows this key:\n    %s\n  On its console, sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub must print the same one.\n  The same? Type yes: ' \
+    "$(ssh-keygen -lf "$new" | awk '{print $2}')" >&2
+  read -r reply || true
+  if [ "$reply" != yes ]; then
+    rm -f "$new"
+    die "not confirmed: nothing was sent to the server"
+  fi
+  mv -f "$new" "$known_hosts"
+}
 work=""
 connect() {
+  [ -s "$known_hosts" ] || die "this machine doesn't know the server's own key yet: run bash platform/server.sh install first"
   work="$(mktemp -d)"
-  if [ ! -s "$config_dir/server.known_hosts" ]; then
-    echo "  first connection from here: compare this with the server's own key (sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)"
-    ssh_options
-    ssh "${ssh_opts[@]}" "$RAREBIT_SERVER_USER@$RAREBIT_SERVER_IP" true || die "couldn't log in to the server (docs/runbooks/server.md, lost access)"
-    ssh-keygen -lf "$config_dir/server.known_hosts" | awk '{print "  " $2 " " $NF}'
-  fi
   ssh_options -o ControlMaster=yes -o ControlPersist=no -o ExitOnForwardFailure=yes
   ssh "${ssh_opts[@]}" -f -N -L "127.0.0.1:$local_port:127.0.0.1:6443" "$RAREBIT_SERVER_USER@$RAREBIT_SERVER_IP" ||
     die "couldn't log in to the server, or port $local_port is taken here (docs/runbooks/server.md, lost access)"
@@ -99,9 +115,10 @@ connect() {
 }
 ssh_opts=()
 ssh_options() {
-  ssh_opts=(-i "$RAREBIT_SERVER_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15
-    -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o StrictHostKeyChecking=accept-new -o HashKnownHosts=yes
-    -o UserKnownHostsFile="$config_dir/server.known_hosts" -o ControlPath="$work/ssh" "$@")
+  # -F none: nothing from ~/.ssh/config, such as a forwarded agent
+  ssh_opts=(-F none -i "$RAREBIT_SERVER_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o StrictHostKeyChecking=yes
+    -o UserKnownHostsFile="$known_hosts" -o GlobalKnownHostsFile=/dev/null -o ControlPath="$work/ssh" "$@")
 }
 # on_server <command line>: runs it there, over the open connection. Its input is this command's.
 # shellcheck disable=SC2029 # the line is the caller's, written for the server
@@ -109,7 +126,7 @@ on_server() { ssh "${ssh_opts[@]}" "$RAREBIT_SERVER_USER@$RAREBIT_SERVER_IP" "$@
 
 disconnect() {
   [ -n "$work" ] || return 0
-  [ ! -S "$work/ssh" ] || ssh -o ControlPath="$work/ssh" -O exit "$RAREBIT_SERVER_USER@$RAREBIT_SERVER_IP" 2>/dev/null || true
+  [ ! -S "$work/ssh" ] || ssh -F none -o ControlPath="$work/ssh" -O exit "$RAREBIT_SERVER_USER@$RAREBIT_SERVER_IP" 2>/dev/null || true
   rm -rf "$work"
 }
 on_exit() {
@@ -132,11 +149,14 @@ write_kubeconfig() {
   is_ours "$new" || { rm -f "$new"; die "the server's kubeconfig doesn't look like k3s's: nothing was written"; }
   mv -f "$new" "$kubeconfig"
 }
-# is_ours <kubeconfig>: one cluster, one user and one context, this script's, through this script's tunnel
+# is_ours <kubeconfig>: one cluster, one user and one context, this script's, through this script's tunnel, and nothing
+# in them but certificates and keys: a kubeconfig can also name a command to run or a file of this machine's to send
+# (exec, tokenFile, proxy-url), and this one comes from the server.
 is_ours() {
   CTX="$ctx" SERVER="https://127.0.0.1:$local_port" yq -e '(.clusters | length) == 1 and (.contexts | length) == 1 and (.users | length) == 1 and
     .contexts[0].name == strenv(CTX) and .current-context == strenv(CTX) and .clusters[0].cluster.server == strenv(SERVER) and
-    (.clusters[0].cluster | has("certificate-authority-data")) and (.clusters[0].cluster | has("insecure-skip-tls-verify") | not)' "$1" >/dev/null 2>&1
+    (.clusters[0].cluster | keys | sort | join(",")) == "certificate-authority-data,server" and
+    (.users[0].user | keys | sort | join(",")) == "client-certificate-data,client-key-data"' "$1" >/dev/null 2>&1
 }
 
 # use_cluster: from here on kc and hm work, and only on the server's cluster. The kubeconfig pins the cluster's own CA,
@@ -165,11 +185,24 @@ check_ports() {
     if wait "${pids[$i]}"; then open+=" ${closed_ports[$i]}"; fi
   done
   [ -z "$open" ] || die "open to the internet, and must not be:$open (docs/runbooks/server.md, the fence)"
-  echo "  closed from here: ${closed_ports[*]}"
+  echo "  closed from here, over IPv4: ${closed_ports[*]}"
+}
+
+# at_origin <branch>: this checkout is that branch as GitHub has it. install runs platform/server/ as root on the server,
+# and up installs Argo CD from here and everything else from GitHub: neither may be an old, changed or unpushed copy.
+at_origin() {
+  local head
+  [[ $1 =~ ^[A-Za-z0-9._/-]+$ ]] || die "RAREBIT_SERVER_REVISION isn't a branch name"
+  head="$(git ls-remote origin "refs/heads/$1" | cut -f1)" || die "couldn't read origin"
+  [ -n "$head" ] || die "origin has no branch $1: push it first, since Argo CD reads git from GitHub"
+  [ "$(git rev-parse HEAD)" = "$head" ] || die "this checkout isn't at origin/$1's latest commit: git pull (or check it out) first"
+  [ -z "$(git status --porcelain -- deploy platform)" ] || die "deploy/ or platform/ has changes that aren't on origin/$1: commit and push them, or drop them"
 }
 
 install() {
+  at_origin "$revision"
   step "Connect"
+  trust_server
   connect
   step "The fence, ufw and k3s, on the server"
   # The folder goes over as one archive, into a folder only root can write, and is gone after the run
@@ -296,7 +329,7 @@ ask_backups() {
 secrets() {
   # bash -x would print every value on the terminal, and into any log of it
   [[ $- != *x* ]] || die "not with bash -x: it would print the secrets"
-  [ -t 0 ] || die "secrets asks questions: run it in a terminal"
+  has_terminal || die "secrets asks questions: run it in a terminal"
   step "Connect"
   connect
   use_cluster
@@ -352,31 +385,47 @@ caa_allows() {
 # check_domain: the domain names this server and lets Let's Encrypt issue, before Traefik asks for a certificate:
 # it asks when it starts, a refusal counts against a limit (5 an hour), and it doesn't ask again soon.
 check_domain() {
-  local a aaaa caa
+  local a aaaa caa unsure=0
   a="$(dns "$domain" A)" || { warn "couldn't ask a public resolver about $domain: not checked"; return 0; }
   [ "$a" = "$RAREBIT_SERVER_IP" ] || die "$domain doesn't point to this server alone yet (its A records, seen from outside: $(wc -w <<<"$a")). Let's Encrypt would refuse the certificate. Fix the record, wait for it, and run up again; or up --no-domain-check to go on without a certificate"
-  aaaa="$(dns "$domain" AAAA)" || aaaa=""
+  aaaa="$(dns "$domain" AAAA)" || { aaaa="" unsure=1; warn "couldn't look up $domain's AAAA record: there must be none"; }
   [ -z "$aaaa" ] || die "$domain has an IPv6 address (an AAAA record), and the server serves IPv4 only: delete the record"
-  caa="$(dns "$domain" CAA)" || caa=""
+  caa="$(dns "$domain" CAA)" || { caa="" unsure=1; warn "couldn't look up $domain's CAA record: it must allow letsencrypt.org"; }
   caa_allows "$caa" || die "$domain's CAA record doesn't allow letsencrypt.org, so no certificate would be issued: fix the record first"
-  echo "  $domain points here, and Let's Encrypt may issue its certificate"
+  if [ "$unsure" = 0 ]; then echo "  $domain points here, and Let's Encrypt may issue its certificate"; else echo "  $domain points here"; fi
 }
 
-# wait_synced <minutes> <application...>: until each is Synced and Healthy
-wait_synced() {
-  local minutes=$1 end app state waiting last=""
-  end=$((SECONDS + minutes * 60))
+# not_done <since> <application...>: reads Argo CD's applications (JSON) and prints "name=why" for each that isn't done:
+# Synced and Healthy, on this run's branch, compared with git after <since>. Without the last two, a run right after a
+# merge, or after a change of branch, would take the state from before it for its own.
+not_done() {
+  local since=$1
   shift
+  jq -r --arg since "$since" --arg branch "$revision" --arg repo "$(yq 'select(.kind == "Application") | .spec.source.repoURL' deploy/argocd/root.yaml)" '
+    (.items | INDEX(.metadata.name)) as $apps | $ARGS.positional[] | . as $name | $apps[$name] |
+    if . == null then "not created yet"
+    elif [.spec.source // empty, (.spec.sources // [])[]] | any(.repoURL == $repo and .targetRevision != $branch) then "still on another branch"
+    elif (.status.reconciledAt // "") < $since then "not compared with git yet"
+    else "\(.status.sync.status // "Unknown")/\(.status.health.status // "Unknown")" end |
+    select(. != "Synced/Healthy") | "\($name)=\(.)"' --args "$@"
+}
+
+# wait_synced <minutes> <since> <application...>: until each is done, as not_done says
+wait_synced() {
+  local end=$((SECONDS + $1 * 60)) minutes=$1 since=$2 list waiting last="" lost=0
+  shift 2
   while :; do
-    waiting=()
-    for app in "$@"; do
-      state="$(kc -n argocd get application "$app" -o jsonpath='{.status.sync.status}/{.status.health.status}' 2>/dev/null || true)"
-      [ "$state" = Synced/Healthy ] || waiting+=("$app=${state:-not created yet}")
-    done
-    [ "${#waiting[@]}" -eq 0 ] && return 0
-    [ "$SECONDS" -lt "$end" ] || die "not Synced and Healthy after $minutes min: ${waiting[*]} (docs/runbooks/server.md)"
-    [ "${waiting[*]}" = "$last" ] || printf '  waiting: %s\n' "${waiting[*]}"
-    last="${waiting[*]}"
+    if list="$(kc -n argocd get applications --request-timeout=20s -o json 2>/dev/null)"; then
+      lost=0
+      waiting="$(not_done "$since" "$@" <<<"$list" | paste -sd' ' -)"
+      [ -n "$waiting" ] || return 0
+      [ "$waiting" = "$last" ] || printf '  waiting: %s\n' "$waiting"
+      last="$waiting"
+    else
+      lost=$((lost + 1))
+      [ "$lost" -lt 4 ] || die "lost the connection to the server. Argo CD goes on by itself: run the same command again to see how it ends"
+    fi
+    [ "$SECONDS" -lt "$end" ] || die "not Synced and Healthy after $minutes min: $last (docs/runbooks/server.md)"
     sleep 15
   done
 }
@@ -384,7 +433,7 @@ wait_synced() {
 # certificate: who issued the one the server sends for the domain, and its last day, as "<issuer>|<end date>"
 certificate() {
   local pem
-  pem="$(openssl s_client -connect "$RAREBIT_SERVER_IP:443" -servername "$domain" </dev/null 2>/dev/null | openssl x509 2>/dev/null)" || return 1
+  pem="$(timeout 10 openssl s_client -connect "$RAREBIT_SERVER_IP:443" -servername "$domain" </dev/null 2>/dev/null | openssl x509 2>/dev/null)" || return 1
   printf '%s|%s' "$(openssl x509 -noout -issuer -nameopt multiline <<<"$pem" | sed -n 's/^ *\(organizationName\|commonName\) *= *//p' | paste -sd' ' -)" \
     "$(openssl x509 -noout -enddate <<<"$pem" | cut -d= -f2)"
 }
@@ -401,7 +450,7 @@ check_page() {
 }
 
 up() {
-  local revision="${RAREBIT_SERVER_REVISION:-main}" only="" check=1 apps=() app known head
+  local only="" check=1 apps=() app known since
   while [ $# -gt 0 ]; do
     case "$1" in
       --only)
@@ -416,12 +465,7 @@ up() {
       *) usage ;;
     esac
   done
-  [[ $revision =~ ^[A-Za-z0-9._/-]+$ ]] || die "RAREBIT_SERVER_REVISION isn't a branch name"
-  # Argo CD's own chart and settings come from this checkout, everything else from GitHub: the two must be the same
-  head="$(git ls-remote origin "refs/heads/$revision" | cut -f1)" || die "couldn't read origin"
-  [ -n "$head" ] || die "origin has no branch $revision: push it first, since Argo CD reads git from GitHub"
-  [ "$(git rev-parse HEAD)" = "$head" ] || die "this checkout isn't at origin/$revision's latest commit: git pull (or check it out) first"
-  [ -z "$(git status --porcelain -- deploy platform)" ] || die "deploy/ or platform/ has changes that aren't on origin/$revision: commit and push them, or drop them"
+  at_origin "$revision"
   known="$(applications)"
   if [ -n "$only" ]; then
     IFS=, read -ra apps <<<"$only"
@@ -443,6 +487,9 @@ up() {
   namespaces
 
   step "Argo CD (about 2 min)"
+  # A Helm run that lost the server couldn't write how it ended, and Helm refuses every later one ("another operation is
+  # in progress"). Only that record goes: what it installed stays, and this run takes it over.
+  kc -n argocd delete secret -l 'owner=helm,name=argocd,status in (pending-install,pending-upgrade,pending-rollback)' 2>/dev/null
   hm upgrade --install argocd "$(yq '.name' "$argocd_chart")" --repo "$(yq '.repository' "$argocd_chart")" \
     --version "$(yq '.version' "$argocd_chart")" -n argocd --create-namespace -f deploy/argocd/values.yaml --wait --timeout 10m >/dev/null ||
     die "Argo CD's chart didn't install"
@@ -469,11 +516,12 @@ stringData:
 YAML
 
   step "The root application ($revision)"
+  since="$(on_server 'date -u +%FT%TZ')" # the server's clock: this machine's may be off
   REVISION="$revision" yq '(select(.kind == "Application") | .spec.source.targetRevision) = strenv(REVISION)' \
     deploy/argocd/root.yaml | kc apply -f -
 
   step "Argo CD deploys from git: ${apps[*]} (10 to 20 min the first time)"
-  wait_synced 25 root "${apps[@]}"
+  wait_synced 25 "$since" root "${apps[@]}"
 
   if [ "$check" = 1 ] && printf '%s\n' "${apps[@]}" | grep -x web >/dev/null; then
     step "Check"
@@ -491,28 +539,27 @@ status() {
   connect
   step "The machine"
   # shellcheck disable=SC2016 # expanded on the server
-  on_server 'uptime -p; free -m | awk '\''NR == 2 {printf "memory: %d of %d MB used, %d MB available\n", $3, $2, $7}'\''; df -h / | awk '\''NR == 2 {print "disk: " $3 " of " $2 " used (" $5 ")"}'\''; for u in ufw rarebit-edge k3s; do echo "$u: $(systemctl is-active $u)"; done; [ ! -e /var/run/reboot-required ] || echo "a reboot is pending (docs/runbooks/server.md, reboot)"' |
+  on_server 'uptime -p; free -m | awk '\''NR == 2 {printf "memory: %d of %d MB used, %d MB available\n", $3, $2, $7}'\''; df -h / | awk '\''NR == 2 {print "disk: " $3 " of " $2 " used (" $5 ")"}'\''; for u in ufw k3s; do echo "$u: $(systemctl is-active $u)"; done; echo "fence: $(sudo -n nft list table inet rarebit_edge 2>/dev/null | grep -c "counter.*drop" | sed "s/^1$/loaded/; s/^0$/NOT LOADED: run install/")"; [ ! -e /var/run/reboot-required ] || echo "a reboot is pending (docs/runbooks/server.md, reboot)"' |
     sed 's/^/  /' || warn "the server didn't answer"
   use_cluster
   step "Node"
   kc get nodes -o wide | awk '{print "  " $1, $2, $5}' # not its addresses
   kc top node 2>/dev/null | sed 's/^/  /' || echo "  no usage yet"
   step "Applications"
-  kc -n argocd get applications -o custom-columns='NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status' 2>/dev/null |
-    sed 's/^/  /' || echo "  Argo CD isn't installed: run up"
+  kc -n argocd get applications -o custom-columns='NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status' 2>&1 |
+    sed 's/^/  /' || true # before up, it says there's no such resource type
   step "Pods that aren't ready"
   kc get pods -A -o json | jq -r '[.items[] | select(.status.phase != "Succeeded") |
       select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) |
       "  \(.metadata.namespace)/\(.metadata.name): \(.status.phase) \([.status.containerStatuses[]?.state.waiting.reason // empty] | join(" "))"] |
       if length == 0 then "  none" else .[] end'
   step "Memory, the 10 pods that use most"
-  kc top pods -A --sort-by=memory 2>/dev/null | head -n 11 | sed 's/^/  /' || echo "  no usage yet"
+  kc top pods -A --sort-by=memory 2>/dev/null | awk 'NR <= 11' | sed 's/^/  /' || echo "  no usage yet"
   step "Certificate for $domain"
   if cert="$(certificate)"; then echo "  issued by ${cert%%|*}, valid until ${cert#*|}"; else echo "  none: nothing answers on 443"; fi
   step "Last database backup"
   kc -n rarebit get backups.postgresql.cnpg.io --sort-by=.status.stoppedAt \
-    -o custom-columns='NAME:.metadata.name,PHASE:.status.phase,DONE:.status.stoppedAt' 2>/dev/null | tail -n 1 | sed 's/^/  /' | grep . ||
-    echo "  no database here yet"
+    -o custom-columns='NAME:.metadata.name,PHASE:.status.phase,DONE:.status.stoppedAt' 2>&1 | tail -n 1 | sed 's/^/  /' || true # without a database, it says there's no such resource type
 }
 
 # Sourced by the tests (platform/test-server.sh): the functions only
