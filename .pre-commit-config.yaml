@@ -194,7 +194,7 @@ repos:
         name: platform/server.sh tests (ADR 0187)
         entry: bash platform/test-server.sh
         language: system
-        files: ^platform/(server\.sh|test-server\.sh|server/)
+        files: ^platform/(server\.sh|test-server\.sh|(test_)?dns_now\.py|server/)
         pass_filenames: false
       - id: word-lists
         name: word lists (data/categories)

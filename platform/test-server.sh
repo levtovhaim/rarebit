@@ -252,42 +252,47 @@ refuses "secrets under bash -x" "not with bash -x" in_server traced
 refuses "secrets without a terminal" "run it in a terminal" in_server secrets
 
 # --- The domain, before a certificate is asked for ------------------------------------------------------------------
-domain_is() { # domain_is <A> <AAAA> <CAA>: check_domain with those records ("-": the resolver doesn't answer)
-  t_a=$1 t_aaaa=$2 t_caa=$3
-  dns() {
-    case "$2" in
-      A) [ "$t_a" != - ] && printf '%s' "$t_a" ;;
-      AAAA) printf '%s' "$t_aaaa" ;;
-      CAA) printf '%s' "$t_caa" ;;
-    esac
-  }
+domain_is() { # domain_is <record>...: check_domain with those records; - for name servers that don't answer
+  t_records="$(printf '%s\n' "$@")"
+  python3() { [ "$t_records" != - ] && printf '%s' "$t_records"; }
   check_domain
 }
-# '\# 22 00 05 ...' is how a resolver writes 0 issue "letsencrypt.org" as bytes
-le='\# 22 00 05 69 73 73 75 65 6c 65 74 73 65 6e 63 72 79 70 74 2e 6f 72 67'
-amazon='\# 17 00 05 69 73 73 75 65 61 6d 61 7a 6f 6e 2e 63 6f 6d'
-passes "the domain points here, with no CAA record" in_server domain_is 192.0.2.10 "" ""
-passes "the domain points here, and its CAA record allows Let's Encrypt" in_server domain_is 192.0.2.10 "" '0 issue "letsencrypt.org"'
-passes "the same record, as bytes" in_server domain_is 192.0.2.10 "" "$le"
-passes "one of two CAA records allows Let's Encrypt" in_server domain_is 192.0.2.10 "" "$amazon"$'\n'"$le"
-passes "a CAA record about reports only restricts nothing" in_server domain_is 192.0.2.10 "" '0 iodef "mailto:a@example.com"'
-passes "a resolver that doesn't answer is a warning" in_server domain_is - "" ""
-refuses "the domain points elsewhere" "doesn't point to this server" in_server domain_is 192.0.2.99 "" ""
-refuses "the domain points here and elsewhere" "doesn't point to this server" in_server domain_is $'192.0.2.10\n192.0.2.99' "" ""
-refuses "the domain has no address" "doesn't point to this server" in_server domain_is "" "" ""
-refuses "the domain has an IPv6 address" "delete the record" in_server domain_is 192.0.2.10 2001:db8::1 ""
-refuses "the CAA record allows another issuer only" "doesn't allow letsencrypt.org" in_server domain_is 192.0.2.10 "" '0 issue "amazon.com"'
-refuses "the same, as bytes" "doesn't allow letsencrypt.org" in_server domain_is 192.0.2.10 "" "$amazon"
-dns_says() { # dns_says <type> <the resolver's JSON>
-  t_json=$2
-  curl() { printf '%s' "$t_json"; }
-  t_out="$(dns example.com "$1")" || die "no answer"
-  echo "[$t_out]"
+le='CAA 0 issue "letsencrypt.org"' amazon='CAA 0 issue "amazon.com"'
+passes "the domain points here, with no CAA record" in_server domain_is "A 192.0.2.10"
+if grep -q "points here" "$tmp/out"; then ok; else bad "the domain's check: $(cat "$tmp/out")"; fi
+passes "the domain points here, and its CAA record allows Let's Encrypt" in_server domain_is "A 192.0.2.10" "$le"
+passes "one of two CAA records allows Let's Encrypt" in_server domain_is "A 192.0.2.10" "$amazon" "$le"
+passes "a CAA record with a parameter" in_server domain_is "A 192.0.2.10" 'CAA 0 issue "letsencrypt.org; validationmethods=tls-alpn-01"'
+passes "a CAA record about reports only restricts nothing" in_server domain_is "A 192.0.2.10" 'CAA 0 iodef "mailto:a@example.com"'
+passes "name servers that don't answer are a warning" in_server domain_is -
+if grep -q "not checked" "$tmp/out"; then ok; else bad "no warning about name servers that don't answer"; fi
+refuses "the domain points elsewhere" "doesn't point to this server" in_server domain_is "A 192.0.2.99"
+refuses "the domain points here and elsewhere" "doesn't point to this server" in_server domain_is "A 192.0.2.10" "A 192.0.2.99"
+refuses "the domain has no address" "doesn't point to this server" in_server domain_is ""
+refuses "the domain has an IPv6 address" "delete the record" in_server domain_is "A 192.0.2.10" "AAAA 2001:db8::1"
+refuses "the CAA record allows another issuer only" "doesn't allow letsencrypt.org" in_server domain_is "A 192.0.2.10" "$amazon"
+refuses "the CAA record allows nobody" "doesn't allow letsencrypt.org" in_server domain_is "A 192.0.2.10" 'CAA 0 issue ";"'
+refuses "the CAA record allows a name that only looks like it" "doesn't allow letsencrypt.org" in_server domain_is "A 192.0.2.10" 'CAA 0 issue "letsencrypt.org.example.com"'
+if out="$(cd "$here" && python3 test_dns_now.py 2>&1)"; then ok; else bad "test_dns_now.py: $(tail -n 5 <<<"$out" | tr '\n' ' ')"; fi
+
+# A certificate that comes, one that needs Traefik started again, and Traefik started once at most
+asks() { # asks <curl's exit codes, one per look; the last one stays>
+  read -ra t_codes <<<"$1"
+  printf '%s\n' "${t_codes[@]}" >"$tmp/codes"
+  curl() {
+    local code
+    code="$(head -n 1 "$tmp/codes")"
+    [ "$(wc -l <"$tmp/codes")" = 1 ] || sed -i 1d "$tmp/codes"
+    return "$code"
+  }
+  sleep() { SECONDS=$((SECONDS + 50)); }
+  kc() { echo "kc $*"; }
+  ask_certificate
 }
-passes "dns reads the records of its type only" in_server dns_says A '{"Status":0,"Answer":[{"type":5,"data":"x."},{"type":1,"data":"192.0.2.10"}]}'
-if grep -qx '\[192.0.2.10\]' "$tmp/out"; then ok; else bad "dns read: $(cat "$tmp/out")"; fi
-passes "dns: no record is an empty answer" in_server dns_says AAAA '{"Status":0}'
-refuses "dns: a resolver's failure isn't an empty answer" "no answer" in_server dns_says A '{"Status":2}'
+passes "the certificate comes" in_server asks "60 60 0"
+if grep -q '^kc' "$tmp/out"; then bad "Traefik was started again for a certificate that was coming"; else ok; fi
+passes "no certificate comes" in_server asks 60
+if [ "$(grep -c '^kc -n traefik rollout restart deployment/traefik$' "$tmp/out")" = 1 ]; then ok; else bad "no certificate: $(cat "$tmp/out")"; fi
 
 # --- up ----------------------------------------------------------------------------------------------------------
 # up with every step after its own checks stubbed. HEAD_IS and REMOTE_IS: the checkout's and origin's commits.
@@ -306,6 +311,8 @@ up_with() {
   use_cluster() { :; }
   check_domain() { echo "domain checked"; }
   has_secret() { [[ " ${SECRETS-rarebit/redis monitoring/grafana-admin} " == *" $1/$2 "* ]]; }
+  put_secret() { echo "written: $1/$2"; }
+  ask_certificate() { echo "certificate asked"; }
   namespaces() { :; }
   hm() { echo "hm $*" >&2; } # its output goes nowhere
   kc() { if [ "$3" = delete ]; then echo "kc $*"; else cat; fi; }
@@ -318,6 +325,7 @@ up_with() {
 passes "up waits for every application" in_server up_with
 if grep -qE '^waits: 25 2026-01-02T03:04:05Z root namespace traefik .*web$' "$tmp/out" && grep -qx 'page checked' "$tmp/out"; then ok; else bad "up waited for: $(grep waits: "$tmp/out")"; fi
 if grep -qx '    rarebit/env: ovh' "$tmp/out" && grep -qx '    rarebit/revision: "main"' "$tmp/out" && grep -qx '    rarebit/registry: "ghcr.io/levtovhaim"' "$tmp/out"; then ok; else bad "the cluster's settings"; fi
+if grep -q '^written:' "$tmp/out"; then bad "up replaced a password that was there"; else ok; fi
 # Helm's record of a run that was cut off goes first, and no other Secret
 if [ "$(grep -nE '^(kc|hm) ' "$tmp/out" | sed 's/^[0-9]*://' | cut -d' ' -f1-4 | paste -sd,)" = "kc -n argocd delete,hm upgrade --install argocd" ] &&
   grep -qF "delete secret -l owner=helm,name=argocd,status in (pending-install,pending-upgrade,pending-rollback)" "$tmp/out"; then ok; else bad "Helm's cut-off run: $(grep -E '^(kc|hm) ' "$tmp/out")"; fi
@@ -327,7 +335,11 @@ refuses "up --only with a name that isn't one" "there's no application wbe" in_s
 refuses "up with an unknown argument" "usage:" in_server up_with --force
 HEAD_IS=2222 refuses "up from a checkout that's behind" "git pull" in_server up_with
 CHANGES=" M deploy/argocd/values.yaml" refuses "up from a checkout with changes" "aren't on origin/main" in_server up_with
-SECRETS="" refuses "up without the passwords" "run bash platform/server.sh secrets first" in_server up_with
+SECRETS="" passes "up without the passwords makes them" in_server up_with
+if [ "$(grep '^written:' "$tmp/out" | paste -sd,)" = "written: rarebit/redis,written: monitoring/grafana-admin" ] &&
+  grep -q 'no Secret rarebit/backup-storage' "$tmp/out"; then ok; else bad "up made: $(grep written: "$tmp/out")"; fi
+passes "up --no-domain-check asks for no certificate" in_server up_with --no-domain-check
+if grep -qE 'domain checked|certificate asked|page checked' "$tmp/out"; then bad "up --no-domain-check checked it anyway"; else ok; fi
 RAREBIT_SERVER_REVISION='$(id)' refuses "up with a branch that isn't a name" "isn't a branch name" in_server up_with
 # Argo CD's applications, as "name sync health branch compared-at": waited for until each is done, on this branch, since then
 waits() { # waits <lines of applications> <application...>: wait_synced, with that answer at every look; - no answer

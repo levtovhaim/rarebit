@@ -14,8 +14,8 @@ One rented server runs k3s, a one-node Kubernetes. Argo CD on it deploys [`deplo
 | Command | What it does |
 |---|---|
 | `bash platform/server.sh install` | The fence, `ufw`'s rules and k3s; also the k3s upgrade |
-| `bash platform/server.sh secrets` | Asks for the alerts' addresses and the backup storage's key, and makes Redis's and Grafana's passwords once |
-| `bash platform/server.sh up` | Argo CD, the cluster's settings, the root application; then waits for all of it and checks the page. `--only namespace,traefik,web` waits for those three only |
+| `bash platform/server.sh secrets` | Asks for the alerts' addresses and the backup storage's key. Before or after `up`; each can be skipped |
+| `bash platform/server.sh up` | Redis's and Grafana's passwords, made once, Argo CD, the cluster's settings, the root application; then waits for all of it and checks the page. `--only namespace,traefik,web` waits for those three only |
 | `bash platform/server.sh status` | Read-only: the machine, the applications, the pods that aren't ready, memory, the certificate, the last backup |
 
 The first three change the server: a person runs them (CLAUDE.md, rule 2). Each can run again, also after it was cut off at any point: a lost connection, Ctrl-C, a power cut.
@@ -83,7 +83,7 @@ Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw
    bash platform/server.sh up --only namespace,traefik,web
    ```
 
-   Until the rest of the environment is in git (ADR 0188), only these three can become healthy; after that, without `--only`. 10 to 20 minutes the first time. It stops before Argo CD if the domain doesn't point here yet. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
+   Until the rest of the environment is in git (ADR 0188), only these three can become healthy; after that, without `--only`. 10 to 20 minutes the first time. It stops before Argo CD if the domain doesn't point here yet, as the domain's own name servers have it: `python3 platform/dns_now.py tiktakot.app NS A AAAA CAA` shows what they say. Your browser may still remember the old address for a while. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
 
 ## Rebuild from an empty server
 
@@ -222,11 +222,7 @@ sudo k3s kubectl -n traefik logs deploy/traefik --tail=200 | grep -i acme
 | `CAA` | The CAA record must allow `letsencrypt.org` |
 | `rateLimited` | Wait for the time it names: 5 failures an hour, 5 certificates a week for the same name. Don't restart Traefik meanwhile |
 
-Traefik doesn't soon ask again after a refusal. Once the cause is fixed, make it ask (this changes the cluster, so a person runs it):
-
-```bash
-sudo k3s kubectl -n traefik rollout restart deploy/traefik
-```
+Traefik doesn't soon ask again after a refusal. Once the cause is fixed, run `up` again: after 2 minutes without a certificate it starts Traefik again, once, which makes it ask.
 
 ### Restore
 

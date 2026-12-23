@@ -3,7 +3,7 @@
 # docs/runbooks/server.md).
 #
 #   bash platform/server.sh install                 the fence, ufw's rules and k3s, or an upgrade of k3s (about 5 min)
-#   bash platform/server.sh secrets                 asks for what git can't hold (alerts, backups), and makes the rest
+#   bash platform/server.sh secrets                 asks for what only a person has: the alerts' addresses, the backups' key
 #   bash platform/server.sh up [--only app,app...]  Argo CD, the cluster's settings and the root; then Argo CD deploys
 #                                                   everything from git. --only waits for those applications only
 #   bash platform/server.sh status                  what runs, what doesn't, memory, disk, certificate (read-only)
@@ -53,7 +53,7 @@ hm() { helm --kubeconfig "$kubeconfig" --kube-context "$ctx" "$@"; }
 # --- This machine ---------------------------------------------------------------------------------------
 preflight() {
   local tool mode
-  for tool in ssh tar kubectl helm yq jq git curl openssl base64; do
+  for tool in ssh tar kubectl helm yq jq git curl openssl base64 python3; do
     command -v "$tool" >/dev/null || die "$tool isn't on PATH: run this in WSL from the repo root, after mise install"
   done
   [ -f deploy/argocd/root.yaml ] || die "run this from the repo root"
@@ -219,7 +219,7 @@ install() {
   echo "  $kubeconfig (an administrator's key: never copy it into the repo)"
   step "What answers from the internet"
   check_ports
-  printf '\nk3s runs. Next: bash platform/server.sh secrets\n'
+  printf '\nk3s runs. Next: bash platform/server.sh secrets (now or later), then bash platform/server.sh up\n'
 }
 
 # --- secrets -------------------------------------------------------------------------------------------
@@ -307,6 +307,11 @@ random_once() {
   put_secret "$ns" "$name" "$key" "$made" "$@"
 }
 
+passwords() {
+  random_once rarebit redis password
+  random_once monitoring grafana-admin admin-password admin-user admin
+}
+
 ask_backups() {
   local note="Enter skips it" endpoint bucket id
   ! has_secret rarebit backup-storage || note="set already; Enter keeps it"
@@ -336,8 +341,7 @@ secrets() {
   step "Namespaces"
   namespaces
   step "Passwords made here, once"
-  random_once rarebit redis password
-  random_once monitoring grafana-admin admin-password admin-user admin
+  passwords
   step "What only you have (typed without showing, sent to the server's cluster only)"
   ask_url alertmanager-slack "Slack's incoming webhook, for the alerts" '^https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+$' "https://hooks.slack.com/services/..."
   ask_url alertmanager-heartbeat "The heartbeat's address, which notices when the alerts stop" '^https://[A-Za-z0-9.-]+/[A-Za-z0-9/_-]+$' "https://<service>/<check>"
@@ -353,46 +357,28 @@ applications() {
   for f in deploy/apps/*/; do basename "$f"; done
 }
 
-# dns <name> <type>: its records' values, one per line, as a public resolver has them (this machine's may be stale).
-# Fails when the resolver doesn't answer.
-dns() {
-  local out
-  out="$(curl -fsS --max-time 10 --retry 2 -H 'accept: application/dns-json' "https://1.1.1.1/dns-query?name=$1&type=$2")" || return 1
-  jq -re --arg t "$2" '({A: 1, AAAA: 28, CAA: 257}[$t]) as $n | if .Status != 0 and .Status != 3 then error("dns") else [.Answer[]? | select(.type == $n) | .data] | join("\n") end' <<<"$out" 2>/dev/null
-}
-
-# caa_allows <the CAA records' values>: Let's Encrypt may issue. A name without CAA records allows everyone. The
-# resolver gives a record as text (0 issue "letsencrypt.org") or as raw bytes (\# 22 00 05 69 73 ...).
+# caa_allows <the CAA records>: Let's Encrypt may issue. A name without CAA records allows everyone.
 caa_allows() {
-  local line hex="" text any=0
+  local line any=0
   while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    text="$line"
-    if [[ $line == '\#'* ]]; then
-      hex="$(cut -d' ' -f3- <<<"$line" | tr -d ' ')"
-      [[ $hex =~ ^([0-9a-fA-F]{2})+$ ]] || return 1
-      # the first two bytes are the flags and the tag's length; the rest is the tag, then the value
-      # shellcheck disable=SC2001 # each pair of digits, itself kept
-      text="$(printf '%b' "$(sed 's/../\\x&/g' <<<"${hex:4}")")"
-    fi
-    [[ $text =~ (^|[^a-z])issue([^w]|$) ]] || continue
+    [[ $line =~ ^[0-9]+\ issue\ \"([^\";]*) ]] || continue
     any=1
-    [[ $text != *letsencrypt.org* ]] || return 0
+    [ "${BASH_REMATCH[1]// /}" != letsencrypt.org ] || return 0
   done <<<"$1"
   [ "$any" = 0 ]
 }
 
-# check_domain: the domain names this server and lets Let's Encrypt issue, before Traefik asks for a certificate:
-# it asks when it starts, a refusal counts against a limit (5 an hour), and it doesn't ask again soon.
+# check_domain: the domain names this server and lets Let's Encrypt issue, before Traefik asks for a certificate: a
+# refusal counts against a limit (5 an hour). The domain's own name servers are asked, as Let's Encrypt does: a public
+# resolver may repeat what the previous ones said for two days after a move.
 check_domain() {
-  local a aaaa caa unsure=0
-  a="$(dns "$domain" A)" || { warn "couldn't ask a public resolver about $domain: not checked"; return 0; }
-  [ "$a" = "$RAREBIT_SERVER_IP" ] || die "$domain doesn't point to this server alone yet (its A records, seen from outside: $(wc -w <<<"$a")). Let's Encrypt would refuse the certificate. Fix the record, wait for it, and run up again; or up --no-domain-check to go on without a certificate"
-  aaaa="$(dns "$domain" AAAA)" || { aaaa="" unsure=1; warn "couldn't look up $domain's AAAA record: there must be none"; }
-  [ -z "$aaaa" ] || die "$domain has an IPv6 address (an AAAA record), and the server serves IPv4 only: delete the record"
-  caa="$(dns "$domain" CAA)" || { caa="" unsure=1; warn "couldn't look up $domain's CAA record: it must allow letsencrypt.org"; }
-  caa_allows "$caa" || die "$domain's CAA record doesn't allow letsencrypt.org, so no certificate would be issued: fix the record first"
-  if [ "$unsure" = 0 ]; then echo "  $domain points here, and Let's Encrypt may issue its certificate"; else echo "  $domain points here"; fi
+  local records a
+  records="$(python3 platform/dns_now.py "$domain" A AAAA CAA)" || { warn "couldn't ask $domain's name servers: not checked"; return 0; }
+  a="$(sed -n 's/^A //p' <<<"$records")"
+  [ "$a" = "$RAREBIT_SERVER_IP" ] || die "$domain doesn't point to this server alone yet (A records at its name servers: $(wc -w <<<"$a")). Let's Encrypt would refuse the certificate. Fix the record and run up again; or up --no-domain-check to go on without a certificate"
+  ! grep '^AAAA ' <<<"$records" >/dev/null || die "$domain has an IPv6 address (an AAAA record), and the server serves IPv4 only: delete the record"
+  caa_allows "$(sed -n 's/^CAA //p' <<<"$records")" || die "$domain's CAA record doesn't allow letsencrypt.org, so no certificate would be issued: fix the record first"
+  echo "  $domain points here, and Let's Encrypt may issue its certificate"
 }
 
 # not_done <since> <application...>: reads Argo CD's applications (JSON) and prints "name=why" for each that isn't done:
@@ -438,6 +424,21 @@ certificate() {
     "$(openssl x509 -noout -enddate <<<"$pem" | cut -d= -f2)"
 }
 
+# ask_certificate: Traefik asks for the certificate when it starts, and after a refusal not again until it starts anew. A
+# start from before the domain pointed here leaves it without one: then it's started again, once.
+ask_certificate() {
+  local end=$((SECONDS + 120))
+  until curl -sS -o /dev/null --max-time 10 --resolve "$domain:443:$RAREBIT_SERVER_IP" "https://$domain/" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "  no certificate after 2 min: Traefik starts again, which asks once more"
+      kc -n traefik rollout restart deployment/traefik
+      kc -n traefik rollout status deployment/traefik --timeout=5m
+      return 0
+    fi
+    sleep 10
+  done
+}
+
 # check_page: the page over HTTPS, with a certificate this machine trusts, HSTS, and HTTP that only redirects
 check_page() {
   local headers
@@ -480,16 +481,17 @@ up() {
   step "The domain"
   if [ "$check" = 1 ]; then check_domain; else warn "not checked: until $domain points here there's no certificate"; fi
   step "Secrets"
-  { has_secret rarebit redis && has_secret monitoring grafana-admin; } || die "no passwords yet: run bash platform/server.sh secrets first"
-  for app in monitoring/alertmanager-slack monitoring/alertmanager-heartbeat rarebit/backup-storage; do
-    has_secret "${app%/*}" "${app#*/}" || warn "no Secret $app: run secrets again when you have it"
-  done
   namespaces
+  passwords
+  for app in monitoring/alertmanager-slack monitoring/alertmanager-heartbeat rarebit/backup-storage; do
+    has_secret "${app%/*}" "${app#*/}" || warn "no Secret $app: run secrets when you have it"
+  done
 
   step "Argo CD (about 2 min)"
   # A Helm run that lost the server couldn't write how it ended, and Helm refuses every later one ("another operation is
   # in progress"). Only that record goes: what it installed stays, and this run takes it over.
-  kc -n argocd delete secret -l 'owner=helm,name=argocd,status in (pending-install,pending-upgrade,pending-rollback)' 2>/dev/null
+  kc -n argocd delete secret -l 'owner=helm,name=argocd,status in (pending-install,pending-upgrade,pending-rollback)' 2>/dev/null ||
+    die "couldn't look for a Helm run that was cut off"
   hm upgrade --install argocd "$(yq '.name' "$argocd_chart")" --repo "$(yq '.repository' "$argocd_chart")" \
     --version "$(yq '.version' "$argocd_chart")" -n argocd --create-namespace -f deploy/argocd/values.yaml --wait --timeout 10m >/dev/null ||
     die "Argo CD's chart didn't install"
@@ -524,7 +526,8 @@ YAML
   wait_synced 25 "$since" root "${apps[@]}"
 
   if [ "$check" = 1 ] && printf '%s\n' "${apps[@]}" | grep -x web >/dev/null; then
-    step "Check"
+    step "The certificate and the page"
+    ask_certificate
     check_page
     printf '\nThe game is on https://%s (certificate: %s)\n' "$domain" "$(certificate | tr '|' ' ')"
   else

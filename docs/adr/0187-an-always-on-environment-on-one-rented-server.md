@@ -32,7 +32,7 @@
 - **Inside the cluster the API server has a private address**, 10.44.0.1 on the loopback interface. By default pods reach it at the node's address, which is public here, and the NetworkPolicies of Argo CD and Postgres allow it at private addresses only (ADRs 0160, 0174). The policies stay as they are.
 - **Traefik is the way in, on NodePorts 80 and 443** (`deploy/platform/traefik/values-ovh.yaml`):
   - `externalTrafficPolicy: Local`, so the sender's address arrives unchanged, and no trusted forwarded headers, so a player can't write their own;
-  - Let's Encrypt's certificate for `tiktakot.app` and no other name, by the TLS-ALPN challenge on 443, kept on a volume that Argo CD never deletes. It waits 15 seconds before it lets Let's Encrypt look, since its pod gets no connection before it's ready;
+  - Let's Encrypt's certificate for `tiktakot.app` and no other name, by the TLS-ALPN challenge on 443, kept on a volume that Argo CD never deletes. It waits 15 seconds before it lets Let's Encrypt look, since its pod gets no connection before it's ready. `up` first asks the domain's own name servers (`platform/dns_now.py`), as Let's Encrypt will: a public resolver may repeat what the previous name servers said for two days after a move;
   - an update starts the new pod before it stops the old one, so an image that can't be pulled leaves the old one serving. One node lets two pods share the volume;
   - TLS 1.2 and up, HTTP that only redirects, and HSTS for one day, as the ALB sends it, set once on the entry points and not on each Ingress.
 - **The chart's Ingress carries the ALB's annotations for class `alb` only.** Traefik's Ingresses, kind's included, have none. Traefik tries the longest path first, so `/socket.io` needs no order.
