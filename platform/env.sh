@@ -628,7 +628,7 @@ delete_scaledobjects() {
 # delete_logs: Loki's StatefulSet and its claims (ADR 0139), so the volume goes while the EBS CSI driver still
 # runs. The claim would go with the StatefulSet anyway (its retention policy, deploy/platform/loki); deleting
 # every claim of the logging namespace (Loki's only) covers a StatefulSet made without that policy. The logs go
-# with the volume, as the privacy notice says.
+# with the volume.
 delete_logs() {
   local out
   # No logging namespace (its add-on never synced): nothing to delete. The teardown's role has rights there only
