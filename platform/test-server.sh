@@ -350,11 +350,11 @@ if grep -qx "    rarebit/values-postgres: '{\"backup\":{\"serverName\":\"pg-2026
   grep -q '^  it backs up to: pg-20260102030405, and started from: empty$' "$tmp/out"; then ok; else bad "the database's settings: $(grep -i postgres "$tmp/out")"; fi
 if [ "$(grep '^bash' "$tmp/out")" = 'bash deploy/wait-add-on-kinds.sh rarebit-server ovh 4' ]; then ok; else bad "up doesn't wait for the services' metrics once: $(grep '^bash' "$tmp/out")"; fi
 if grep -q 'rollout' "$tmp/out"; then bad "up restarts Argo CD's controller with nothing missing"; else ok; fi
+if [ "$(grep -xE 'waits: .*|first backup|failed jobs again' "$tmp/out" | cut -d' ' -f1 | paste -sd,)" = "failed,waits:,first" ]; then ok; else bad "up doesn't make failed Jobs again, wait, and end with a backup: $(cat "$tmp/out")"; fi
 MISSED=1 passes "up when Argo CD missed a kind" in_server up_with
 if [ "$(grep -E '^(bash|kc .*rollout|advice|page checked)' "$tmp/out" | paste -sd,)" = "bash deploy/wait-add-on-kinds.sh rarebit-server ovh 4,kc -n argocd rollout restart statefulset/argocd-application-controller,kc -n argocd rollout status statefulset/argocd-application-controller --timeout=5m,bash deploy/wait-add-on-kinds.sh rarebit-server ovh,page checked" ]; then ok; else bad "a kind Argo CD missed: $(cat "$tmp/out")"; fi
 MISSED=2 refuses "up when the controller's restart didn't help" "advice for a person 2" in_server up_with
 if [ "$(grep -c 'rollout restart' "$tmp/out")" = 1 ] && ! grep -q 'page checked' "$tmp/out"; then ok; else bad "a restart that didn't help: $(cat "$tmp/out")"; fi
-if [ "$(grep -xE 'waits: .*|first backup|failed jobs again' "$tmp/out" | cut -d' ' -f1 | paste -sd,)" = "failed,waits:,first" ]; then ok; else bad "up doesn't make failed Jobs again, wait, and end with a backup: $(cat "$tmp/out")"; fi
 EARLIER=1 refuses "up on a new server with an earlier one's backups" "an earlier server left backups" in_server up_with
 if grep -qE '^(hm|kc|written)' "$tmp/out"; then bad "up began before it knew what the database starts from"; else ok; fi
 NO_STORAGE=1 passes "up without a backup storage" in_server up_with
