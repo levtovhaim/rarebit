@@ -27,11 +27,11 @@
 | Redis | 1 | 256 | 256 | as prod |
 | Game | 2 | 128 | 256 | as prod's minimum |
 | Loki, Alloy | 1 + 1 | 192, 112 | 512, 320 | logs kept 24 hours, as prod |
-| Grafana | 1 | 256 | 640 | with its two helpers |
+| Grafana | 1 | 384 | 1024 | with its two helpers; its program file alone is 490 MB |
 | Validator, ingest, web | 2 each | 64, 32, 16 | 128, 64, 64 | a second pod costs little, and covers a pod that crashes |
 | Traefik, CloudNativePG's operator | 1 each | 128 | 256 | |
 | Prometheus's operator, kube-state-metrics, Alertmanager, the canary | 1 each | 32 to 64 | 128 to 256 | |
-| **All** | **30** | **about 3400** | **about 9400** | of about 6100 for pods |
+| **All** | **30** | **about 3500** | **about 9800** | of about 6100 for pods |
 
   - The limits add up to more than there is. They're what a component may reach on a bad day, not all on the same one; the kubelet ends the pods furthest over their request first.
   - **Three of Kyverno's admission controllers protect against losing a node.** With one node, all three would go at once. While the one restarts, no pod can be created in the app namespace; running pods aren't touched.
