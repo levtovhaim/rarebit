@@ -6,7 +6,7 @@
 #   - a Service is ClusterIP, with no external IPs: no load balancer (rule 6) or node port, whatever the timing of
 #     the namespace's quota, and no traffic interception;
 #   - a workload's pods carry no cnpg.io/ label, which the network policy lets out to the Kubernetes API's ports,
-#     and run only the pull request's images from ECR or Redis, each by digest.
+#     and run only this pull request's images from GitHub's container registry (ADR 0185) or Redis, each by digest.
 # Native, not Kyverno (ADR 0054): it runs inside the API server, so it can't fail open with a webhook. It sees only
 # what Argo CD writes into a namespace, as its application controller or as the previews' sync accounts it acts as
 # (ADR 0156): the pods a Deployment starts and what CloudNativePG makes are the controllers' own, and cluster-scoped
@@ -70,8 +70,10 @@ spec:
         variables.template == null ||
         (variables.template.spec.containers +
           (has(variables.template.spec.initContainers) ? variables.template.spec.initContainers : []))
-        .all(c, c.image.matches("^([0-9]{12}[.]dkr[.]ecr[.][a-z0-9-]+[.]amazonaws[.]com/rarebit/pr/[a-z0-9-]+|public[.]ecr[.]aws/docker/library/redis):[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$"))
-      message: a preview runs its pull request's images from ECR (rarebit/pr/) or Redis, each by digest
+        .all(c, c.image.matches("^public[.]ecr[.]aws/docker/library/redis:[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$") ||
+          (c.image.matches("^ghcr[.]io/levtovhaim/rarebit/[a-z0-9-]+:pr-[0-9]+-[0-9a-f]{7}@sha256:[0-9a-f]{64}$") &&
+            c.image.contains(":" + request.namespace + "-")))
+      message: a preview runs its own pull request's images (ghcr.io/levtovhaim/rarebit, tagged pr-<number>-) or Redis, each by digest
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

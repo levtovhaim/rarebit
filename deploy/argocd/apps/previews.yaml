@@ -196,7 +196,7 @@ spec:
       {{- $tag := dig "preview" "images" $image "" $ | toString }}
       {{- if not (regexMatch (printf "^pr-%s-%s@sha256:[0-9a-f]{64}$" $n (trunc 7 $sha)) $tag) }}{{ $tag = "invalid" }}{{ end }}
       {{- $values := dict "global" (dict "registry" $registry) }}
-      {{- if ne $svc "redis" }}{{ $_ := set $values "image" (dict "repository" (printf "rarebit/pr/%s" $image) "tag" $tag) }}{{ end }}
+      {{- if ne $svc "redis" }}{{ $_ := set $values "image" (dict "repository" (printf "rarebit/%s" $image) "tag" $tag) }}{{ end }}
       {{- if eq $svc "game" }}{{ $_ := set $values "extraEnv" (list (dict "name" "ALLOWED_ORIGINS" "value" $origin) (dict "name" "MAX_CONNECTIONS_PER_IP" "value" "1000") (dict "name" "RATE_LIMIT_CONNECTIONS" "value" "10000") (dict "name" "RATE_LIMIT_JOINS" "value" "10000") (dict "name" "RATE_LIMIT_ROOMS" "value" "10000")) }}{{ end }}
         - repoURL: https://github.com/levtovhaim/rarebit.git
           targetRevision: {{ $sha | toJson }}

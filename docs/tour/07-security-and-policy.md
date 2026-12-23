@@ -19,7 +19,7 @@ Who can change what, and what stops them.
 | Choice | Reason | ADR |
 |---|---|---|
 | One OIDC role per kind of job | a pull request job can't take main's rights | [0038](../adr/0038-github-oidc-roles.md) |
-| Deny-only ECR repository policies | a pull request job can't push into a main repository | [0040](../adr/0040-ecr-repository-policies.md) |
+| Images are public, and run only by digest | no cluster holds a pull credential; a tag that moves changes nothing that runs | [0185](../adr/0185-images-are-public-packages-on-githubs-container-registry.md) |
 | Official images from ECR Public, Redis without modules | no Docker Hub limit shared through the NAT instance's one address on the game's path, and Redis runs only the code the game calls | [0153](../adr/0153-docker-official-images-from-ecr-public.md) |
 | Account ID out of git, private state units | the repository and its CI logs are public | [0035](../adr/0035-account-id-out-of-git.md), [0042](../adr/0042-private-state-units.md) |
 | Write-only secrets in SSM | no value in git, a plan or Terraform state | [0071](../adr/0071-secrets-from-ssm-through-external-secrets.md) |
@@ -59,7 +59,7 @@ Who can change what, and what stops them.
 
 ## Limits
 
-- Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule accepts any AWS account's ECR in eu-central-1, the PR repositories as well as the main ones, and kind's registry in every environment (#433).
+- Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule reads the tag, not who built the digest, and accepts kind's registry in every environment (#433).
 - The app namespace's NetworkPolicies are proven on kind, and in prod only at the next `up`; Postgres may open HTTPS to any public address, for S3 ([ADR 0174](../adr/0174-the-app-namespace-denies-all-but-its-paths.md)).
 - Grafana's images (Grafana, Loki, Alloy) still come from Docker Hub without an account, through the NAT instance's one address (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).

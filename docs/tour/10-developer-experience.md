@@ -26,9 +26,7 @@ make kind-up && make kind-smoke    # the same game, deployed by Argo CD
 (cd platform/cli && uv run plat doctor)
 ```
 
-**A new service** takes two pull requests ([runbook](../runbooks/new-service.md)):
-1. `plat new-service <name> --repositories-only` adds its image repositories. A person applies them from `main`.
-2. `plat new-service <name> …` writes a Go service from the template: the runtime contract, image and tests, chart values, catalog entry and runbook. It also wires it into CI, the Makefile and the previews.
+**A new service** takes one pull request ([runbook](../runbooks/new-service.md)). `plat new-service <name> …` writes a Go service from the template: the runtime contract, image and tests, chart values, catalog entry and runbook. It also wires it into CI, the Makefile and the previews. After CI's first push, an owner makes its image package public, once.
 
 Images and deployed services are found by their folders ([`ci/services.sh`](../../ci/services.sh)). `plat` writes the few entries that remain, such as the new check in `ci.yml`.
 

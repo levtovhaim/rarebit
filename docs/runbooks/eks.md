@@ -105,7 +105,7 @@ When it's down, there's no game at the link. A Redis restart ends the games in p
 
    And every time, check who you are: `aws sts get-caller-identity` must show your user in the project account.
 
-1. **The images first:** they need no cluster, so the cluster doesn't bill while they build. CI pushes `main-<sha7>` on every merge (ADR 0061); `deploy/envs/prod/*/image-tags.yaml` pin them by digest. `env.sh up` checks each is in ECR before anything bills.
+1. **The images first:** they need no cluster, so the cluster doesn't bill while they build. CI pushes `main-<sha7>` on every merge (ADR 0061); `deploy/envs/prod/*/image-tags.yaml` pin them by digest. `env.sh up` checks each can be pulled without a login before anything bills (`deploy/check-images.sh`, [images.md](images.md), ADR 0185).
 
 2. **The network, the cluster, then Argo CD** (about 3, 15 and 3 minutes). Read each plan before you answer `yes`:
 

@@ -29,6 +29,16 @@ variable "revision" {
   }
 }
 
+variable "image_registry" {
+  description = "Where the cluster pulls our images from, without a login: a registry and its owner, e.g. ghcr.io/levtovhaim for ghcr.io/levtovhaim/rarebit/<service> (ADR 0185). The shared chart accepts only the registries it names (deploy/charts/service)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9.-]+[.][a-z]+(/[a-z0-9-]+)*$", var.image_registry))
+    error_message = "image_registry is a registry's host, with its owner if it has one: no scheme, no trailing slash."
+  }
+}
+
 variable "argocd_chart" {
   description = "The Argo CD chart: its Helm repository, name and exact version (deploy/argocd/chart.yaml, the same one kind installs)."
   type = object({

@@ -1,7 +1,8 @@
 # Names that more than one _global unit needs, so they're written once.
 locals {
-  # The services CI builds an image of (apps/<name>/Dockerfile; ci/test-changed-checks.sh checks each one is
-  # here). plat new-service --repositories-only adds a new one, before its Dockerfile exists (ADR 0102).
+  # The services whose images were in ECR until they moved to GitHub's container registry (ADR 0185). Nothing pushes
+  # to or pulls from these repositories any more, and a new service isn't added here: they stay until a person empties
+  # and removes them (docs/runbooks/ecr.md).
   image_services = ["validator", "game", "web", "bots", "ingest"]
 
   # Their image repositories, name => kind: rarebit/<name> for main's images, rarebit/pr/<name> for pull

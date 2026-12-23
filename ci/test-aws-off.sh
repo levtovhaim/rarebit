@@ -81,8 +81,7 @@ forced=(EVENT=workflow_dispatch KEEP_ALIVE_UNTIL="" FORCE=true)
 
 # --- 1. The real workflows ----------------------------------------------------------------------------------
 out="$(check "$workflows"/*.yml)"
-# The image push takes a role until the images leave ECR (ADR 0185); then this exception goes.
-problems="$(grep -vE '^checked |^_build-service\.yml:push: ' <<<"$out")"
+problems="$(grep -v '^checked ' <<<"$out")"
 if [ -z "$problems" ]; then ok; else bad "a job needs AWS while it's off:"$'\n'"$problems"; fi
 # The jobs it must have looked at: a checker that reads nothing would pass everything.
 for job in _tf-plan.yml:plan teardown.yml:teardown; do

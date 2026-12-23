@@ -35,7 +35,7 @@ runner_groups:
 # on a vendor's machine from one minted on GitHub's; and the class that decides which checks run and
 # whether a pull request may merge (ADR 0043). Neither override moves them.
 github_only:
-  - docker # pushes images with the PR and main ECR roles
+  - docker # pushes images, with a token that may write packages (ADR 0185)
   - tf-plan # plans with gha-tf-plan
   - gate # ci.yml's changes and ci-ok jobs, and their scripts' tests
 

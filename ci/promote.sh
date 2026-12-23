@@ -4,12 +4,16 @@
 #   bash ci/promote.sh <digests dir>      from the repository root, at the main commit that was built
 #
 # Environment: GH_TOKEN (the promoter GitHub App's token: contents and pull requests, write), GITHUB_REPOSITORY,
-# MAIN_SHA (the commit the images were built from).
+# MAIN_SHA (the commit the images were built from), REGISTRY_TOKEN (the job's own token: packages, read) and
+# GITHUB_ACTOR.
 #
 # 1. Reads the digests the push jobs left (<dir>/<image>: main-<sha7>@sha256:<digest>) and, for each service in
 #    deploy/apps that runs that image (the migrate Job runs the validator's), each environment whose images git
 #    pins: deploy/envs/<env>/<service>/image-tags.yaml for every environment but kind (its bootstrap builds its
 #    images) and preview (CI's state file names them). A new service's first pin makes the file (ADR 0102).
+#    Each digest must be what main-<sha7> names in the registry: any job of the run can replace the files the push
+#    jobs left, and pull requests' images are in the same packages (ADR 0185), but only a job that may write packages
+#    can move a tag.
 # 2. Starts a branch promote/main-<sha7> from the newest open promotion pull request, which carries what hasn't
 #    merged yet, or else from main, and writes each file whose pin is older than this commit: a promotion never
 #    moves an environment back, whichever build finishes first.
@@ -47,6 +51,23 @@ lane_ok() {
   bash ci/promotion-guard.sh --stdin <<<"$files"
 }
 
+# registry_digest <image>: the digest main-<sha7> names in the registry, from the bytes the registry serves. The token
+# goes through files, never a command line.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+registry_digest() {
+  local path="$owner/rarebit/$1" token status
+  token="$(curl -sS --retry 3 --max-time 30 -K "$work/user" "https://ghcr.io/token?service=ghcr.io&scope=repository:$path:pull" |
+    jq -r '.token // empty')" || token=""
+  printf 'header = "Authorization: Bearer %s"\n' "$token" >"$work/login"
+  status="$(curl -sS --retry 3 --max-time 30 -K "$work/login" -o "$work/manifest" -w '%{http_code}' \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/$path/manifests/main-$sha7")" || status="no answer"
+  [ "$status" = 200 ] || { printf 'nothing (the registry answered %s)' "$status"; return 1; }
+  printf 'sha256:%s' "$(sha256sum "$work/manifest" | cut -d' ' -f1)"
+}
+(umask 077 && printf 'user = "%s:%s"\n' "${GITHUB_ACTOR:-ci}" "${REGISTRY_TOKEN:?the job token that reads packages}" >"$work/user")
+
 # 1. What to pin where: file -> image reference
 declare -A pins=()
 for f in "$dir"/*; do
@@ -55,6 +76,9 @@ for f in "$dir"/*; do
   [[ $image =~ ^[a-z0-9-]+$ ]] || die "unexpected digest file name: $image"
   ref="$(tr -d '[:space:]' <"$f")"
   [[ $ref =~ ^main-$sha7@sha256:[0-9a-f]{64}$ ]] || die "$image's image isn't main-$sha7 by digest: $ref"
+  held="$(registry_digest "$image")" || true
+  [ "$held" = "${ref#*@}" ] ||
+    die "$image: main-$sha7 is $held in the registry, not ${ref#*@}: the digest file was replaced, or the tag was moved (docs/runbooks/images.md)"
   for svc_dir in deploy/apps/*/; do
     svc="$(basename "$svc_dir")"
     [ "$(yq '.image.repository // ""' "$svc_dir/values.yaml")" = "rarebit/$image" ] || continue
@@ -101,8 +125,7 @@ fi
 jq -n --arg r "refs/heads/$branch" --arg s "$start" '{ref: $r, sha: $s}' | gh api "repos/$repo/git/refs" --input - --silent
 
 changed=()
-errors="$(mktemp)"
-trap 'rm -f "$errors"' EXIT
+errors="$work/errors"
 for tags in $(printf '%s\n' "${!pins[@]}" | sort); do
   ref=${pins[$tags]}
   # The file as the branch has it: its blob (to replace it) and its pin. The API wraps base64 at 60 columns. A

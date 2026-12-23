@@ -68,7 +68,7 @@ The registrar is Name.com. The domain uses custom name servers there, which poin
 
 ## Empty the account
 
-1. **Prod is down:** `bash platform/env.sh status` shows nothing.
+1. **Prod is down:** `bash platform/env.sh status` shows nothing. **And its images aren't only in AWS:** `bash deploy/check-images.sh prod` finds each one on GitHub's container registry ([images.md](images.md)).
 
 2. **See what bills.** It only reads, and takes a minute or two:
 

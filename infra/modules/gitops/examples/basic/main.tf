@@ -21,7 +21,9 @@ module "gitops" {
 
   cluster_name = var.cluster_name
   env          = "example"
-  argocd_chart = yamldecode(file("${path.module}/../../../../../deploy/argocd/chart.yaml"))
+  # Public images, so the cluster needs no login to pull them
+  image_registry = "ghcr.io/levtovhaim"
+  argocd_chart   = yamldecode(file("${path.module}/../../../../../deploy/argocd/chart.yaml"))
 
   argocd_values     = file("${path.module}/../../../../../deploy/argocd/values.yaml")
   root_manifests    = file("${path.module}/../../../../../deploy/argocd/root.yaml")
