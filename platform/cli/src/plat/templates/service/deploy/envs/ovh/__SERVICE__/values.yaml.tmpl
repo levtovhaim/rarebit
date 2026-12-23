@@ -1,0 +1,4 @@
+# The server players use. Prometheus scrapes it (deploy/envs/ovh/platform/kube-prometheus-stack.yaml). The image's pin,
+# image-tags.yaml, is CI's promotion's to write (ADR 0084), from the first main build that pushes it.
+serviceMonitor:
+  enabled: true

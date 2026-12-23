@@ -123,10 +123,18 @@ def test_the_template_writes_the_golden_path_files():
         "apps/my-svc/go.mod", "apps/my-svc/go.sum", "apps/my-svc/main.go", "apps/my-svc/main_test.go",
         "apps/my-svc/test/image-smoke.sh",
         "deploy/apps/my-svc/values.yaml", "deploy/envs/kind/my-svc/values.yaml",
-        "deploy/envs/prod/my-svc/values.yaml", "deploy/envs/preview/my-svc/values.yaml",
+        "deploy/envs/ovh/my-svc/values.yaml", "deploy/envs/prod/my-svc/values.yaml",
+        "deploy/envs/preview/my-svc/values.yaml",
         "catalog/my-svc.yaml", "docs/runbooks/my-svc.md",
     }
-    # No image pin anywhere: kind's come from its bootstrap, a preview's from CI, prod's from the promotion.
+    # Every environment in deploy/envs gets the service's values, so a new environment can't be forgotten here.
+    environments = {p.name for p in (ROOT / "deploy/envs").iterdir() if p.is_dir()}
+    assert {p.parts[2] for p in files if p.parts[:2] == ("deploy", "envs")} == environments
+    # Prometheus scrapes it wherever it runs for good: without this its metrics and alerts are missing, silently.
+    for env in environments - {"preview"}:
+        assert "serviceMonitor:\n  enabled: true\n" in files[Path(f"deploy/envs/{env}/my-svc/values.yaml")], env
+    # No image pin anywhere: kind's come from its bootstrap, a preview's from CI, the server's and prod's from the
+    # promotion.
     assert not [p for p in files if p.name == "image-tags.yaml"]
     # No make file under apps/: its targets go in the root Makefile, which has code owners.
     assert not [p for p in files if p.suffix == ".mk" or p.name == "Makefile"]
@@ -241,7 +249,7 @@ def test_dry_run_writes_nothing(repo):
 def test_it_writes_the_service_then_refuses_it_again(repo):
     result = CliRunner().invoke(cli.app, COMMAND)
     assert result.exit_code == 0, result.output
-    assert "Made hello: 14 new files, 4 changed." in result.output
+    assert "Made hello: 15 new files, 4 changed." in result.output
     # The one step a person does by hand: a package starts private, and no cluster logs in to pull it.
     assert "makes the package public" in result.output and "docs/runbooks/images.md" in result.output
     assert b"\r" not in (repo / "apps/hello/main.go").read_bytes()
