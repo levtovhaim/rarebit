@@ -3,7 +3,7 @@
 - **Alert(s):** none of its own. A path the policies refuse shows up as the alert of the service that lost it: [`GameNotReady`](game.md#gamenotready) (Redis or the validator), [`ValidatorNotReady`](validator.md#validatornotready) (Postgres), [`ValidatorMigrateFailed`](validator.md#validatormigratefailed), [`IngestDown`](ingest.md#ingestdown) (Redis or Postgres), the canary's, or a scrape target down in Prometheus.
 - **Service:** the platform: the NetworkPolicies of namespace `rarebit`, in [`deploy/platform/network-policies`](../../deploy/platform/network-policies) (ADR 0174), and in prod also [`network-policies-aws`](../../deploy/platform/network-policies-aws) (ADR 0188), enforced by k3s's own controller on the server (`platform/server/k3s-config.yaml` leaves it on), by kindnet on kind, and by the VPC CNI's agent in prod (ADR 0108)
 - **Severity:** as the service's alert
-- **Last fired on purpose:** 2026-12-23 on the server, from the pods that run there (Verify, below): every path outside the list was refused. The kind proof refuses an off-path pod; the first prod `up` with the policies is their live proof there (`eks.md` → Verify).
+- **Last fired on purpose:** 2026-12-23 on the server, from the pods that run there (Verify, below): every path outside the list that was tried from the web and game pods was refused. The kind proof refuses an off-path pod; the first prod `up` with the policies is their live proof there (`eks.md` → Verify).
 
 ## What it means
 
