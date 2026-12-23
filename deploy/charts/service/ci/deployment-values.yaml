@@ -3,7 +3,7 @@
 owner: example
 tier: "2"
 image:
-  registry: 000000000000.dkr.ecr.eu-central-1.amazonaws.com
+  registry: ghcr.io/levtovhaim
   repository: rarebit/example
   tag: main-0000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
 metricsPort: 9113

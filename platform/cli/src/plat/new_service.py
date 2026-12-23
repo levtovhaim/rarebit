@@ -1,17 +1,13 @@
-"""`plat new-service` (ADR 0102): a new service on the golden path, in two pull requests.
+"""`plat new-service` (ADRs 0102, 0185): a new service on the golden path, in one pull request.
 
-1. `plat new-service <name> --repositories-only` adds the name to `image_services` in
-   infra/live/_global/shared.hcl: the service's two image repositories in ECR, main and PR (ADR 0036). That
-   pull request is infra only. A person applies it from main once it merges (CLAUDE.md rule 2), never from an
-   unmerged branch: the github-oidc unit holds every CI role's policies.
-2. `plat new-service <name> --description … --owner … --tier …` writes the service from the template in
-   templates/service: a Go HTTP service with the runtime contract, its image and its tests, the shared chart's
-   values per environment, its catalog entry and its runbook. It adds the service where the platform lists
-   services by hand: its check in ci/checks.yaml and .github/workflows/ci.yml, its make targets in the root
-   Makefile, and deploy/argocd/apps/previews.yaml (a preview runs every service in deploy/apps). It refuses
-   until step 1 is on the branch, so the pull request's images have somewhere to go.
+`plat new-service <name> --description … --owner … --tier …` writes the service from the template in
+templates/service: a Go HTTP service with the runtime contract, its image and its tests, the shared chart's
+values per environment, its catalog entry and its runbook. It adds the service where the platform lists
+services by hand: its check in ci/checks.yaml and .github/workflows/ci.yml, its make targets in the root
+Makefile, and deploy/argocd/apps/previews.yaml (a preview runs every service in deploy/apps).
 Everything else finds the service by its folders (ci/services.sh): the image build and its scan, the preview's
-images, the promotion to prod, kind's images and Argo CD's Applications.
+images, the promotion to prod, kind's images and Argo CD's Applications. Its image needs nothing made first: the
+pull request's own push makes its package on GitHub's container registry, private until a person makes it public.
 
 It changes files only, and checks everything before writing anything.
 """
@@ -28,7 +24,7 @@ SERVICE_TEMPLATE = TEMPLATES / "service"
 CI_JOB = TEMPLATES / "fragments" / "ci-job.yml.tmpl"
 MAKE_TARGETS = TEMPLATES / "fragments" / "make-targets.mk.tmpl"
 
-# A DNS label that is also a Helm release, an ECR repository part, a make target and a check name. Short,
+# A DNS label that is also a Helm release, a part of an image name, a make target and a check name. Short,
 # so <name>-image-smoke and Prometheus' <name>_http_request_duration_seconds_bucket stay readable.
 NAME_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 MAX_NAME = 20
@@ -47,10 +43,8 @@ CHECKS = Path("ci/checks.yaml")
 CI = Path(".github/workflows/ci.yml")
 MAKEFILE = Path("Makefile")
 PREVIEWS = Path("deploy/argocd/apps/previews.yaml")
-SHARED = Path("infra/live/_global/shared.hcl")
 CI_MARKER = "  # plat new-service adds each new service's check above this line (ADR 0102).\n"
 MAKE_MARKER = "# plat new-service adds each new service's targets above this line (ADR 0102).\n"
-IMAGE_SERVICES_RE = re.compile(r"^(\s*image_services\s*=\s*\[)([^\]\n]*)\]", re.M)
 
 
 class ScaffoldError(ValueError):
@@ -192,19 +186,6 @@ def add_preview(text: str, name: str) -> str:
     return text[:found.end()] + f' "{name}"' + text[found.end():]
 
 
-def image_services(text: str) -> list[str]:
-    found = _once(IMAGE_SERVICES_RE, text, SHARED)
-    return [s.strip().strip('"') for s in found.group(2).split(",") if s.strip()]
-
-
-def add_image_repositories(text: str, name: str) -> str:
-    """shared.hcl: the services with an image, each with a main and a PR repository in ECR."""
-    if name in image_services(text):
-        raise ScaffoldError(f"{SHARED}: {name} has image repositories already")
-    found = _once(IMAGE_SERVICES_RE, text, SHARED)
-    return text[:found.end() - 1] + f', "{name}"' + text[found.end() - 1:]
-
-
 def _read(root: Path, rel: Path) -> str:
     if not (root / rel).is_file():
         raise ScaffoldError(f"no {rel}: run it from the repository's checkout")
@@ -218,28 +199,10 @@ def _not_taken(root: Path, name: str) -> None:
         raise ScaffoldError(f"{name} exists already: {', '.join(taken)}")
 
 
-def plan_repositories(root: Path, name: str) -> Plan:
-    """Step 1: the name in image_services, nothing else."""
-    problems = check_name(name)
-    if problems:
-        raise ScaffoldError("; ".join(problems))
-    _not_taken(root, name)
-    # Step 2's edits must fit too: a name refused there is refused now, not one merged pull request later.
-    add_check(_read(root, CHECKS), name)
-    add_ci_job(_read(root, CI), "", name)
-    add_make_targets(_read(root, MAKEFILE), "", name)
-    add_preview(_read(root, PREVIEWS), name)
-    return Plan(edits={SHARED: add_image_repositories(_read(root, SHARED), name)})
-
-
 def plan(root: Path, spec: Spec) -> Plan:
-    """Step 2: everything else, checked first. It refuses before writing anything."""
+    """The new files and the edits, all checked first: it refuses before writing anything."""
     check_spec(spec)
     _not_taken(root, spec.name)
-    if spec.name not in image_services(_read(root, SHARED)):
-        raise ScaffoldError(f"{spec.name} has no image repositories yet: run plat new-service {spec.name} "
-                            "--repositories-only first, merge that pull request, and have it applied from main "
-                            "(docs/runbooks/new-service.md)")
     result = Plan(new=template_files(spec))
     taken = [str(p) for p in result.new if (root / p).exists()]
     if taken:
@@ -261,27 +224,15 @@ def write(root: Path, result: Plan) -> None:
         path.write_bytes(text.encode("utf-8"))  # LF everywhere (.gitattributes), on Windows too
 
 
-def next_steps_repositories(name: str) -> str:
-    return f"""Next:
-  1. make check && make infra, then commit on a branch (infra: image repositories for {name}) and open the pull
-     request. Its plan comment shows _global/ecr adding rarebit/{name} and rarebit/pr/{name}, and _global/github-oidc
-     letting the CI roles push to them.
-  2. Once it merges, a person applies both from main (CLAUDE.md rule 2; empty repositories cost nothing),
-     in WSL after aws login --profile rarebit:
-       git switch main && git pull
-       cd infra/live/_global/ecr && terragrunt apply
-       cd ../github-oidc && terragrunt apply
-  3. Then, on a new branch from main: plat new-service {name} --description ... --owner ... --tier ...
-docs/runbooks/new-service.md has the whole path."""
-
-
 def next_steps(spec: Spec) -> str:
     n = spec.name
     return f"""Next:
   1. Its tests and its image's contract:   make {n} {n}-image-smoke
   2. The repository's checks:              make check && make deploy
   3. Say what it does in docs/architecture.md (a service changes the components: CLAUDE.md → Documentation map),
-     then commit on a branch and open the pull request. CI pushes its images to the repositories applied in
-     step 1, and its preview runs {n} with the others.
-  4. After the merge, main's build pushes rarebit/{n}, and the promotion pull request pins it in prod (ADR 0084).
+     then commit on a branch and open the pull request. CI pushes its image to a new package, rarebit/{n}, on
+     GitHub's container registry.
+  4. Once, after that first push: an owner of the organization makes the package public, or no cluster can pull
+     it (docs/runbooks/images.md). Then its preview runs {n} with the others.
+  5. After the merge, main's build pushes rarebit/{n}, and the promotion pull request pins it in prod (ADR 0084).
 docs/runbooks/new-service.md has the whole path."""

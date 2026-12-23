@@ -1,35 +1,39 @@
 name: _build-service
 
-# Reusable: builds one service's image, scans it, and pushes it to ECR (ADR 0061).
+# Reusable: builds one service's image, scans it, and pushes it to GitHub's container registry (ADRs 0061, 0185).
 #
 #   jobs:
 #     images:
 #       uses: ./.github/workflows/_build-service.yml
-#       permissions: { contents: read, id-token: write }
+#       permissions: { contents: read, packages: write }
 #       with:
 #         runner-labels: ${{ needs.runners.outputs.labels }}
 #         service: game
 #
-# Two jobs, so that nothing a build runs can get at AWS:
+# Two jobs, so that nothing a build runs can write to the registry:
 # - build: builds the image, checks it names its commit, scans it, and hands it to push as an artifact, with
 #   the artifact's sha256 as a job output. Every job in the run holds the run's artifact token and could
 #   replace the artifact; a job's outputs only that job sets, so push loads only the bytes whose hash build
 #   gave.
-#   No OIDC token: a compromised tool here (make, trivy, mise's downloads) can't take a role.
-# - push: only when a role was chosen. Takes the role, then runs the AWS CLI and Docker, nothing else.
+#   Its token only reads: a compromised tool here (make, trivy, mise's downloads) can't push.
+# - push: only when the image goes somewhere. Its GITHUB_TOKEN may write packages; it checks nothing out and runs
+#   curl, jq and Docker, nothing else. It works out the tag itself, from the event: the build job runs the pull
+#   request's own files, which mustn't choose one. ci/test-push-image.sh runs its Push step against a fake registry.
 #
-# - A pull request's image is built from its head commit and pushed to rarebit/pr/<service> as
-#   pr-<number>-<sha7> by the pull request role; main's is pushed to rarebit/<service> as main-<sha7>
-#   by the main role (ADRs 0036, 0038, 0040). The merge queue and a fork's pull request build and scan
-#   only: GitHub gives them no token any role trusts.
-# - The role comes from GitHub's OIDC token, read with curl and handed to the AWS CLI as a web identity
-#   token file (.github/actions/aws-role): no third-party action, no stored key.
+# - One package per service, ghcr.io/levtovhaim/rarebit/<service>. A pull request's image is built from its head
+#   commit and pushed as pr-<number>-<sha7>, main's as main-<sha7>. The merge queue and a fork's pull request
+#   build and scan only: GitHub gives a fork's job a token that can't write.
 # - Trivy fails the build on any HIGH or CRITICAL vulnerability that has a fix, and on any secret.
-# - Tags are immutable. When a tag exists already, the image there must be these exact bytes (the same
-#   config digest), as when this push job is re-run: then the push is skipped. Anything else fails it.
-# - The ECR login goes into a Docker config of the job's own, deleted at the end with the token file.
-# - The account ID is the secret RAREBIT_AWS_ACCOUNT_ID (ADR 0035), so the logs mask it; the job summary
-#   names the repository and tag without the registry's host.
+# - Any job that may write packages can move a tag in GHCR, so nothing here trusts one:
+#   - a tag that exists already must hold these exact bytes (the same config digest), as when this push job is
+#     re-run: then the push is skipped. Anything else fails it, and so does a registry that doesn't answer;
+#   - the digest handed on is the one Docker pushed, read back from the registry by that digest, and its config
+#     must be the image the build job saved. Environments run digests, never a tag alone;
+#   - an index counts only when it holds one image, linux/amd64, and attestations: with a second one in it, a
+#     cluster could run another image than the one compared here.
+# - The registry login goes into a Docker config of the job's own, deleted at the end.
+# - A new package starts private, and nothing that runs the images has a login: the push warns until a person
+#   makes the package public (docs/runbooks/images.md).
 # - The pushed image's <tag>@<digest> goes on as the artifact digest-<service>, for ci.yml's delivery jobs: a
 #   pull request's preview state (ADR 0082) and main's promotion (ADR 0084).
 
@@ -44,9 +48,6 @@ on:
         description: A folder in apps/ with a Dockerfile (apps/<service>/Dockerfile)
         type: string
         required: true
-    secrets:
-      RAREBIT_AWS_ACCOUNT_ID:
-        required: false
 
 permissions: {}
 
@@ -64,13 +65,10 @@ jobs:
     env:
       SERVICE: ${{ inputs.service }}
     outputs:
-      role: ${{ steps.where.outputs.role }}
-      repo: ${{ steps.where.outputs.repo }}
-      tag: ${{ steps.where.outputs.tag }}
       image-sha256: ${{ steps.save.outputs.sha256 }}
     steps:
-      # A service is a folder in apps/ with a Dockerfile (ADR 0102). The name goes into an ECR repository and a
-      # make target, so it's checked before anything uses it; a name with no repository fails at the push.
+      # A service is a folder in apps/ with a Dockerfile (ADR 0102). The name goes into a package's name and a
+      # make target, so it's checked before anything uses it.
       - name: Check the service
         run: |
           [[ $SERVICE =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "::error::not a service name: '$SERVICE'"; exit 1; }
@@ -93,7 +91,7 @@ jobs:
           tools: trivy
           github-token: ${{ github.token }}
 
-      # Where this run's image goes, by the event that started it.
+      # Whether this run's image is pushed, by the event that started it. The push job decides the same for itself.
       - name: Decide where the image goes
         id: where
         env:
@@ -105,23 +103,19 @@ jobs:
         run: |
           commit="$(git rev-parse HEAD)"
           sha7="${commit:0:7}"
-          role="" repo="" tag=""
+          tag=""
           case "$EVENT" in
             pull_request)
-              # A fork's pull request gets no AWS token: it builds and scans only.
-              if [ "$PR_FROM_FORK" != true ]; then
-                role=gha-ci-pr repo="rarebit/pr/$SERVICE" tag="pr-$PR_NUMBER-$sha7"
-              fi
+              # A fork's job gets a token that can't write packages: it builds and scans only.
+              if [ "$PR_FROM_FORK" != true ]; then tag="pr-$PR_NUMBER-$sha7"; fi
               ;;
             push | workflow_dispatch)
               # ci.yml runs on push to main only, and refuses a manual run anywhere but main.
-              if [ "$REF" = refs/heads/main ]; then
-                role=gha-ci-main repo="rarebit/$SERVICE" tag="main-$sha7"
-              fi
+              if [ "$REF" = refs/heads/main ]; then tag="main-$sha7"; fi
               ;;
           esac
-          printf '%s=%s\n' sha7 "$sha7" role "$role" repo "$repo" tag "$tag" >>"$GITHUB_OUTPUT"
-          echo "commit $commit -> ${repo:-(no push)}${tag:+:$tag}${role:+, as $role}"
+          printf '%s=%s\n' sha7 "$sha7" tag "$tag" >>"$GITHUB_OUTPUT"
+          echo "commit $commit -> ${tag:-(no push)}"
 
       - name: Build
         run: |
@@ -143,13 +137,13 @@ jobs:
 
       - name: Save the image for the push
         id: save
-        if: steps.where.outputs.role != ''
+        if: steps.where.outputs.tag != ''
         run: |
           docker save "rarebit-$SERVICE:ci" | gzip -1 >"$RUNNER_TEMP/image.tar.gz"
           echo "sha256=$(sha256sum "$RUNNER_TEMP/image.tar.gz" | cut -d" " -f1)" >>"$GITHUB_OUTPUT"
 
       - name: Hand the image to the push
-        if: steps.where.outputs.role != ''
+        if: steps.where.outputs.tag != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ inputs.service }}
@@ -161,27 +155,22 @@ jobs:
   push:
     name: push ${{ inputs.service }}
     needs: build
-    if: needs.build.outputs.role != ''
+    # A pull request from this repository, or main (its own pushes and manual runs): the same as the build job's
+    # "Decide where the image goes", from the event itself and never from what the build job says.
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
     runs-on: ${{ fromJSON(inputs.runner-labels).docker.linux }}
     timeout-minutes: 15
     permissions:
-      contents: read
-      id-token: write
+      packages: write # this job only (ci/test-changed-checks.sh)
     defaults:
       run:
         shell: bash
     env:
-      AWS_REGION: eu-central-1
       SERVICE: ${{ inputs.service }}
-      ACCOUNT: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
     steps:
-      # Only the action that takes the role, from this commit: no build, no tool from a download.
-      - name: Check out the role action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/actions/aws-role
-
+      # No checkout: this job runs only what this file says.
       - name: Get the image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -199,42 +188,101 @@ jobs:
             { echo "::error::the image artifact is not the file the build job saved (sha256 $got, not $WANT)"; exit 1; }
           gunzip -c "$RUNNER_TEMP/image/image.tar.gz" | docker load
 
-      - name: Take the ${{ needs.build.outputs.role }} role
-        uses: ./.github/actions/aws-role # zizmor: ignore[self-repository] (#68)
-        with:
-          role: ${{ needs.build.outputs.role }}
-          account: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
-          session: gha-${{ github.run_id }}-${{ inputs.service }}
-
       - name: Push
         env:
-          REPO: ${{ needs.build.outputs.repo }}
-          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
-          registry="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
-          remote="$registry/$REPO:$TAG"
-          export DOCKER_CONFIG="$RUNNER_TEMP/docker-login"
-          mkdir -p "$DOCKER_CONFIG" && chmod 700 "$DOCKER_CONFIG"
-          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
-          # The image's config digest: what its bytes are, whatever its tag or labels say.
-          local_config="$(docker image inspect "rarebit-$SERVICE:ci" --format '{{ .Id }}')"
-          existing="$(aws ecr describe-images --repository-name "$REPO" --image-ids "imageTag=$TAG" \
-            --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
-          if [[ $existing =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            remote_config="$(aws ecr batch-get-image --repository-name "$REPO" --image-ids "imageTag=$TAG" \
-              --query 'images[0].imageManifest' --output text | jq -r '.config.digest')"
-            [ "$remote_config" = "$local_config" ] ||
-              { echo "::error::$REPO:$TAG exists with other content (config $remote_config, this build's $local_config): tags are immutable, push a new commit"; exit 1; }
-            echo "$REPO:$TAG already holds this image: kept"
-            digest="$existing"
-          else
-            docker tag "rarebit-$SERVICE:ci" "$remote"
-            docker push -q "$remote"
-            digest="$(aws ecr describe-images --repository-name "$REPO" --image-ids "imageTag=$TAG" \
-              --query 'imageDetails[0].imageDigest' --output text)"
-            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $REPO:$TAG after the push"; exit 1; }
-          fi
-          echo "| $SERVICE | \`$REPO:$TAG\` | \`$digest\` |" >>"$GITHUB_STEP_SUMMARY"
+          repo="levtovhaim/rarebit/$SERVICE"
+          remote="ghcr.io/$repo"
+          work="$RUNNER_TEMP/registry"
+          mkdir -p "$work" && chmod 700 "$work"
+          fail() { echo "::error::$*"; exit 1; }
+
+          [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || fail "no commit to name the image after"
+          case "$EVENT" in
+            pull_request)
+              [[ $PR_NUMBER =~ ^[1-9][0-9]*$ ]] || fail "no pull request number"
+              TAG="pr-$PR_NUMBER-${COMMIT:0:7}"
+              ;;
+            push | workflow_dispatch) TAG="main-${COMMIT:0:7}" ;;
+            *) fail "a run started by $EVENT pushes no image" ;;
+          esac
+
+          # login <file> <rights> [curl option...]: a curl config with a registry token for this package. The token
+          # is empty when the registry gives none: every read with it is then refused.
+          login() {
+            local file=$1 rights=$2 token
+            shift 2
+            token="$(curl -sS --retry 3 --max-time 30 "$@" "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:$rights" |
+              jq -r '.token // empty')" || token=""
+            printf 'header = "Authorization: Bearer %s"\n' "$token" >"$file"
+          }
+          # manifest <tag or digest> <file> <login file>: writes the manifest to the file, prints the HTTP status
+          manifest() {
+            curl -sS --retry 3 --max-time 30 -K "$3" -o "$2" -w '%{http_code}' \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://ghcr.io/v2/$repo/manifests/$1"
+          }
+          # config_of <manifest file>: the config digest of the image it names: what its bytes are, whatever its tag or
+          # labels say. For an index (an image pushed with its attestations, whose platform is unknown/unknown), its
+          # one image's. An index with any other entry fails: a container runtime picks by its own rules (x86_64 is
+          # amd64 to containerd), so it could run another entry than the one read here.
+          config_of() {
+            local file=$1 child
+            if jq -e 'has("manifests")' "$file" >/dev/null; then
+              child="$(jq -r '[.manifests[] | select((.platform.os == "unknown" and .platform.architecture == "unknown") | not)]
+                | if length == 1 and .[0].platform.os == "linux" and .[0].platform.architecture == "amd64" then .[0].digest else empty end' "$file")"
+              [[ $child =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+              [ "$(manifest "$child" "$file.child" "$work/login")" = 200 ] || return 1
+              file="$file.child"
+              [ "sha256:$(sha256sum "$file" | cut -d" " -f1)" = "$child" ] || return 1
+            fi
+            jq -er 'if has("manifests") then empty else .config.digest // empty end' "$file"
+          }
+
+          # The image's config digest, from the file the build job saved
+          local_config="$(tar -xzOf "$RUNNER_TEMP/image/image.tar.gz" manifest.json |
+            jq -r '.[0].Config | capture("(?<hex>[0-9a-f]{64})([.]json)?$") | "sha256:" + .hex')"
+          [[ $local_config =~ ^sha256:[0-9a-f]{64}$ ]] || fail "couldn't read the saved image's config digest"
+
+          # The job's own token goes through files and stdin, never a command line
+          printf 'user = "%s:%s"\n' "$GITHUB_ACTOR" "$GH_TOKEN" >"$work/user"
+          login "$work/login" pull,push -K "$work/user"
+          export DOCKER_CONFIG="$work/docker"
+          mkdir -p "$DOCKER_CONFIG"
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN" >/dev/null
+
+          status="$(manifest "$TAG" "$work/existing.json" "$work/login")"
+          case "$status" in
+            200)
+              remote_config="$(config_of "$work/existing.json")" || fail "couldn't read what $remote:$TAG holds"
+              [ "$remote_config" = "$local_config" ] ||
+                fail "$remote:$TAG exists with other content (config $remote_config, this build's $local_config): a tag names one build, push a new commit"
+              echo "$remote:$TAG already holds this image: kept"
+              digest="sha256:$(sha256sum "$work/existing.json" | cut -d" " -f1)"
+              ;;
+            404)
+              docker tag "rarebit-$SERVICE:ci" "$remote:$TAG"
+              docker push -q "$remote:$TAG"
+              digest="$(docker image inspect "$remote:$TAG" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
+                grep -m1 "^$remote@" | cut -d@ -f2)"
+              ;;
+            *) fail "ghcr.io answered $status for $remote:$TAG: not pushing over a tag it can't read" ;;
+          esac
+          # What goes on is read back by its digest, never by the tag, which another job could have moved meanwhile.
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "no digest for $remote:$TAG after the push"
+          [ "$(manifest "$digest" "$work/pushed.json" "$work/login")" = 200 ] || fail "$remote@$digest isn't in the registry"
+          [ "sha256:$(sha256sum "$work/pushed.json" | cut -d" " -f1)" = "$digest" ] || fail "the registry serves something else as $remote@$digest"
+          [ "$(config_of "$work/pushed.json")" = "$local_config" ] || fail "$remote@$digest isn't the image the build job saved"
+
+          login "$work/nobody" pull
+          [ "$(manifest "$digest" "$work/public.json" "$work/nobody")" = 200 ] ||
+            echo "::warning title=A private package::$remote can't be pulled without a login, so nothing can run it: make the package public (docs/runbooks/images.md)"
+
+          echo "| $SERVICE | \`$remote:$TAG\` | \`$digest\` |" >>"$GITHUB_STEP_SUMMARY"
           # For delivery: a preview's state or a promotion pins this image by digest (ADRs 0082, 0084).
           mkdir -p "$RUNNER_TEMP/digest"
           printf '%s@%s\n' "$TAG" "$digest" >"$RUNNER_TEMP/digest/$SERVICE"
@@ -248,6 +296,6 @@ jobs:
           if-no-files-found: error
           overwrite: true # a re-run of this job replaces its own earlier upload
 
-      - name: Log out, and drop the token
+      - name: Log out
         if: always()
-        run: rm -rf "$RUNNER_TEMP/docker-login" "$RUNNER_TEMP/aws" "$RUNNER_TEMP/image"
+        run: rm -rf "$RUNNER_TEMP/registry" "$RUNNER_TEMP/image"

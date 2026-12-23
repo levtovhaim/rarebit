@@ -1,12 +1,9 @@
 # The IaC/GitOps boundary (ADR 0070): Terraform installs Argo CD into an environment's cluster, tells it
 # what this cluster is (its cluster Secret), applies the root Application, and stops. Everything else in
 # the cluster, Argo CD's own projects and ApplicationSets included, comes from git through the root
-# (deploy/argocd, ADR 0051). Only what git can't hold is written here: the registry's host (it holds the
-# account ID, ADR 0035), the branch to deploy, Postgres's backup generation (ADR 0073), the passwords
-# External Secrets hands to the cluster (ADR 0071), and the domain, once its certificate is issued (ADR 0125).
-
-data "aws_region" "current" {}
-data "aws_caller_identity" "current" {}
+# (deploy/argocd, ADR 0051). Only what differs per cluster is written here: the images' registry
+# (ADR 0185), the branch to deploy, Postgres's backup generation (ADR 0073), the passwords External Secrets
+# hands to the cluster (ADR 0071), and the domain, once its certificate is issued (ADR 0125).
 
 data "aws_eks_cluster" "this" {
   name = var.cluster_name
@@ -38,8 +35,6 @@ provider "helm" {
 }
 
 locals {
-  registry = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${data.aws_region.current.region}.amazonaws.com"
-
   # Postgres's backups (ADR 0073). Each cluster is a generation, named after the cluster's creation time,
   # so every run of this unit while the cluster lives names the same one. A generation writes only to its
   # own folder, s3://<bucket>/<prefix>/<generation>/, and restores from the newest older one that holds
@@ -92,7 +87,7 @@ locals {
       # rarebit/domain only with a domain: the services' Ingresses take it as their host, with HTTPS.
       annotations = merge({
         "rarebit/revision"        = var.revision
-        "rarebit/registry"        = local.registry
+        "rarebit/registry"        = var.image_registry
         "rarebit/values-postgres" = jsonencode(local.postgres_values)
         }, {
         for c in data.aws_acm_certificate.domain : "rarebit/domain" => c.domain

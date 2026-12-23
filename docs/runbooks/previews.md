@@ -7,7 +7,7 @@
 
 ## What it means
 
-**A preview** (ADRs 0080–0083, 0085) is a pull request's own environment, in namespace `pr-<number>` of a cluster that takes previews (kind, for now):
+**A preview** (ADRs 0080–0083) is a pull request's own environment, in namespace `pr-<number>` of a cluster that takes previews (kind, for now):
 
 1. CI builds the pull request's images, one for each service in `deploy/apps` that runs one of ours (`ci/services.sh preview-images`, ADR 0102), pushes them, and writes `pr-<number>.yaml` on the `previews` branch: the commit and each image by digest (ci.yml's `preview` job). The first time, it labels the pull request `preview`.
 2. Argo CD's `previews-base` and `previews` ApplicationSets see an open pull request with the label and a file, and make two Applications: `pr-<n>-base` (namespace, quota, network policies, the route, Postgres, Redis's password, from the cluster's own branch; on kind the route is in `preview-routes`, ADR 0166) and `pr-<n>` (the services, from the pull request's commit).
@@ -34,12 +34,13 @@ None: previews are for contributors, and a stuck promotion leaves an environment
 2. Does the cluster take previews? `kubectl --context kind-rarebit -n argocd get secret in-cluster -o jsonpath="{.metadata.labels['rarebit/previews']}"` prints `enabled`; if not, `make kind-up` said why ("no previews").
 3. Did the sets make the Applications? `kubectl --context kind-rarebit -n argocd get applicationset previews previews-base -o jsonpath='{range .items[*]}{.metadata.name}: {.status.conditions[?(@.type=="ErrorOccurred")].message}{"\n"}{end}'`, then `kubectl --context kind-rarebit -n argocd get applications -l rarebit/preview=<n>`. A generator error that names GitHub means the previews App's key or installation (`previews-github-app` in `argocd`).
 4. The Applications' state: `kubectl --context kind-rarebit -n argocd get application pr-<n> -o jsonpath='{.status.sync.status} {.status.health.status} {.status.operationState.message}'`, then the pods: `kubectl --context kind-rarebit -n pr-<n> get pods,events --sort-by=.lastTimestamp`.
-   - `ErrImagePull` from the ECR host on kind: the mirror's 12-hour token expired (`docker logs kind-ecr-mirror` says unauthorized): run `make kind-up` again.
+   - `ErrImagePull` from `ghcr.io` with `401`, `403` or `denied`: the service's package is still private, as a new service's is until an owner makes it public once ([images.md](images.md#make-a-package-public)).
+   - A sync error from the chart about `global.registry`: the pull request is older than the move to GitHub's container registry (ADR 0185). Merge main into it.
    - The services can't sync because the namespace doesn't exist: `pr-<n>-base` failed first; its message says why.
    - An image tag or commit shown as `invalid`: the state file didn't pass the checks (ADR 0082); push again, and read the `preview` job's log.
    - A service missing from the preview (`ingest`, say) while the others run: the pull request's commit is older than that service, so its state names no image for it and the set leaves it out (ADR 0168). Merge main into the pull request to get it.
    - `validator-migrate` failing with `the role "ingest" doesn't exist after 2m0s` in the pull request that adds ingest, before it merges: the base comes from the cluster's branch, which doesn't make that role yet (ADR 0177). It goes away with the merge.
-   - A sync message beginning `ValidatingAdmissionPolicy 'preview-fence'`: the pull request's chart wrote something the fence refuses (ADR 0086): another preview's namespace, a Service that isn't ClusterIP, a `cnpg.io/` label, or an image that isn't a PR image or Redis by digest. Its message says which; the fix is in the pull request.
+   - A sync message beginning `ValidatingAdmissionPolicy 'preview-fence'`: the pull request's chart wrote something the fence refuses (ADR 0086): another preview's namespace, a Service that isn't ClusterIP, a `cnpg.io/` label, or an image that isn't this pull request's own or Redis, by digest. Its message says which; the fix is in the pull request.
 5. Healthy, but the address answers 404 on kind: Traefik doesn't see the route. It's in `preview-routes`, not the preview's namespace (ADR 0166): `kubectl --context kind-rarebit -n preview-routes get ingress,service -l rarebit/preview=<n>` lists the Ingress `pr-<n>` (its address 127.0.0.1 once Traefik has it) and the Services `pr-<n>-game` and `pr-<n>-web`, each an ExternalName for the preview's own Service. Then Traefik's log: `kubectl --context kind-rarebit -n traefik logs deploy/traefik --since=10m`. A 502 or 504 instead of 404: the route is there and the preview's Service doesn't answer, so look at its pods.
 6. Healthy, but no comment: the notifications controller's log, `kubectl --context kind-rarebit -n argocd logs deploy/argocd-notifications-controller --since=30m`. "Bad credentials" or 404: the App's key, ID or installation in `argocd-notifications-secret`.
 
@@ -55,7 +56,6 @@ None: previews are for contributors, and a stuck promotion leaves an environment
 ## Fix
 
 - **End a preview:** remove the `preview` label, or close the pull request. To bring it back: add the label and push.
-- **Renew kind's ECR token:** `make kind-up` (WSL, from the repository root). It changes Docker on this machine only.
 - **A namespace stuck Terminating on kind:** start what holds it (CloudNativePG: its Application), or delete the cluster with `make kind-down`. Never remove finalizers in an environment that matters.
 - **A promotion that failed ci-ok:** fix main; the next build's promotion supersedes it and closes it.
 - **Undo a promotion:** a pull request that reverts its commit on main (`gh pr create` from `git revert`), which Argo CD rolls out like any change. In a hurry, run the rollback through a normal pull request too: `main` never takes a direct push (rule 1).
@@ -73,4 +73,3 @@ Previews are disposable: when in doubt, end it and push again. A promotion is un
 ## Prevention
 
 - Previews in AWS, with a domain, the key from External Secrets and the ALB's ingress (ADR 0080).
-- A pull-only role for kind's ECR mirror (ADR 0085).

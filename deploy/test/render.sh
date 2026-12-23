@@ -55,9 +55,9 @@ kube_version="$kube_minor.0"
 # kconform <kubeconform args...>: kubeconform with that version's schemas, not the newest published ones
 kconform() { kubeconform -kubernetes-version "$kube_version" "$@"; }
 
-# What a render needs and git doesn't hold: the registry's host (it holds the account ID, ADR 0035),
+# What a render needs and the service's values don't hold: our images' registry (the cluster's own setting, ADR 0070),
 # and, for deploy/apps alone, an image tag (an environment's image-tags.yaml holds the real one).
-fake_registry=000000000000.dkr.ecr.eu-central-1.amazonaws.com
+our_registry=ghcr.io/levtovhaim
 zeros="$(printf '0%.0s' $(seq 64))"
 fake_tag="main-0000000@sha256:$zeros"
 fake_pr_tag="pr-1-0000000@sha256:$zeros"
@@ -85,10 +85,10 @@ render() {
     for f in values.yaml image-tags.yaml; do
       [ -f "$envs/$env/$svc/$f" ] && files+=(-f "$envs/$env/$svc/$f")
     done
-    # A preview runs its pull request's own images, from the PR repositories, as the previews ApplicationSet
-    # passes them (deploy/argocd/apps/previews.yaml, ADR 0082).
+    # A preview runs its pull request's own images, as the previews ApplicationSet passes them
+    # (deploy/argocd/apps/previews.yaml, ADR 0082).
     if [ "$env" = preview ] && ours "$svc"; then
-      sets+=(--set "image.repository=rarebit/pr/$(image_of "$svc")" --set-string "image.tag=$fake_pr_tag")
+      sets+=(--set-string "image.tag=$fake_pr_tag")
     # Not pushed yet (deploy/push-images.sh writes it): render with the placeholder. A real install
     # without it fails the schema, since image.tag is required.
     elif ours "$svc" && [ ! -f "$envs/$env/$svc/image-tags.yaml" ]; then
@@ -102,7 +102,7 @@ render() {
     has_keda "$env" && [ -z "${before_keda:-}" ] && sets+=(--api-versions keda.sh/v1alpha1/ScaledObject)
   fi
   # Our images' registry, as the services ApplicationSet passes it (global.registry, ADR 0070)
-  ours "$svc" && sets+=(--set "global.registry=$fake_registry")
+  ours "$svc" && sets+=(--set "global.registry=$our_registry")
   # The cluster's Kubernetes version (kube_version, above), for templates that check it
   helm template "$svc" "$chart" --kube-version "$kube_version" "${files[@]}" "${sets[@]}" "$@"
 }
@@ -192,7 +192,7 @@ refuses_newer_field() {
 assert "kubeconform checks against Kubernetes $kube_version: it refuses a field only a newer version has" refuses_newer_field
 
 assert "helm lint --strict (with the game's values)" \
-  helm lint --strict "$chart" -f "$apps/game/values.yaml" --set "global.registry=$fake_registry" --set-string "image.tag=$fake_tag"
+  helm lint --strict "$chart" -f "$apps/game/values.yaml" --set "global.registry=$our_registry" --set-string "image.tag=$fake_tag"
 
 # Every render: "-/<service>" for deploy/apps alone, "<env>/<service>" for an environment's stack.
 renders=()
@@ -1313,6 +1313,13 @@ for pol in require-image-digest restrict-image-registries; do
   # The reading must refuse what the policy refuses, or every image would pass it
   assert "platform/policies/$pol.yaml: as read here, it refuses a tag-only image from Docker Hub" \
     image_refused 'docker.io/library/redis:8.10.3' "$terms"
+  if [ "$pol" = restrict-image-registries ]; then
+    assert "platform/policies/$pol.yaml: as read here, it accepts a main build of ours" image_passes "$our_registry/rarebit/game:$fake_tag" "$terms"
+    for img in "$our_registry/rarebit/game:$fake_pr_tag" "ghcr.io/someone/rarebit/game:$fake_tag" "$our_registry/other/game:$fake_tag" \
+      "$our_registry/rarebit/game:main-0000000"; do
+      assert "platform/policies/$pol.yaml: as read here, it refuses $img" image_refused "$img" "$terms"
+    done
+  fi
   for env in $enforced_envs; do
     images="$(app_images "$env" | sort -u)"
     refused=""
@@ -1326,7 +1333,7 @@ for pol in require-image-digest restrict-image-registries; do
 done
 # The list above is only as good as what app_images finds: each kind of image must be in it.
 has_every_kind_of_image() {
-  grep -qE '^([0-9]{12}[.]dkr|localhost:5001/)' <<<"$1" && grep -q redis <<<"$1" &&
+  grep -qE '^(ghcr[.]io/levtovhaim/|localhost:5001/)rarebit/' <<<"$1" && grep -q redis <<<"$1" &&
     grep -q '^ghcr.io/cloudnative-pg/postgresql:' <<<"$1" && grep -q '^ghcr.io/cloudnative-pg/cloudnative-pg:' <<<"$1"
 }
 for env in $enforced_envs; do
@@ -1355,6 +1362,28 @@ assert "platform/policies/preview-fence.yaml: namespaced objects only (scope Nam
     ([.spec.matchConditions[].expression] | any_c(. == "has(request.namespace) && request.namespace != \"\""))' "$fence"
 assert "platform/policies/preview-fence.yaml: the preview's own Applications, ClusterIP, no cnpg.io/ label, PR images by digest" \
   test "$(yq ea 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations | length' "$fence")" = 4
+# Its image rule, read from the policy: an upstream pattern, or our own with the namespace's own tag. Every image a
+# preview runs passes it (fake_pr_tag is pull request 1's), and what it's there to refuse doesn't.
+fence_rule="$(yq ea -N 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations[3].expression' "$fence" | tr -s ' \n' ' ' | sed 's/ $//')"
+fence_shape='^variables[.]template == null [|][|] [(]variables[.]template[.]spec[.]containers [+] [(]has[(]variables[.]template[.]spec[.]initContainers[)] [?] variables[.]template[.]spec[.]initContainers : \[\][)][)] [.]all[(]c, c[.]image[.]matches[(]"([^"\\]+)"[)] [|][|] [(]c[.]image[.]matches[(]"([^"\\]+)"[)] && c[.]image[.]contains[(]":" [+] request[.]namespace [+] "-"[)][)][)]$'
+upstream_re="" ours_re=""
+if [[ $fence_rule =~ $fence_shape ]]; then upstream_re="${BASH_REMATCH[1]}" ours_re="${BASH_REMATCH[2]}"; fi
+assert "platform/policies/preview-fence.yaml: its image rule reads as an upstream pattern, or ours with the preview's own tag" \
+  test -n "$upstream_re" -a -n "$ours_re"
+fenced() { # fenced <image> <namespace>: the rule accepts the image there
+  [ -n "$ours_re" ] && { [[ $1 =~ $upstream_re ]] || { [[ $1 =~ $ours_re ]] && [[ $1 == *":$2-"* ]]; }; }
+}
+preview_images="$(for svc in "${services[@]}"; do [ "$svc" = canary ] || cat "$tmp/preview_$svc.yaml"; done |
+  yq ea -N '.. | select(tag == "!!map" and has("containers")) | ((.containers // []) + (.initContainers // []))[] | .image' | sort -u)"
+refused=""
+while IFS= read -r img; do fenced "$img" pr-1 || refused+="${img:-(no image)} "; done <<<"$preview_images"
+assert "platform/policies/preview-fence.yaml: every image a preview runs passes it ($(grep -c . <<<"$preview_images") images)${refused:+ (not: $refused)}" test -z "$refused"
+not_fenced() { ! fenced "$@"; }
+for img in "$our_registry/rarebit/game:pr-2-0000000@sha256:$zeros" "$our_registry/rarebit/game:pr-11-0000000@sha256:$zeros" \
+  "$our_registry/rarebit/game:$fake_tag" "$our_registry/rarebit/game:pr-1-0000000" "ghcr.io/someone/rarebit/game:$fake_pr_tag" \
+  "$our_registry/other/game:$fake_pr_tag" "docker.io/library/redis:8@sha256:$zeros"; do
+  assert "platform/policies/preview-fence.yaml: in pr-1 it refuses $img" not_fenced "$img" pr-1
+done
 # KEDA's operator's fence (ADR 0105): refuses (Deny, and Fail when it can't decide) every create, update and delete of
 # an APIService, a webhook configuration or a Job by the operator, but an update of its own two's CA. The account it
 # matches is checked against KEDA's render above.
@@ -2030,9 +2059,8 @@ for id in "${renders[@]}"; do
   if ours "$svc"; then
     img="$(image_of "$svc")"
     repo="rarebit/$img"
-    [ "$env" = preview ] && repo="rarebit/pr/$img"
     assert "$id: image $repo from the install-time registry" \
-      bash -c "[[ \"\$(yq ea '$pod | .containers[0].image' '$f')\" == '$fake_registry/$repo:'* ]]"
+      bash -c "[[ \"\$(yq ea '$pod | .containers[0].image' '$f')\" == '$our_registry/$repo:'* ]]"
   fi
   if [ "$(q 'select(.kind == "Deployment") | .kind')" = Deployment ]; then
     assert "$id: a readiness probe" test "$(q "$pod | .containers[0].readinessProbe != null")" = true
@@ -2495,6 +2523,8 @@ refuse "an ingress class other than alb or traefik" redis --set ingress.classNam
 refuse "a local registry other than kind's" game --set image.registry=localhost:5000
 refuse "our image with no registry from the environment" game --set global.registry=
 refuse "another registry from the environment" game --set global.registry=ghcr.io
+refuse "another owner's packages (ADR 0185)" game --set global.registry=ghcr.io/someone
+refuse "a pull request's images in a repository of their own (one package per service, ADR 0185)" game --set image.repository=rarebit/pr/game
 refuse "another IngressGroup" game --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/group\.name=other'
 refuse "an annotation the chart doesn't allow" game --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/actions\.redirect=x'
 refuse "a volume from the node (hostPath)" redis --set 'volumes[0].name=host' --set 'volumes[0].hostPath.path=/'

@@ -1,5 +1,6 @@
 # The app namespace runs only our images and the few upstream ones we chose and pinned (ADR 0054):
-#   - ours, from an ECR registry in eu-central-1 (main or PR repositories) or from kind's local registry;
+#   - ours, from the project's own packages on GitHub's container registry, by a main build's tag (ADR 0185), or
+#     from kind's local registry;
 #   - Redis, the Docker Official Image, from its mirror on ECR Public, never Docker Hub (deploy/apps/redis,
 #     ADR 0153);
 #   - Postgres, CloudNativePG's image (deploy/platform/postgres), and the operator's own image, which every
@@ -7,8 +8,9 @@
 # Enforced (ADR 0162): a pod with an image from anywhere else is refused, and its webhook fails closed, so while
 # Kyverno is down no new pod starts in the app namespace instead of starting unchecked. make deploy checks every
 # image each environment renders for the app namespace against this list (deploy/test/render.sh).
-# Limits it still has (#433): the ECR pattern accepts any AWS account, since the account ID stays out of git
-# (ADR 0035), and the PR repositories as well as the main ones; kind's registry is accepted in every environment.
+# Limits it still has: the tag is only what the pod says it runs. main's and pull requests' images share a package,
+# and Kubernetes pulls by the digest, so a main- tag in front of a pull request's digest would pass; the digests in
+# git are the check (ADR 0084). kind's registry is accepted in every environment (#433).
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:
@@ -45,9 +47,9 @@ spec:
   validations:
     - expression: >-
         variables.images.all(i,
-          i.matches('^[0-9]{12}\\.dkr\\.ecr\\.eu-central-1\\.amazonaws\\.com/rarebit/') ||
+          i.matches('^ghcr\\.io/levtovhaim/rarebit/[a-z0-9-]+:main-[0-9a-f]{7}@sha256:[0-9a-f]{64}$') ||
           i.startsWith('localhost:5001/rarebit/') ||
           i.startsWith('public.ecr.aws/docker/library/redis:') ||
           i.startsWith('ghcr.io/cloudnative-pg/postgresql:') ||
           i.startsWith('ghcr.io/cloudnative-pg/cloudnative-pg:'))
-      message: images come from our registries, the official Redis image from ECR Public or CloudNativePG's Postgres
+      message: images are main's builds from ghcr.io/levtovhaim/rarebit, the official Redis image from ECR Public or CloudNativePG's Postgres

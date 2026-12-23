@@ -3,7 +3,7 @@
 #   Part 1: the picker's rules on a fixture file, in throwaway git repositories.
 #   Part 2: the real ci/checks.yaml against .github/workflows/ci.yml and the repository: every check
 #           is a job that runs only when picked, ci-ok waits for every job, and every path exists; every
-#           service image has its check and its ECR repositories (ci/services.sh, ADR 0102).
+#           service image has its check (ci/services.sh, ADR 0102).
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -226,7 +226,6 @@ deploy platform/env.sh the render test checks the kinds prod's teardown deletes
 deploy platform/server.sh the render test checks the domain the server's Traefik serves
 deploy platform/server/node.sh the render test checks the server runs the same Kubernetes version as prod
 cli deploy/argocd/apps/previews.yaml plat new-service's tests find where it adds a service to the previews
-cli infra/live/_global/shared.hcl plat new-service's tests find where it adds a service's image repositories
 deploy infra/live/_global/shared.hcl the render test checks the ExternalSecrets read its alerting parameters
 deploy apps/game/Dockerfile the render test checks the teardown trigger runs the game's runtime image
 deploy infra/modules/eks/main.tf the render test checks the teardown's RBAC binds the group its access entry names
@@ -332,38 +331,46 @@ assert "the cache rule flags setup-node with a cache input" \
 assert "the cache rule flags another setup action, even with the cache off" test "$(step_caches 'actions/setup-python@abc' "$off")" = 1
 assert "the cache rule lets setup-node through with its package cache off" test "$(step_caches 'actions/setup-node@abc' "$off")" = 0
 assert "the cache rule ignores a local action" test "$(step_caches './.github/actions/mise-tools')" = 0
-# An OIDC token is what an AWS role trusts: only the image push, the plan and the nightly teardown may get
-# one, and in ci.yml only the jobs that call them (ADRs 0061, 0075). Until IAM pins the main role to the build workflow (#62),
-# this is what keeps any other workflow on main from taking it. A job gets one from `id-token: write`
-# or `write-all`, at the workflow's level or its own, in a .yml or a .yaml file (GitHub runs both).
-# shellcheck disable=SC2016 # yq's own $p, $top and $j, not shell expansions
-oidc_jobs='(.permissions // {}) as $p | (($p == "write-all") or ([$p] | map(select(tag == "!!map") | has("id-token")) | any)) as $top
-  | (.jobs // {}) | to_entries[] | (.value.permissions // {}) as $j
-  | select($top or ($j == "write-all") or ([$j] | map(select(tag == "!!map") | has("id-token")) | any)) | .key'
-want_oidc='ci.yml:images ci.yml:plan _build-service.yml:push _tf-plan.yml:plan teardown.yml:teardown'
-have_oidc="$(find "$root/.github/workflows" -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) | sort | while IFS= read -r f; do
-  yq "$oidc_jobs" "$f" | sed "s|^|$(basename "$f"):|"
-done | sort | tr '\n' ' ' | sed 's/ $//')"
-assert "only the image push, the plan and the teardown get an OIDC token (${have_oidc:-none})" \
-  test "$have_oidc" = "$(tr ' ' '\n' <<<"$want_oidc" | sort | tr '\n' ' ' | sed 's/ $//')"
+# jobs_with <permission> [folder]: "<file>:<job>" for each job that asks to write it, sorted on one line. A job gets it
+# from its own permissions or the workflow's, by name or with `write-all`, in a .yml or a .yaml file (GitHub runs
+# both). explode reads a YAML alias as what it stands for, as GitHub does.
+jobs_with() {
+  local f permission=$1 folder=${2:-$root/.github/workflows}
+  find "$folder" -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) | sort | while IFS= read -r f; do
+    # shellcheck disable=SC2016 # yq's own $p, $top and $j, not shell expansions
+    PERMISSION="$permission" yq 'explode(.) | (.permissions // {}) as $p
+      | (($p == "write-all") or ([$p] | map(select(tag == "!!map") | .[strenv(PERMISSION)] == "write") | any)) as $top
+      | (.jobs // {}) | to_entries[] | (.value.permissions // {}) as $j
+      | select($top or ($j == "write-all") or ([$j] | map(select(tag == "!!map") | .[strenv(PERMISSION)] == "write") | any)) | .key' "$f" |
+      sed "s|^|$(basename "$f"):|"
+  done | sort | tr '\n' ' ' | sed 's/ $//'
+}
+# An OIDC token is what an AWS role trusts: only the plan and the nightly teardown may get one, and in ci.yml only
+# the job that calls the plan (ADRs 0062, 0075).
+have_oidc="$(jobs_with id-token)"
+assert "only the plan and the teardown get an OIDC token (${have_oidc:-none})" \
+  test "$have_oidc" = "_tf-plan.yml:plan ci.yml:plan teardown.yml:teardown"
+# A token that may write packages can push over any tag of every image, and delete one (ADR 0185): only the image
+# push gets it, and the job in ci.yml that calls it.
+have_packages="$(jobs_with packages)"
+assert "only the image push may write packages (${have_packages:-none})" \
+  test "$have_packages" = "_build-service.yml:push ci.yml:images"
+mkdir "$tmp/rights"
+printf 'on: push\njobs:\n  own: {permissions: &w {packages: write}}\n  alias: {permissions: *w}\n  all: {permissions: write-all}\n  reads: {permissions: {packages: read}}\n  none: {permissions: {contents: write}}\n' >"$tmp/rights/a.yml"
+printf 'on: push\npermissions: {packages: write}\njobs:\n  inherits: {}\n' >"$tmp/rights/b.yaml"
+assert "that rule sees a job's own permission, an alias of it, the workflow's and write-all" \
+  test "$(jobs_with packages "$tmp/rights")" = "a.yml:alias a.yml:all a.yml:own b.yaml:inherits"
 
 # The services (ADR 0102): CI builds the image of each apps/<name>/Dockerfile when the check of the same name
-# is picked, and pushes it to the ECR repositories infra/live/_global/shared.hcl makes for each name in
-# image_services. A service missing from either would never build, or never push. A name may be listed before
-# its Dockerfile exists (its repositories come first, applied from main) or after it's gone (prevent_destroy
-# keeps the repositories).
+# is picked. A service without one would never build.
 assert "ci/services.sh images exits 0" bash "$here/services.sh" images
 assert "ci/services.sh deployed exits 0" bash "$here/services.sh" deployed
 mapfile -t images < <(bash "$here/services.sh" images)
 mapfile -t deployed < <(bash "$here/services.sh" deployed)
 assert "ci/services.sh lists the images" test "${#images[@]}" -gt 0
-listed="$(sed -n 's/^[[:space:]]*image_services[[:space:]]*=[[:space:]]*\[\(.*\)\][[:space:]]*$/\1/p' "$root/infra/live/_global/shared.hcl" |
-  tr -d ' "' | tr ',' '\n' | grep . | sort | tr '\n' ' ')"
-assert "shared.hcl lists image_services" test -n "$listed"
 for s in "${images[@]}"; do
   assert "image $s: a check of its name covering apps/$s/" bash -c \
     "yq -o=json -I0 '.checks[\"$s\"] // []' '$real' | jq -e 'any(.[]; . == \"apps/$s/\")'"
-  assert "image $s: its ECR repositories (shared.hcl's image_services: ${listed:-none})" grep -qxF "$s" <<<"${listed// /$'\n'}"
 done
 for line in "${deployed[@]}"; do
   read -r svc img <<<"$line"

@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph main ["After the merge"]
         direction LR
-        MERGE["squash merge<br/>to main"] --> BUILD["main build:<br/>images to ECR"]
+        MERGE["squash merge<br/>to main"] --> BUILD["main build:<br/>images to GHCR"]
         BUILD --> PROMO["promotion PR by a GitHub App,<br/>images pinned by digest"]
         PROMO -- "ci-ok, auto-merge" --> ARGO["Argo CD syncs<br/>from git"]
         ARGO --> PROD["prod"]
@@ -111,11 +111,10 @@ A nightly CI job also takes it down unless `KEEP_ALIVE_UNTIL` says otherwise ([A
 
 ```bash
 cd platform/cli
-uv run plat new-service <name> --repositories-only    # a pull request: its image repositories, applied from main
 uv run plat new-service <name> --description "What it does, in one sentence." --owner <github-login> --tier 3
 ```
 
-The second writes a Go HTTP service with the runtime contract, its image and tests, its chart values, catalog entry and runbook, and puts it in CI, the Makefile and the previews ([runbook](docs/runbooks/new-service.md), [ADR 0102](docs/adr/0102-new-services-from-one-template-found-by-their-folders.md)).
+It writes a Go HTTP service with the runtime contract, its image and tests, its chart values, catalog entry and runbook, and puts it in CI, the Makefile and the previews. The one step by hand: after CI's first push, make its image package public ([runbook](docs/runbooks/new-service.md), [ADR 0102](docs/adr/0102-new-services-from-one-template-found-by-their-folders.md)).
 
 ## Where things are
 
