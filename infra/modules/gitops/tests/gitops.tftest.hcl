@@ -16,14 +16,6 @@ mock_provider "aws" {
     }
   }
 
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "000000000000" }
-  }
-
-  mock_data "aws_region" {
-    defaults = { region = "eu-central-1" }
-  }
-
   # The domain's issued certificate (ADR 0125)
   mock_data "aws_acm_certificate" {
     defaults = { domain = "example.com" }
@@ -51,6 +43,7 @@ mock_provider "random" {}
 variables {
   cluster_name      = "rarebit-test"
   env               = "test"
+  image_registry    = "registry.example/owner"
   argocd_chart      = { repository = "https://argoproj.github.io/argo-helm", name = "argo-cd", version = "10.19.1" }
   argocd_values     = "global: {}\n"
   root_manifests    = file("../../../deploy/argocd/root.yaml")
@@ -84,8 +77,8 @@ run "bootstraps_the_cluster" {
   }
 
   assert {
-    condition     = yamldecode(helm_release.bootstrap.values[0]).manifests[0].metadata.annotations["rarebit/registry"] == "000000000000.dkr.ecr.eu-central-1.amazonaws.com"
-    error_message = "The registry is this account's ECR in this region."
+    condition     = yamldecode(helm_release.bootstrap.values[0]).manifests[0].metadata.annotations["rarebit/registry"] == "registry.example/owner"
+    error_message = "The cluster Secret names the images' registry."
   }
 
   assert {

@@ -88,7 +88,7 @@ A violation of a rule that audits has no direct impact either. A broken rule is 
 | A binding to `cluster-admin` | Don't widen the policy: bind a role with only what the identity needs. If it came from git, `make deploy` should have refused it (`deploy/test/render.sh`): find how it got past. By hand: whoever made it deletes it (state-changing, rule 2), then find out what used it (the API server's audit log). A new system binding after an upgrade (Kubernetes, EKS, kind): add it to the policy's `allowed` list with its exact subjects, in a reviewed PR (ADR 0157). |
 | An add-on chart | Its values in `deploy/platform/<addon>/values.yaml` (a PR). If the chart can't comply, the policy needs a scoped exception: a narrower match in the policy itself (a PR to `platform/policies`, reviewed by a code owner). A PolicyException won't do: Kyverno never applies one at admission, and its reports read them only from `kyverno` (ADR 0165), where the `policies` project syncs no namespaced object. |
 | By hand | Revert it through git: Argo CD's self-heal puts back what it manages; anything else is deleted by whoever made it (state-changing, rule 2). |
-| A refused pod that must run | Pin the image by digest and take it from our registries (ECR, through CI), or from one the registry rule lists; a new upstream registry is a PR to `platform/policies/restrict-image-registries.yaml`, reviewed by a code owner. |
+| A refused pod that must run | Pin the image by digest and take it from our packages (`ghcr.io/levtovhaim/rarebit`, a main build from CI), or from one the registry rule lists; a new upstream registry is a PR to `platform/policies/restrict-image-registries.yaml`, reviewed by a code owner. |
 
 ## Verify
 

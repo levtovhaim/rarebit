@@ -28,7 +28,7 @@ The AWS account runs on limited credits. Prod exists only while someone works on
 
 | Decision | ADR |
 |---|---|
-| One image repository per service, with expiry rules | [0036](../adr/0036-ecr-repository-per-service.md) |
+| Images in public packages on GitHub, which cost nothing | [0185](../adr/0185-images-are-public-packages-on-githubs-container-registry.md) |
 | Budgets and the anomaly monitor imported into Terraform | [0041](../adr/0041-cost-alerts-imported.md) |
 | A NAT instance instead of a NAT Gateway | [0046](../adr/0046-vpc-with-a-nat-instance.md) |
 | A cluster that never enters extended support | [0047](../adr/0047-eks-cluster-shape.md) |

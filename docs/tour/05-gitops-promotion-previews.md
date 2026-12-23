@@ -33,7 +33,7 @@ How a change gets from a pull request to a cluster.
 
 ```mermaid
 flowchart TD
-  pr["Pull request"] --> build["CI builds, scans and pushes the images to ECR"]
+  pr["Pull request"] --> build["CI builds, scans and pushes the images to GHCR"]
   build --> state["CI writes the preview's commit and digests on the previews branch"]
   state --> preview["Argo CD creates namespace pr-N: guardrails and services"]
   preview --> comment["A comment on the pull request gives the address"]
@@ -60,7 +60,7 @@ The promotion pull request may change only `image-tags.yaml` files. `ci-ok` runs
 | A service's folder is removed from git | its workloads keep running until someone deletes them | [ADR 0058](../adr/0058-services-keep-their-workloads-when-their-application-goes.md) |
 | A sync needs a kind its project's account lacks | that project's Applications fail with `Forbidden`, naming `argocd-sync-<project>`; the others keep syncing | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 | Argo CD can't reach git, a chart repository or GitHub's API | syncs or preview comments fail with `i/o timeout`: a path its NetworkPolicies miss | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
-| kind's ECR token expires (12 hours) | new previews can't pull until `make kind-up` runs again | [previews: diagnose](../runbooks/previews.md#diagnose-first-5-minutes) |
+| A new service's image package is still private | its pods wait in `ImagePullBackOff` until an owner makes it public once | [images: make a package public](../runbooks/images.md#make-a-package-public) |
 | An add-on's webhook certificate split across two renders (2026-12-08) | the API server refuses the webhook; for the ALB controller, the game's pods never reach the ALB (503, the page stays on "connecting") | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 
 ## Limits

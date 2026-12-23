@@ -85,8 +85,8 @@ jobs:
               bash ci/changed-checks.sh --all
               ;;
           esac
-      # Whether this pull request gets a preview (ADRs 0081, 0082): one from this repository (a fork's gets no
-      # AWS token, so no images) that changes what a preview runs, or that has one already (its label).
+      # Whether this pull request gets a preview (ADRs 0081, 0082): one from this repository (a fork's
+      # token can't push images) that changes what a preview runs, or that has one already (its label).
       # Promotions don't (they change only what an environment pins), nor the agent benchmark's replays
       # (agent/bench-*, ADR 0092): many at once, measured for CI alone, never played.
       - name: Decide on a preview
@@ -111,9 +111,8 @@ jobs:
           echo "preview=$preview" >>"$GITHUB_OUTPUT"
       # The service images to build (ADR 0061): a pull request's, for the services its checks cover (a service
       # with an image, apps/<name>/Dockerfile, has a check of its own name: ADR 0102), and every image a preview
-      # runs when it gets one; main's, only for what the merged commit changed, since each main build is a tag a
-      # promotion pins and ECR keeps the newest 50 (ADR 0036). The merge queue and manual runs build what their
-      # checks cover.
+      # runs when it gets one; main's, only for what the merged commit changed, since each main build is a
+      # promotion (ADR 0084). The merge queue and manual runs build what their checks cover.
       - name: Pick the images
         id: images
         env:
@@ -337,8 +336,8 @@ jobs:
 
   # plat new-service adds each new service's check above this line (ADR 0102).
 
-  # Each changed service's image: built, scanned, and pushed to ECR (ADR 0061). Not a check in
-  # checks.yaml: ci-ok knows from the changes job's images output whether it had to run.
+  # Each changed service's image: built, scanned, and pushed to GHCR with the run's own token (ADRs 0061, 0185).
+  # Not a check in checks.yaml: ci-ok knows from the changes job's images output whether it had to run.
   images:
     name: image
     needs: [runners, changes]
@@ -350,12 +349,10 @@ jobs:
     uses: ./.github/workflows/_build-service.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
-      id-token: write
+      packages: write # its push job
     with:
       runner-labels: ${{ needs.runners.outputs.labels }}
       service: ${{ matrix.service }}
-    secrets:
-      RAREBIT_AWS_ACCOUNT_ID: ${{ secrets.RAREBIT_AWS_ACCOUNT_ID }}
 
   # A pull request's preview (ADRs 0081, 0082): once the images it runs are pushed, what the preview runs (the
   # commit, each image by digest) goes onto the previews branch, where Argo CD reads it, and the first time, the
@@ -420,6 +417,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      packages: read # compares each digest with main's tag in the registry (ADR 0185)
     steps:
       - name: Take the promoter's token
         id: token
@@ -448,6 +446,7 @@ jobs:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           PROMOTER_LOGIN: ${{ steps.token.outputs.app-slug }}[bot]
           MAIN_SHA: ${{ github.sha }}
+          REGISTRY_TOKEN: ${{ github.token }}
         run: bash ci/promote.sh "$RUNNER_TEMP/digests"
 
   # The Terraform plan and its cost, as a comment on the pull request (ADR 0062). On anything but a

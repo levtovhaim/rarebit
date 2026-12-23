@@ -13,8 +13,10 @@
 #   - every path the branch adds, changes, deletes or renames is a deploy/envs/<env>/<service>/image-tags.yaml for a
 #     service in deploy/apps (an environment's add-ons are never one), and still exists;
 #   - each holds image.tag and nothing else, a main build by digest: main-<sha7>@sha256:<64 hex>. The repository
-#     isn't the file's to say (deploy/apps/<service> names the main one), so it's always a main image. The check
-#     matches the file's text, not what a parser makes of it: yq -o=json drops a merge key (<<) that Helm applies.
+#     isn't the file's to say (deploy/apps/<service> names it). The digest is the promoter App's to get right: main's
+#     and pull requests' images share a package (ADR 0185), so no check here can tell whose build a digest is. The
+#     check matches the file's text, not what a parser makes of it: yq -o=json drops a merge key (<<) that Helm
+#     applies.
 # ci-ok runs the BASE commit's copy, not the pull request's: the App may write any file but a workflow, so a branch
 # that also rewrote this script, or ci-ok.sh, still fails here.
 #

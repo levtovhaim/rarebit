@@ -17,7 +17,7 @@ infra/
 │   ├── dns/                 the domain players open: its hosted zone and certificate (ADR 0125)
 │   │   ├── examples/basic/  the module with plain terraform (plan only)
 │   │   └── tests/           terraform test, AWS mocked
-│   ├── ecr-repositories/    the private image registries (main and PR repositories per service)
+│   ├── ecr-repositories/    the private image registries, unused since ADR 0185
 │   │   ├── examples/basic/  the module with plain terraform (plan only)
 │   │   └── tests/           terraform test, AWS mocked
 │   └── github-oidc/         how CI reaches AWS: the OIDC provider and one role per kind of job
@@ -32,7 +32,7 @@ infra/
         ├── audit/           unit: the audit trail and its log bucket ([runbook](../docs/runbooks/audit-trail.md))
         ├── cost-alerts/     unit: the budgets and the anomaly monitor, planned locally only ([runbook](../docs/runbooks/cost-alerts.md))
         ├── dns/             unit: the domain's zone and certificate, empty until a domain is set ([runbook](../docs/runbooks/eks.md#the-domain))
-        ├── ecr/             unit: the image registries ([runbook](../docs/runbooks/ecr.md))
+        ├── ecr/             unit: the image registries, unused since ADR 0185 ([runbook](../docs/runbooks/ecr.md))
         └── github-oidc/     unit: the CI roles ([runbook](../docs/runbooks/github-oidc.md))
 ```
 
