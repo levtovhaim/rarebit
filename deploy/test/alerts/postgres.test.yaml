@@ -1,0 +1,73 @@
+# Unit tests for deploy/platform/alerts/postgres.yaml (promtool test rules, run by deploy/test/alerts.sh).
+rule_files:
+  - postgres.yaml
+evaluation_interval: 10m
+tests:
+  # PostgresBackupTooOld: the newest finished backup ended at 0 h, and the one after it never started or failed.
+  - interval: 10m
+    input_series:
+      - series: 'kube_cnpg_backup_stopped_at{namespace="rarebit", backup="night-1", phase="completed"}'
+        values: "0x200"
+      - series: 'kube_cnpg_backup_stopped_at{namespace="rarebit", backup="night-2", phase="failed"}'
+        values: "_x144 86400x56"
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: PostgresBackupTooOld
+        exp_alerts: []
+      - eval_time: 27h
+        alertname: PostgresBackupTooOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+            exp_annotations:
+              summary: "The last backup of the database in rarebit is 1d 3h 0m 0s old."
+              description: "There is one each night. A backup that never started holds up every later one, and the storage deletes what is older than 30 days."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/server.md#postgresbackuptooold
+  # A backup each night is quiet, however old the first ones are.
+  - interval: 10m
+    input_series:
+      - series: 'kube_cnpg_backup_stopped_at{namespace="rarebit", backup="night-1", phase="completed"}'
+        values: "0x300"
+      - series: 'kube_cnpg_backup_stopped_at{namespace="rarebit", backup="night-2", phase="completed"}'
+        values: "_x144 86400x156"
+    alert_rule_test:
+      - eval_time: 27h
+        alertname: PostgresBackupTooOld
+        exp_alerts: []
+      - eval_time: 49h
+        alertname: PostgresBackupTooOld
+        exp_alerts: []
+  # PostgresNotArchiving: refused for more than an hour. The Cluster's other conditions don't count.
+  - interval: 10m
+    input_series:
+      - series: 'kube_cnpg_cluster_condition{namespace="rarebit", cluster="rarebit-pg", condition="ContinuousArchiving"}'
+        values: "1 0x20"
+      - series: 'kube_cnpg_cluster_condition{namespace="rarebit", cluster="rarebit-pg", condition="Ready"}'
+        values: "1x21"
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: PostgresNotArchiving
+        exp_alerts: [] # pending: under an hour
+      - eval_time: 80m
+        alertname: PostgresNotArchiving
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: rarebit
+              cluster: rarebit-pg
+            exp_annotations:
+              summary: "The changes of the database rarebit-pg in rarebit haven't reached the backup storage for an hour."
+              description: "A lost server would lose them, and they pile up on its disk, up to 4.5 GB a day."
+              runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/server.md#postgresnotarchiving
+  # The storage away for 40 minutes, and a database that isn't Ready for another reason: quiet.
+  - interval: 10m
+    input_series:
+      - series: 'kube_cnpg_cluster_condition{namespace="rarebit", cluster="rarebit-pg", condition="ContinuousArchiving"}'
+        values: "1 0x3 1x20"
+      - series: 'kube_cnpg_cluster_condition{namespace="rarebit", cluster="rarebit-pg", condition="Ready"}'
+        values: "0x24"
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: PostgresNotArchiving
+        exp_alerts: []

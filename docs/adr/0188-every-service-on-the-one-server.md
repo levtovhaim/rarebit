@@ -39,6 +39,7 @@
   - **The key on the server may add and read, not delete.** Bucket versioning keeps what an overwrite would destroy, and the bucket's own lifecycle rule removes what's older than 30 days, so CloudNativePG's retention is off here.
   - **A person says what a new server starts from.** When earlier servers left backups, `up` names the newest finished one and stops, before it installs anything; `--restore` takes that one, another, or none. Starting empty by mistake would look like success. And someone who broke into the old server, or has its key, could have put a newer folder there: a backup is a whole database, with code of its own.
   - `up` stops too when the storage doesn't answer, and it ends only when the changes reach the storage and a backup of this server's own is finished.
+  - **Two alerts watch it:** the last finished backup is older than 26 hours, or the changes haven't reached the storage for an hour. kube-state-metrics reads both from CloudNativePG's own objects.
   - `server.sh restore-test` restores the backup it has just taken into a throwaway database, in a namespace with the same network rules, and compares every table's rows.
 - **NetworkPolicies: the paths only AWS has move to a folder that only prod runs,** `deploy/platform/network-policies-aws`: the load balancer's subnets, and the agent that hands Postgres its AWS login. Policies add up, so prod allows what it did.
 - **The passwords of Redis and Grafana are made by `up`,** once. The alerts' addresses and the backup key are typed by a person (`secrets`). None of them is in git.
@@ -60,12 +61,12 @@
 - **Good:** the whole game on one fixed-price machine, with the same charts, policies, dashboards and alerts as prod and kind; and a server that can be thrown away, since a new one starts from the last backup.
 - **Bad / risks:**
   - the lifecycle rule goes by age alone: 30 days without a new backup, and the last one goes too;
-  - CloudNativePG gives up on a backup when the storage doesn't answer for 10 minutes, and makes no other while that one is there (ADR 0073). `status` says so and `backup` clears it, but nothing calls anyone yet: the first follow-up;
+  - CloudNativePG gives up on a backup when the storage doesn't answer for 10 minutes, and makes no other while that one is there (ADR 0073). A person clears it with `backup`; the alert below tells them;
   - a database that wrote for less than 5 minutes since its last upload loses that;
   - metrics, logs and Alertmanager's silences live on the server's disk or in memory, and go with it. The heartbeat's service outside is what notices a dead server;
   - storage that refuses the backups fills the disk: Postgres keeps what it couldn't archive, up to 4.5 GB a day, so about ten days until the kubelet acts;
   - Kyverno down means no new pods in the app namespace until it's back.
-- **Follow-ups:** alerts when the last backup is older than a day, and when the changes haven't reached the storage for an hour; a restore to an earlier point in time as a command (CloudNativePG can, `server.sh` can't yet).
+- **Follow-ups:** a restore to an earlier point in time as a command (CloudNativePG can, `server.sh` can't yet).
 
 ## How we'll know it was right
 

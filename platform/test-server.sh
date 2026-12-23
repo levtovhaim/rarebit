@@ -324,6 +324,8 @@ up_with() {
     if [ -n "${NO_STORAGE-}" ]; then echo '{}'; else echo '{"backup":{"serverName":"pg-20260102030405"},"restore":null}'; fi
   }
   first_backup() { echo "first backup"; }
+  never_ran() { [ -n "${NEVER_RAN-}" ]; }
+  start_anew() { echo "anew: $1"; }
   bash() { echo "bash $*"; }
   namespaces() { :; }
   hm() { echo "hm $*" >&2; } # its output goes nowhere
@@ -355,7 +357,12 @@ if grep -qx 'waits: 25 2026-01-02T03:04:05Z root namespace traefik web' "$tmp/ou
 if grep -q '^bash' "$tmp/out"; then bad "up --only waits for every service's metrics"; else ok; fi
 if grep -qx 'first backup' "$tmp/out"; then bad "up --only without the database waits for its backup"; else ok; fi
 passes "up --restore on a new server" in_server up_with --restore pg-20260101000000
+if grep -q '^anew' "$tmp/out"; then bad "up deletes a database on a new server"; else ok; fi
 DATABASE=1 refuses "up --restore with a database here" "has a database already" in_server up_with --restore pg-20260101000000
+DATABASE=1 NEVER_RAN=1 passes "up --restore after a restore that failed" in_server up_with --restore pg-20260101000000
+if [ "$(grep -nE '^anew: \{"backup"|^waits:' "$tmp/out" | cut -d: -f2 | paste -sd,)" = "anew,waits" ]; then ok; else bad "the failed restore stays: $(grep -E '^(anew|waits)' "$tmp/out")"; fi
+DATABASE=1 NEVER_RAN=1 passes "up again after a restore that failed, with no --restore" in_server up_with
+if grep -q '^anew' "$tmp/out"; then bad "up deleted a database nobody asked it to"; else ok; fi
 refuses "up --restore with a name that isn't one" "usage:" in_server up_with --restore latest
 refuses "up --only with a name that isn't one" "there's no application wbe" in_server up_with --only namespace,wbe
 refuses "up with an unknown argument" "usage:" in_server up_with --force
@@ -451,6 +458,26 @@ export DATABASE=
 if [ "$(NO_CRD=1 DATABASE=lost values "$two" none)" = "pg-20260301102030 null" ]; then ok; else bad "a cluster without the operator: $(cat "$tmp/out")"; fi
 NO_STORAGE=1 passes "no backup storage" in_server stored - postgres_values ""
 if [ "$(cat "$tmp/out")" = '{}' ]; then ok; else bad "no backup storage: $(cat "$tmp/out")"; fi
+
+# A database whose restore failed makes room for another, but only once Argo CD has that one's settings, and only if it
+# still never ran
+anew() { # anew <the settings Argo CD has> <the database's primary>
+  t_has=$1 t_primary=$2
+  kc() {
+    case "$*" in
+      *"get application postgres"*) jq -n --arg v "$t_has" '{spec: {sources: [{helm: {values: $v}}]}}' ;;
+      *"get clusters.postgresql.cnpg.io"*) [ "$t_primary" != lost ] || return 1; jq -n --arg p "$t_primary" '{status: {currentPrimary: $p}}' ;;
+      *) echo "kc $*" ;;
+    esac
+  }
+  sleep() { SECONDS=$((SECONDS + 100)); }
+  start_anew '{"new":1}'
+}
+passes "a failed restore makes room" in_server anew '{"new":1}' ""
+if [ "$(cat "$tmp/out")" = "kc -n rarebit delete clusters.postgresql.cnpg.io rarebit-pg --timeout=3m" ]; then ok; else bad "a failed restore: $(cat "$tmp/out")"; fi
+refuses "a failed restore, before Argo CD knows the new settings" "didn't take the database's new settings" in_server anew '{"old":1}' ""
+refuses "a failed restore that worked after all" "has started meanwhile" in_server anew '{"new":1}' rarebit-pg-1
+refuses "a failed restore when the cluster doesn't answer" "couldn't ask whether the database ever ran" in_server anew '{"new":1}' lost
 
 # What status says of the archive
 archive_is() { # archive_is <the Cluster's spec and status, as JSON>

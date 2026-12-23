@@ -1,6 +1,6 @@
 # Runbook: the game's server (k3s on one machine)
 
-- **Alert(s):** none of its own: each service's alerts link their own runbooks ([alerts](alerts.md)). When the whole server is away, the heartbeat's service is what tells you
+- **Alert(s):** `PostgresBackupTooOld`, `PostgresNotArchiving`. Each service's alerts link their own runbooks ([alerts](alerts.md)). When the whole server is away, the heartbeat's service is what tells you
 - **Service:** the environment `ovh`, on <https://tiktakot.app> (ADR 0187)
 - **Severity:** page when the page doesn't open; ticket for the rest
 - **Last fired on purpose:** not yet
@@ -248,18 +248,33 @@ It ends with `the same: <n> tables, <n> rows`. It takes up to 512 MiB of memory 
 - **The key leaked, the server is clean:** use the folder that server wrote to (`status` named it; its name is when the cluster was made). With versioning on, the provider's panel shows every file's older versions, should one have been overwritten after the leak.
 - **The server was broken into:** its own folder isn't to be trusted from that day on. Restore an earlier server's folder, or start empty with `--restore none` and copy back what you've checked by hand. The players' answers are all there is to lose: the word lists come from git.
 
-**Postgres stays in `Setting up primary` after `up --restore`:** its restore failed. The log of the pod `rarebit-pg-1-full-recovery-…` in `rarebit` says why. The database never held anything, so it's safe to make again:
+**Postgres stays in `Setting up primary` after `up --restore`:** its restore failed. The log of the pod `rarebit-pg-1-full-recovery-…` in `rarebit` says why. The database never held anything, so it can be made again:
 
-- **The storage didn't answer:** when it does, delete the Cluster, and Argo CD makes it again: `sudo k3s kubectl -n rarebit delete cluster.postgresql.cnpg.io rarebit-pg` on the server.
-- **That backup can't be restored:** delete the Cluster the same way, and right after it run `up --restore` with another folder.
+- **The storage didn't answer:** when it does, run the same `up --restore` again.
+- **That backup can't be restored:** `up --restore` with another folder.
 
-**No new backup** (`status` says `TOO OLD` or `STUCK`): the storage didn't answer for 10 minutes one night, and that backup, which never started, holds up every later one. `bash platform/server.sh backup` deletes it and makes a new one. If that fails too, the storage or its key is the cause: `secrets` tests both.
+Either way `up` deletes the database that never started and makes the one you asked for. It refuses once a database has run.
+
 
 **The server is fine but the data is wrong** (something deleted what it shouldn't have): a restore replays every change, that one too, so none of the commands here helps. Take a `backup` first, so nothing more is lost. CloudNativePG can stop a restore at a point in time (`bootstrap.recovery.recoveryTarget.targetTime`): in a throwaway cluster like the one `restore-test` makes, from which the lost rows are copied back. That's work by hand, with its documentation open.
 
 **An older backup than the newest:** `up --restore pg-<14 digits>` takes any folder with a finished backup on a new server, and `--restore none` starts empty on purpose.
 
 **A new bucket or a new provider:** `secrets` with the four answers, `up`, which makes the first backup there. The old bucket keeps what it has until its lifecycle rule removes it.
+
+### PostgresBackupTooOld
+
+The last finished backup is more than 26 hours old, and there's one each night. `status` says `TOO OLD`, and `STUCK` when the storage didn't answer for 10 minutes one night: that backup never started, and holds up every later one.
+
+```bash
+bash platform/server.sh backup
+```
+
+It deletes the stuck one and makes a new one. If it fails too, the storage or its key is the cause: `secrets` tests both. There's time, but not for ever: the bucket deletes what is older than 30 days.
+
+### PostgresNotArchiving
+
+For an hour, the database's changes haven't reached the backup storage. A server lost now loses them, and they pile up on its disk, up to 4.5 GB a day, which is about ten days. `status` says `NOT ARCHIVED` and why. Usually it's the storage (the provider's status page), or its key: `secrets` tests both. What piled up is sent by itself afterwards. If the disk is nearly full already: **The disk is full**.
 
 ### The backup storage
 

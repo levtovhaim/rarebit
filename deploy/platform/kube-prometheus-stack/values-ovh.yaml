@@ -21,8 +21,50 @@ prometheus:
         memory: 1Gi
 
 kube-state-metrics:
-  # No KEDA here (the game runs a fixed number of pods), so no ScaledObjects to read
+  # The database's backups, for the alerts in deploy/platform/alerts/postgres.yaml: when each Backup ended, by its phase,
+  # and the Cluster's conditions (1 while True). No KEDA here (the game runs a fixed number of pods), so no ScaledObjects.
   rbac:
-    extraRules: []
+    extraRules:
+      - apiGroups: [postgresql.cnpg.io]
+        resources: [backups, clusters]
+        verbs: [list, watch]
   customResourceState:
-    enabled: false
+    config:
+      spec:
+        resources:
+          - groupVersionKind:
+              group: postgresql.cnpg.io
+              version: v1
+              kind: Backup
+            metricNamePrefix: kube_cnpg
+            labelsFromPath:
+              namespace: [metadata, namespace]
+              backup: [metadata, name]
+            metrics:
+              - name: backup_stopped_at
+                help: "When a Backup ended, in seconds since 1970; no series for one that hasn't"
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status]
+                    labelsFromPath:
+                      phase: [phase]
+                    valueFrom: [stoppedAt]
+          - groupVersionKind:
+              group: postgresql.cnpg.io
+              version: v1
+              kind: Cluster
+            metricNamePrefix: kube_cnpg
+            labelsFromPath:
+              namespace: [metadata, namespace]
+              cluster: [metadata, name]
+            metrics:
+              - name: cluster_condition
+                help: "A database Cluster's conditions (Ready, ContinuousArchiving, LastBackupSucceeded): 1 while True"
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, conditions]
+                    labelsFromPath:
+                      condition: [type]
+                    valueFrom: [status]

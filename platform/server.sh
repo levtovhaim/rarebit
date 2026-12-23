@@ -403,7 +403,7 @@ postgres_values() {
   generation="pg-${made//[^0-9]/}"
   [[ $generation =~ ^pg-[0-9]{14}$ ]] || die "couldn't tell when this cluster was made"
   old="$(kc -n argocd get secret in-cluster --ignore-not-found -o json | jq -r '.metadata.annotations["rarebit/values-postgres"] // "{}" | fromjson | .restore.serverName // empty')"
-  if has_database; then
+  if [ -z "$ask" ] && has_database; then
     from="$old"
   elif [ "$ask" = none ]; then
     from=""
@@ -438,6 +438,24 @@ has_database() {
   [ -n "$found" ] || return 1
   found="$(kc -n rarebit get clusters.postgresql.cnpg.io rarebit-pg --ignore-not-found -o name)" || die "couldn't ask the cluster whether there's a database"
   [ -n "$found" ]
+}
+
+# never_ran: the database here never started, because its restore failed: it holds nothing, and another may take its place
+never_ran() {
+  local primary
+  primary="$(kc -n rarebit get clusters.postgresql.cnpg.io rarebit-pg -o json | jq -r '.status.currentPrimary // ""')" || die "couldn't ask whether the database ever ran"
+  [ -z "$primary" ]
+}
+# start_anew <the add-on's values>: that database goes, once Argo CD has the values the next one starts with
+start_anew() {
+  local end=$((SECONDS + 180)) has=""
+  until [ "$has" = "$1" ]; do
+    has="$(kc -n argocd get application postgres -o json 2>/dev/null | jq -r '(.spec.sources // [.spec.source])[0].helm.values // ""' || true)"
+    [ "$SECONDS" -lt "$end" ] || die "Argo CD didn't take the database's new settings in 3 min: run the same command again"
+    [ "$has" = "$1" ] || sleep 3
+  done
+  never_ran || die "the database has started meanwhile, and stays: status shows it"
+  kc -n rarebit delete clusters.postgresql.cnpg.io rarebit-pg --timeout=3m
 }
 
 # backup_now: one base backup, waited for. It ends with a WAL switch, so a restore of it holds everything up to now.
@@ -681,7 +699,7 @@ check_page() {
 }
 
 up() {
-  local only="" check=1 apps=() app known since restore="" values
+  local only="" check=1 apps=() app known since restore="" values anew=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --only)
@@ -723,7 +741,10 @@ up() {
   done
 
   step "The database"
-  [ -z "$restore" ] || ! has_database || die "--restore is for a new server: this one has a database already (docs/runbooks/server.md, restore)"
+  if [ -n "$restore" ] && has_database; then
+    never_ran || die "--restore is for a new server: this one has a database already (docs/runbooks/server.md, restore)"
+    anew=1
+  fi
   values="$(postgres_values "$restore")"
   jq -r '"  it backs up to: \(.backup.serverName // "nowhere yet"), and started from: \(.restore.serverName // "empty")"' <<<"$values"
 
@@ -762,6 +783,10 @@ YAML
   since="$(on_server 'date -u +%FT%TZ')" # the server's clock: this machine's may be off
   REVISION="$revision" yq '(select(.kind == "Application") | .spec.source.targetRevision) = strenv(REVISION)' \
     deploy/argocd/root.yaml | kc apply -f -
+  if [ "$anew" = 1 ]; then
+    step "The database that never started goes, for the one you asked for"
+    start_anew "$values"
+  fi
 
   step "Argo CD deploys from git: ${apps[*]} (10 to 20 min the first time)"
   wait_synced 25 "$since" root "${apps[@]}"
