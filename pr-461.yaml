@@ -1,9 +1,10 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #461 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: 6522acda5f2a0fcd82f16a8c2d7aa7a439b15590
+  sha: fc35daeedf722500ada834ceab6948a8f6d1bbaf
   images:
-    bots: pr-461-6522acd@sha256:f90268c675ba847d9b72f9b90d963387a2c16c23f46919ee8d5fc5086e8c5ccd
-    game: pr-461-6522acd@sha256:d49296965b70e3531923b74a7ae87d6a79b312ba1ae9b5a8c3c1290955cc649a
-    validator: pr-461-6522acd@sha256:12e2adf4973b5bbb012b139d30d67ec882f3d2c5d79dc40b0662979f2ea33b09
-    web: pr-461-6522acd@sha256:f6bde7852b4cd55feef85291b81636e8264053f53d648060e8d71d18ed8f4b93
+    bots: pr-461-fc35dae@sha256:a242f4097f7d00869b46ff8245f398166672acb6a2899bd5a7e4b49997841e65
+    game: pr-461-fc35dae@sha256:5654b97621d07fb61b1e9b4cb30d30d24a2818292ccd00184935d1e1a781cec4
+    ingest: pr-461-fc35dae@sha256:4f5c843f986995ffe2b33d0eab47710f59a69b511a8db473e2a6e0aa86ac4e4f
+    validator: pr-461-fc35dae@sha256:3caa9140f264416bd752918fb74719c284fcc62ecdaf202bd849c3390fbf4207
+    web: pr-461-fc35dae@sha256:b0d651f14d4b0d90d69477f4c6f3027e8355f2c518e568d6fe0b709fb3e7885d
