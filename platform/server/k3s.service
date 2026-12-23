@@ -1,0 +1,32 @@
+# k3s, as its own install script's unit runs it, with two additions (ADR 0187): the outer fence is loaded and the API
+# server's private address exists before each start. A fence that doesn't load stops the start, and systemd tries again
+# every 5 seconds; Requires= on the fence's unit would give up after the first failure at boot. Its settings are in /etc/rancher/k3s/config.yaml.
+[Unit]
+Description=Lightweight Kubernetes
+Documentation=https://k3s.io
+Wants=network-online.target rarebit-edge.service
+After=network-online.target rarebit-edge.service
+
+[Service]
+Type=notify
+# A k3s restart (an upgrade, a changed setting) leaves the pods running: only k3s itself is stopped.
+KillMode=process
+Delegate=yes
+User=root
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+TimeoutStartSec=0
+Restart=always
+RestartSec=5s
+# The fence, also when something has flushed its table since the boot
+ExecStartPre=/usr/sbin/nft -f /etc/rarebit/edge.nft
+ExecStartPre=-/sbin/modprobe br_netfilter
+ExecStartPre=-/sbin/modprobe overlay
+# The address pods reach the API server on (advertise-address in config.yaml)
+ExecStartPre=/sbin/ip address replace 10.44.0.1/32 dev lo
+ExecStart=/usr/local/bin/k3s server
+
+[Install]
+WantedBy=multi-user.target

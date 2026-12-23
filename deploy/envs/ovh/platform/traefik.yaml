@@ -1,0 +1,11 @@
+# The server's way in from the internet (deploy/argocd/apps/platform.yaml): the values it shares with kind
+# (deploy/platform/traefik/values.yaml), then the server's own (values-ovh.yaml): HTTPS, ports 80 and 443.
+addon: traefik
+namespace: traefik
+appProject: traefik
+createNamespace: true
+envValues: ovh
+chart:
+  repoURL: https://traefik.github.io/charts
+  name: traefik
+  version: 42.4.1 # 2026-11-17, as on kind

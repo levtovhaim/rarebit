@@ -1,0 +1,29 @@
+#!/usr/sbin/nft -f
+# What the internet can open on the server: 22, 80 and 443 over TCP, nothing else (ADR 0187).
+#
+# ufw alone can't promise that. It filters what arrives for the host itself, and Kubernetes rewrites a packet's
+# address (DNAT) before that point: a NodePort, a hostPort or a load balancer's port is forwarded to a pod and never
+# meets ufw's rules. This table looks at each new connection before any rewrite, by the port its sender asked for, so
+# nothing a cluster object asks for can open one more. ufw stays on behind it.
+#
+# rarebit-edge.service loads it before the network is up, and k3s doesn't run without it (k3s.service requires it).
+# Loading it again replaces it in one step: the first two lines make it exist, then delete it, in the same transaction.
+table inet rarebit_edge
+delete table inet rarebit_edge
+table inet rarebit_edge {
+  chain prerouting {
+    # -150 (mangle): after connection tracking (-200), before address rewrites (-100)
+    type filter hook prerouting priority mangle; policy accept;
+    # The host itself, and the pods (k3s's bridge). Any other interface, a new one included, is the outside.
+    iifname { "lo", "cni0" } accept
+    ct state established,related accept
+    # At an address of the server's own: a neighbour on the provider's network could otherwise send to a Service's
+    # or a pod's address on one of these ports, and the kernel would forward it
+    fib daddr . iif type local tcp dport { 22, 80, 443 } accept
+    # The addresses the provider gives the server: DHCP and DHCPv6 answers
+    udp sport 67 udp dport 68 accept
+    udp sport 547 udp dport 546 accept
+    # Every other new connection. Not ICMP (ping, and IPv6's neighbour discovery): ufw decides on that.
+    meta l4proto { tcp, udp, sctp } counter drop
+  }
+}

@@ -639,7 +639,7 @@ extraObjects:
         resources: [deployments]
         verbs: [get, list, watch, create, update, patch, delete]
       - apiGroups: [""]
-        resources: [serviceaccounts, services]
+        resources: [configmaps, persistentvolumeclaims, serviceaccounts, services]
         verbs: [get, list, watch, create, update, patch, delete]
       - apiGroups: [rbac.authorization.k8s.io]
         resources: [rolebindings, roles]

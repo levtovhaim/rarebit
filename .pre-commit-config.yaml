@@ -196,6 +196,12 @@ repos:
         language: system
         files: ^(platform/(aws-empty|test-aws-empty)\.sh|infra/live/(root|_global/shared)\.hcl)$
         pass_filenames: false
+      - id: server-tests
+        name: platform/server.sh tests (ADR 0187)
+        entry: bash platform/test-server.sh
+        language: system
+        files: ^platform/(server\.sh|test-server\.sh|(test_)?dns_now\.py|server/)
+        pass_filenames: false
       - id: word-lists
         name: word lists (data/categories)
         entry: python data/tools/check_data.py

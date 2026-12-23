@@ -1,0 +1,23 @@
+# k3s's settings: /etc/rancher/k3s/config.yaml on the server (ADR 0187). platform/server.sh install puts it there.
+node-name: rarebit # fixed: a changed hostname would join as a second node, and leave the volumes on the first
+write-kubeconfig-mode: "0600"
+# Traefik is ours (deploy/platform/traefik). No service load balancer: it opens ports on the host past ufw, and
+# Traefik's NodePorts 80 and 443 need none. No Helm controller: Argo CD deploys, and it would hold cluster-admin.
+disable:
+  - traefik
+  - servicelb
+disable-helm-controller: true
+# Secrets are encrypted in the database file, so a copy of that file alone doesn't show them. The key is on the same
+# disk: whoever has the whole disk, or the provider's image of it, has both.
+secrets-encryption: true
+secrets-encryption-provider: secretbox
+# The address of the Kubernetes API inside the cluster: a private one, on the loopback interface (k3s.service). By
+# default it's the server's own, which is public, and the NetworkPolicies let pods reach the API at private
+# addresses only (ADRs 0160, 0174).
+advertise-address: 10.44.0.1
+cluster-cidr: 10.42.0.0/16
+service-cidr: 10.43.0.0/16
+# One node: no tunnel between nodes, so no VXLAN port either
+flannel-backend: host-gw
+# The only NodePorts here are Traefik's, 80 and 443: the range holds them and nothing the host itself listens on
+service-node-port-range: 80-443

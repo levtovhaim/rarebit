@@ -7,9 +7,12 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "service.labels" . | nindent 4 }}
+  {{- if eq .Values.ingress.className "alb" }}
   annotations:
     # The one internet-facing ALB, shared through IngressGroup rarebit (CLAUDE.md rule 6). These are the
-    # group's settings, the same on every Ingress in it, so they're the chart's, not a service's.
+    # group's settings, the same on every Ingress in it, so they're the chart's, not a service's. Traefik
+    # (kind, the previews, the server) reads none of them: its entry points hold the same settings, for every
+    # Ingress at once (deploy/platform/traefik, ADR 0187).
     alb.ingress.kubernetes.io/group.name: rarebit
     alb.ingress.kubernetes.io/scheme: internet-facing
     {{- if $domain }}
@@ -34,6 +37,7 @@ metadata:
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+  {{- end }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   {{- if $domain }}

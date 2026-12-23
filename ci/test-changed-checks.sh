@@ -223,6 +223,8 @@ deploy apps/validator/cmd/validator/main.go the render test reads migrate's time
 deploy docs/runbooks/kind.md the render test checks the kinds its removal step deletes
 deploy docs/runbooks/game.md the alerts test checks each alert's runbook section
 deploy platform/env.sh the render test checks the kinds prod's teardown deletes
+deploy platform/server.sh the render test checks the domain the server's Traefik serves
+deploy platform/server/node.sh the render test checks the server runs the same Kubernetes version as prod
 cli deploy/argocd/apps/previews.yaml plat new-service's tests find where it adds a service to the previews
 deploy infra/live/_global/shared.hcl the render test checks the ExternalSecrets read its alerting parameters
 deploy apps/game/Dockerfile the render test checks the teardown trigger runs the game's runtime image

@@ -122,6 +122,27 @@ render_folder() {
   fi
 }
 
+# chart_values <add-on file>: the values files of a chart add-on, one per line, as the platform ApplicationSet passes
+# them: the add-on's own, then what its environment sets on top, where its file names one (envValues, ADR 0187)
+chart_values() {
+  local addon more
+  addon="$(yq '.addon' "$1")" more="$(yq '.envValues // ""' "$1")"
+  echo "$root/deploy/platform/$addon/values.yaml"
+  [ -z "$more" ] || echo "$root/deploy/platform/$addon/values-$more.yaml"
+}
+# application_patch <env> <add-on file>: what the platform ApplicationSet's templatePatch makes of that file, on a
+# cluster with a branch and an environment. Helm fills it in: the same Go templates and functions as Argo CD's.
+application_patch() {
+  local dir="$tmp/patch-chart"
+  mkdir -p "$dir/templates"
+  printf 'apiVersion: v2\nname: patch\nversion: 0.0.0\n' >"$dir/Chart.yaml"
+  yq '.spec.templatePatch' "$root/deploy/argocd/apps/platform.yaml" >"$dir/patch.tpl"
+  echo '{{ tpl (.Files.Get "patch.tpl") .Values.params }}' >"$dir/templates/patch.yaml"
+  ENVIRONMENT="$1" yq '{"params": (. + {"name": "in-cluster", "server": "https://kubernetes.default.svc", "metadata":
+    {"labels": {"rarebit/env": strenv(ENVIRONMENT)}, "annotations": {"rarebit/revision": "main"}}})}' "$2" >"$dir/values.yaml"
+  helm template patch "$dir"
+}
+
 # The catalog entry a service's labels come from: validator-migrate is the validator's.
 catalog_of() { printf '%s/catalog/%s.yaml' "$root" "${1%-migrate}"; }
 
@@ -217,7 +238,7 @@ for env in "${environments[@]}"; do
     # The matrix merges these keys with the cluster generator's own (name, server, project, metadata...),
     # and the cluster's win: a file's "project" was replaced by the cluster's empty one. Only these keys.
     assert "$id: only the keys the platform ApplicationSet reads" \
-      yq -e '(keys - ["addon", "namespace", "appProject", "createNamespace", "chart", "manifests", "ignoreDifferences"]) | length == 0' "$f"
+      yq -e '(keys - ["addon", "namespace", "appProject", "createNamespace", "chart", "manifests", "ignoreDifferences", "envValues"]) | length == 0' "$f"
     # Fields Argo CD neither compares nor changes (ADR 0124): each entry names one object, by kind and name, never
     # a whole kind, and the fields as JSON pointers or jq paths. Nothing else, so drift can't hide behind it.
     if [ "$(yq 'has("ignoreDifferences")' "$f")" = true ]; then
@@ -244,6 +265,15 @@ for env in "${environments[@]}"; do
       assert "$id: the chart's name is a chart name" yq -e '.chart.name | test("^[a-z0-9][a-z0-9-]*$")' "$f"
       assert "$id: the chart's version is exact" bash -c "[[ \"\$(yq '.chart.version' '$f')\" =~ ^[0-9]+\.[0-9]+\.[0-9]+\$ ]]"
       assert "$id: its values are in deploy/platform/$addon/values.yaml" test -f "$root/deploy/platform/$addon/values.yaml"
+      if [ "$(yq 'has("envValues")' "$f")" = true ]; then
+        # An environment takes its own file only, so a change to one environment's never reaches another
+        assert "$id: envValues is its own environment, with its values in deploy/platform/$addon/values-$env.yaml (ADR 0187)" \
+          bash -c "[ \"\$(yq '.envValues' '$f')\" = '$env' ] && [ -f '$root/deploy/platform/$addon/values-$env.yaml' ]"
+      fi
+      # The renders below take chart_values' files: they're the ones the ApplicationSet passes, in the same order
+      want="$(chart_values "$f" | sed "s|^$root/|\$values/|" | paste -sd, -)"
+      got="$(application_patch "$env" "$f" 2>/dev/null | yq '.spec.sources[0].helm.valueFiles | join(",")')"
+      assert "$id: the platform ApplicationSet passes its values files ($want; it passes: ${got:-none})" test -n "$got" -a "$got" = "$want"
     else
       assert "$id: its manifests are a folder in deploy/platform/" bash -c \
         "m=\"\$(yq '.manifests' '$f')\"; [[ \$m =~ ^(deploy/platform/[a-z0-9-]+|platform/policies)\$ ]] && [ -d '$root'/\"\$m\" ]"
@@ -457,18 +487,22 @@ done
 # chart repository is a web page that can blink.
 # A repository without a scheme is an OCI registry, as Argo CD writes it (deploy/envs/prod/platform/karpenter.yaml):
 # helm template takes the chart's name after --repo, or the chart's whole oci:// reference.
-helm_fetch() { # helm_fetch <out> <release> <chart> <repository> <version> <namespace> <values file>
-  local try from=("$3" --repo "$4")
+helm_fetch() { # helm_fetch <out> <release> <chart> <repository> <version> <namespace> <values file>...
+  local try from=("$3" --repo "$4") out=$1 release=$2 version=$5 ns=$6 f values=()
   [[ $4 == https://* ]] || from=("oci://$4/$3")
+  shift 6
+  for f in "$@"; do values+=(-f "$f"); done
   for try in 1 2 3; do
-    helm template "$2" "${from[@]}" --version "$5" --kube-version "$kube_version" -n "$6" -f "$7" >"$1" 2>"$1.err" && return 0
+    helm template "$release" "${from[@]}" --version "$version" --kube-version "$kube_version" -n "$ns" "${values[@]}" >"$out" 2>"$out.err" && return 0
     [ "$try" = 3 ] || sleep $((try * 5))
   done
   return 1
 }
 fetch_chart() { # fetch_chart <add-on file> <out>
+  local values
+  mapfile -t values < <(chart_values "$1")
   helm_fetch "$2" "$(yq '.addon' "$1")" "$(yq '.chart.name' "$1")" "$(yq '.chart.repoURL' "$1")" \
-    "$(yq '.chart.version' "$1")" "$(yq '.namespace' "$1")" "$root/deploy/platform/$(yq '.addon' "$1")/values.yaml"
+    "$(yq '.chart.version' "$1")" "$(yq '.namespace' "$1")" "${values[@]}"
 }
 # unpinned_images <rendered file>: each image in it not pinned by digest, one per line
 unpinned_images() {
@@ -507,6 +541,14 @@ while IFS= read -r f; do
     bad "$env/$addon renders: $(grep -m1 -v '^$' "$out.err")"
   fi
 done < <(find "$envs" -path '*/platform/*.yaml' | sort)
+# An environment's values file no add-on file names would never be read, and look as if it were
+for f in "$root"/deploy/platform/*/values-*.yaml; do
+  [ -e "$f" ] || continue
+  addon="$(basename "$(dirname "$f")")" env="$(basename "$f" .yaml)"
+  env="${env#values-}"
+  assert "${f#"$root"/}: deploy/envs/$env/platform/$addon.yaml takes it (envValues)" \
+    test "$(yq '.envValues // ""' "$envs/$env/platform/$addon.yaml" 2>/dev/null)" = "$env"
+done
 # kube-prometheus-stack's CRDs come with its chart: turned off, Argo CD would prune them, and every
 # ServiceMonitor, rule and the Prometheus itself with them (ADR 0053).
 assert "kube-prometheus-stack keeps its CRDs (crds.enabled)" \
@@ -978,8 +1020,22 @@ for env in "${environments[@]}"; do
 done
 assert "Grafana has Loki in the logging namespace as a data source" yq -e '[.grafana.additionalDataSources[] | select(.type == "loki") |
   .url] | ((length == 1) and (.[0] == "http://loki.logging.svc.cluster.local:3100"))' "$root/deploy/platform/kube-prometheus-stack/values.yaml"
+# A slow Grafana takes nothing with it: it's in no earlier sync wave than Prometheus and Alertmanager, which would wait
+# for it, and its first start has 10 minutes before the liveness probe counts.
+for env in "${environments[@]}"; do
+  out="$tmp/addon_${env}_kube-prometheus-stack.yaml"
+  [ -e "$envs/$env/platform/kube-prometheus-stack.yaml" ] || continue
+  grafana="$(yq ea -o=json -I=0 'select((.kind == "Deployment" and .metadata.name == "*-grafana") or .kind == "Prometheus" or .kind == "Alertmanager")' "$out")"
+  waves="$(jq -rs 'map("\(.kind)=\(.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0")") | sort | join(" ")' <<<"$grafana")"
+  assert "$env: Prometheus and Alertmanager don't wait for Grafana (sync waves: ${waves:-none})" test "$waves" = "Alertmanager=2 Deployment=2 Prometheus=2"
+  budget="$(jq -s '[.[] | select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "grafana") | .startupProbe |
+    select(.httpGet.path == "/api/health") | .periodSeconds * .failureThreshold] | add // 0' <<<"$grafana")"
+  assert "$env: Grafana has 10 minutes to start before its liveness probe counts (${budget:-0} s)" test "${budget:-0}" -ge 600
+  room="$(jq -rs '[.[] | select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "grafana") | .resources.limits.memory] | join(" ")' <<<"$grafana")"
+  assert "$env: Grafana's memory limit has room for its 490 MB program (${room:-none})" test "$room" = 768Mi
+done
 
-# Traefik, kind's ingress controller (ADR 0166): it reads the namespaces it serves and nothing else. The chart's own
+# Traefik, the ingress controller of kind (ADR 0166) and of the server (ADR 0187): it reads the namespaces it serves and nothing else. The chart's own
 # RBAC is off; its values hold a ClusterRole with the two cluster-scoped kinds Traefik watches (IngressClasses,
 # Nodes) and, in each namespace it serves, a Role with what its Ingress provider reads there. Traefik watches the
 # Secrets of every namespace it serves, so a role that reads Secrets cluster-wide, or in a namespace it doesn't
@@ -1038,11 +1094,79 @@ for out in "$tmp"/addon_*_traefik.yaml; do
   assert "$env/traefik: it serves the app namespace and preview-routes ($served)" test "$served" = rarebit,preview-routes
   # disableClusterScopeResources would stop the IngressClass lookup, and with it every Ingress that names its class.
   # shellcheck disable=SC2016 # the inner bash's own $1, not this shell's
-  assert "$env/traefik: ExternalName backends (a preview's route), IngressClasses read, and no CRD provider" \
-    bash -c 'grep -qx -- "--providers.kubernetesingress.allowExternalNameServices=true" <<<"$1" &&
+  assert "$env/traefik: IngressClasses read, and no CRD provider" \
+    bash -c 'grep -q -- "--providers.kubernetesingress" <<<"$1" &&
       ! grep -q -- "--providers.kubernetescrd\|disableClusterScopeResources\|disableIngressClassLookup" <<<"$1"' _ "$targs"
+  # Only kind runs previews (deploy/kind/kind.sh), so only there may a route lead to a Service that names a host
+  assert "$env/traefik: ExternalName backends (a preview's route) on kind only" \
+    test "$(grep -cx -- '--providers.kubernetesingress.allowExternalNameServices=true' <<<"$targs")" = "$([ "$env" = kind ] && echo 1 || echo 0)"
   project_lists_kinds "$env/traefik" traefik "$out"
 done
+# The server's way in (ADR 0187): Traefik on NodePorts 80 and 443, the only ports the fence and ufw open besides SSH.
+# Each check is one of the things the ALB does in prod, or one a wrong value would break without an error.
+server="$root/platform/server"
+server_traefik="$tmp/addon_ovh_traefik.yaml"
+if [ -s "$server_traefik" ]; then
+  targs="$(yq e -N 'select(.kind == "Deployment" and .metadata.name == "traefik") | .spec.template.spec.containers[] | select(.name == "traefik") | .args[]' "$server_traefik")"
+  # one_arg <argument, its case as Traefik's docs write it>: Traefik gets it, once (it reads names in any case)
+  one_arg() { [ "$(grep -icxF -- "$1" <<<"$targs")" = 1 ]; }
+  server_domain="$(sed -n 's/^domain=//p' "$root/platform/server.sh")"
+  assert "platform/server.sh names the domain (${server_domain:-none})" bash -c "[[ '$server_domain' =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+\$ ]]"
+  assert "ovh/traefik: the Service opens NodePorts 80 and 443 and no other, and keeps each player's address (externalTrafficPolicy Local)" \
+    test "$(yq e -N -o=json -I=0 'select(.kind == "Service")' "$server_traefik" | jq -c '.spec | [.type, .externalTrafficPolicy, ([.ports[] | [.port, .nodePort]] | sort)]')" = \
+    '["NodePort","Local",[[80,80],[443,443]]]'
+  assert "ovh/traefik: it trusts no forwarded header, so a player can't choose the address the game counts (ADR 0130)" \
+    test -z "$(grep -iE 'forwardedheaders|proxyprotocol|notAppendXForwardedFor' <<<"$targs")"
+  assert "ovh/traefik: HTTP only redirects, to HTTPS on 443" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--entryPoints.web.http.redirections.entryPoint.to=:443' &&
+    one_arg '--entryPoints.web.http.redirections.entryPoint.scheme=https' && one_arg '--entryPoints.web.http.redirections.entryPoint.permanent=true'" _ "$targs"
+  assert "ovh/traefik: HTTPS with Let's Encrypt's certificate for $server_domain and no other name" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--entryPoints.websecure.http.tls=true' &&
+    one_arg '--entryPoints.websecure.http.tls.certResolver=letsencrypt' && one_arg '--entryPoints.websecure.http.tls.domains[0].main=$server_domain' &&
+    [ \"\$(grep -ic 'tls.domains' <<<\"\$targs\")\" = 1 ] && ! grep -qi 'caServer' <<<\"\$targs\"" _ "$targs"
+  # In the arguments, not the values: the chart leaves out a setting that is empty, and a resolver without a challenge
+  # never asks for a certificate
+  assert "ovh/traefik: Let's Encrypt checks the domain over 443 (the TLS-ALPN challenge), and no other way" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--certificatesresolvers.letsencrypt.acme.tlschallenge.delay=15s' &&
+    ! grep -qiE 'acme[.](httpchallenge|dnschallenge)' <<<\"\$targs\"" _ "$targs"
+  assert "ovh/traefik: the certificate is on a volume Argo CD never deletes, and an update keeps the old pod until the new one is ready" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--certificatesresolvers.letsencrypt.acme.storage=/data/acme.json' &&
+    yq e -N 'select(.kind == \"PersistentVolumeClaim\") | .metadata.annotations[\"argocd.argoproj.io/sync-options\"]' '$server_traefik' | grep -qx 'Delete=false,Prune=false' &&
+    [ \"\$(yq e -N 'select(.kind == \"Deployment\") | .spec | .strategy.type + \" \" + (.strategy.rollingUpdate.maxUnavailable | tostring) + \" \" + (.replicas | tostring) + \" \" + ([.template.spec.volumes[] | select(has(\"persistentVolumeClaim\")) | .persistentVolumeClaim.claimName] | join(\",\"))' '$server_traefik')\" = 'RollingUpdate 0 1 traefik' ]" _ "$targs"
+  # HSTS as the ALB sends it (the chart's Ingress), and TLS 1.2 and up: its file provider's rules, and the entry point
+  # that uses them. A middleware the entry point names and the file doesn't define closes every route.
+  rules="$(yq e -N 'select(.kind == "ConfigMap" and .metadata.name == "traefik-file-provider") | .data["config.yml"]' "$server_traefik")"
+  alb_hsts="$(sed -n 's/.*strict_transport_security[.]header_value=max-age=\([0-9]*\)$/\1/p' "$chart/templates/ingress.yaml")"
+  assert "ovh/traefik: HSTS for as long as the ALB's (${alb_hsts:-none} s), and TLS 1.2 and up" bash -c "$(declare -f one_arg); targs=\$1; one_arg '--entryPoints.websecure.http.middlewares=hsts@file' &&
+    [ \"\$(yq '[.http.middlewares.hsts.headers.stsSeconds, .tls.options.default.minVersion] | join(\" \")' <<<\"\$2\")\" = '$alb_hsts VersionTLS12' ]" _ "$targs" "$rules"
+  # The node's side of it: k3s hands out NodePorts from 80 to 443 only, opens no other port for a load balancer, and
+  # the fence lets in what Traefik opens, and SSH.
+  assert "platform/server/k3s-config.yaml: NodePorts 80-443, no bundled Traefik and no service load balancer" \
+    yq -e '."service-node-port-range" == "80-443" and ((.disable | sort | join(",")) == "servicelb,traefik")' "$server/k3s-config.yaml"
+  # Every rule of it, in order: one more accept, or no drop at the end, and it's no fence
+  assert "platform/server/edge.nft: the fence lets in TCP 22, 80 and 443, and drops every other new connection" \
+    test "$(sed -n '/chain prerouting/,/^  }/p' "$server/edge.nft" | grep -vE '^ *(#|chain|})' | sed 's/^ *//' | paste -sd'|')" = \
+    'type filter hook prerouting priority mangle; policy accept;|iifname { "lo", "cni0" } accept|ct state established,related accept|fib daddr . iif type local tcp dport { 22, 80, 443 } accept|udp sport 67 udp dport 68 accept|udp sport 547 udp dport 546 accept|meta l4proto { tcp, udp, sctp } counter drop'
+  # Any other Service that asks for a port of the node's gets one from that range, past ufw, and the fence is all
+  # that stops it: none may ask.
+  asks=""
+  for f in "$tmp"/addon_ovh_*.yaml "$tmp"/folder_ovh_*.yaml "$tmp"/ovh_*.yaml; do
+    [ -e "$f" ] && [ "$f" != "$server_traefik" ] || continue
+    if ! found="$(yq ea -N -o=json -I=0 'select(. != null)' "$f" | jq -r 'select(if .kind == "Service" then .spec.type == "NodePort" or .spec.type == "LoadBalancer" or ((.spec.externalIPs // []) | length > 0)
+        else [.spec.template.spec?, .spec.jobTemplate.spec.template.spec? | values] | any(.hostNetwork == true or any((.containers + (.initContainers // []))[].ports[]?; has("hostPort"))) end)
+      | .kind + "/" + .metadata.name')"; then found="unreadable: ${f##*/}"; fi
+    asks+="${found:+$found }"
+  done
+  assert "ovh: nothing but Traefik opens a port on the node${asks:+ (does: $asks)}" test -z "$asks"
+  # The API server's address inside the cluster is private, as Argo CD's and Postgres's NetworkPolicies expect, and
+  # the unit adds the same one before k3s starts
+  api_address="$(yq '."advertise-address"' "$server/k3s-config.yaml")"
+  assert "platform/server: k3s's unit adds the API server's private address ($api_address)" \
+    bash -c "[[ '$api_address' == 10.* ]] && grep -qx 'ExecStartPre=/sbin/ip address replace $api_address/32 dev lo' '$server/k3s.service'"
+  assert "ovh/game: it admits the domain's page only (https://$server_domain)" \
+    test "$(yq ea -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "ALLOWED_ORIGINS") | .value' "$tmp/ovh_game.yaml")" = "https://$server_domain"
+  # k3s runs the Kubernetes minor every render here is checked against
+  k3s_minor="$(sed -n 's/^k3s_version="v\(1[.][0-9]*\)[.].*/\1/p' "$server/node.sh")"
+  assert "platform/server/node.sh: k3s runs Kubernetes $kube_minor, prod's version (found: ${k3s_minor:-none})" test "$k3s_minor" = "$kube_minor"
+else
+  bad "deploy/envs/ovh: Traefik didn't render, so the server's way in wasn't checked"
+fi
 # The alerts (ADR 0100): an environment with Prometheus has the rules too, and Alertmanager's config, the rules
 # and their unit tests pass deploy/test/alerts.sh against that environment's render of kube-prometheus-stack.
 for env in "${environments[@]}"; do
@@ -1843,8 +1967,9 @@ assert_shown "deploy/platform/teardown-trigger: the script's tests (deploy/test/
 sync_charts="$tmp/sync-charts"
 mkdir -p "$sync_charts"
 sync_chart() { # sync_chart <add-on file> <out> [helm template args...]: the chart as Argo CD renders it
-  local f=$1 out=$2 name repo version dir try from
+  local f=$1 out=$2 name repo version dir try from file values=()
   shift 2
+  while IFS= read -r file; do values+=(-f "$file"); done < <(chart_values "$f")
   name="$(yq '.chart.name' "$f")" repo="$(yq '.chart.repoURL' "$f")" version="$(yq '.chart.version' "$f")"
   dir="$sync_charts/$name-$version"
   from=("$name" --repo "$repo")
@@ -1856,7 +1981,7 @@ sync_chart() { # sync_chart <add-on file> <out> [helm template args...]: the cha
   done
   [ -d "$dir/$name" ] || return 1
   helm template "$(yq '.addon' "$f")" "$dir/$name" --kube-version 1.37.0 -n "$(yq '.namespace' "$f")" --include-crds \
-    -f "$root/deploy/platform/$(yq '.addon' "$f")/values.yaml" "$@" >"$out" 2>"$out.err"
+    "${values[@]}" "$@" >"$out" 2>"$out.err"
 }
 sync_list="$tmp/sync-projects.txt"
 for env in "${environments[@]}"; do
@@ -1970,18 +2095,27 @@ for set in - "${environments[@]}"; do
   label="${set/#-/deploy\/apps}"
   [ "$set" != - ] && [ "$ingresses" = "[]" ] && continue
   assert "$label: only game and web have an Ingress" test "$(jq -c '[.[].svc] | sort' <<<"$ingresses")" = '["game","web"]'
-  # One entry point per environment: the ALB in AWS, Traefik on kind, never half and half.
+  # One entry point per environment: the ALB in AWS, Traefik on kind and on the server, never half and half.
   assert "$label: every Ingress has the same class" test "$(jq '[.[].class] | unique | length' <<<"$ingresses")" = 1
-  assert "$label: every Ingress joins IngressGroup rarebit" test "$(jq '[.[].a["alb.ingress.kubernetes.io/group.name"] == "rarebit"] | all' <<<"$ingresses")" = true
-  assert "$label: every Ingress has the same group settings" \
-    test "$(jq '[.[].a | del(.["alb.ingress.kubernetes.io/group.order"], .["alb.ingress.kubernetes.io/target-group-attributes"])] | unique | length' <<<"$ingresses")" = 1
-  assert "$label: every Ingress targets pod IPs and checks /readyz" \
-    test "$(jq '[.[].a | .["alb.ingress.kubernetes.io/target-type"] == "ip" and .["alb.ingress.kubernetes.io/healthcheck-path"] == "/readyz"] | all' <<<"$ingresses")" = true
-  # AWS's own rule, which no schema check sees: CreateTargetGroup fails unless timeout < interval.
-  assert "$label: every health check times out before its next interval" \
-    test "$(jq '[.[].a | (.["alb.ingress.kubernetes.io/healthcheck-timeout-seconds"] // "5" | tonumber) < (.["alb.ingress.kubernetes.io/healthcheck-interval-seconds"] // "15" | tonumber)] | all' <<<"$ingresses")" = true
-  assert "$label: the game takes /socket.io, before the web UI's /" \
-    test "$(jq -c 'map({(.svc): {paths, order: (.a["alb.ingress.kubernetes.io/group.order"] | tonumber)}}) | add | [.game.paths, .web.paths, .game.order < .web.order]' <<<"$ingresses")" = '[["/socket.io"],["/"],true]'
+  class="$(jq -r '.[0].class' <<<"$ingresses")"
+  assert "$label: the game takes /socket.io, the web UI /" \
+    test "$(jq -c 'map({(.svc): .paths}) | add | [.game, .web]' <<<"$ingresses")" = '[["/socket.io"],["/"]]'
+  if [ "$class" = alb ]; then
+    assert "$label: every Ingress joins IngressGroup rarebit" test "$(jq '[.[].a["alb.ingress.kubernetes.io/group.name"] == "rarebit"] | all' <<<"$ingresses")" = true
+    assert "$label: every Ingress has the same group settings" \
+      test "$(jq '[.[].a | del(.["alb.ingress.kubernetes.io/group.order"], .["alb.ingress.kubernetes.io/target-group-attributes"])] | unique | length' <<<"$ingresses")" = 1
+    assert "$label: every Ingress targets pod IPs and checks /readyz" \
+      test "$(jq '[.[].a | .["alb.ingress.kubernetes.io/target-type"] == "ip" and .["alb.ingress.kubernetes.io/healthcheck-path"] == "/readyz"] | all' <<<"$ingresses")" = true
+    # AWS's own rule, which no schema check sees: CreateTargetGroup fails unless timeout < interval.
+    assert "$label: every health check times out before its next interval" \
+      test "$(jq '[.[].a | (.["alb.ingress.kubernetes.io/healthcheck-timeout-seconds"] // "5" | tonumber) < (.["alb.ingress.kubernetes.io/healthcheck-interval-seconds"] // "15" | tonumber)] | all' <<<"$ingresses")" = true
+    assert "$label: the ALB tries the game's path before the web UI's /" \
+      test "$(jq -c 'map({(.svc): (.a["alb.ingress.kubernetes.io/group.order"] | tonumber)}) | add | .game < .web' <<<"$ingresses")" = true
+  else
+    # Traefik reads none of the ALB's annotations: they'd say what nothing does (ADR 0187). It tries the longest path
+    # first, so the game's needs no order.
+    assert "$label: Traefik's Ingresses have no annotation" test "$(jq '[.[].a // {} | keys[]] | length' <<<"$ingresses")" = 0
+  fi
   assert "$label: no Ingress routes to a metrics port" test "$(jq '[.[].ports[]] | index("metrics") == null' <<<"$ingresses")" = true
   # #56: the game answers /metrics, /readyz, /healthz and /version on the port players reach, at those exact
   # paths only. Players reach it through its Socket.IO path alone: a Prefix rule on the path the game serves

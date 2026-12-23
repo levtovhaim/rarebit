@@ -1,0 +1,85 @@
+# Traefik on the server (ADR 0187), on top of values.yaml: the internet's way in, where the ALB is prod's. What the
+# ALB's annotations say per Ingress (deploy/charts/service/templates/ingress.yaml) is said here once, on the entry
+# points: HTTPS with the domain's certificate, TLS 1.2 and up, HTTP that only redirects, HSTS.
+#
+# The players' own addresses reach the game (ADR 0130 limits each address, with TRUSTED_PROXY_HOPS=1):
+#   - externalTrafficPolicy: Local hands a connection to the pod as it came. The default, Cluster, replaces the
+#     sender with the node's address, and every player would count as one.
+#   - forwardedHeaders stays at its default, no trusted proxy: Traefik drops an X-Forwarded-For a client sends and
+#     writes the address it sees, so the game reads one entry, the true one.
+service:
+  spec:
+    externalTrafficPolicy: Local
+ports:
+  # NodePorts 80 and 443: k3s's range is 80-443 (platform/server/k3s-config.yaml)
+  web:
+    nodePort: 80
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+  websecure:
+    nodePort: 443
+    expose:
+      default: true
+    http:
+      middlewares:
+        - hsts@file
+      tls:
+        enabled: true
+        certResolver: letsencrypt
+        # This name only: Traefik asks for no other, whatever host an Ingress names
+        domains:
+          - main: tiktakot.app
+# Let's Encrypt's certificate, renewed 30 days before its end. The challenge is answered on 443 itself (TLS-ALPN), so
+# it needs neither port 80 nor a DNS credential. No email: Let's Encrypt sends no expiry mail; server.sh status shows
+# the date.
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      storage: /data/acme.json
+      # The delay: Traefik asks as soon as it starts, some seconds before its pod is ready and gets connections, and
+      # a check that finds the port closed counts against a limit of 5 an hour. (An empty {} here would be left out by
+      # the chart, and Traefik would never ask.)
+      tlsChallenge:
+        delay: 15s
+# The certificate and the account's key stay on a volume, through every restart: Let's Encrypt issues the same name
+# five times a week at most. Argo CD never deletes it.
+persistence:
+  enabled: true
+  storageClass: local-path
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
+# An update starts the new pod before it stops the old one, so an image that can't be pulled or a setting that doesn't
+# load leaves the old one serving. For that minute two pods share the volume, which one node allows.
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+# Room before the kubelet counts it among the pods to stop first when memory is short
+resources:
+  requests:
+    memory: 128Mi
+providers:
+  kubernetesIngress:
+    # No previews here, so no Service that names a host outside the cluster
+    allowExternalNameServices: false
+    # The address each Ingress reports, which Argo CD needs to see it Healthy
+    ingressEndpoint:
+      ip: ""
+      hostname: tiktakot.app
+  file:
+    enabled: true
+    content:
+      http:
+        middlewares:
+          hsts:
+            headers:
+              stsSeconds: 86400 # one day, as the ALB sends (ADR 0125)
+      tls:
+        options:
+          default:
+            minVersion: VersionTLS12

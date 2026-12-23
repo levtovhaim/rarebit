@@ -44,6 +44,8 @@ checks:
     # runbook has its section and names it (deploy/test/alerts.sh, ADR 0100)
     - docs/runbooks/
     - platform/env.sh # the render test checks the kinds prod's teardown deletes, and up's alerting warnings
+    - platform/server.sh # the render test checks the server's ports, domain and Kubernetes version (ADR 0187)
+    - platform/server/
     # The render test checks the ExternalSecrets read the alerting and teardown trigger parameters named there
     # (ADRs 0110, 0118)
     - infra/live/_global/shared.hcl
