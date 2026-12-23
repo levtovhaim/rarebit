@@ -194,7 +194,7 @@ repos:
         name: platform/aws-empty.sh tests (ADR 0186)
         entry: bash platform/test-aws-empty.sh
         language: system
-        files: ^(platform/(aws-empty|test-aws-empty)\.sh|infra/live/(root|_global/shared)\.hcl|infra/modules/dns/variables\.tf)$
+        files: ^(platform/(aws-empty|test-aws-empty)\.sh|infra/live/(root|_global/shared)\.hcl)$
         pass_filenames: false
       - id: word-lists
         name: word lists (data/categories)

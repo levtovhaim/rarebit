@@ -28,7 +28,7 @@ bad() {
 
 account=000000000000
 other_account=111111111111
-domain="$(sed -n 's/^  domain *= *"\([^"]*\)".*$/\1/p' "$root/infra/live/_global/shared.hcl")"
+domain=game.example
 units="_global/standby-page _global/ecr _global/backups _global/audit" # before the zone
 every="$units _global/dns"
 
@@ -50,7 +50,7 @@ fresh() { # the account as it is before empty: prod down, everything else there
   put_state _global/ecr "$(resource aws_ecr_repository this '{"force_delete":false}' '"rarebit/game"')" "$(resource aws_ecr_lifecycle_policy this '{}' '"rarebit/game"')"
   put_state _global/backups "$(resource aws_s3_bucket backups '{"force_destroy":false}')" "$(resource aws_s3_bucket_policy backups)"
   put_state _global/audit "$(resource aws_cloudtrail this)" "$(resource aws_s3_bucket logs '{}')"
-  put_state _global/dns "$(resource aws_route53_zone this "{\"force_destroy\":false,\"name\":\"$domain\"}" 0)" "$(resource aws_route53_record caa '{}' 0)"
+  put_state _global/dns "$(resource aws_route53_record caa '{}' 0)" "$(resource aws_route53_zone this "{\"force_destroy\":false,\"name\":\"$domain\"}" 0)"
   local unit
   for unit in gitops eks network; do
     mkdir -p "$tmp/state/prod/$unit"
@@ -84,8 +84,8 @@ elsewhere
 
 # run <command> <what's typed at the confirmation>: the command with every stub; prints its output, then "status=N",
 # then what the stubs were called with. Settings: ACCOUNT (who's logged in), LIB (another copy of the functions),
-# TERMINAL=0, HEAD_FAILS=1 (the state bucket), READ_FAILS=<unit> (its state, with AccessDenied), DESTROY_FAILS=<unit>
-# (stops after the first resource), DESTROY_NOTHING=<unit> (Terragrunt leaves it out, and says all is well),
+# TERMINAL=0, HEAD_FAILS=1 (the state bucket), READ_FAILS=<unit> (its state, with AccessDenied), LOCK_FAILS=<unit> (its
+# lock, the same), IN_CODE=<the domain in shared.hcl>, LIST_DIES=1, DESTROY_FAILS=<unit> (stops after the first resource), DESTROY_NOTHING=<unit> (Terragrunt leaves it out, and says all is well),
 # LISTING=<folder of answers for list, one file per call>; without it, list is a stub that finds something.
 run() {
   # Not "account", "unit" or "name": the script's own locals would hide them from the stubs it calls.
@@ -103,9 +103,14 @@ run() {
     source "${LIB:-$top/lib.sh}"
     set +e
     cmd=$t_cmd
+    printf '  domain = "%s" # the zone\n  prod_domain = ""\n' "${IN_CODE-$t_domain}" >"$tmp/shared.hcl"
+    shared_hcl="$tmp/shared.hcl"
     at_a_terminal() { [ "${TERMINAL:-1}" = 1 ]; }
     if [ -z "${LISTING:-}" ]; then
-      list() { echo "VERDICT: 1 things can bill" && return 1; }
+      list() {
+        [ -z "${LIST_DIES:-}" ] || die "couldn't list the enabled regions"
+        echo "VERDICT: 1 things can bill" && return 1
+      }
     fi
     aws() {
       echo "aws $*" >>"$tmp/log"
@@ -120,7 +125,7 @@ run() {
           t_key="${4#"s3://rarebit-tfstate-$t_account-eu-central-1/"}"
           t_file="$tmp/state/$t_key"
           t_unit="${t_key%/terraform.tfstate*}"
-          if [ "${READ_FAILS:-}" = "$t_unit" ] && [[ $t_key != *.tflock ]]; then
+          if { [ "${READ_FAILS:-}" = "$t_unit" ] && [[ $t_key != *.tflock ]]; } || { [ "${LOCK_FAILS:-}" = "$t_unit" ] && [[ $t_key == *.tflock ]]; }; then
             echo "fatal error: An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
             return 1
           fi
@@ -193,7 +198,11 @@ run() {
       case "$url" in
         "https://pubapi.registry.google/rdap/domain/$t_domain") url=$RDAP ;;
         "https://dns.google/resolve?name=$t_domain&type=NS") url=$NS_GOOGLE ;;
-        "https://cloudflare-dns.com/dns-query?name=$t_domain&type=NS") url=$NS_CLOUDFLARE ;;
+        "https://cloudflare-dns.com/dns-query?name=$t_domain&type=NS")
+          # As Cloudflare: without this header it answers in DNS's own format, or not at all
+          [[ " $* " == *" -H accept: application/dns-json "* ]] || return 22
+          url=$NS_CLOUDFLARE
+          ;;
         *) return 22 ;;
       esac
       [ "$url" != fails ] || return 22
@@ -299,6 +308,18 @@ terragrunt in _global/dns, naming _global/dns: destroy -auto-approve"
       is status=2 && lacks somehost && lacks '^terragrunt' && untouched; then ok; else bad "empty, $unit locked: $out"; fi
   done
 
+  # A lock that can't be read isn't "no lock"
+  for unit in prod/network _global/audit _global/dns; do
+    fresh
+    remember
+    out="$(LOCK_FAILS="$unit" run empty "empty rarebit")"
+    if has "couldn't tell whether $unit is locked" && is status=2 && lacks '^terragrunt' && untouched; then ok; else bad "empty, $unit's lock unreadable: $out"; fi
+  done
+  # The list at the end can't change how the emptying ended
+  fresh
+  out="$(LIST_DIES=1 run empty "empty rarebit")"
+  if is status=0 && [ "$(left_in _global/dns)" = 0 ] && has "couldn't list the enabled regions"; then ok; else bad "empty, the list after it fails: $out"; fi
+
   # Cut off in each unit's destroy, then run again: it goes on from there, and never makes a resource again.
   for unit in $every; do
     fresh
@@ -328,6 +349,33 @@ terragrunt in _global/dns, naming _global/dns: destroy -auto-approve"
   if [ "$allowed" = " $every" ]; then ok; else bad "root.hcl's destroyable ('$allowed') isn't what aws-empty.sh destroys"; fi
   if grep -qE '^    key += "\$\{path_relative_to_include\(\)\}/terraform\.tfstate"$' "$root/infra/live/root.hcl" &&
     grep -qE '^  state_bucket += "rarebit-tfstate-\$\{local\.account_id\}-\$\{local\.region\}"$' "$root/infra/live/root.hcl"; then ok; else bad "root.hcl keeps the states somewhere else than aws-empty.sh reads"; fi
+  if [ "$(grep -cE '^  domain += "[^"]*"' "$root/infra/live/_global/shared.hcl")" = 1 ]; then ok; else bad "shared.hcl names the domain in another way than aws-empty.sh reads it"; fi
+
+  # The script's own ending, with its two commands replaced: the exit code goes through, and what a person reads last
+  # says how it ended
+  mkdir -p "$tmp/ending/platform"
+  {
+    cat "$top/lib.sh"
+    printf '%s\n' 'preflight() { :; }' 'empty() { step "a step"; return "$ENDS"; }' 'list() { step "a step"; return "$ENDS"; }'
+    sed -n '/^cmd="${1:-}"/,$p' "$here/aws-empty.sh"
+  } >"$tmp/ending/platform/aws-empty.sh"
+  for ends in 0 1 2 3; do
+    out="$(ENDS=$ends bash "$tmp/ending/platform/aws-empty.sh" empty 2>&1)"
+    got=$?
+    case $ends in
+      0 | 3) if [ "$got" = "$ends" ] && lacks 'stopped at'; then ok; else bad "empty ending with $ends: $got: $out"; fi ;;
+      *) if [ "$got" = "$ends" ] && has 'aws-empty: empty stopped at: a step .*run the same command again'; then ok; else bad "empty ending with $ends: $got: $out"; fi ;;
+    esac
+    out="$(ENDS=$ends bash "$tmp/ending/platform/aws-empty.sh" list 2>&1)"
+    got=$?
+    if [ "$got" = "$ends" ] && lacks 'stopped at'; then ok; else bad "list ending with $ends: $got: $out"; fi
+  done
+  for arguments in "" domain "empty now"; do
+    # shellcheck disable=SC2086 # split on purpose
+    out="$(ENDS=0 bash "$tmp/ending/platform/aws-empty.sh" $arguments 2>&1)"
+    got=$?
+    if [ "$got" = 2 ] && has 'usage: ' && lacks 'a step'; then ok; else bad "called with '$arguments': $got: $out"; fi
+  done
 }
 
 # ---- empty: the domain's hosted zone -------------------------------------------------------------------
@@ -357,7 +405,8 @@ zone_cases() {
     if is status=3 && [ "$still" = 0 ] && [ "$(left_in _global/dns)" = 2 ] && lacks '^terragrunt in _global/dns' &&
       has "^NOT the hosted zone: somebody may still be sent to it for $domain" && has '^NOT FINISHED' && has '^VERDICT' && lacks 'with every record in it'; then ok; else bad "the four units without the zone ($setting): $out"; fi
     out="$(run empty "empty rarebit")"
-    if is status=0 && [ "$(left_in _global/dns)" = 0 ] && ! grep -v '^terragrunt in _global/dns, ' <<<"$(changes)" | grep -q .; then ok; else bad "the rerun takes the zone, and only it: $out"; fi
+    if is status=0 && [ "$(left_in _global/dns)" = 0 ] && ! grep -v '^terragrunt in _global/dns, ' <<<"$(changes)" | grep -q . &&
+      has "the domain's hosted zone, with every record" && lacks 'backup of Postgres|audit trail and its year'; then ok; else bad "the rerun takes the zone, and only it: $out"; fi
   done
 
   emptied
@@ -382,6 +431,15 @@ zone_cases() {
     put_state _global/dns "$(resource aws_route53_zone this "$attributes" 0)"
     remember
     stays "a zone with the attributes $attributes" "isn't a domain's"
+  done
+  out="$(LIST_DIES=1 run empty "")"
+  if is status=3 && has '^NOT FINISHED'; then ok; else bad "the zone stays, and the list after it fails: $out"; fi
+  # The code names another domain than the zone's: Terraform would replace the zone, so nothing starts
+  for in_code in "" other.example; do
+    fresh
+    remember
+    out="$(IN_CODE="$in_code" run empty "empty rarebit")"
+    if has "the hosted zone is $domain's, but the domain in .* is '$in_code'" && is status=2 && lacks '^terragrunt' && untouched; then ok; else bad "the zone, '$in_code' in the code: $out"; fi
   done
   # The zone went, and its certificate is left: nobody to ask, so it goes
   emptied
@@ -513,6 +571,8 @@ control_cases() {
   control "the state not read again" '/left="\$\(addresses "\$state"\)"/{n;/Terragrunt says it/d}' '^  _global/ecr: destroyed' empty DESTROY_NOTHING=_global/ecr
   emptied
   control "name servers at AWS let through" 's/^      \*awsdns\*\)$/      *nobody*)/' '^terragrunt in _global/dns.*destroy' empty 'RDAP={"nameservers":[{"ldhName":"NS-576.AWSDNS-08.NET"}]}'
+  emptied
+  control "an unreadable lock taken for none" 's/^    die "couldn.t tell whether .*$/    return 0/' '^terragrunt in _global/dns.*destroy' empty LOCK_FAILS=prod/network
   emptied
   control "no answer taken for a yes" 's/^      ""\)$/      nobody)/' '^terragrunt in _global/dns.*destroy' empty NS_CLOUDFLARE=fails
   emptied

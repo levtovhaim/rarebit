@@ -73,7 +73,7 @@ These change real infrastructure or its state: `apply`, `destroy`, `import`, `re
 
 Terragrunt's destroy command skips units under `_global`, the account's foundation (the `exclude` block in `root.hcl`, ADR 0037). A `run --all destroy` leaves them out of its queue. A `destroy` in the unit prints `Early exit … due to exclude block with no_run = true` and exits 0, and nothing was destroyed. That guard knows only the command: `apply -destroy`, or a resource removed from the code, still deletes, and the modules' `prevent_destroy` is what refuses those.
 
-**To destroy one on purpose,** a person runs `bash platform/aws-empty.sh` ([runbook](../docs/runbooks/aws-on-demand.md)). It sets `RAREBIT_DESTROY_UNIT` to the one unit it destroys, which lifts both guards for that command only. Five units can be named (`destroyable` in `root.hcl`), and never the state bucket's (ADR 0186).
+**To destroy one on purpose,** a person names it in `RAREBIT_DESTROY_UNIT`, which lifts both guards for that command only ([runbook](../docs/runbooks/aws-on-demand.md#destroy-one-unit-alone)). `bash platform/aws-empty.sh empty` does it for all five, one after another. Five units can be named (`destroyable` in `root.hcl`), and never the state bucket's (ADR 0186).
 
 **The account may be empty.** Between sessions on EKS only `bootstrap`, `github-oidc`, `cost-alerts`, `alerting` and `teardown-trigger` stay applied, and CI plans pull requests only while the repository variable `AWS_ENABLED` is `true`.
 

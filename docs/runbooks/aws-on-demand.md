@@ -24,7 +24,9 @@ Don't empty the account first: the domain would answer nothing until it's moved.
 | `teardown.yml` fails with `AWS is off … prod may be up and billing`, and an issue opens | Someone started it, or prod's own CronJob did, which runs only while prod is up: the variable was turned off under a running prod. `bash platform/env.sh down`, or set the variable to `true` and run it again |
 | `env.sh up` stops: `the repository variable AWS_ENABLED isn't true` | The nightly teardown is off too, so a forgotten prod would keep billing. [Go back to AWS](#go-back-to-aws), step 4 |
 | `env.sh up` stops at a record it didn't write | `prod_domain` is set while something else answers for the domain. Empty it, or move the domain back first |
-| A destroy in a `_global` unit prints `Early exit … no_run = true` and ends with success | The guard (ADR 0037): nothing was destroyed. `platform/aws-empty.sh` is the way through |
+| A destroy in a `_global` unit prints `Early exit … no_run = true` and ends with success | The guard (ADR 0037): nothing was destroyed. `platform/aws-empty.sh empty` is the way through for all five units, and [Destroy one unit alone](#destroy-one-unit-alone) for one |
+| `aws-empty: couldn't tell whether … is locked` | S3 refused the lock's file or didn't answer. Often an expired login: `aws login --profile rarebit`, and again. Nothing changed |
+| `aws-empty: the hosted zone is …'s, but the domain in …shared.hcl is …` | `domain` was changed before the old zone was destroyed. Set it back in your checkout, without committing, for this run. Nothing changed |
 | `aws-empty: … is locked` | Another run holds the unit, or one that was cut off left its lock. Make sure none is running, then run the command it prints, and the same `aws-empty.sh` command again |
 | `aws-empty: … its destroy stopped part way` | Read Terraform's error above it, then run the same command again: it goes on from what's left |
 | `list` ends with `VERDICT: unknown` | A check failed, and its line says which. Often an expired login: `aws login --profile rarebit`, and again |
@@ -91,6 +93,22 @@ The registrar is Name.com. The domain uses custom name servers there, which poin
 5. **If it ends with `NOT FINISHED`,** the hosted zone stayed, because somebody may still be sent to it, and the rest is gone. Run the same command again later: it takes the zone alone. If only a resolver still names AWS, ask it to forget the domain's `NS` records (Move the domain, step 3) instead of waiting out the 48 hours. The zone bills $0.50 on the first of each month, so finish before then.
 
 `github-oidc`, `cost-alerts`, `alerting`, `teardown-trigger` and the state bucket stay. They cost nothing, and coming back needs them.
+
+## Destroy one unit alone
+
+For one of the five units `empty` takes, when the others should stay. It can't be undone either. One destroy isn't enough for a unit with a bucket, image repositories or the zone: Terraform reads from the **state** whether they may go with what they hold, so an apply of that resource alone says so first. `RAREBIT_DESTROY_UNIT` names the unit, on each command.
+
+The hosted zone, for another domain or one that has lapsed. Do it **before** `domain` changes in `shared.hcl`, and once nobody is sent to the zone (Move the domain, step 3). The standby page goes first, because its record is in the zone and it reads the zone's ID:
+
+```bash
+cd infra/live/_global/standby-page
+RAREBIT_DESTROY_UNIT=_global/standby-page terragrunt destroy
+cd ../dns
+RAREBIT_DESTROY_UNIT=_global/dns terragrunt apply -target='aws_route53_zone.this[0]'     # Plan: 0 to add, 1 to change, 0 to destroy
+RAREBIT_DESTROY_UNIT=_global/dns terragrunt destroy
+```
+
+The others need no other unit gone first. What to name in the apply: `aws_s3_bucket.backups` in `backups`, `aws_s3_bucket.logs` in `audit`, `aws_ecr_repository.this` in `ecr`. `standby-page` needs none.
 
 ## Go back to AWS
 

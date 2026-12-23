@@ -29,6 +29,7 @@ export AWS_REGION="$region" AWS_PAGER="" AWS_PROFILE=rarebit
 # of prod. infra/live/root.hcl's destroyable lists the same units.
 empty_units=(_global/standby-page _global/ecr _global/backups _global/audit)
 dns_unit=_global/dns
+shared_hcl=infra/live/_global/shared.hcl
 
 die() {
   printf 'aws-empty: %s\n' "$*" >&2
@@ -109,9 +110,21 @@ addresses() {
 
 # check_lock <unit>: stops when the unit's state is locked. A run that was cut off leaves its lock behind; so does one
 # that still runs, and only a person can tell, so this prints the command and never runs it (CLAUDE.md, rule 2).
+# Only a missing object means there's no lock: prod's may be all that shows an up that has saved no state yet.
 check_lock() {
-  local lock id
-  lock="$(aws s3 cp --only-show-errors "s3://$(state_bucket)/$1/terraform.tfstate.tflock" - 2>/dev/null)" || return 0
+  local lock id err status=0
+  err="$(mktemp)"
+  lock="$(aws s3 cp --only-show-errors "s3://$(state_bucket)/$1/terraform.tfstate.tflock" - 2>"$err")" || status=$?
+  if [ "$status" != 0 ]; then
+    if grep -qE '\(404\)|NoSuchKey' "$err"; then
+      rm -f "$err"
+      return 0
+    fi
+    lock="$(hide "$(cat "$err")")"
+    rm -f "$err"
+    die "couldn't tell whether $1 is locked, so nothing was assumed: $lock"
+  fi
+  rm -f "$err"
   id="$(jq -r '.ID // empty' <<<"$lock" 2>/dev/null)" || id=""
   [[ $id =~ ^[0-9a-f-]{36}$ ]] || id="<the lock's ID>"
   die "$1 is locked: another run may still hold it. Only if none is running, a run that was cut off left the lock: release it with
@@ -364,20 +377,32 @@ left_aws() {
   return "$left"
 }
 
+# what_goes <unit>: what's lost with it
+what_goes() {
+  case "$1" in
+    _global/standby-page) echo "  - the standby page: the files are in git" ;;
+    _global/ecr) echo "  - every image in ECR, main's and pull requests'" ;;
+    _global/backups) echo "  - every backup of Postgres, with all the data of the old test sessions: no cluster can be restored from them again" ;;
+    _global/audit) echo "  - the audit trail and its year of logs, the record of who changed what in this account" ;;
+    _global/dns) echo "  - the domain's hosted zone, with every record in it: a new one has other name servers" ;;
+  esac
+}
+
 empty() {
-  local unit state left zone zone_stays=0 total=0 units=("${empty_units[@]}")
+  local unit state left zone in_code zone_stays=0 total=0 lost="" units=("${empty_units[@]}")
   step "Prod is down, and no unit is locked"
   state_bucket_exists
   # Prod's Postgres writes to the backups, and its last backup, in env.sh down, needs them
   for unit in prod/gitops prod/eks prod/network; do
     state="$(read_state "$unit")"
-    [ -z "$(addresses "$state")" ] || die "$unit is still up: bash platform/env.sh down first; nothing changed"
+    left="$(addresses "$state")"
+    [ -z "$left" ] || die "$unit is still up: bash platform/env.sh down first; nothing changed"
   done
   # An up in its first apply has saved no state yet: its lock is what shows it
   for unit in prod/gitops prod/eks prod/network "${empty_units[@]}" "$dns_unit"; do check_lock "$unit"; done
 
-  # The zone in the state is the one that would go, whatever the code says by now. Without one there's nobody to ask:
-  # what else is left of the unit can go.
+  # The zone in the state is the one that would go. Without one there's nobody to ask: what else is left of the unit
+  # can go.
   step "Who answers for the domain"
   state="$(read_state "$dns_unit")"
   zone="$(jq -r '[.resources[] | select(.type == "aws_route53_zone") | (.instances // [])[].attributes.name // "?"] | join(" ")' <<<"$state" | tr -d '\r')"
@@ -385,6 +410,11 @@ empty() {
     echo "  no hosted zone left"
   elif ! left_aws "${zone%.}"; then
     zone_stays=1
+  else
+    # Terraform would replace a zone whose name isn't the code's, which fails half way through
+    in_code="$(sed -n 's/^  domain *= *"\([^"]*\)".*$/\1/p' "$shared_hcl")"
+    [ "$in_code" = "${zone%.}" ] ||
+      die "the hosted zone is ${zone%.}'s, but the domain in $shared_hcl is '$in_code': set it to ${zone%.} in your checkout for this run; nothing changed"
   fi
   [ "$zone_stays" = 1 ] || units+=("$dns_unit")
 
@@ -394,6 +424,7 @@ empty() {
     left="$(addresses "$state")"
     [ -n "$left" ] || { echo "  $unit: nothing left of it" && continue; }
     total=$((total + $(wc -l <<<"$left")))
+    lost+="$(what_goes "$unit")"$'\n'
     printf '  %s:\n' "$unit"
     while IFS= read -r left; do printf '    %s\n' "$(hide "$left")"; done <<<"$left"
   done
@@ -402,18 +433,9 @@ empty() {
   elif [ "$total" = 0 ]; then
     echo "  nothing: an earlier run finished"
   else
-    cat <<'EOF'
-
-This can't be undone. What goes with these resources:
-  - the standby page: the files are in git
-  - every image in ECR, main's and pull requests'
-  - every backup of Postgres, with all the data of the old test sessions: no cluster can be restored from them again
-  - the audit trail and its year of logs, the record of who changed what in this account
-EOF
+    printf "\nThis can't be undone. What goes with these resources:\n%s" "$lost"
     if [ "$zone_stays" = 1 ]; then
       printf '\nNOT the hosted zone: somebody may still be sent to it for %s (above). They get no answer once the standby page is gone\n' "${zone%.}"
-    else
-      echo "  - the domain's hosted zone, with every record in it: a new one has other name servers"
     fi
     echo
     confirm "empty rarebit"
@@ -422,8 +444,8 @@ EOF
       destroy_unit "$unit"
     done
   fi
-  # What's left is for the reader: the emptying itself is done.
-  list || true
+  # What's left is for the reader: the emptying itself is done, whatever list says or however it ends.
+  (list) || true
   if [ "$zone_stays" = 1 ]; then
     cat <<EOF
 
@@ -431,6 +453,8 @@ NOT FINISHED: the hosted zone of ${zone%.} stays, and bills \$0.50 a month. Run 
   - the registry still names AWS: switch the name servers at the registrar (docs/runbooks/aws-on-demand.md: Move the domain)
   - only a resolver does: it forgets within 48 hours of the switch, or at once when asked to, for the domain's NS records:
     https://dns.google/cache and https://one.one.one.one/purge-cache/
+  - one of them never answers for it, because the domain has lapsed for example: destroy the zone by hand
+    (docs/runbooks/aws-on-demand.md: Destroy one unit alone)
 EOF
     return 3
   fi
