@@ -1031,6 +1031,8 @@ for env in "${environments[@]}"; do
   budget="$(jq -s '[.[] | select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "grafana") | .startupProbe |
     select(.httpGet.path == "/api/health") | .periodSeconds * .failureThreshold] | add // 0' <<<"$grafana")"
   assert "$env: Grafana has 10 minutes to start before its liveness probe counts (${budget:-0} s)" test "${budget:-0}" -ge 600
+  room="$(jq -rs '[.[] | select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "grafana") | .resources.limits.memory] | join(" ")' <<<"$grafana")"
+  assert "$env: Grafana's memory limit has room for its 490 MB program (${room:-none})" test "$room" = 768Mi
 done
 
 # Traefik, the ingress controller of kind (ADR 0166) and of the server (ADR 0187): it reads the namespaces it serves and nothing else. The chart's own
