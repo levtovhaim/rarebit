@@ -98,6 +98,13 @@ def next_teardown(now: datetime) -> datetime:
     return at
 
 
+def nightly_teardown(aws_enabled: str | None, keep: str | None, now: datetime) -> str:
+    """What happens to prod tonight. teardown.yml does nothing unless AWS_ENABLED is exactly true (ADR 0186)."""
+    if aws_enabled != "true":
+        return "off: AWS_ENABLED isn't true. Nothing takes prod down but plat env down"
+    return f"next at {next_teardown(now):%Y-%m-%d %H:%M} UTC. {keep_alive(keep, now)[1]}"
+
+
 @dataclass(frozen=True)
 class Check:
     """One line of `plat doctor`."""

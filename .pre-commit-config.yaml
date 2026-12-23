@@ -185,10 +185,16 @@ repos:
         files: ^(ci/|\.github/)
         pass_filenames: false
       - id: env-tests
-        name: platform/env.sh tests (point_domain, ADR 0125)
+        name: platform/env.sh tests (ADRs 0125, 0186)
         entry: bash platform/test-env.sh
         language: system
-        files: ^(platform/(env|test-env)\.sh|infra/live/root\.hcl)$
+        files: ^(platform/(env|test-env)\.sh|infra/live/(root|_global/shared|_global/github-oidc/terragrunt|prod/gitops/terragrunt)\.hcl)$
+        pass_filenames: false
+      - id: aws-empty-tests
+        name: platform/aws-empty.sh tests (ADR 0186)
+        entry: bash platform/test-aws-empty.sh
+        language: system
+        files: ^(platform/(aws-empty|test-aws-empty)\.sh|infra/live/(root|_global/shared)\.hcl)$
         pass_filenames: false
       - id: word-lists
         name: word lists (data/categories)

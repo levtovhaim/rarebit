@@ -6,10 +6,11 @@
   - from git, through Argo CD: the add-ons in `deploy/envs/prod/platform` and the services in `deploy/apps` with `deploy/envs/prod`;
   - `infra/live/_global/backups`, where Postgres waits while prod is down (ADR 0073);
   - `infra/live/_global/alerting`, where Alertmanager's notifications go: the Slack webhook and the heartbeat check, read by External Secrets on every up (ADR 0110);
-  - `infra/live/_global/dns`, the domain players open, if it has one: its hosted zone and certificate (ADR 0125, The domain);
-  - `infra/live/_global/standby-page`, what the domain shows while prod is down (ADR 0161, The domain → The standby page).
+  - only while prod has a domain of its own (`prod_domain`, empty by default, ADR 0186): `infra/live/_global/dns`, its hosted zone and certificate (ADR 0125, The domain), and `infra/live/_global/standby-page`, what it shows while prod is down (ADR 0161, The domain → The standby page).
 - **Severity:** page while players are on it, ticket otherwise
 - **Last fired on purpose:** 2026-11-27, by hand with Helm (before Argo CD): the game played on a phone and by the bots, and torn down with a clean leak check. On Argo CD: see the sprint's pull request. `ProdUpOvernight`: only in its unit tests (`deploy/test/alerts/teardown.test.yaml`); firing it for real means leaving prod up overnight, a few dollars.
+
+**AWS is on demand (ADR 0186).** The account may have been emptied: then [aws-on-demand.md](aws-on-demand.md) → Go back to AWS comes before the first `up`. `up` and the nightly teardown both need the repository variable `AWS_ENABLED` to be `true`.
 
 Everything here changes AWS or the cluster, so a person runs it (CLAUDE.md rule 2), in WSL, from the repo root (mise sets `AWS_PROFILE=rarebit` there), with `aws login --profile rarebit` done; or the nightly teardown runs `down` (ADR 0075). Two values come from `.mise.local.toml`, which git ignores:
 - `RAREBIT_AWS_ACCOUNT_ID`;
@@ -23,13 +24,13 @@ bash platform/env.sh down     # Postgres's backup, the services and the ALB, Kar
 bash platform/env.sh status   # read-only: the cluster, its nodes, the game's link, Argo CD's Applications, what bills
 ```
 
-- **Before anything else,** it checks the tools, that you're logged in to the project account, and that `RAREBIT_ADMIN_CIDR` is your current address.
+- **Before anything else,** it checks the tools, that you're logged in to the project account, and that `RAREBIT_ADMIN_CIDR` is your current address. `up` also checks that `AWS_ENABLED` is `true`: without it the nightly teardown does nothing (ADR 0186).
 - **Run `aws login --profile rarebit` right before,** so the login lasts the whole run.
 - **Without `--yes`,** Terraform shows each plan and asks. **With `--yes`,** nothing asks.
 - **When it stops,** it names the step. Fix the cause with the table below, then run the same command again. Every step can run again.
 - **Argo CD deploys main.** To try a branch first, push it and set `RAREBIT_PROD_REVISION=<branch>` for `up` (and back to main after it merges).
 
-**Cost while it's up:** about $0.37/h with Karpenter's nodes on spot, about $0.56 on-demand (`docs/cost.md`): the control plane, one on-demand node, Karpenter's nodes, the NAT instance and the public addresses, the ALB and the volumes. The nightly teardown takes it down at 21:17 UTC unless `KEEP_ALIVE_UNTIL` is later (Prevention).
+**Cost while it's up:** about $0.37/h with Karpenter's nodes on spot, about $0.56 on-demand (`docs/cost.md`): the control plane, one on-demand node, Karpenter's nodes, the NAT instance and the public addresses, the ALB and the volumes. The nightly teardown takes it down at 21:17 UTC while `AWS_ENABLED` is `true`, unless `KEEP_ALIVE_UNTIL` is later (Prevention).
 
 ## What it means
 
@@ -37,11 +38,12 @@ bash platform/env.sh status   # read-only: the cluster, its nodes, the game's li
 |---|---|
 | `env.sh` stops: `RAREBIT_ADMIN_CIDR is …, but your address is now …` | Your public address changed. Set the new `/32` in `.mise.local.toml`, then run again. `down` needs it too: without `kubectl`, nothing would delete the ALB |
 | `env.sh` stops: `logged in to another AWS account` | `AWS_PROFILE` or your login points elsewhere. Run `aws login --profile rarebit` |
+| `env.sh up` stops: `the repository variable AWS_ENABLED isn't true` | AWS is off for CI, so nothing would take a forgotten prod down at night: `gh variable set AWS_ENABLED --body true`, once the account is ready ([aws-on-demand.md](aws-on-demand.md) → Go back to AWS) |
 | `env.sh up` stops: `origin has no branch …` | `RAREBIT_PROD_REVISION` names a branch GitHub doesn't have: push it, or unset the variable |
 | The `eks` apply fails creating the teardown's access entry | `gha-teardown` doesn't exist yet: apply `_global/github-oidc` first (Bring up, step 0) |
 | `terragrunt` in `eks` or `gitops` fails with `… is not in private_state_units` | Someone took it out of `infra/live/_global/shared.hcl`: its state would become readable by pull request plans (ADR 0042) |
-| The `gitops` apply fails: `no matching ACM Certificate found` | The domain in `shared.hcl` has no issued certificate yet: its name servers aren't set at the registrar, ACM hasn't checked since, or it gave up after 72 hours (The domain, steps 3 and 4) |
-| `env.sh up` stops: `no hosted zone for …` | `_global/dns` wasn't applied after the domain was set (The domain, step 2) |
+| The `gitops` apply fails: `no matching ACM Certificate found` | `prod_domain` in `shared.hcl` has no issued certificate yet: its name servers aren't set at the registrar, ACM hasn't checked since, or it gave up after 72 hours (The domain, steps 3 and 4) |
+| `env.sh up` stops: `no hosted zone for …` | `prod_domain` is set, and `_global/dns` wasn't applied (The domain, step 2) |
 | `env.sh up` stops: `HTTP on the ALB doesn't redirect to HTTPS` or `… no Strict-Transport-Security header` | The ALB has its HTTPS listener but not all of its settings: the controller's log names the one it refused (`kubectl -n aws-load-balancer-controller logs deploy/aws-load-balancer-controller`) |
 | `env.sh up` waits at `The ALB` | The controller isn't up, or can't make the ALB. With a domain, its log may say `no certificate found for host`: the certificate isn't issued (The domain). Otherwise `kubectl -n argocd get application aws-load-balancer-controller` (Synced/Healthy?), then `kubectl -n aws-load-balancer-controller logs deploy/aws-load-balancer-controller`: a missing subnet tag, its Pod Identity role, or no VPC named `rarebit-prod` |
 | Every Application in `rarebit` fails: `namespaces "rarebit" not found` | The app namespace wasn't made before Argo CD's first sync (Bring up, step 2): Argo CD's `namespace` Application shows its own destination namespace as Synced while it's missing, and never makes it. Apply it, then push any commit or sync the Applications again |
@@ -80,6 +82,7 @@ Between 05:00 and 09:00 UTC, prod's cluster has EC2 nodes and has been up for mo
 1. **Kept up on purpose?** `gh variable get KEEP_ALIVE_UNTIL`. A time still ahead, and someone meant it: nothing to do.
 2. **Otherwise, why didn't the teardown run or finish?**
    - `gh run list --workflow teardown.yml --limit 5`: a failed or cancelled run has an issue "teardown: a run failed, prod may still be up" (What it means); one that ran but left prod up "outside the nightly window" was a late scheduled run (The nightly trigger).
+   - A run that failed in seconds with `AWS is off`: the repository variable `AWS_ENABLED` isn't `true` (ADR 0186). Set it.
    - No run at all last night: the trigger didn't fire. `kubectl -n teardown-trigger get jobs` and its log (`KubeJobFailed` in What it means), and GitHub's schedule skips most nights anyway.
 3. **Take it down** (rule 2: a person runs it): `bash platform/env.sh down`, or from CI `gh workflow run teardown.yml -f force=true`. Then `bash platform/env.sh status` shows nothing.
 
@@ -286,10 +289,16 @@ Prod starts its own teardown at 21:17 UTC (ADR 0118): the CronJob `teardown-trig
 
 ## The domain
 
-Players open `https://<domain>` once prod has one (ADR 0125); without one, the ALB's own address over plain HTTP. It's one value, `domain` in `infra/live/_global/shared.hcl`, and everything follows from it: the hosted zone and the certificate (`_global/dns`), the cluster's `rarebit/domain` (`prod/gitops`, only once the certificate is issued), the Ingresses' host with HTTPS, the redirect and HSTS (the shared chart), and the record and the game's origin (`env.sh up`). Set it up once, by a person (rule 2):
+**Prod has no domain today** (ADR 0186): players open the ALB's own address over plain HTTP, and `env.sh` reads and changes no DNS record. The rest of this section is for giving it one again.
+
+Two values in `infra/live/_global/shared.hcl`:
+- `domain`: the hosted zone and the certificate (`_global/dns`), and the standby page;
+- `prod_domain`: empty, or the same name. With it, prod answers for the domain: the cluster's `rarebit/domain` (`prod/gitops`, only once the certificate is issued), the Ingresses' host with HTTPS, the redirect and HSTS (the shared chart), the record and the game's origin (`env.sh up`), and the teardown role's right to delete that record (`_global/github-oidc`).
+
+Set it only when nothing else answers for the domain: `up` stops if it finds an A record it didn't write. Set it up once, by a person (rule 2):
 
 1. **The domain,** from any registrar that lets you set its name servers. It costs the registrar's yearly price; the hosted zone is $0.50 a month, and the certificate is free (`docs/cost.md`).
-2. **Set it in a pull request, and apply the zone from that pull request's branch, before it merges.** Once main names the domain, every `up` looks for its issued certificate (`prod/gitops`) and stops without it. Nothing in CI checks this: `prod/gitops` keeps private state, so pull requests don't plan it (ADR 0042). So the certificate is issued first, and the merge comes after. In WSL, from the repo root of a checkout of the branch (a fresh clone has no `.mise.local.toml`: `export RAREBIT_AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"` first):
+2. **Set both in a pull request, and apply the zone from that pull request's branch, before it merges.** Once main names prod's domain, every `up` looks for its issued certificate (`prod/gitops`) and stops without it. Nothing in CI checks this: `prod/gitops` keeps private state, so pull requests don't plan it (ADR 0042). So the certificate is issued first, and the merge comes after. In WSL, from the repo root of a checkout of the branch (a fresh clone has no `.mise.local.toml`: `export RAREBIT_AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"` first):
 
    ```bash
    cd infra/live/_global/dns
@@ -306,12 +315,12 @@ Players open `https://<domain>` once prod has one (ADR 0125); without one, the A
    aws acm list-certificates --certificate-statuses ISSUED --query "CertificateSummaryList[].DomainName"   # the domain
    ```
 
-5. **Merge the pull request,** once the certificate is `ISSUED` (step 4).
+5. **Merge the pull request,** once the certificate is `ISSUED` (step 4), and apply `_global/github-oidc` while prod is down.
 6. **The next `up`** names the domain on the cluster, the controller adds the HTTPS listener with the certificate it finds by the host, and `env.sh` points the domain at the ALB and checks it. Prod already up: run `env.sh up` again (it applies `gitops` and continues from there). The web Ingress takes the domain only once Argo CD has synced it, a few seconds after `gitops` returns, so `env.sh` waits for that ("waiting for Argo CD to give the web Ingress its host") before it points the domain. After 10 min it stops and says what the Ingress names instead: look at the `web` Application in Argo CD.
 
 **Right after the move,** some resolvers still answer the registrar's old (parking) address until its TTL runs out, minutes to hours. Because `.app` and HSTS force HTTPS, the browser doesn't show the parking page; it fails at TLS instead: Firefox shows `SSL_ERROR_UNRECOGNIZED_NAME_ALERT`, Chrome a certificate error. Compare `nslookup <domain> 1.1.1.1` and `nslookup <domain> 8.8.8.8` with the ALB's addresses. Cloudflare (Firefox's default DNS over HTTPS) and Google let anyone drop their copy: https://one.one.one.one/purge-cache/ and https://dns.google/cache (record type A). Then clear the browser's own DNS cache: `about:networking#dns` in Firefox, `chrome://net-internals/#dns` in Chrome or Edge.
 
-**Between a `down` and the next `up`,** the domain shows the standby page (ADR 0161): a static Hebrew page that says the game will be back, served by CloudFront from a private bucket (`_global/standby-page`). The domain's A records are a failover pair: the SECONDARY to the page is Terraform's, and the PRIMARY to the ALB is `env.sh`'s. `up` writes the PRIMARY (set `prod`) with `EvaluateTargetHealth`, so the page shows until the game's targets are healthy, and `down` deletes it once the ALB is gone. Only the SECONDARY is left, and Route 53 answers with it.
+**Between a `down` and the next `up`,** prod's domain shows the standby page (ADR 0161): a static Hebrew page that says the game will be back, served by CloudFront from a private bucket (`_global/standby-page`). The domain's A records are a failover pair: the SECONDARY to the page is Terraform's, and the PRIMARY to the ALB is `env.sh`'s. `up` writes the PRIMARY (set `prod`) with `EvaluateTargetHealth`, so the page shows until the game's targets are healthy, and `down` deletes it once the ALB is gone. Only the SECONDARY is left, and Route 53 answers with it.
 
 ### The standby page
 
@@ -362,9 +371,9 @@ Right after an `up`, a browser may keep the page for a minute or so: DNS answers
 
 **HSTS** starts at one day (`max-age=86400`, #45): browsers that visited refuse plain HTTP to the domain for a day. Raise it in `deploy/charts/service/templates/ingress.yaml` once the domain has settled; `includeSubDomains` once the domain's other names are known, and never `preload` without a decision (it can't be taken back quickly).
 
-**Another domain:** set it in `shared.hcl` and apply `_global/dns`. Terraform refuses to replace the zone (`prevent_destroy`): remove the old zone deliberately (the module's lifecycle, a reviewed pull request), because the registrar points at its name servers.
+**Another domain:** Terraform refuses to replace the zone (`prevent_destroy`), because the registrar points at its name servers. So the old zone goes first, once nobody is sent to it ([aws-on-demand.md](aws-on-demand.md) → Destroy one unit alone). Then set the new domain in `shared.hcl`, and apply `_global/dns` and `_global/standby-page`.
 
-**No domain again:** empty `domain` and run `env.sh up`: the Ingresses lose their host and the HTTPS listener, and the game's origin is the ALB's address again. `_global/dns` then refuses to plan (`prevent_destroy` on the zone) until the zone is removed as above.
+**No domain again:** take prod down first, so `down` deletes its record. Then empty `prod_domain`: at the next `up` the Ingresses have no host and no HTTPS listener, and the game's origin is the ALB's address. `domain` stays until the zone is destroyed ([aws-on-demand.md](aws-on-demand.md) → Empty the account).
 
 ## Tear down
 
@@ -414,7 +423,7 @@ The order matters. The LB controller made the ALB, its target groups and securit
 
    By hand, only if one is stuck: `aws elbv2 delete-load-balancer --load-balancer-arn <arn>`, then the target groups, then the security groups; `aws ec2 terminate-instances --instance-ids <id>` for a Karpenter instance. Each deletes something: a person runs it (rule 2).
 
-   **The domain** (ADR 0161): with the ALB gone, `env.sh down` deletes the domain's PRIMARY record to it, so the standby page answers alone. If that fails, `down` warns and goes on: prod still goes down. Delete it by hand later, as in The domain → The standby page, step 1 (the record with `"Failover": "PRIMARY"`). Until then players may get an error instead of the page, because AWS doesn't document how Route 53 treats an alias to a deleted ALB. In CI the teardown role may delete only the domain's A records; a "not authorized" there means `_global/github-oidc` hasn't been applied since ADR 0161.
+   **The domain** (ADR 0161), only when `prod_domain` is set: with the ALB gone, `env.sh down` deletes the domain's PRIMARY record to it, so the standby page answers alone. If that fails, `down` warns and goes on: prod still goes down. Delete it by hand later, as in The domain → The standby page, step 1 (the record with `"Failover": "PRIMARY"`). Until then players may get an error instead of the page, because AWS doesn't document how Route 53 treats an alias to a deleted ALB. In CI the teardown role may delete only the domain's A records; a "not authorized" there means `_global/github-oidc` hasn't been applied since ADR 0161.
 
 4. **Terraform, in reverse:**
 
@@ -481,7 +490,7 @@ The order matters. The LB controller made the ALB, its target groups and securit
 ## Prevention
 
 - `platform/env.sh` runs these steps in this order, with the waits and the leak check (ADR 0049); `plat env up` and `plat env down` call it.
-- **The nightly teardown** (`.github/workflows/teardown.yml`, ADR 0075) runs `down --yes` at 21:17 UTC. Prod starts it itself: the CronJob `teardown-trigger` (namespace `teardown-trigger`, ADR 0118) runs the workflow at that time through the `rarebit-teardown-trigger` GitHub App. GitHub's own schedule for it stays too, but it skips most nights. To keep prod up past that, set the repository variable before then, with a time it may go after:
+- **The nightly teardown** (`.github/workflows/teardown.yml`, ADR 0075) runs `down --yes` at 21:17 UTC while the repository variable `AWS_ENABLED` is `true` (ADR 0186). Otherwise GitHub's schedule does nothing, and a run that prod's CronJob or a person started fails and opens an issue. Prod starts it itself: the CronJob `teardown-trigger` (namespace `teardown-trigger`, ADR 0118) runs the workflow at that time through the `rarebit-teardown-trigger` GitHub App. GitHub's own schedule for it stays too, but it skips most nights. To keep prod up past that, set the repository variable before then, with a time it may go after:
 
   ```bash
   gh variable set KEEP_ALIVE_UNTIL --body 2026-12-01T18:00Z

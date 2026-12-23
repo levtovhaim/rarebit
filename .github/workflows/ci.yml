@@ -450,7 +450,8 @@ jobs:
         run: bash ci/promote.sh "$RUNNER_TEMP/digests"
 
   # The Terraform plan and its cost, as a comment on the pull request (ADR 0062). On anything but a
-  # pull request, it passes without planning: main's state is what an apply leaves.
+  # pull request, it passes without planning: main's state is what an apply leaves. So it does while AWS is
+  # off, on every event (the repository variable AWS_ENABLED, ADR 0186).
   plan:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'plan')

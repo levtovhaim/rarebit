@@ -17,3 +17,21 @@ terraform {
 inputs = {
   domain = read_terragrunt_config(find_in_parent_folders("shared.hcl")).locals.domain
 }
+
+# Only while a deliberate destroy names this unit (root.hcl's destroying, ADR 0186). force_destroy: a record Terraform
+# doesn't know, one an env.sh down couldn't delete, say, would keep the zone from going.
+generate "deliberate_destroy" {
+  path        = "destroy_override.tf"
+  if_exists   = "overwrite_terragrunt"
+  disable     = !include.root.locals.destroying
+  if_disabled = "remove_terragrunt"
+  contents    = <<-EOF
+    resource "aws_route53_zone" "this" {
+      force_destroy = true
+
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
+  EOF
+}

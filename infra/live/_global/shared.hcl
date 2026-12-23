@@ -49,11 +49,17 @@ locals {
     private_key = "/rarebit/global/teardown-trigger/private-key"
   }
 
-  # The domain players open the game at, e.g. example.com (ADR 0125). The _global/dns unit makes its hosted
-  # zone and certificate; prod's gitops unit puts it on the cluster, where it becomes the Ingresses' host,
-  # with HTTPS, a redirect from HTTP and HSTS. Empty: the game is on the load balancer's own address over
-  # HTTP. Setting it: docs/runbooks/eks.md → The domain.
+  # The domain players open the game at (ADR 0125). Its hosted zone and certificate (_global/dns) and the standby
+  # page (_global/standby-page) are named after it, for as long as those two units exist. Whether prod on AWS
+  # answers for it is prod_domain's to say.
   domain = "tiktakot.app"
+
+  # The domain prod on AWS serves the game at (ADR 0186). Empty, the default: the game is on the load balancer's own
+  # address over HTTP, and neither an up nor a down reads or writes a DNS record, so another server can answer for
+  # the domain above. Set to that domain (docs/runbooks/aws-on-demand.md → Go back to AWS): prod's gitops unit puts
+  # it on the cluster, where it becomes the Ingresses' host, with HTTPS, a redirect from HTTP and HSTS;
+  # platform/env.sh points its record at each new load balancer; and the teardown role may delete that record.
+  prod_domain = ""
 
   # The repository on GitHub whose workflows may take these roles, with the numeric IDs GitHub puts
   # in its tokens' sub (immutable subject, ADR 0038). They're public: gh api repos/levtovhaim/rarebit

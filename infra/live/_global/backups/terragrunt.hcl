@@ -13,3 +13,30 @@ terraform {
 inputs = {
   bucket_name = include.root.locals.backup_bucket
 }
+
+# Only while a deliberate destroy names this unit (root.hcl's destroying, ADR 0186). force_destroy deletes a
+# bucket with every version in it; Terraform reads it from the state, so it's applied before the destroy.
+generate "deliberate_destroy" {
+  path        = "destroy_override.tf"
+  if_exists   = "overwrite_terragrunt"
+  disable     = !include.root.locals.destroying
+  if_disabled = "remove_terragrunt"
+  contents    = <<-EOF
+    resource "aws_s3_bucket" "backups" {
+      force_destroy = true
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
+    resource "aws_s3_bucket_versioning" "backups" {
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
+    resource "aws_s3_bucket_policy" "backups" {
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
+  EOF
+}
