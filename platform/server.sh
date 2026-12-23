@@ -715,6 +715,18 @@ check_page() {
     die "http://$domain doesn't redirect to HTTPS"
 }
 
+# add_on_objects: a service Argo CD rendered before it knew Prometheus's kinds has no metrics, and is still Synced
+# (ADR 0183). A restart of k3s while the kinds arrive (`install` just after a merge) makes it miss some. It reads them
+# all again each hour and when it starts, so it's started again, once. What the first wait prints at its end is for a
+# person; the second one says it when this didn't help.
+add_on_objects() {
+  if KUBECONFIG="$kubeconfig" bash deploy/wait-add-on-kinds.sh "$ctx" "$env_name" 4 2>/dev/null; then return 0; fi
+  echo "  still missing after 4 min: Argo CD's controller starts again, which reads every kind once more"
+  kc -n argocd rollout restart statefulset/argocd-application-controller
+  kc -n argocd rollout status statefulset/argocd-application-controller --timeout=5m
+  KUBECONFIG="$kubeconfig" bash deploy/wait-add-on-kinds.sh "$ctx" "$env_name"
+}
+
 up() {
   local only="" check=1 apps=() app known since restore="" values anew=0
   while [ $# -gt 0 ]; do
@@ -753,9 +765,11 @@ up() {
   step "Secrets"
   namespaces
   passwords
-  for app in monitoring/alertmanager-slack monitoring/alertmanager-heartbeat rarebit/backup-storage; do
+  for app in monitoring/alertmanager-slack monitoring/alertmanager-heartbeat; do
     has_secret "${app%/*}" "${app#*/}" || warn "no Secret $app: run secrets when you have it"
   done
+  # Backup storage is optional (ADR 0189)
+  has_secret rarebit backup-storage || echo "  no backup storage: the database is on this server only"
 
   step "The database"
   if [ -n "$restore" ] && has_database; then
@@ -763,7 +777,7 @@ up() {
     anew=1
   fi
   values="$(postgres_values "$restore")"
-  jq -r '"  it backs up to: \(.backup.serverName // "nowhere yet"), and started from: \(.restore.serverName // "empty")"' <<<"$values"
+  jq -r '"  it backs up to: \(.backup.serverName // "nowhere"), and started from: \(.restore.serverName // "empty")"' <<<"$values"
 
   step "Argo CD (about 2 min)"
   # A Helm run that lost the server couldn't write how it ended, and Helm refuses every later one ("another operation is
@@ -808,8 +822,7 @@ YAML
 
   step "Argo CD deploys from git: ${apps[*]} (10 to 20 min the first time)"
   wait_synced 25 "$since" root "${apps[@]}"
-  # A service Argo CD rendered before Prometheus's kinds were in has no metrics, and is still Synced (ADR 0183)
-  [ -n "$only" ] || KUBECONFIG="$kubeconfig" bash deploy/wait-add-on-kinds.sh "$ctx" "$env_name"
+  [ -n "$only" ] || add_on_objects
   if [ "$(jq 'has("backup")' <<<"$values")" = true ] && printf '%s\n' "${apps[@]}" | grep -x postgres >/dev/null; then
     step "The database's first backup"
     first_backup
@@ -826,10 +839,11 @@ YAML
 }
 
 # --- status --------------------------------------------------------------------------------------------
-# archiving: whether the database's changes reach its backup storage. If not, they pile up on the disk.
+# archiving: whether the database's changes reach its backup storage. If not, they pile up on the disk. With no storage
+# set nothing piles up, and nothing is backed up (ADR 0189).
 archiving() {
   kc -n rarebit get clusters.postgresql.cnpg.io rarebit-pg -o json | jq -r '
-    if .spec.backup.barmanObjectStore == null then "NO BACKUP STORAGE: run secrets, then up"
+    if .spec.backup.barmanObjectStore == null then "no backup storage is set: the database is on this server only"
     else [.status.conditions[]? | select(.type == "ContinuousArchiving")][0] |
       if . == null then "changes: none archived yet" elif .status == "True" then "changes: archived all the time" else "changes: NOT ARCHIVED: \(.message)" end end'
 }
@@ -839,7 +853,7 @@ archiving() {
 last_backup() {
   kc -n rarebit get backups.postgresql.cnpg.io -o json | jq -r '
     ([.items[] | select(.status.phase == "completed") | {name: .metadata.name, at: (.status.stoppedAt | fromdateiso8601), folder: .status.serverName}] | sort_by(.at) | last) as $b |
-    (if $b == null then "NONE FINISHED" else "\($b.name), in \($b.folder), \((now - $b.at) / 3600 | floor) h ago" + (if now - $b.at > 26 * 3600 then ": TOO OLD, there is one each night" else "" end) end),
+    (if $b == null then "none finished" else "\($b.name), in \($b.folder), \((now - $b.at) / 3600 | floor) h ago" + (if now - $b.at > 26 * 3600 then ": TOO OLD, there is one each night" else "" end) end),
     (.items[] | select(.status.phase == "walArchivingFailing") | "STUCK: \(.metadata.name) never started and holds up every later one: run backup")'
 }
 
