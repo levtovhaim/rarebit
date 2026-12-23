@@ -31,8 +31,8 @@ loki:
           prefix: index_
           period: 24h
   # Kept 24 h (the shortest the 24 h index allows), then the compactor deletes it: about a day and a few hours
-  # in all, with its delete delay. Prod's nightly teardown deletes everything sooner. The privacy notice says
-  # so (apps/web/src/locales/he.ts, legal).
+  # in all, with its delete delay, as the privacy notice says (apps/web/src/locales/he.ts, legal). Prod's nightly
+  # teardown deletes everything sooner.
   limits_config:
     retention_period: 24h
     reject_old_samples: true
