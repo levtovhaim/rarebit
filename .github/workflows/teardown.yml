@@ -4,6 +4,10 @@ name: teardown
 # The repository variable KEEP_ALIVE_UNTIL (a date and time, e.g. 2026-12-01T18:00Z) skips the nightly
 # run until then; a run started by hand with force takes it down anyway.
 #
+# Only while AWS is on: unless the repository variable AWS_ENABLED is exactly true, every run, a forced one too,
+# says so and ends green, with no role and no AWS call (ADR 0186; ci/test-aws-off.sh). platform/env.sh up
+# refuses to start until the variable is true, so prod can't be up without this safety net.
+#
 # It runs platform/env.sh down --yes, the same teardown a person runs: Postgres's last backup, the services
 # and their ALB, Karpenter's nodes, then Terraform destroys Argo CD, the cluster and the network, and the
 # leak check (docs/runbooks/eks.md).
@@ -62,12 +66,18 @@ jobs:
       TF_IN_AUTOMATION: "1"
       TG_NON_INTERACTIVE: "true"
     steps:
-      - name: Keep it up until KEEP_ALIVE_UNTIL?
+      - name: Is AWS on, and is it time?
         id: when
         env:
+          AWS_ENABLED: ${{ vars.AWS_ENABLED }}
           KEEP_ALIVE_UNTIL: ${{ vars.KEEP_ALIVE_UNTIL }}
           FORCE: ${{ inputs.force }}
         run: |
+          if [ "$AWS_ENABLED" != true ]; then
+            echo "::notice::AWS is off (the repository variable AWS_ENABLED isn't true): nothing to take down, no role, no AWS call. If prod is up, set it to true and run this again (docs/runbooks/aws-on-demand.md)."
+            echo "run=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -n "$KEEP_ALIVE_UNTIL" ] && [ "$FORCE" != true ]; then
             until="$(date -u -d "$KEEP_ALIVE_UNTIL" +%s 2>/dev/null)" ||
               { echo "::error::KEEP_ALIVE_UNTIL isn't a date and time: $KEEP_ALIVE_UNTIL. Taking prod down."; until=0; }

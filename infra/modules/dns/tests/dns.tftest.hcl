@@ -61,7 +61,8 @@ run "makes_nothing_without_a_domain" {
   command = plan
 
   variables {
-    domain = ""
+    domain    = ""
+    server_ip = "9.9.9.9"
   }
 
   assert {
@@ -70,7 +71,7 @@ run "makes_nothing_without_a_domain" {
   }
 
   assert {
-    condition     = length(aws_route53_record.caa) == 0 && length(aws_route53_record.validation) == 0
+    condition     = length(aws_route53_record.caa) == 0 && length(aws_route53_record.validation) == 0 && length(aws_route53_record.server) == 0
     error_message = "No domain: no records."
   }
 
@@ -102,8 +103,13 @@ run "makes_the_zone_and_a_certificate_for_the_domain" {
   }
 
   assert {
-    condition     = aws_route53_record.caa[0].type == "CAA" && toset(aws_route53_record.caa[0].records) == toset(["0 issue \"amazon.com\""])
-    error_message = "Only ACM may issue for the domain (CAA)."
+    condition     = aws_route53_record.caa[0].type == "CAA" && toset(aws_route53_record.caa[0].records) == toset(["0 issue \"amazon.com\"", "0 issue \"letsencrypt.org\""])
+    error_message = "Only ACM and Let's Encrypt may issue for the domain (CAA)."
+  }
+
+  assert {
+    condition     = length(aws_route53_record.server) == 0
+    error_message = "No server address: no A record, which the load balancer's and the standby page's leave no room for."
   }
 
   assert {
@@ -123,6 +129,209 @@ run "makes_the_zone_and_a_certificate_for_the_domain" {
     condition     = length(output.name_servers) == 4
     error_message = "The name servers the registrar needs are an output."
   }
+}
+
+run "points_the_domain_at_a_server_outside_aws" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "9.9.9.9"
+  }
+
+  assert {
+    condition = (
+      length(aws_route53_record.server) == 1 &&
+      aws_route53_record.server[0].zone_id == "Z0000000000000000TEST" &&
+      aws_route53_record.server[0].name == "example.com" &&
+      aws_route53_record.server[0].type == "A" &&
+      aws_route53_record.server[0].ttl == 60 &&
+      nonsensitive(aws_route53_record.server[0].records) == toset(["9.9.9.9"])
+    )
+    error_message = "The domain's A record is the server's address, for a minute at a time."
+  }
+
+  assert {
+    condition = (
+      aws_route53_record.server[0].set_identifier == null &&
+      length(aws_route53_record.server[0].failover_routing_policy) == 0 &&
+      aws_route53_record.server[0].health_check_id == null
+    )
+    error_message = "A simple record: a PRIMARY to a plain address needs a health check, which bills."
+  }
+
+  assert {
+    condition     = issensitive(var.server_ip) && issensitive(aws_route53_record.server[0].records)
+    error_message = "The address is sensitive: no plan shows it."
+  }
+}
+
+run "takes_the_edges_of_the_public_ranges" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "223.255.255.254"
+  }
+
+  assert {
+    condition     = length(aws_route53_record.server) == 1
+    error_message = "The last public address before multicast is one."
+  }
+}
+
+run "refuses_a_private_server_address" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "10.0.0.5"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_another_private_server_address" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "172.31.0.5"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_home_networks_server_address" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "192.168.1.5"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_carrier_nat_server_address" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "100.64.0.5"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_loopback_server_address" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "127.0.0.1"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_documentation_server_address" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "203.0.113.5"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_multicast_server_address" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "224.0.0.1"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_server_address_with_a_number_over_255" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "9.9.9.256"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_server_address_with_a_leading_zero" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "9.9.9.09"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_server_address_with_three_numbers" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "9.9.9"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_server_address_with_a_trailing_dot" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "9.9.9.9."
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_server_address_with_a_newline" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "9.9.9.9\n"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_an_ipv6_server_address" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "2620:fe::fe"
+  }
+
+  expect_failures = [var.server_ip]
+}
+
+run "refuses_a_server_name" {
+  command = plan
+
+  variables {
+    domain    = "example.com"
+    server_ip = "server.example.com"
+  }
+
+  expect_failures = [var.server_ip]
 }
 
 run "refuses_a_url" {

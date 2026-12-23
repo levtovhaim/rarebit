@@ -47,6 +47,7 @@ inputs = {
 | ---- | ---- |
 | [aws_acm_certificate.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/acm_certificate) | resource |
 | [aws_route53_record.caa](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/route53_record) | resource |
+| [aws_route53_record.server](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/route53_record) | resource |
 | [aws_route53_record.validation](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/route53_record) | resource |
 | [aws_route53_zone.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/resources/route53_zone) | resource |
 
@@ -55,6 +56,7 @@ inputs = {
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | domain | The domain players open the game at, e.g. example.com: its public hosted zone and a certificate for it and its subdomains (ADR 0125). Empty: nothing is created, and the game stays on the load balancer's own address over HTTP. | `string` | `""` | no |
+| server\_ip | The public IPv4 address of a server outside AWS that answers for the domain (ADR 0186): the domain's A record points there, TTL 60. Sensitive, so no plan shows it. Empty: no such record. Route 53 takes it only while the domain has no failover records (infra/modules/standby-page's answers\_domain, platform/env.sh's PRIMARY). | `string` | `""` | no |
 
 ## Outputs
 

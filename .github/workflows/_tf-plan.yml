@@ -4,6 +4,10 @@ name: _tf-plan
 # the pull request and updated on every push, with Infracost's estimate of the monthly cost change
 # (ADR 0062; rule 6).
 #
+# Only while AWS is on: unless the repository variable AWS_ENABLED is exactly true, the first step says so and
+# the check passes with no plan, no role and no AWS call (ADR 0186; ci/test-aws-off.sh). make infra still
+# validates and tests everything in infra/ then, against a mocked provider.
+#
 # Two jobs, so that no job holds both a role and the right to write on the pull request:
 # - plan: takes gha-tf-plan, which reads state and the account but writes nothing, so plans run with
 #   -lock=false (ADR 0038). The private state units (shared.hcl's private_state_units) are left out: the
@@ -59,18 +63,22 @@ jobs:
       failed: ${{ steps.plan.outputs.failed }}
       moved: ${{ steps.moved.outputs.moved }}
     steps:
-      - name: Only for a pull request from this repository
+      - name: Only for a pull request from this repository, while AWS is on
         id: when
         env:
+          AWS_ENABLED: ${{ vars.AWS_ENABLED }}
           EVENT: ${{ github.event_name }}
           # A fork's head repository has another name; a deleted fork's has none (and still isn't this one).
           FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
-          if [ "$EVENT" = pull_request ] && [ "$FROM_FORK" != true ]; then
-            echo "run=true" >>"$GITHUB_OUTPUT"
-          else
+          if [ "$EVENT" != pull_request ] || [ "$FROM_FORK" = true ]; then
             echo "Plans are for pull requests from this repository (this run: $EVENT); main's state is what an apply leaves."
             echo "run=false" >>"$GITHUB_OUTPUT"
+          elif [ "$AWS_ENABLED" != true ]; then
+            echo "::notice::AWS is off (the repository variable AWS_ENABLED isn't true): no plan, no role, no AWS call. make infra checks the code (docs/runbooks/aws-on-demand.md)."
+            echo "run=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "run=true" >>"$GITHUB_OUTPUT"
           fi
 
       - name: Check out

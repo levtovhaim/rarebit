@@ -4,9 +4,9 @@
 #   bash platform/env.sh up     [--yes]   network, cluster, Argo CD and the root; then Argo CD deploys
 #                                         everything else from git (ADR 0070); the game's origin (about 25 min)
 #   bash platform/env.sh down   [--yes]   Postgres's last backup, then the services and their ALB, the logs'
-#                                         and Postgres's volumes and Karpenter's nodes, the domain's record to
-#                                         the ALB (the standby page answers), then Argo CD, the cluster and the
-#                                         network, and the leak check (about 20 min)
+#                                         and Postgres's volumes and Karpenter's nodes, prod's domain's record
+#                                         to the ALB (when prod has a domain, ADR 0186), then Argo CD, the
+#                                         cluster and the network, and the leak check (about 20 min)
 #   bash platform/env.sh status           what exists now and the game's link (read-only)
 #
 # up and down change AWS, so a person runs them (CLAUDE.md rule 2), or the nightly teardown does down
@@ -303,11 +303,13 @@ applications() {
   for f in deploy/apps/*/; do basename "$f"; done
 }
 
-# With a domain (ADR 0125), the Ingresses name it as their host, and players open https://<domain>. The domain's
-# A records are a failover pair (ADR 0161): _global/standby-page owns the SECONDARY one, to the standby page, and
-# env.sh the PRIMARY one, to prod's load balancer. Each up makes a new load balancer and points the PRIMARY at it,
-# with EvaluateTargetHealth, so the page shows until the game's targets are healthy; down deletes the PRIMARY once
-# the load balancer is gone.
+# Prod has a domain only when shared.hcl's prod_domain names one, and it's empty by default (ADR 0186): the game is
+# then on the load balancer's own address over HTTP, and nothing here reads or writes a DNS record. With one (ADR
+# 0125), the Ingresses name it as their host, and players open https://<domain>. The domain's A records are then a
+# failover pair (ADR 0161): _global/standby-page owns the SECONDARY one, to the standby page, and env.sh the PRIMARY
+# one, to prod's load balancer. Each up makes a new load balancer and points the PRIMARY at it, with
+# EvaluateTargetHealth, so the page shows until the game's targets are healthy; down deletes the PRIMARY once the
+# load balancer is gone.
 
 # domain_zone <domain>: the domain's public hosted zone ID (/hostedzone/Z...), or nothing when there's none.
 # Zones are listed from that name on: a private zone of the same name may come first, so a few, then filtered.
@@ -316,14 +318,20 @@ domain_zone() {
     --query "HostedZones[?Name=='$1.' && Config.PrivateZone==\`false\`] | [0].Id" --output text
 }
 
-# records_to_prod <zone> <domain>: the domain's A records that send players to prod, as a JSON array: the PRIMARY,
-# and the simple record an up wrote before ADR 0161. Never the SECONDARY, the standby page's. Filtered here, not
-# in --query, so the tests' stubs go through the same filter.
-records_to_prod() {
+# a_records <zone> <domain>: the domain's A records but the standby page's SECONDARY, as a JSON array. Filtered here,
+# not in --query, so the tests' stubs go through the same filter.
+a_records() {
   local all
   all="$(aws route53 list-resource-record-sets --hosted-zone-id "$1" --start-record-name "$2." --start-record-type A \
     --max-items 20 --query ResourceRecordSets --output json)" || return 1
   jq -ce --arg name "$2." '[.[] | select(.Name == $name and .Type == "A" and .Failover != "SECONDARY")]' <<<"$all"
+}
+
+# records_to_prod: of a_records' array on stdin, those an up wrote: aliases to a load balancer, the PRIMARY or the
+# simple record from before ADR 0161. A record to anything else, another server's address, is never ours to change
+# (ADR 0186).
+records_to_prod() {
+  jq -ce '[.[] | select((.AliasTarget.DNSName // "") | test("\\.elb\\.amazonaws\\.com\\.?$"))]'
 }
 
 # The domain this up deploys is the one gitops has just written on Argo CD's cluster Secret. The web Ingress
@@ -332,7 +340,7 @@ records_to_prod() {
 # (prod, 2026-12-08). So this waits until the Ingress names the Secret's domain, or none when it has none.
 domain_wait=600 # seconds
 point_domain() { # point_domain <the ALB's address>: sets the caller's host and origin
-  local alb="$1" want zone lb_zone old batch change end=$((SECONDS + domain_wait))
+  local alb="$1" want zone lb_zone all old batch change end=$((SECONDS + domain_wait))
   # The address comes from the Ingress's status and goes into a query and the domain's record: an ALB's only.
   [[ $alb =~ ^[a-z0-9-]+\.[a-z0-9-]+\.elb\.amazonaws\.com$ ]] || die "the web Ingress's address isn't an ALB's: $alb"
   want="$(kc -n argocd get secret in-cluster -o jsonpath='{.metadata.annotations.rarebit/domain}')" ||
@@ -353,7 +361,11 @@ point_domain() { # point_domain <the ALB's address>: sets the caller's host and 
   [[ $zone =~ ^/hostedzone/Z[A-Z0-9]+$ ]] || die "no hosted zone for $host (runbook eks.md: The domain)"
   lb_zone="$(aws elbv2 describe-load-balancers --query "LoadBalancers[?DNSName=='$alb'] | [0].CanonicalHostedZoneId" --output text)"
   [[ $lb_zone =~ ^Z[A-Z0-9]+$ ]] || die "no load balancer named $alb"
-  old="$(records_to_prod "$zone" "$host")" || die "couldn't read the domain's records in $zone"
+  all="$(a_records "$zone" "$host")" || die "couldn't read the domain's records in $zone"
+  old="$(records_to_prod <<<"$all")" || die "couldn't read the domain's records in $zone"
+  # Another server's record: Route 53 would refuse the failover pair beside it, and it isn't ours to delete.
+  [ "$(jq length <<<"$all")" = "$(jq length <<<"$old")" ] ||
+    die "$host has an A record that no up wrote, so it stays: another server answers for the domain. Remove it with the unit that made it (_global/dns: RAREBIT_SERVER_IP unset), then run again (runbook aws-on-demand.md: Go back to AWS)"
   # One batch, which Route 53 applies whole or not at all. It deletes any other record to prod first: the simple
   # record an up wrote before ADR 0161 (a simple record and failover records can't share a name and type), or a
   # PRIMARY under another set identifier (a failover pair has one).
@@ -370,16 +382,22 @@ point_domain() { # point_domain <the ALB's address>: sets the caller's host and 
   origin="https://$host"
 }
 
-# unpoint_domain: deletes the domain's records to prod once the load balancer is gone (ADR 0161), so Route 53
-# answers with the standby page's SECONDARY record alone. The domain is shared.hcl's: down may run without a
-# cluster to read it from. Returns 1 on any failure, which down only reports: prod goes down either way, and the
-# PRIMARY's target health has already sent players to the page. CI's teardown role may delete these A records only.
+# unpoint_domain: deletes prod's domain's records to prod once the load balancer is gone (ADR 0161), so Route 53
+# answers with the standby page's SECONDARY record alone. The domain is shared.hcl's prod_domain: down may run
+# without a cluster to read it from. Returns 1 on any failure, which down only reports: prod goes down either way,
+# and the PRIMARY's target health has already sent players to the page. CI's teardown role may delete these A
+# records only.
 shared_hcl=infra/live/_global/shared.hcl
 unpoint_domain() {
-  local host zone old batch change
-  host="$(sed -n 's/^  domain *= *"\([^"]*\)".*$/\1/p' "$shared_hcl")" || return 1
+  local host zone all old batch change
+  # The line is always there: without it, "prod has no domain" would be a guess.
+  host="$(grep -E '^  prod_domain *= *"[^"]*"' "$shared_hcl")" || {
+    echo "  no prod_domain in $shared_hcl" >&2
+    return 1
+  }
+  host="$(sed -n 's/^  prod_domain *= *"\([^"]*\)".*$/\1/p' <<<"$host")"
   if [ -z "$host" ]; then
-    echo "  no domain in $shared_hcl: nothing to delete"
+    echo "  prod has no domain (prod_domain in $shared_hcl is empty): no record is read or changed"
     return 0
   fi
   [[ $host =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || {
@@ -391,9 +409,10 @@ unpoint_domain() {
     echo "  no hosted zone for $host" >&2
     return 1
   }
-  old="$(records_to_prod "$zone" "$host")" || return 1
+  all="$(a_records "$zone" "$host")" || return 1
+  old="$(records_to_prod <<<"$all")" || return 1
   if [ "$old" = "[]" ]; then
-    echo "  $host has no record to prod: it shows the standby page"
+    echo "  $host has no record to prod: nothing to delete"
     return 0
   fi
   batch="$(jq -c '{Comment: "rarebit: prod is down, the domain to the standby page (ADR 0161)",
@@ -401,10 +420,24 @@ unpoint_domain() {
   change="$(aws route53 change-resource-record-sets --hosted-zone-id "$zone" --query ChangeInfo.Id --output text \
     --change-batch "$batch")" || return 1
   aws route53 wait resource-record-sets-changed --id "$change" || return 1
-  echo "  deleted $host's record to prod: it shows the standby page"
+  echo "  deleted $host's record to prod: the standby page answers"
+}
+
+# aws_enabled: an up starts only while AWS is on for CI too: the repository variable AWS_ENABLED (ADR 0186). While
+# it's off, the nightly teardown does nothing, so a forgotten prod would bill until someone noticed. A variable
+# that can't be read counts as off.
+aws_enabled() {
+  local value
+  command -v gh >/dev/null || die "gh isn't on PATH: run this in WSL from the repo root, after mise install"
+  if value="$(gh variable get AWS_ENABLED 2>&1)" && [ "$value" = true ]; then return 0; fi
+  die "the repository variable AWS_ENABLED isn't true (gh says: ${value:-nothing}), so the nightly teardown is off and a forgotten prod would keep billing. Turn AWS on for CI, then run again (runbook aws-on-demand.md: Go back to AWS):
+  gh variable set AWS_ENABLED --body true"
 }
 
 up() {
+  step "AWS is on for CI, the nightly teardown included"
+  aws_enabled
+
   # A lock on any unit stops the up at once, as in down: Terraform would wait up to 10 minutes for it
   # (-lock-timeout in infra/live/root.hcl) and then stop without saying how to release one that a run that
   # was cut off left behind.
@@ -739,9 +772,9 @@ down() {
   left="$({ controller_leftovers && karpenter_instances; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
   [ -z "$left" ] || die "still there: $left. Delete them by hand (runbook: Tear down, leak check), then run again"
 
-  # The ALB is gone: the domain's record to it goes too, and the standby page answers alone (ADR 0161). A failure
-  # only warns: it must never leave prod up, billing.
-  step "The domain: the standby page"
+  # The ALB is gone: the record of prod's domain to it goes too, when prod has a domain, and the standby page answers
+  # alone (ADRs 0161, 0186). A failure only warns: it must never leave prod up, billing.
+  step "Prod's domain"
   local domain_left=0
   unpoint_domain || {
     domain_left=1

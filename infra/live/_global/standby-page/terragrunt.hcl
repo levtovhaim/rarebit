@@ -4,6 +4,10 @@
 #
 # Applied once, after _global/dns, and again whenever the page's files (page/) change. The domain's old
 # simple record must be gone first (docs/runbooks/eks.md → The domain: the standby page).
+#
+# With RAREBIT_SERVER_IP set, a server outside AWS answers for the domain (ADR 0186), and the failover record goes:
+# apply this unit first, then _global/dns, which writes the server's record in its place (docs/runbooks/
+# aws-on-demand.md → Move the domain).
 
 include "root" {
   path   = find_in_parent_folders("root.hcl")
@@ -35,6 +39,7 @@ dependency "dns" {
 
 inputs = {
   domain               = local.shared.domain
+  answers_domain       = get_env("RAREBIT_SERVER_IP", "") == ""
   zone_id              = dependency.dns.outputs.zone_id
   bucket_name          = include.root.locals.standby_bucket
   hsts_max_age_seconds = local.hsts_max_age_seconds

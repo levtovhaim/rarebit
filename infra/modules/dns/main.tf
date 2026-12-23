@@ -23,7 +23,8 @@ resource "aws_route53_zone" "this" {
   }
 }
 
-# Only ACM may issue certificates for the domain (RFC 8659); every other CA must refuse.
+# Only ACM, for the load balancer and the standby page, and Let's Encrypt, for a server outside AWS (ADR 0186), may
+# issue certificates for the domain (RFC 8659); every other CA must refuse.
 resource "aws_route53_record" "caa" {
   count = local.enabled ? 1 : 0
 
@@ -31,7 +32,22 @@ resource "aws_route53_record" "caa" {
   name    = var.domain
   type    = "CAA"
   ttl     = 3600
-  records = ["0 issue \"amazon.com\""]
+  records = ["0 issue \"amazon.com\"", "0 issue \"letsencrypt.org\""]
+}
+
+# A server outside AWS that answers for the domain (ADR 0186). A simple record, not the PRIMARY of a failover pair:
+# Route 53 refuses a PRIMARY to a plain address without a health check, and health checks bill monthly. So the
+# standby page's SECONDARY goes first (its unit, with the same address set): the two can't share a name and type.
+# TTL 60, as short as an alias to a load balancer: a wrong address is corrected within a minute.
+resource "aws_route53_record" "server" {
+  # Whether there is an address is no secret; the address stays sensitive
+  count = local.enabled && nonsensitive(var.server_ip != "") ? 1 : 0
+
+  zone_id = aws_route53_zone.this[0].zone_id
+  name    = var.domain
+  type    = "A"
+  ttl     = 60
+  records = [var.server_ip]
 }
 
 # For the load balancer's HTTPS listener, in its region: the controller finds it by the Ingresses' host. The
