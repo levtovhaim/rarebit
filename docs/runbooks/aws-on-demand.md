@@ -61,7 +61,7 @@ The registrar is Name.com. The domain uses custom name servers there, which poin
    cd infra/live/_global/standby-page && terragrunt apply     # Plan: 0 to add, 0 to change, 1 to destroy
    ```
 
-   The one to destroy is `aws_route53_record.standby`. If the plan shows anything else, answer `no` and stop. From here until step 3 the domain has no address, so go straight on.
+   The one to destroy is `aws_route53_record.standby`. If the plan shows anything else, answer `no` and stop. From here until step 3 the domain has no address, and a resolver that asks meanwhile remembers that for up to 15 minutes, so go straight on.
 
 3. **The old zone answers with the server's address,** and lets Let's Encrypt issue for the domain:
 
@@ -69,7 +69,7 @@ The registrar is Name.com. The domain uses custom name servers there, which poin
    cd ../dns && terragrunt apply     # Plan: 1 to add, 1 to change, 0 to destroy
    ```
 
-   Added: `aws_route53_record.server[0]`, whose address shows as `(sensitive value)`. Changed: `aws_route53_record.caa[0]`. Check, a minute later:
+   Added: `aws_route53_record.server[0]`, whose address shows as `(sensitive value)`. Changed: `aws_route53_record.caa[0]`. Check, a minute later (up to 15 if the resolver asked between the two applies):
 
    ```bash
    curl -s 'https://dns.google/resolve?name=<domain>&type=A' | jq -r '.Answer[].data'       # the server's address, alone
