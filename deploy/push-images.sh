@@ -4,8 +4,8 @@
 #
 #   bash deploy/push-images.sh <env> [<commit on origin/main>]   (default: origin/main)
 #
-# CI does this on every merge that changes an image (ADRs 0061, 0084, 0185), and `gh workflow run ci.yml --ref main`
-# makes it build and promote them all again. This is for when CI can't. It publishes images, so a person runs it
+# CI does this on every merge that changes an image (ADRs 0061, 0084, 0185). This is for when CI can't. It publishes
+# images, so a person runs it
 # (docs/runbooks/images.md). Main images come only from commits on origin/main, built in a clean checkout of that
 # commit, so the tag always names what was built.
 # Needs: docker, git, make, curl, jq, yq, and gh logged in with the right to write packages, which its usual login
@@ -41,7 +41,9 @@ git -C "$root" worktree add -q --detach "$build/src" "$commit"
 login="$build/docker-login"
 mkdir -m 700 "$login"
 user="$(gh api user --jq .login)" || die "gh isn't logged in"
-gh auth token | DOCKER_CONFIG="$login" docker login ghcr.io --username "$user" --password-stdin >/dev/null
+# Written, not `docker login`: with an empty config that would put the token in the system's credential store, if it
+# has one, where it would outlive this script.
+(umask 077 && gh auth token | tr -d '\n' | jq -Rsc --arg u "$user" '{auths: {"ghcr.io": {auth: ($u + ":" + . | @base64)}}}' >"$login/config.json")
 (umask 077 && printf 'user = "%s:%s"\n' "$user" "$(gh auth token)" >"$login/user")
 
 # tag_status <image>: the registry's answer for this commit's tag, an HTTP status

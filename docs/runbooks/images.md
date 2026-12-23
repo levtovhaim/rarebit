@@ -14,6 +14,7 @@ Each service has one package. `main-<sha7>` is a build of main, `pr-<number>-<sh
 | CI warns `A private package`, `check-images` says `gives no access without a login`, or a pod's pull fails with `401`, `403` or `denied` | The package is private, as every new one is, or it doesn't exist: [make it public](#make-a-package-public) |
 | `check-images` says `isn't there (HTTP 404)`, or a pod's pull fails with `not found` or `manifest unknown` | That digest was deleted, or was never pushed: [a missing image](#an-image-that-is-missing) |
 | CI: `exists with other content` | The tag holds another image than this build. A second build of one commit makes different bytes: push a new commit. If nobody built it twice, see [a tag that moved](#a-tag-that-moved) |
+| `promote` fails: `main-<sha7> is … in the registry, not …` | The digest a push job handed on isn't what main's tag names: something replaced the run's artifact, or moved the tag. Treat it as [a tag that moved](#a-tag-that-moved) before you re-run anything |
 | CI: the registry `answered` something else (`401`, `403`, `429`, `5xx`) | GHCR refused or failed. Check [githubstatus.com](https://www.githubstatus.com), then re-run the failed jobs. On `403`, check that the package's settings still list this repository under **Manage Actions access** |
 | A pod's pull fails with `no match for platform in manifest` | The image is amd64 and the node isn't |
 
@@ -43,6 +44,7 @@ Once per service, after CI's first push of it. An owner of the organization does
 2. **Package settings**, on the right.
 3. At the bottom, in **Danger Zone**: **Change visibility**.
 4. Choose **Public**, type the package's name (`rarebit/<service>`), and confirm.
+5. On the same page, under **Manage Actions access**, change this repository's role from **Admin** to **Write**. CI can still push, and no workflow can delete an image an environment runs.
 
 If **Public** can't be chosen, allow it first: the organization's **Settings → Packages → Package creation → Public**.
 
@@ -50,7 +52,7 @@ Then check: `docker buildx imagetools inspect ghcr.io/levtovhaim/rarebit/<servic
 
 ### An image that is missing
 
-1. **For an environment:** pin a newer build. Merge the open promotion pull request, or have main build and promote every image again: `gh workflow run ci.yml --ref main`. **State-changing:** it pushes images and opens a promotion.
+1. **For an environment:** pin a build that is there. Merge the open promotion pull request, or have CI build and promote every image from main's newest commit: `gh workflow run ci.yml --ref main`. **State-changing:** it pushes images and opens a promotion. It fails for an image that commit pushed already, since a second build has other bytes: the next merge that changes the image makes a new one.
 2. **For a preview:** push a commit to the pull request.
 3. **Deleted by mistake:** an owner can restore a version for 30 days, in **Package settings → Deleted versions**.
 

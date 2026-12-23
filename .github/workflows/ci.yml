@@ -417,6 +417,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      packages: read # compares each digest with main's tag in the registry (ADR 0185)
     steps:
       - name: Take the promoter's token
         id: token
@@ -445,6 +446,7 @@ jobs:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           PROMOTER_LOGIN: ${{ steps.token.outputs.app-slug }}[bot]
           MAIN_SHA: ${{ github.sha }}
+          REGISTRY_TOKEN: ${{ github.token }}
         run: bash ci/promote.sh "$RUNNER_TEMP/digests"
 
   # The Terraform plan and its cost, as a comment on the pull request (ADR 0062). On anything but a

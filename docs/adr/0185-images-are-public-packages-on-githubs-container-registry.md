@@ -23,9 +23,12 @@
 - **What ADR 0061 guaranteed stays:** the build has no write access, Trivy scans before the push, the image goes over as an artifact whose sha256 is a job output, and the merge queue and forks build without pushing.
 - **The push job makes up for tags that can move:**
   - it pushes only when the registry says the tag isn't there (`404`);
-  - a tag that exists must hold this very image, compared by its config digest: then nothing is pushed. Other content fails the job;
+  - a tag that exists must hold this very image, compared by its config digest: then nothing is pushed, and that image's digest is handed on. Other content fails the job;
+  - an index passes only when it holds one image, `linux/amd64`, beside attestations. With a second one, a cluster could run another image than the one compared;
   - any other answer from the registry fails the job too;
-  - after a push, it reads the image back by digest and compares it again. The digest it hands on comes from its own push, never from the tag.
+  - it reads the image back by digest and compares it before it hands the digest on;
+  - it works out the tag itself, from the event. The build job runs the pull request's own files, so it doesn't get to choose.
+- **The promotion checks each digest against main's tag in the registry** before it pins it. The digests travel as artifacts, which any job of a run can replace. Moving the tag as well takes `packages: write`.
 - **What runs is always the digest.** The promotion and the preview state pin `<tag>@sha256:<digest>`, and Kubernetes pulls by the digest, whatever the tag names later.
 - **The registry's name is no secret,** so it's written where it's used: `image_registry` in `infra/live/prod/gitops`, the shared chart's schema, and the two image rules.
   - The app namespace takes our images only as `ghcr.io/levtovhaim/rarebit/<service>:main-<sha7>@sha256:…`. The old rule took any AWS account's ECR.
@@ -55,9 +58,9 @@
 - **Bad / risks:**
   - **a pull request can reach main's tags.** Its author controls its workflow file, so a branch of this repository can ask for `packages: write` and push over a `main-` tag, or delete a version if the repository is an admin of the package, as GitHub makes it by default. Forks can't: their token is read-only. Before, a repository policy refused that push. What's left:
     - an environment runs only digests that are merged into git, so moving a tag changes nothing that runs;
-    - a promotion's digests come from main's own push jobs, not from a tag;
+    - a promotion pins a digest only when main's push job handed it on and main's tag names it;
     - **a `main-` tag in front of a pull request's digest passes the promotion guard and the image rule.** Someone would still have to merge it, or the promoter App would have to write it. Signed images would close this;
-    - a deleted version can't be pulled by a new pod. An owner can restore it within 30 days, or lower the repository's role on the package to Write, which stops workflows deleting;
+    - a deleted version can't be pulled by a new pod. The runbook has the owner lower the repository's role on each package to Write, which stops workflows deleting. An owner can restore a version for 30 days;
   - **nothing expires.** Every push of a pull request leaves its images. They're free today, and GitHub promises a month's notice before it charges for the container registry's storage;
   - **a public package can't be made private again;**
   - **GitHub is now also the registry.** When it's down, a pod that must start on a node without the image waits. Running pods don't;

@@ -22,7 +22,9 @@ yq '.jobs.push.steps[] | select(.name == "Push") | .run' "$workflow" >"$tmp/push
 [ -s "$tmp/push.sh" ] || { echo "FAIL: no Push step in _build-service.yml's push job" >&2; exit 1; }
 
 secret=the-jobs-own-token
+commit=0123456789abcdef0123456789abcdef01234567
 tag=pr-7-0123456
+event=pull_request
 hex() { printf "$1%.0s" $(seq 64); }
 ours="sha256:$(hex a)"
 theirs="sha256:$(hex b)"
@@ -94,7 +96,8 @@ new_case() {
 }
 # run_push: runs the step as GitHub does; its status in $rc, its output in $out, the digest it hands on in $handed
 run_push() {
-  out="$(PATH="$tmp/bin:$PATH" FAKE="$fake" SECRET="$secret" SERVICE=game TAG="$tag" GH_TOKEN="$secret" GITHUB_ACTOR=someone \
+  out="$(PATH="$tmp/bin:$PATH" FAKE="$fake" SECRET="$secret" SERVICE=game GH_TOKEN="$secret" GITHUB_ACTOR=someone \
+    EVENT="$event" PR_NUMBER="$([ "$event" = pull_request ] && echo 7)" COMMIT="$commit" TAG=main-fffffff \
     RUNNER_TEMP="$tmp/case/runner" GITHUB_STEP_SUMMARY="$tmp/case/summary" \
     bash --noprofile --norc -eo pipefail "$tmp/push.sh" 2>&1)"
   rc=$?
@@ -116,6 +119,16 @@ check "a new tag: pushed once" "$rc $pushes" = "0 1"
 check "a new tag: its own digest is handed on" "$handed" = "$tag@$(digest_of "$fake/built")"
 check "a private package: a warning says so" "$(grep -c '^::warning title=A private package::' <<<"$out")" = 1
 check "the token is on no command line" "$(grep -c "$secret" "$fake/calls")" = 0
+check "a tag from outside the step is never used" "$(grep -c 'main-fffffff' "$fake/calls")" = 0
+
+event=push tag=main-0123456
+new_case; run_push
+check "a push to main: main-<sha7>" "$rc $handed" = "0 $tag@$(digest_of "$fake/built")"
+event=merge_group
+new_case; run_push
+refused "an event that pushes no image"
+check "an event that pushes no image: nothing pushed" "$pushes" = 0
+event=pull_request tag=pr-7-0123456
 
 new_case; touch "$fake/public"; run_push
 check "a public package: no warning" "$rc $(grep -c '^::warning' <<<"$out")" = "0 0"
@@ -156,6 +169,38 @@ new_case; index_of "$ours" >"$tmp/case/index"; cp "$tmp/case/index" "$fake/built
 check "an image pushed as an index: the index's digest is handed on" "$rc $handed" = "0 $tag@$(digest_of "$fake/built")"
 new_case; index_of "$theirs" >"$tmp/case/index"; cp "$tmp/case/index" "$fake/built"; run_push
 refused "an index whose amd64 image isn't the one the build job saved"
+
+# An index a runtime could read another way than the check does: refused, for a tag that exists and after a push
+serve_index() { # serve_index <file>: the tag holds it, and the registry has it by its digest too
+  local d; d="$(digest_of "$1")"
+  cp "$1" "$fake/manifests/$tag"
+  cp "$1" "$fake/manifests/${d//:/_}"
+}
+odd_index() { # odd_index <jq filter over the index>: the index of our image, changed
+  index_of "$ours" >"$tmp/case/index"
+  jq -c --arg evil "sha256:$(hex d)" "$1" "$tmp/case/index" >"$tmp/case/odd"
+  serve_index "$tmp/case/odd"
+}
+while IFS='|' read -r name filter; do
+  new_case; odd_index "$filter"; run_push
+  refused "a tag that holds an index with $name"
+  check "a tag that holds an index with $name: because of the index" "$(grep -c "couldn't read what" <<<"$out")" = 1
+  check "a tag that holds an index with $name: not pushed over" "$pushes" = 0
+done <<'ODD'
+a second image, spelled x86_64|.manifests |= [{digest: $evil, platform: {os: "linux", architecture: "x86_64"}}] + .
+a second image for amd64|.manifests += [{digest: $evil, platform: {os: "linux", architecture: "amd64"}}]
+an image with no platform|.manifests += [{digest: $evil}]
+no image at all|.manifests |= map(select(.platform.os == "unknown"))
+an image for another platform only|(.manifests[] | select(.platform.os == "linux") | .platform.architecture) = "arm64"
+ODD
+new_case; index_of "$ours" >"$tmp/case/index"; serve_index "$tmp/case/index"; run_push
+check "a tag that holds this image in a plain index: kept" "$rc $pushes $handed" = "0 0 $tag@$(digest_of "$tmp/case/index")"
+new_case # an index inside the index, whose own config field is ours
+jq -nc --arg c "$ours" '{schemaVersion: 2, config: {digest: $c}, manifests: []}' >"$tmp/case/child.json"
+d="$(digest_of "$tmp/case/child.json")"; cp "$tmp/case/child.json" "$fake/manifests/${d//:/_}"
+jq -nc --arg d "$d" '{schemaVersion: 2, manifests: [{digest: $d, platform: {os: "linux", architecture: "amd64"}}]}' >"$tmp/case/outer"
+serve_index "$tmp/case/outer"; run_push
+refused "a tag that holds an index in an index"
 
 echo '[{"Config": "nonsense"}]' >"$tmp/nonsense.json"
 new_case; cp "$tmp/nonsense.json" "$tmp/case/tar/manifest.json"

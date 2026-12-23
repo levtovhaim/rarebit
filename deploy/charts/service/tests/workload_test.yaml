@@ -358,7 +358,7 @@ tests:
       # The hash of the sample's pod labels and pod spec: a change here means every Job is a new one.
       - equal:
           path: metadata.name
-          value: example-74038668
+          value: example-c6f189c3
       - equal:
           path: spec.template.spec.restartPolicy
           value: Never
@@ -377,7 +377,7 @@ tests:
     asserts:
       - notEqual:
           path: metadata.name
-          value: example-74038668
+          value: example-c6f189c3
       - matchRegex:
           path: metadata.name
           pattern: ^example-[0-9a-f]{8}$

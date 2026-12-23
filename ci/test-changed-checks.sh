@@ -329,16 +329,17 @@ assert "the cache rule flags setup-node with a cache input" \
 assert "the cache rule flags another setup action, even with the cache off" test "$(step_caches 'actions/setup-python@abc' "$off")" = 1
 assert "the cache rule lets setup-node through with its package cache off" test "$(step_caches 'actions/setup-node@abc' "$off")" = 0
 assert "the cache rule ignores a local action" test "$(step_caches './.github/actions/mise-tools')" = 0
-# jobs_with <permission> [folder]: "<file>:<job>" for each job that asks for it, sorted on one line. A job gets it
-# from its own permissions or the workflow's, by name or with `write-all`, in a .yml or a .yaml file (GitHub runs both).
+# jobs_with <permission> [folder]: "<file>:<job>" for each job that asks to write it, sorted on one line. A job gets it
+# from its own permissions or the workflow's, by name or with `write-all`, in a .yml or a .yaml file (GitHub runs
+# both). explode reads a YAML alias as what it stands for, as GitHub does.
 jobs_with() {
   local f permission=$1 folder=${2:-$root/.github/workflows}
   find "$folder" -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) | sort | while IFS= read -r f; do
     # shellcheck disable=SC2016 # yq's own $p, $top and $j, not shell expansions
-    PERMISSION="$permission" yq '(.permissions // {}) as $p
-      | (($p == "write-all") or ([$p] | map(select(tag == "!!map") | has(strenv(PERMISSION))) | any)) as $top
+    PERMISSION="$permission" yq 'explode(.) | (.permissions // {}) as $p
+      | (($p == "write-all") or ([$p] | map(select(tag == "!!map") | .[strenv(PERMISSION)] == "write") | any)) as $top
       | (.jobs // {}) | to_entries[] | (.value.permissions // {}) as $j
-      | select($top or ($j == "write-all") or ([$j] | map(select(tag == "!!map") | has(strenv(PERMISSION))) | any)) | .key' "$f" |
+      | select($top or ($j == "write-all") or ([$j] | map(select(tag == "!!map") | .[strenv(PERMISSION)] == "write") | any)) | .key' "$f" |
       sed "s|^|$(basename "$f"):|"
   done | sort | tr '\n' ' ' | sed 's/ $//'
 }
@@ -353,10 +354,10 @@ have_packages="$(jobs_with packages)"
 assert "only the image push may write packages (${have_packages:-none})" \
   test "$have_packages" = "_build-service.yml:push ci.yml:images"
 mkdir "$tmp/rights"
-printf 'on: push\njobs:\n  own: {permissions: {packages: write}}\n  all: {permissions: write-all}\n  none: {permissions: {contents: write}}\n' >"$tmp/rights/a.yml"
+printf 'on: push\njobs:\n  own: {permissions: &w {packages: write}}\n  alias: {permissions: *w}\n  all: {permissions: write-all}\n  reads: {permissions: {packages: read}}\n  none: {permissions: {contents: write}}\n' >"$tmp/rights/a.yml"
 printf 'on: push\npermissions: {packages: write}\njobs:\n  inherits: {}\n' >"$tmp/rights/b.yaml"
-assert "that rule sees a job's own permission, the workflow's and write-all" \
-  test "$(jobs_with packages "$tmp/rights")" = "a.yml:all a.yml:own b.yaml:inherits"
+assert "that rule sees a job's own permission, an alias of it, the workflow's and write-all" \
+  test "$(jobs_with packages "$tmp/rights")" = "a.yml:alias a.yml:all a.yml:own b.yaml:inherits"
 
 # The services (ADR 0102): CI builds the image of each apps/<name>/Dockerfile when the check of the same name
 # is picked. A service without one would never build.
