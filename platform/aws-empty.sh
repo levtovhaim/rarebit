@@ -3,12 +3,12 @@
 # CI, never an agent (docs/runbooks/aws-on-demand.md → Empty the account).
 #
 #   bash platform/aws-empty.sh list     what can bill, in every enabled region, and a verdict (read-only)
-#   bash platform/aws-empty.sh empty    destroys the standby page, the image repositories, Postgres's backups and
-#                                       the audit trail, with everything in them, after one typed confirmation;
-#                                       then list. It can't be undone.
-#   bash platform/aws-empty.sh domain   the last step, two days or more after the domain moved: destroys the
-#                                       domain's hosted zone and certificate, once nobody asks that zone any more
+#   bash platform/aws-empty.sh empty    destroys the standby page, the image repositories, Postgres's backups, the
+#                                       audit trail and the domain's hosted zone, with everything in them, after one
+#                                       typed confirmation; then list. It can't be undone. The zone stays while
+#                                       anybody is still sent to it, and a later run takes it.
 #
+# empty exits 0 when all five are gone, 3 when only the zone had to stay, and anything else when it stopped.
 # list exits 0 when nothing it knows of can bill, 1 when something can, and 2 when a check failed: "couldn't check"
 # is never taken for "nothing there".
 #
@@ -25,17 +25,16 @@ shopt -s inherit_errexit
 region=eu-central-1
 export AWS_REGION="$region" AWS_PAGER="" AWS_PROFILE=rarebit
 
-# What empty destroys, in this order: the audit trail last, so it records the rest. platform/env.sh down takes care
-# of prod, and domain of _global/dns. infra/live/root.hcl's destroyable lists the same units.
+# What empty destroys, in this order: the hosted zone last, since it may have to wait. platform/env.sh down takes care
+# of prod. infra/live/root.hcl's destroyable lists the same units.
 empty_units=(_global/standby-page _global/ecr _global/backups _global/audit)
 dns_unit=_global/dns
-shared_hcl=infra/live/_global/shared.hcl
 
 die() {
   printf 'aws-empty: %s\n' "$*" >&2
   exit 2
 }
-usage() { die "usage: bash platform/aws-empty.sh list|empty|domain"; }
+usage() { die "usage: bash platform/aws-empty.sh list|empty"; }
 
 current=start
 step() {
@@ -129,9 +128,9 @@ tg() {
 }
 
 # destroy_unit <unit>: from wherever an earlier run stopped.
-#   1. A bucket, repository or hosted zone that would refuse to go with what it holds is told not to, in an apply of that resource
-#      alone: Terraform reads force_destroy and force_delete from the state, not from the code. Only what the state
-#      still has, so an interrupted run never makes one again.
+#   1. A bucket, repository or hosted zone that would refuse to go with what it holds is told not to, in an apply of
+#      that resource alone: Terraform reads force_destroy and force_delete from the state, not from the code. Only what
+#      the state still has, so an interrupted run never makes one again.
 #   2. The destroy. Then the state is read again: Terragrunt ends with success, having done nothing, when a guard
 #      leaves the unit out.
 destroy_unit() {
@@ -323,8 +322,50 @@ list() {
 
 # ---- empty --------------------------------------------------------------------------------------------
 
+# name_servers <resolver's URL> <name>: whom a public resolver asks for the domain, on one line, lowercase. Fails when
+# it doesn't answer, or knows none.
+name_servers() {
+  local out
+  out="$(curl -fsS --max-time 20 -H 'accept: application/dns-json' "$1?name=$2&type=NS")" || return 1
+  jq -er 'if .Status == 0 then [(.Answer // [])[] | select(.type == 2) | .data | ascii_downcase]
+    | if length == 0 then error("none") else join(" ") end else error("status") end' <<<"$out" 2>/dev/null
+}
+
+# left_aws <name>: whether nobody is sent to AWS for the domain any more. The registry (.app is Google's) says whom it
+# delegates to now; two public resolvers say whom they still remember, for up to 48 hours. Prints what each says; no
+# answer isn't a yes. (Called in a condition, where set -e is off: every failure is handled here.)
+left_aws() {
+  local name=$1 out where left=0
+  if [[ ! $name =~ ^([a-z0-9-]+\.)+[a-z0-9-]+$ ]]; then
+    echo "  the zone's name in the state isn't a domain's: '$name'"
+    return 1
+  fi
+  for where in "the registry" https://dns.google/resolve https://cloudflare-dns.com/dns-query; do
+    if [ "$where" = "the registry" ]; then
+      out="$(curl -fsS --max-time 20 "https://pubapi.registry.google/rdap/domain/$name" |
+        jq -er '[.nameservers[].ldhName | ascii_downcase] | if length == 0 then error("none") else join(" ") end' 2>/dev/null)" || out=""
+    else
+      out="$(name_servers "$where" "$name")" || out=""
+    fi
+    # Only what a name can hold: it's printed, and it came from the network
+    out="${out//[^a-z0-9. -]/}"
+    case "$out" in
+      "")
+        printf '  %s doesn'\''t say who answers for %s\n' "$where" "$name"
+        left=1
+        ;;
+      *awsdns*)
+        printf '  %s still sends people to AWS for %s\n' "$where" "$name"
+        left=1
+        ;;
+      *) printf '  %s: %s\n' "$where" "$out" ;;
+    esac
+  done
+  return "$left"
+}
+
 empty() {
-  local unit state left total=0 page=0
+  local unit state left zone zone_stays=0 total=0 units=("${empty_units[@]}")
   step "Prod is down, and no unit is locked"
   state_bucket_exists
   # Prod's Postgres writes to the backups, and its last backup, in env.sh down, needs them
@@ -333,19 +374,32 @@ empty() {
     [ -z "$(addresses "$state")" ] || die "$unit is still up: bash platform/env.sh down first; nothing changed"
   done
   # An up in its first apply has saved no state yet: its lock is what shows it
-  for unit in prod/gitops prod/eks prod/network "${empty_units[@]}"; do check_lock "$unit"; done
+  for unit in prod/gitops prod/eks prod/network "${empty_units[@]}" "$dns_unit"; do check_lock "$unit"; done
+
+  # The zone in the state is the one that would go, whatever the code says by now. Without one there's nobody to ask:
+  # what else is left of the unit can go.
+  step "Who answers for the domain"
+  state="$(read_state "$dns_unit")"
+  zone="$(jq -r '[.resources[] | select(.type == "aws_route53_zone") | (.instances // [])[].attributes.name // "?"] | join(" ")' <<<"$state" | tr -d '\r')"
+  if [ -z "$zone" ]; then
+    echo "  no hosted zone left"
+  elif ! left_aws "${zone%.}"; then
+    zone_stays=1
+  fi
+  [ "$zone_stays" = 1 ] || units+=("$dns_unit")
 
   step "What goes, for good"
-  for unit in "${empty_units[@]}"; do
+  for unit in "${units[@]}"; do
     state="$(read_state "$unit")"
     left="$(addresses "$state")"
     [ -n "$left" ] || { echo "  $unit: nothing left of it" && continue; }
     total=$((total + $(wc -l <<<"$left")))
     printf '  %s:\n' "$unit"
     while IFS= read -r left; do printf '    %s\n' "$(hide "$left")"; done <<<"$left"
-    if [ "$unit" = _global/standby-page ] && [ -n "$(addresses "$state" '$r.type == "aws_route53_record" and $r.name == "standby"')" ]; then page=1; fi
   done
-  if [ "$total" = 0 ]; then
+  if [ "$total" = 0 ] && [ "$zone_stays" = 1 ]; then
+    echo "  nothing that can go yet"
+  elif [ "$total" = 0 ]; then
     echo "  nothing: an earlier run finished"
   else
     cat <<'EOF'
@@ -356,108 +410,44 @@ This can't be undone. What goes with these resources:
   - every backup of Postgres, with all the data of the old test sessions: no cluster can be restored from them again
   - the audit trail and its year of logs, the record of who changed what in this account
 EOF
-    [ "$page" = 0 ] ||
-      printf '\nThe domain still falls back to the standby page (its failover record is in the list): move the domain first, or it answers nothing (docs/runbooks/aws-on-demand.md: Move the domain)\n'
+    if [ "$zone_stays" = 1 ]; then
+      printf '\nNOT the hosted zone: somebody may still be sent to it for %s (above). They get no answer once the standby page is gone\n' "${zone%.}"
+    else
+      echo "  - the domain's hosted zone, with every record in it: a new one has other name servers"
+    fi
     echo
     confirm "empty rarebit"
-    for unit in "${empty_units[@]}"; do
+    for unit in "${units[@]}"; do
       step "$unit"
       destroy_unit "$unit"
     done
   fi
   # What's left is for the reader: the emptying itself is done.
   list || true
-  printf '\nThe four units are gone. The hosted zone, if it is listed above, goes days later: bash platform/aws-empty.sh domain\n'
-}
+  if [ "$zone_stays" = 1 ]; then
+    cat <<EOF
 
-# ---- domain -------------------------------------------------------------------------------------------
-
-# How long after the delegation last changed somebody may still ask the old zone: resolvers keep the zone's own name
-# server records for 48 hours, and may have fetched them up to the delegation's 3 hours after it changed.
-forget_seconds=$(((48 + 3) * 3600))
-
-# is_public_ipv4 <address>: as infra/modules/dns checks it (platform/test-aws-empty.sh compares the two)
-is_public_ipv4() {
-  [[ $1 =~ ^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.|$)){4}$ && $1 != *. ]] &&
-    ! [[ $1 =~ ^(0|10|127|22[4-9]|2[3-5][0-9])\.|^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|^169\.254\.|^172\.(1[6-9]|2[0-9]|3[01])\.|^192\.(0\.[02]|168)\.|^198\.(1[89]|51\.100)\.|^203\.0\.113\. ]]
-}
-
-# doh <resolver's URL> <name> <NS|A>: the answers' data, one per line, lowercase, without the final dot. Fails when the
-# resolver doesn't answer, or has no such record.
-doh() {
-  local out kind
-  case "$3" in NS) kind=2 ;; A) kind=1 ;; esac
-  out="$(curl -fsS --max-time 20 -H 'accept: application/dns-json' "$1?name=$2&type=$3")" || return 1
-  jq -er --argjson t "$kind" 'if .Status == 0 then [(.Answer // [])[] | select(.type == $t) | .data | ascii_downcase | rtrimstr(".")]
-    | if length == 0 then error("no answer") else .[] end else error("status") end' <<<"$out" 2>/dev/null | tr -d '\r'
-}
-
-domain() {
-  local name unit state rdap servers changed age resolver answer
-  name="$(sed -n 's/^  domain *= *"\([^"]*\)".*$/\1/p' "$shared_hcl")"
-  [[ $name =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "no domain in $shared_hcl"
-  is_public_ipv4 "${RAREBIT_SERVER_IP:-}" ||
-    die "RAREBIT_SERVER_IP isn't a public IPv4 address (.mise.local.toml): it's the address $name must answer with"
-
-  step "The other units are gone"
-  state_bucket_exists
-  for unit in "${empty_units[@]}"; do
-    state="$(read_state "$unit")"
-    [ -z "$(addresses "$state")" ] || die "$unit is still there, and the domain's zone goes last: bash platform/aws-empty.sh empty; nothing changed"
-  done
-  check_lock "$dns_unit"
-  state="$(read_state "$dns_unit")"
-  if [ -z "$(addresses "$state")" ]; then
-    echo "  $dns_unit: nothing left of it either"
-    list || true
-    return 0
+NOT FINISHED: the hosted zone of ${zone%.} stays, and bills \$0.50 a month. Run this again once nobody is sent to it:
+  - the registry still names AWS: switch the name servers at the registrar (docs/runbooks/aws-on-demand.md: Move the domain)
+  - only a resolver does: it forgets within 48 hours of the switch, or at once when asked to, for the domain's NS records:
+    https://dns.google/cache and https://one.one.one.one/purge-cache/
+EOF
+    return 3
   fi
-
-  # Whom the world asks for the domain. The registry (.app is Google's) says where it delegates now and since when;
-  # two public resolvers say what a player's phone gets.
-  step "Nobody asks AWS for $name any more"
-  rdap="$(curl -fsS --max-time 20 "https://pubapi.registry.google/rdap/domain/$name")" || die "the registry doesn't answer; nothing changed"
-  servers="$(jq -er '[.nameservers[].ldhName | ascii_downcase] | if length == 0 then error("none") else join(" ") end' <<<"$rdap" 2>/dev/null)" ||
-    die "the registry names no name servers for $name; nothing changed"
-  if ! changed="$(jq -er '[.events[] | select(.eventAction == "last changed") | .eventDate] | max' <<<"$rdap" 2>/dev/null)" ||
-    ! changed="$(date -u -d "${changed%$'\r'}" +%s 2>/dev/null)"; then
-    die "the registry doesn't say when $name last changed; nothing changed"
-  fi
-  printf '  the registry sends everyone to: %s\n' "${servers%$'\r'}"
-  [[ $servers != *awsdns* ]] ||
-    die "$name is still delegated to AWS: switch its name servers at the registrar first (docs/runbooks/aws-on-demand.md: Move the domain); nothing changed"
-  age=$(($(date -u +%s) - changed))
-  [ "$age" -ge "$forget_seconds" ] ||
-    die "$name changed at the registry $((age / 3600)) hours ago, and resolvers may ask the old zone for $((forget_seconds / 3600)): run this again after $(date -u -d "@$((changed + forget_seconds))" '+%Y-%m-%d %H:%M UTC'); nothing changed"
-  for resolver in https://dns.google/resolve https://cloudflare-dns.com/dns-query; do
-    answer="$(doh "$resolver" "$name" NS)" || die "$resolver has no name servers for $name; nothing changed"
-    [[ $answer != *awsdns* ]] || die "$resolver still asks AWS for $name: wait and run this again; nothing changed"
-    answer="$(doh "$resolver" "$name" A)" || die "$resolver has no address for $name: is its A record set at the registrar? Nothing changed"
-    [ "$answer" = "$RAREBIT_SERVER_IP" ] ||
-      die "$resolver answers $name with something else than the server's address (RAREBIT_SERVER_IP), or with more than one: check the A record at the registrar; nothing changed"
-    printf '  %s: no AWS name server, and the address is the server'\''s\n' "$resolver"
-  done
-
-  step "What goes, for good"
-  while IFS= read -r answer; do printf '    %s\n' "$answer"; done <<<"$(addresses "$state")"
-  printf '\nThe hosted zone of %s, with every record in it, and its certificate in AWS. A new zone would have other name servers.\n\n' "$name"
-  confirm "$name"
-  step "$dns_unit"
-  destroy_unit "$dns_unit"
-  list || true
 }
 
 cmd="${1:-}"
 [ $# -eq 1 ] || usage
 case "$cmd" in
-  list | empty | domain) ;;
+  list | empty) ;;
   *) usage ;;
 esac
 cd "$(dirname "$0")/.."
 
 on_exit() {
   local rc=$?
-  [ "$rc" = 0 ] || [ "$cmd" = list ] || [ "$current" = start ] || printf '\naws-empty: %s stopped at: %s [%dm%02ds]. Fix the cause, then run the same command again: it goes on from there.\n' \
+  # 3: empty has said what's left to do
+  [ "$rc" = 0 ] || [ "$rc" = 3 ] || [ "$cmd" = list ] || [ "$current" = start ] || printf '\naws-empty: %s stopped at: %s [%dm%02ds]. Fix the cause, then run the same command again: it goes on from there.\n' \
     "$cmd" "$current" $((SECONDS / 60)) $((SECONDS % 60)) >&2
 }
 trap on_exit EXIT

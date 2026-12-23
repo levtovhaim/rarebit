@@ -13,7 +13,7 @@ shopt -s inherit_errexit
 
 cd "$(dirname "$0")/.."
 export RAREBIT_AWS_ACCOUNT_ID=000000000000 RAREBIT_ADMIN_CIDR=192.0.2.1/32 TG_NON_INTERACTIVE=true TG_LOG_LEVEL=error
-unset RAREBIT_DESTROY_UNIT RAREBIT_SERVER_IP
+unset RAREBIT_DESTROY_UNIT
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 init=(init -backend=false -input=false -lockfile=readonly -no-color)

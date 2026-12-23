@@ -59,7 +59,7 @@
 - `make kind-up` / `make kind-smoke` / `make kind-down`: local Kubernetes (kind, `deploy/kind/kind.sh`, ADRs 0051, 0052): a local registry with the images built from your checkout, Argo CD, then everything else from your branch as pushed to GitHub (push first); `kind-smoke` = bots play a full game through it. It changes Docker on this machine only, never AWS. Run it whenever `deploy/argocd/`, `deploy/kind/`, `deploy/envs/kind/`, `deploy/platform/` or `platform/policies/` changes. Runbook `docs/runbooks/kind.md`.
 - `plat doctor`: verify tools, versions, AWS identity and kube context.
 - `plat env up` / `plat env down`: create or destroy the AWS platform. **A human runs it or approves the exact command** (rule 2). It runs `bash platform/env.sh up` / `down` (ADR 0049), which you can also run yourself; `plat status` (or `bash platform/env.sh status`) shows what exists (read-only), and `plat doctor` checks this machine; runbook `docs/runbooks/eks.md`. `up` applies `network`, `eks` and `gitops`, which installs Argo CD and stops; Argo CD deploys the rest from git (ADR 0070). A nightly workflow (`teardown.yml`) runs `down --yes`, while `AWS_ENABLED` is `true` and unless the repo variable `KEEP_ALIVE_UNTIL` is later (ADR 0075); prod starts it itself at 21:17 UTC from a CronJob, since GitHub's schedule often skips a night (ADR 0118).
-- `bash platform/aws-empty.sh list` / `empty` / `domain`: what can bill in the AWS account (read-only), and destroying it, for good. **Only a human runs `empty` and `domain`,** at a terminal (rule 2, ADR 0186, runbook `docs/runbooks/aws-on-demand.md`).
+- `bash platform/aws-empty.sh list` / `empty`: what can bill in the AWS account (read-only), and destroying it, for good. **Only a human runs `empty`,** at a terminal (rule 2, ADR 0186, runbook `docs/runbooks/aws-on-demand.md`).
 - PR labels: `preview` is the PR's preview environment (`pr-<n>.preview.localhost:8090` on kind, ADRs 0080–0082). CI adds it after pushing the PR's images the first time, for a PR that changes what a preview runs; remove it to end the preview. Runbook `docs/runbooks/previews.md`. `arena:full` will add the full persona tournament.
 
 ## Rules for every contributor (humans and agents)
@@ -67,7 +67,7 @@
 2. **Infra-changing commands need a human's decision.** Never run these on your own:
    - `terraform` or `terragrunt` `apply`/`destroy`/`import`/`state`/`force-unlock`/`refresh`/`taint`/`untaint`, and `init -migrate-state`
    - `plat env up` / `plat env down`, and `bash platform/env.sh up` / `down`
-   - `bash platform/aws-empty.sh empty` / `domain`, and anything with `RAREBIT_DESTROY_UNIT` set (it lifts the destroy guards, ADR 0186)
+   - `bash platform/aws-empty.sh empty`, and anything with `RAREBIT_DESTROY_UNIT` set (it lifts the destroy guards, ADR 0186)
    - `gh workflow run teardown.yml` (it takes prod down from CI, ADR 0075)
    - `kubectl apply`/`delete` outside your own preview namespace
    - `helm install`/`upgrade`/`uninstall`/`rollback`

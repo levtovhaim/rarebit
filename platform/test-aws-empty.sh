@@ -3,9 +3,10 @@
 # stubs: nothing here reaches AWS, a resolver or a real state. The terragrunt stub changes the made-up states the way
 # Terraform would, so an interrupted run can be run again.
 #
-#   - empty destroys its four units, in order, each command naming its unit, after one typed confirmation; it stops
-#     before the first of them on a wrong account, a prod that's up, a lock, or a state it couldn't read.
-#   - domain destroys the zone only when nobody asks it any more and everybody gets the server's address.
+#   - empty destroys its units, in order, each command naming its unit, after one typed confirmation; it stops before
+#     the first of them on a wrong account, a prod that's up, a lock, or a state it couldn't read.
+#   - the domain's hosted zone goes last, and stays while the registry or a public resolver still names AWS, or
+#     doesn't say; a later run takes it.
 #   - list only reads, and never calls something it couldn't check "nothing".
 #
 # At the end, controls: the script with one guard taken out, which must then do the harm the guard is there for. The
@@ -27,9 +28,9 @@ bad() {
 
 account=000000000000
 other_account=111111111111
-server=9.9.9.9
 domain="$(sed -n 's/^  domain *= *"\([^"]*\)".*$/\1/p' "$root/infra/live/_global/shared.hcl")"
-units="_global/standby-page _global/ecr _global/backups _global/audit"
+units="_global/standby-page _global/ecr _global/backups _global/audit" # before the zone
+every="$units _global/dns"
 
 # ---- Made-up states ----------------------------------------------------------------------------------
 
@@ -43,13 +44,13 @@ put_state() { # put_state <unit> <resource...>
   shift
   printf '%s\n' "$@" | jq -sc '{version: 4, resources: .}' >"$tmp/state/$unit/terraform.tfstate"
 }
-fresh() { # the account as it is before empty: prod down, the domain moved, everything else there
+fresh() { # the account as it is before empty: prod down, everything else there
   rm -rf "$tmp/state"
-  put_state _global/standby-page "$(resource aws_s3_bucket page '{"force_destroy":true}')" "$(resource aws_cloudfront_distribution page)"
+  put_state _global/standby-page "$(resource aws_s3_bucket page '{"force_destroy":true}')" "$(resource aws_cloudfront_distribution page)" "$(resource aws_route53_record standby)"
   put_state _global/ecr "$(resource aws_ecr_repository this '{"force_delete":false}' '"rarebit/game"')" "$(resource aws_ecr_lifecycle_policy this '{}' '"rarebit/game"')"
   put_state _global/backups "$(resource aws_s3_bucket backups '{"force_destroy":false}')" "$(resource aws_s3_bucket_policy backups)"
   put_state _global/audit "$(resource aws_cloudtrail this)" "$(resource aws_s3_bucket logs '{}')"
-  put_state _global/dns "$(resource aws_route53_zone this '{"force_destroy":false}' 0)" "$(resource aws_route53_record server '{}' 0)"
+  put_state _global/dns "$(resource aws_route53_zone this "{\"force_destroy\":false,\"name\":\"$domain\"}" 0)" "$(resource aws_route53_record caa '{}' 0)"
   local unit
   for unit in gitops eks network; do
     mkdir -p "$tmp/state/prod/$unit"
@@ -59,7 +60,7 @@ fresh() { # the account as it is before empty: prod down, the domain moved, ever
   put_state _global/github-oidc "$(resource aws_iam_role this '{}' '"pr"')"
   put_state _global/bootstrap "$(resource aws_s3_bucket state '{"force_destroy":false}')"
 }
-emptied() { # the account after empty
+emptied() { # the account after an empty that left the zone
   fresh
   local unit
   for unit in $units; do echo '{"version":4,"resources":[]}' >"$tmp/state/$unit/terraform.tfstate"; done
@@ -72,15 +73,12 @@ remember() { before="$(cat "$tmp"/state/*/*/terraform.tfstate | sha256sum)"; }
 
 # ---- The stubs ---------------------------------------------------------------------------------------
 
-# What the registry and the resolvers say, for domain: each case changes what it's about
+# What the registry and the resolvers say once the domain has moved: each case changes what it's about. "fails": no answer
 elsewhere() {
-  RDAP="$(jq -nc --arg at "$(date -u -d '-60 hours' +%Y-%m-%dT%H:%M:%S.000Z)" '{nameservers: [{ldhName: "NS1ABC.NAME.COM"}, {ldhName: "ns2abc.name.com"}],
-    events: [{eventAction: "registration", eventDate: "2026-12-08T10:00:00Z"}, {eventAction: "last changed", eventDate: $at}]}')"
+  RDAP='{"nameservers":[{"ldhName":"NS1ABC.NAME.COM"},{"ldhName":"ns2abc.name.com"}]}'
   NS_GOOGLE='{"Status":0,"Answer":[{"type":2,"data":"ns1abc.name.com."},{"type":2,"data":"ns2abc.name.com."}]}'
   NS_CLOUDFLARE="$NS_GOOGLE"
-  A_GOOGLE='{"Status":0,"Answer":[{"type":1,"data":"9.9.9.9"}]}'
-  A_CLOUDFLARE="$A_GOOGLE"
-  export RDAP NS_GOOGLE NS_CLOUDFLARE A_GOOGLE A_CLOUDFLARE
+  export RDAP NS_GOOGLE NS_CLOUDFLARE
 }
 elsewhere
 
@@ -99,7 +97,7 @@ run() {
     unset CI CLAUDECODE
     [ -z "${IN_AGENT:-}" ] || export CLAUDECODE=1
     [ -z "${IN_CI:-}" ] || export CI=true
-    export RAREBIT_AWS_ACCOUNT_ID="${CONFIGURED-$t_account}" RAREBIT_SERVER_IP="${SERVER-$server}"
+    export RAREBIT_AWS_ACCOUNT_ID="${CONFIGURED-$t_account}"
     cd "$t_root" || exit 9
     # shellcheck disable=SC1090,SC1091
     source "${LIB:-$top/lib.sh}"
@@ -193,13 +191,13 @@ run() {
       local url="${*: -1}"
       echo "curl $url" >>"$tmp/log"
       case "$url" in
-        "https://pubapi.registry.google/rdap/domain/$t_domain") printf '%s' "$RDAP" ;;
-        "https://dns.google/resolve?name=$t_domain&type=NS") printf '%s' "$NS_GOOGLE" ;;
-        "https://dns.google/resolve?name=$t_domain&type=A") printf '%s' "$A_GOOGLE" ;;
-        "https://cloudflare-dns.com/dns-query?name=$t_domain&type=NS") printf '%s' "$NS_CLOUDFLARE" ;;
-        "https://cloudflare-dns.com/dns-query?name=$t_domain&type=A") printf '%s' "$A_CLOUDFLARE" ;;
+        "https://pubapi.registry.google/rdap/domain/$t_domain") url=$RDAP ;;
+        "https://dns.google/resolve?name=$t_domain&type=NS") url=$NS_GOOGLE ;;
+        "https://cloudflare-dns.com/dns-query?name=$t_domain&type=NS") url=$NS_CLOUDFLARE ;;
         *) return 22 ;;
       esac
+      [ "$url" != fails ] || return 22
+      printf '%s' "$url"
     }
     (
       set -e
@@ -221,7 +219,7 @@ changes() { grep '^terragrunt' <<<"$out"; }
 empty_cases() {
   fresh
   remember
-  for cmd in list empty domain; do
+  for cmd in list empty; do
     out="$(ACCOUNT=$other_account run "$cmd" "empty rarebit")"
     if has 'logged in to another AWS account' && is status=2 && untouched && lacks '^(terragrunt|aws (s3|ec2))'; then ok; else bad "$cmd in another account: $out"; fi
     out="$(ACCOUNT=none run "$cmd" "empty rarebit")"
@@ -247,10 +245,12 @@ terragrunt in _global/ecr, naming _global/ecr: destroy -auto-approve
 terragrunt in _global/backups, naming _global/backups: apply -auto-approve -target=aws_s3_bucket.backups
 terragrunt in _global/backups, naming _global/backups: destroy -auto-approve
 terragrunt in _global/audit, naming _global/audit: apply -auto-approve -target=aws_s3_bucket.logs
-terragrunt in _global/audit, naming _global/audit: destroy -auto-approve"
-  if is status=0 && [ "$(changes)" = "$want" ]; then ok; else bad "empty: the four units, in order, each named, and only those: $out"; fi
-  if has "can't be undone" && has 'old test sessions' && has 'aws_s3_bucket\.backups' && has '^VERDICT: '; then ok; else bad "empty: it says what goes, then lists what's left: $out"; fi
-  if [ "$(left_in _global/dns)" = 2 ] && [ "$(left_in _global/github-oidc)" = 1 ] && [ "$(left_in _global/bootstrap)" = 1 ]; then ok; else bad "empty: another unit was touched"; fi
+terragrunt in _global/audit, naming _global/audit: destroy -auto-approve
+terragrunt in _global/dns, naming _global/dns: apply -auto-approve -target=aws_route53_zone.this[0]
+terragrunt in _global/dns, naming _global/dns: destroy -auto-approve"
+  if is status=0 && [ "$(changes)" = "$want" ]; then ok; else bad "empty: the five units, in order, each named, and only those: $out"; fi
+  if has "can't be undone" && has 'old test sessions' && has 'aws_s3_bucket\.backups' && has "the domain's hosted zone, with every record" && has '^VERDICT: ' && lacks 'NOT '; then ok; else bad "empty: it says what goes, then lists what's left: $out"; fi
+  if [ "$(left_in _global/dns)" = 0 ] && [ "$(left_in _global/github-oidc)" = 1 ] && [ "$(left_in _global/bootstrap)" = 1 ]; then ok; else bad "empty: another unit was touched"; fi
   if lacks "$account.*(found|kept)" && ! grep -v '^aws ' <<<"$out" | grep -q "$account"; then ok; else bad "empty prints the account's ID: $out"; fi
   # Again, once all is gone: nothing to confirm, nothing to destroy
   out="$(TERMINAL=0 run empty "")"
@@ -278,7 +278,7 @@ terragrunt in _global/audit, naming _global/audit: destroy -auto-approve"
   # A state that can't be read, or isn't one, isn't "nothing there"; nor is a state bucket that's gone
   fresh
   remember
-  for unit in prod/eks $units; do
+  for unit in prod/eks $every; do
     out="$(READ_FAILS="$unit" run empty "empty rarebit")"
     if has "couldn't read the state of $unit" && is status=2 && lacks '^terragrunt' && untouched; then ok; else bad "empty, $unit's state unreadable: $out"; fi
   done
@@ -290,7 +290,7 @@ terragrunt in _global/audit, naming _global/audit: destroy -auto-approve"
 
   # A lock on any unit, prod's too (an up that has saved no state yet), stops it before the first destroy, with the
   # command that releases it and not who holds it
-  for unit in prod/gitops prod/eks prod/network $units; do
+  for unit in prod/gitops prod/eks prod/network $every; do
     fresh
     remember
     echo '{"ID":"d0e3bc69-bc98-c61d-0e97-926da89757f3","Who":"someone@somehost"}' >"$tmp/state/$unit/terraform.tfstate.tflock"
@@ -300,16 +300,16 @@ terragrunt in _global/audit, naming _global/audit: destroy -auto-approve"
   done
 
   # Cut off in each unit's destroy, then run again: it goes on from there, and never makes a resource again.
-  for unit in $units; do
+  for unit in $every; do
     fresh
     out="$(DESTROY_FAILS="$unit" run empty "empty rarebit")"
-    if has "$unit: its destroy stopped part way" && is status=2 && [ "$(left_in "$unit")" = 1 ]; then ok; else bad "empty, cut off in $unit: $out"; fi
+    if has "$unit: its destroy stopped part way" && is status=2 && [ "$(left_in "$unit")" -gt 0 ]; then ok; else bad "empty, cut off in $unit: $out"; fi
     out="$(run empty "empty rarebit")"
     still=0
-    for u in $units; do still=$((still + $(left_in "$u"))); done
+    for u in $every; do still=$((still + $(left_in "$u"))); done
     if is status=0 && [ "$still" = 0 ]; then ok; else bad "empty, run again after $unit stopped: $still left: $out"; fi
     # Whatever was finished before isn't touched again
-    done_before="${units%%"$unit"*}"
+    done_before="${every%%"$unit"*}"
     for u in $done_before; do
       if grep -qF "terragrunt in $u," <<<"$out"; then bad "empty, run again: $u was already gone"; else ok; fi
     done
@@ -323,89 +323,71 @@ terragrunt in _global/audit, naming _global/audit: destroy -auto-approve"
   fresh
   out="$(DESTROY_NOTHING=_global/ecr run empty "empty rarebit")"
   if has "_global/ecr: Terragrunt says it's done, but its state still has" && is status=2 && [ "$(left_in _global/backups)" = 2 ]; then ok; else bad "empty, a destroy that did nothing: $out"; fi
-  # The domain still falls back to the page: said before the confirmation
-  fresh
-  put_state _global/standby-page "$(resource aws_route53_record standby)"
-  out="$(run empty no)"
-  if has 'move the domain first'; then ok; else bad "empty, the page still answers: $out"; fi
-  fresh
-  out="$(run empty no)"
-  if lacks 'move the domain first'; then ok; else bad "empty, the page answers no more: $out"; fi
-
-  # The units it destroys, and the domain's, are the ones root.hcl lets through, and no other
+  # The units it destroys are the ones root.hcl lets through, and no other
   allowed="$(sed -n 's/^  destroyable *= *\[\(.*\)\]$/\1/p' "$root/infra/live/root.hcl" | tr -d '", ' | sed 's|_global/| _global/|g')"
-  if [ "$allowed" = " $units _global/dns" ]; then ok; else bad "root.hcl's destroyable ('$allowed') isn't what aws-empty.sh destroys"; fi
+  if [ "$allowed" = " $every" ]; then ok; else bad "root.hcl's destroyable ('$allowed') isn't what aws-empty.sh destroys"; fi
   if grep -qE '^    key += "\$\{path_relative_to_include\(\)\}/terraform\.tfstate"$' "$root/infra/live/root.hcl" &&
     grep -qE '^  state_bucket += "rarebit-tfstate-\$\{local\.account_id\}-\$\{local\.region\}"$' "$root/infra/live/root.hcl"; then ok; else bad "root.hcl keeps the states somewhere else than aws-empty.sh reads"; fi
-
 }
 
-# ---- domain ------------------------------------------------------------------------------------------
+# ---- empty: the domain's hosted zone -------------------------------------------------------------------
 
-domain_cases() {
-  emptied
-  out="$(run domain "$domain")"
-  if is status=0 && [ "$(changes)" = "terragrunt in _global/dns, naming _global/dns: apply -auto-approve -target=aws_route53_zone.this[0]
-terragrunt in _global/dns, naming _global/dns: destroy -auto-approve" ] && [ "$(left_in _global/dns)" = 0 ] && has '^VERDICT: '; then
-    ok
-  else bad "domain: the zone goes once nobody asks it: $out"; fi
-  if ! grep -v '^aws ' <<<"$out" | grep -qF "$server"; then ok; else bad "domain prints the server's address: $out"; fi
-  out="$(run domain "")"
-  if is status=0 && has 'nothing left of it either' && lacks '^terragrunt'; then ok; else bad "domain, a second time: $out"; fi
-
-  # refused <name> <pattern> [VAR=value...]: domain stops with the message, and the zone stays
-  refused() {
-    local name=$1 pattern=$2
-    shift 2
+# stays <name> <pattern> [VAR=value...]: with only the zone left, empty changes nothing, asks nothing, says why, and exits 3
+stays() {
+  local name=$1 pattern=$2
+  shift 2
+  out="$(
+    for setting in "$@"; do export "${setting?}"; done
+    TERMINAL=0 run empty ""
+  )"
+  if has "$pattern" && has "^NOT FINISHED: the hosted zone of" && is status=3 && lacks '^terragrunt' && untouched; then ok; else bad "the zone, $name: $out"; fi
+}
+zone_cases() {
+  registry_at_aws='{"nameservers":[{"ldhName":"NS-576.AWSDNS-08.NET"}]}'
+  resolver_at_aws='{"Status":0,"Answer":[{"type":2,"data":"ns1abc.name.com."},{"type":2,"data":"NS-576.AWSDNS-08.net."}]}'
+  # The other four go, the zone stays and is announced as staying before the confirmation; then the rerun takes the zone alone
+  for setting in "RDAP=$registry_at_aws" "NS_CLOUDFLARE=$resolver_at_aws"; do
+    fresh
     out="$(
-      elsewhere
-      for setting in "$@"; do export "${setting?}"; done
-      run domain "$domain"
+      export "${setting?}"
+      run empty "empty rarebit"
     )"
-    if has "$pattern" && is status=2 && lacks '^terragrunt' && untouched; then ok; else bad "domain, $name: $out"; fi
-  }
+    still=0
+    for u in $units; do still=$((still + $(left_in "$u"))); done
+    if is status=3 && [ "$still" = 0 ] && [ "$(left_in _global/dns)" = 2 ] && lacks '^terragrunt in _global/dns' &&
+      has "^NOT the hosted zone: somebody may still be sent to it for $domain" && has '^NOT FINISHED' && has '^VERDICT' && lacks 'with every record in it'; then ok; else bad "the four units without the zone ($setting): $out"; fi
+    out="$(run empty "empty rarebit")"
+    if is status=0 && [ "$(left_in _global/dns)" = 0 ] && ! grep -v '^terragrunt in _global/dns, ' <<<"$(changes)" | grep -q .; then ok; else bad "the rerun takes the zone, and only it: $out"; fi
+  done
+
   emptied
   remember
-  aws_ns='{"Status":0,"Answer":[{"type":2,"data":"NS-576.AWSDNS-08.net."},{"type":2,"data":"ns1abc.name.com."}]}'
-  refused "still delegated to AWS" 'still delegated to AWS' RDAP="$(jq -c '.nameservers = [{ldhName: "NS-576.AWSDNS-08.NET"}]' <<<"$RDAP")"
-  refused "half of the delegation at AWS" 'still delegated to AWS' RDAP="$(jq -c '.nameservers += [{ldhName: "ns-1413.awsdns-48.org"}]' <<<"$RDAP")"
-  refused "no name servers at the registry" 'names no name servers' RDAP="$(jq -c '.nameservers = []' <<<"$RDAP")"
-  refused "a registry that doesn't say when" "doesn't say when" RDAP="$(jq -c '.events |= map(select(.eventAction != "last changed"))' <<<"$RDAP")"
-  refused "an answer that isn't the registry's" 'names no name servers' RDAP='<html>'
-  for hours in 1 47 50; do
-    refused "changed $hours hours ago" "changed at the registry $hours hours ago" RDAP="$(jq -c --arg at "$(date -u -d "-$hours hours" +%Y-%m-%dT%H:%M:%SZ)" '.events[1].eventDate = $at' <<<"$RDAP")"
+  stays "the registry names AWS" 'the registry still sends people to AWS' "RDAP=$registry_at_aws"
+  stays "half of the delegation is AWS's" 'the registry still sends people to AWS' 'RDAP={"nameservers":[{"ldhName":"ns1abc.name.com"},{"ldhName":"ns-1413.awsdns-48.org"}]}'
+  for answer in fails '{"nameservers":[]}' '{}' '<html>' ''; do
+    stays "the registry says '$answer'" "the registry doesn't say who answers" "RDAP=$answer"
   done
   for resolver in GOOGLE CLOUDFLARE; do
-    refused "$resolver still asks AWS" 'still asks AWS' "NS_$resolver=$aws_ns"
-    refused "$resolver knows no name servers" 'has no name servers' "NS_$resolver={\"Status\":0}"
-    refused "$resolver fails" 'has no name servers' "NS_$resolver={\"Status\":2}"
-    refused "$resolver knows no address" 'has no address' "A_$resolver={\"Status\":3}"
-    refused "$resolver gives another address" "something else than the server's address" "A_$resolver={\"Status\":0,\"Answer\":[{\"type\":1,\"data\":\"8.8.8.8\"}]}"
-    refused "$resolver gives a second address" "something else than the server's address" "A_$resolver={\"Status\":0,\"Answer\":[{\"type\":1,\"data\":\"9.9.9.9\"},{\"type\":1,\"data\":\"8.8.8.8\"}]}"
-    refused "$resolver gives an address that starts like it" "something else than the server's address" "A_$resolver={\"Status\":0,\"Answer\":[{\"type\":1,\"data\":\"9.9.9.99\"}]}"
+    if [ "$resolver" = GOOGLE ]; then url=https://dns.google/resolve; else url=https://cloudflare-dns.com/dns-query; fi
+    stays "$resolver remembers AWS" "$url still sends people to AWS" "NS_$resolver=$resolver_at_aws"
+    for answer in fails '{"Status":2}' '{"Status":0}' '{"Status":0,"Answer":[{"type":6,"data":"ns1abc.name.com."}]}' '<html>'; do
+      stays "$resolver says '$answer'" "$url doesn't say who answers" "NS_$resolver=$answer"
+    done
   done
-  for address in "" 10.0.0.5 192.0.2.10 9.9.9 "9.9.9.9 " "$domain"; do
-    refused "RAREBIT_SERVER_IP '$address'" "isn't a public IPv4 address" "SERVER=$address"
-  done
-  refused "the zone's state unreadable" "couldn't read the state of _global/dns" READ_FAILS=_global/dns
-  refused "no state bucket" "couldn't read the state bucket" HEAD_FAILS=1
-  refused "not at a terminal" 'a person at a terminal' TERMINAL=0
-  for typed in "" yes "${domain%.*}"; do
-    out="$(run domain "$typed")"
-    if has 'stopped; nothing changed' && is status=2 && lacks '^terragrunt' && untouched; then ok; else bad "domain, '$typed' typed: $out"; fi
-  done
-  # The other units first: the zone goes last
-  for unit in $units; do
-    emptied
-    put_state "$unit" "$(resource aws_s3_bucket x)"
+  # The zone in the state is the one it asks about, whatever shared.hcl says; a name it can't ask about stays
+  put_state _global/dns "$(resource aws_route53_zone this '{"name":"other.example"}' 0)"
+  remember
+  stays "another zone in the state" "the registry doesn't say who answers for other.example"
+  for attributes in '{}' '{"name":"a b"}' '{"name":"x/../y.app"}'; do
+    put_state _global/dns "$(resource aws_route53_zone this "$attributes" 0)"
     remember
-    refused "$unit still there" "$unit is still there"
+    stays "a zone with the attributes $attributes" "isn't a domain's"
   done
-  # The addresses it takes for public are the ones the Terraform module takes
-  tf_patterns="$(sed -n '/^variable "server_ip"/,/^}/s/.*regex("\(.*\)", var.server_ip).*/\1/p' "$root/infra/modules/dns/variables.tf" | sed 's/\\\\/\\/g')"
-  sh_patterns="$(sed -n '/^is_public_ipv4() {/,/^}/s/.*=~ \(\^[^ ]*\).*/\1/p' "$here/aws-empty.sh")"
-  if [ "$(wc -l <<<"$tf_patterns")" = 2 ] && [ "$tf_patterns" = "$sh_patterns" ]; then ok; else bad "is_public_ipv4 and infra/modules/dns differ:"$'\n'"$tf_patterns"$'\n'"$sh_patterns"; fi
-
+  # The zone went, and its certificate is left: nobody to ask, so it goes
+  emptied
+  put_state _global/dns "$(resource aws_acm_certificate this '{}' 0)"
+  out="$(RDAP=fails run empty "empty rarebit")"
+  if is status=0 && [ "$(left_in _global/dns)" = 0 ] && lacks '^curl'; then ok; else bad "the zone's unit without a zone: $out"; fi
 }
 
 # ---- list --------------------------------------------------------------------------------------------
@@ -509,7 +491,6 @@ FOUND
 control() {
   local name=$1 expression=$2 harm=$3 command=$4 typed="empty rarebit"
   shift 4
-  [ "$command" = empty ] || typed="$domain"
   sed -E "$expression" "$top/lib.sh" >"$tmp/broken.sh"
   if cmp -s "$top/lib.sh" "$tmp/broken.sh"; then bad "control '$name': the script is unchanged"; return; fi
   out="$(
@@ -531,18 +512,16 @@ control_cases() {
   fresh
   control "the state not read again" '/left="\$\(addresses "\$state"\)"/{n;/Terragrunt says it/d}' '^  _global/ecr: destroyed' empty DESTROY_NOTHING=_global/ecr
   emptied
-  control "the registry's delegation not checked" 's/^  \[\[ \$servers != \*awsdns\* \]\] \|\|$/  true ||/' '^terragrunt in _global/dns.*destroy' domain "RDAP=$(jq -c '.nameservers = [{ldhName: "NS-576.AWSDNS-08.NET"}]' <<<"$RDAP")"
+  control "name servers at AWS let through" 's/^      \*awsdns\*\)$/      *nobody*)/' '^terragrunt in _global/dns.*destroy' empty 'RDAP={"nameservers":[{"ldhName":"NS-576.AWSDNS-08.NET"}]}'
   emptied
-  control "no wait after the change" 's/^forget_seconds=.*/forget_seconds=0/' '^terragrunt in _global/dns.*destroy' domain "RDAP=$(jq -c --arg at "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" '.events[1].eventDate = $at' <<<"$RDAP")"
-  emptied
-  control "the address not compared" 's/^    \[ "\$answer" = "\$RAREBIT_SERVER_IP" \] \|\|$/    true ||/' '^terragrunt in _global/dns.*destroy' domain 'A_GOOGLE={"Status":0,"Answer":[{"type":1,"data":"8.8.8.8"}]}'
+  control "no answer taken for a yes" 's/^      ""\)$/      nobody)/' '^terragrunt in _global/dns.*destroy' empty NS_CLOUDFLARE=fails
   emptied
   answers ec2-describe-volumes-eu-west-1 "error occurred (AccessDenied)"
   control "an empty answer taken for an unreadable one" "/^  \[ -n \"\\\$out\" \] \|\| out='\{\}'\$/d" '^VERDICT: unknown' list
   control "a failed check left out" 's/^      record unknown "\$where" "\$what" "\$\(tail.*$/      true/' '^VERDICT: nothing can bill' list
 }
 
-for section in empty_cases domain_cases list_cases control_cases; do
+for section in empty_cases zone_cases list_cases control_cases; do
   (
     tmp="$top/$section"
     pass=0
@@ -555,10 +534,10 @@ done
 wait
 pass=0
 fail=0
-for section in empty_cases domain_cases list_cases control_cases; do
+for section in empty_cases zone_cases list_cases control_cases; do
   # A section that ended early counts as a failure, not as nothing to say
   read -r passed failed <"$top/$section.count" 2>/dev/null || { bad "$section didn't finish" && continue; }
   pass=$((pass + passed)) fail=$((fail + failed))
 done
-echo "platform/aws-empty.sh who may run it, empty, domain, list and what each guard prevents: $pass passed, $fail failed"
+echo "platform/aws-empty.sh who may run it, empty, the zone, list and what each guard prevents: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -4,9 +4,6 @@
 #
 # Applied once, after the domain is set in shared.hcl; then the domain's name servers are set at the
 # registrar (docs/runbooks/eks.md → The domain). With no domain it creates nothing.
-#
-# RAREBIT_SERVER_IP, from .mise.local.toml, is the address of a server outside AWS that answers for the domain
-# (ADR 0186): never in the repository, and sensitive, so no plan shows it. Unset: no such record.
 
 include "root" {
   path   = find_in_parent_folders("root.hcl")
@@ -18,8 +15,7 @@ terraform {
 }
 
 inputs = {
-  domain    = read_terragrunt_config(find_in_parent_folders("shared.hcl")).locals.domain
-  server_ip = get_env("RAREBIT_SERVER_IP", "")
+  domain = read_terragrunt_config(find_in_parent_folders("shared.hcl")).locals.domain
 }
 
 # Only while a deliberate destroy names this unit (root.hcl's destroying, ADR 0186). force_destroy: a record Terraform

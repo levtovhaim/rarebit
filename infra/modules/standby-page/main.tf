@@ -290,11 +290,8 @@ resource "aws_cloudfront_distribution" "page" {
 # ---- The domain: the SECONDARY half of the failover pair ---------------------------------------------
 
 # The PRIMARY half is platform/env.sh's: up writes it (set "prod", the load balancer, EvaluateTargetHealth)
-# and down deletes it. Route 53 answers with this record whenever the PRIMARY is missing or unhealthy. With a server
-# outside AWS answering for the domain (ADR 0186), there's no pair, and no such record.
+# and down deletes it. Route 53 answers with this record whenever the PRIMARY is missing or unhealthy.
 resource "aws_route53_record" "standby" {
-  count = var.answers_domain ? 1 : 0
-
   zone_id        = var.zone_id
   name           = var.domain
   type           = "A"

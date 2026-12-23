@@ -23,21 +23,19 @@
 
 **Prod's domain is a setting of its own,** `prod_domain` in `infra/live/_global/shared.hcl`, empty by default. `prod/gitops`, the teardown role and `env.sh` read it. Empty, prod answers on its load balancer's own address over HTTP, and `env.sh` neither reads nor changes a DNS record. With a domain, it only touches records it wrote itself (aliases to the project's own load balancer), and `up` stops if it finds any other.
 
-**`_global/dns` can point the domain at a server outside AWS,** for the days of the move, so the old zone and the registrar's new one give the same answer. The address comes from the environment (`RAREBIT_SERVER_IP`) into a sensitive variable that accepts only a public IPv4 address, and never enters git.
-- It's a **simple** A record. The standby page's failover record leaves first, because Route 53 doesn't allow both kinds under one name. So the change is two applies: the page's unit, then the zone's.
-- The CAA record also allows Let's Encrypt.
+**The domain moves at the registrar alone:** the server's A record goes in there, then the domain switches to the registrar's own name servers. Nothing is applied in AWS for it, and the server's address never enters this repository or its Terraform state. For up to 48 hours some resolvers still ask the old zone.
 
 **`platform/aws-empty.sh` empties the account,** run by a person:
 - `list` only reads. It looks in every enabled region for what bills, by service and by the project's tag, and ends with a verdict. A check that fails makes the verdict "unknown", never "nothing".
-- `empty` destroys `standby-page`, `ecr`, `backups` and `audit`, after showing what goes and one typed confirmation. It refuses while prod is up or a unit is locked.
-- `domain` destroys the hosted zone, days later: only when the registry and two public resolvers no longer name AWS's name servers, the delegation changed at least 51 hours ago (the zone's name server records live 48 hours, the registry's 3), and both resolvers answer with the server's address and nothing else.
+- `empty` destroys `standby-page`, `ecr`, `backups`, `audit` and `dns`, in that order, after showing what goes and one typed confirmation. It refuses while prod is up or a unit is locked.
+- **The hosted zone goes only when nobody is sent to it:** the registry and two public resolvers must all name other name servers than AWS's. If one still names AWS, or doesn't answer, `empty` leaves the zone, says so, and ends with an exit code of its own. Running it again later takes the zone alone.
 - Every step reads each unit's state from S3, so a run that was cut off goes on from there. After each destroy the state is read again, because Terragrunt ends with success when a guard made it do nothing.
 
 **A deliberate destroy names its unit.** `RAREBIT_DESTROY_UNIT=_global/<unit>`, set for one command, does two things for that unit alone:
 - the `exclude` block in `root.hcl` lets its destroy run;
 - Terragrunt generates `destroy_override.tf` in the unit's working copy, which sets `prevent_destroy = false`, and `force_destroy` or `force_delete` where the unit holds data. For the zone that includes records Terraform doesn't know, which would otherwise keep it from going.
 
-The modules keep every guard. Five units can be named: the four above and `dns`. The state bucket's unit can't, whatever the variable says. `infra/test-deliberate-destroy.sh` (in `make infra`) proves offline that each guard refuses without the variable and that only naming the unit lifts it.
+The modules keep every guard. Those five units can be named. The state bucket's unit can't, whatever the variable says. `infra/test-deliberate-destroy.sh` (in `make infra`) proves offline that each guard refuses without the variable and that only naming the unit lifts it.
 
 **Four units and the state bucket stay,** because they cost nothing: `github-oidc`, `cost-alerts`, `alerting` and `teardown-trigger` (IAM, budgets and standard SSM parameters are free), and the bucket that remembers them (kilobytes, under a cent a month).
 
@@ -49,10 +47,11 @@ The modules keep every guard. Five units can be named: the four above and `dns`.
 | Delete the AWS code with the resources | Coming back would mean writing it again. Kept, `make infra` proves on every change that it still validates |
 | Remove the guards from the modules in a pull request, apply, destroy, put them back | Two reviewed changes for one command, and between them every other run is unguarded too. A forgotten second one leaves the foundation without its guards |
 | Delete by hand in the console, or with `aws` commands | Nothing lists what was missed, and the state goes on describing resources that are gone |
-| A PRIMARY failover record to the server, beside the page's SECONDARY | Route 53 requires a health check on a PRIMARY that isn't an alias, and health checks bill by the month. The page would also hide a broken server |
+| Point the old zone at the server too, so both sides give the same answer during the move | Two more applies in the account being emptied, Let's Encrypt in the zone's CAA record, and the server's address in Terraform, to spare a day or two of the old answer. The game isn't public yet, so nobody needs that |
+| A second command for the zone, days after the first | One more thing to remember, and the zone bills until someone does. One command that finishes what it couldn't before needs no memory |
 | `AWS_ENABLED` on by default | The account closes by itself on a date; the day it does, every infrastructure pull request would turn red |
 | Skip the two jobs with a job-level `if` | `ci-ok` would have to tell a skip that's fine from one that isn't, and the log wouldn't say why |
-| Lower the zone's 48-hour name server TTL before the move | It shortens the wait before `domain`, but adds a change and its own 48-hour wait first |
+| Lower the zone's 48-hour name server TTL before the move | It shortens the wait after the switch, but adds a change and its own 48-hour wait first |
 
 ## Consequences
 
@@ -66,7 +65,8 @@ The modules keep every guard. Five units can be named: the four above and `dns`.
   - **`list` knows only what it's told to look for.** The tag check catches other things this project made, not something untagged made by hand in a service nobody listed. The bill has the last word.
   - **The registrar's DNS has no CAA records and no DNSSEC,** so after the move any certificate authority may issue for the domain. The domain had no DNSSEC before either.
   - **The switch saves noise and money; it isn't access control.** It decides what the workflows do, and a pull request from this repository can change a workflow. What a pull request can reach is still decided by the roles' trust and policies (ADRs 0038, 0042), which stay as they are.
-  - **The server's address is in `_global/dns`'s state** until the zone goes, and the pull request plan role can read that state. The domain's own DNS answer publishes the same address, so the unit isn't private; a commit hook keeps the address out of the files.
+  - **Two resolvers aren't all of them.** Another one may remember AWS for the rest of the 48 hours after the zone is gone, and answers with an error until then.
+  - **The server can't have its certificate before the switch:** the old zone's CAA record allows only Amazon to issue.
   - **The variable that lifts the guards works for anyone with admin credentials.** It's as strong as the module guards were: against accidents, not against an admin.
 - **Coming back** is in the runbook ([aws-on-demand.md](../runbooks/aws-on-demand.md) → Go back to AWS).
 

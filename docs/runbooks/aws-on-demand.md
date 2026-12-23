@@ -11,18 +11,10 @@ The order, and how long each takes:
 
 | Step | Your time | Then wait |
 |---|---|---|
-| [Move the domain](#move-the-domain): two applies, then the registrar | 15 min | up to a day for everyone to follow |
-| [Empty the account](#empty-the-account): `list`, `empty` | 20 min | |
-| [Destroy the zone](#destroy-the-zone): `domain` | 5 min | at least 51 hours after the registrar's switch |
+| [Move the domain](#move-the-domain): two changes at the registrar | 10 min | up to two days for everyone to follow |
+| [Empty the account](#empty-the-account): `list`, `empty` | 20 min | until nobody is sent to AWS any more, then `empty` again if the zone had to stay |
 
 Don't empty the account first: the domain would answer nothing until it's moved.
-
-**One value for both the move and the last step:** the server's address, in `.mise.local.toml` in the repo root, which git ignores. Keep it there until `domain` has run. It never goes into the repo, a pull request or an issue.
-
-```toml
-# under the [env] that's already there
-RAREBIT_SERVER_IP = "<the server's public IPv4 address>"
-```
 
 ## What it means
 
@@ -32,79 +24,43 @@ RAREBIT_SERVER_IP = "<the server's public IPv4 address>"
 | `teardown.yml` fails with `AWS is off … prod may be up and billing`, and an issue opens | Someone started it, or prod's own CronJob did, which runs only while prod is up: the variable was turned off under a running prod. `bash platform/env.sh down`, or set the variable to `true` and run it again |
 | `env.sh up` stops: `the repository variable AWS_ENABLED isn't true` | The nightly teardown is off too, so a forgotten prod would keep billing. [Go back to AWS](#go-back-to-aws), step 4 |
 | `env.sh up` stops at a record it didn't write | `prod_domain` is set while something else answers for the domain. Empty it, or move the domain back first |
-| An apply in `_global/dns` fails: `RRSet with DNS name … already exists` or `… conflicting` | Another A record of the domain is still in the zone. Step 1 of Move the domain lists them: `standby` goes with step 2, and `prod`, which a teardown couldn't delete, by hand ([eks.md](eks.md#the-standby-page), step 1). Nothing changed |
-| A plan in `_global/dns` wants to destroy `aws_route53_record.server[0]` | The shell has no `RAREBIT_SERVER_IP`. Answer `no`, and set it |
 | A destroy in a `_global` unit prints `Early exit … no_run = true` and ends with success | The guard (ADR 0037): nothing was destroyed. `platform/aws-empty.sh` is the way through |
 | `aws-empty: … is locked` | Another run holds the unit, or one that was cut off left its lock. Make sure none is running, then run the command it prints, and the same `aws-empty.sh` command again |
 | `aws-empty: … its destroy stopped part way` | Read Terraform's error above it, then run the same command again: it goes on from what's left |
 | `list` ends with `VERDICT: unknown` | A check failed, and its line says which. Often an expired login: `aws login --profile rarebit`, and again |
-| `domain` stops: `still delegated to AWS`, `still asks AWS`, or `changed at the registry … hours ago` | Too early. It says when to try again, and nothing changed |
-| `domain` stops: `something else than the server's address` | The A record at the registrar differs from `RAREBIT_SERVER_IP`, or there are two. The registrar's parking page adds one: delete it |
+| `empty` ends with `NOT FINISHED` | Everything else is gone, and the hosted zone had to stay: the registry or a public resolver still sends people to AWS for the domain, or didn't answer. Its lines under "Who answers for the domain" say which. [Empty the account](#empty-the-account), step 5 |
 
 ## Impact on players
 
-- **During the move:** each player gets either the old answer or the new one. After step 3 both are the server's address, so it makes no difference which.
-- **If the server isn't answering yet,** the domain shows a connection error instead of the standby page. `.app` works only over HTTPS, so the server also needs its certificate.
+- **During the move,** for up to two days, a player gets either the old answer (the standby page) or the new one (the server), depending on what their resolver remembers. Once the account is emptied, the old answer is an error.
+- **If the server isn't answering yet,** the domain shows a connection error instead of the standby page. `.app` works only over HTTPS, so the server also needs its certificate, and Let's Encrypt can issue it only after the switch: the old zone's CAA record allows Amazon alone.
 - **Emptying the account** takes nothing from players once the domain has moved.
 
 ## Move the domain
 
-The registrar is Name.com. The domain uses custom name servers there, which point at the zone in Route 53. First the old zone gets the server's address, then the registrar does, then the name servers switch.
+The registrar is Name.com. The domain uses custom name servers there, which point at the zone in Route 53. Nothing changes in AWS: the server's record goes in at the registrar first, then the name servers switch.
 
-1. **Set `RAREBIT_SERVER_IP`** (above), and look before changing anything:
-
-   ```bash
-   cd infra/live/_global/dns
-   terragrunt plan     # Plan: 1 to add, 1 to change, 0 to destroy
-   aws route53 list-resource-record-sets --hosted-zone-id "$(terragrunt output -raw zone_id)" --query "ResourceRecordSets[?Type=='A'].[Name,SetIdentifier]" --output text     # one line, ending in standby
-   cd -
-   ```
-
-   The plan refuses an address that isn't public, here rather than half way through. If the second command prints another line, delete that record first ([What it means](#what-it-means)).
-
-2. **The standby page stops answering for the domain:**
-
-   ```bash
-   cd infra/live/_global/standby-page && terragrunt apply     # Plan: 0 to add, 0 to change, 1 to destroy
-   ```
-
-   The one to destroy is `aws_route53_record.standby`. If the plan shows anything else, answer `no` and stop. From here until step 3 the domain has no address, and a resolver that asks meanwhile remembers that for up to 15 minutes, so go straight on.
-
-3. **The old zone answers with the server's address,** and lets Let's Encrypt issue for the domain:
-
-   ```bash
-   cd ../dns && terragrunt apply     # Plan: 1 to add, 1 to change, 0 to destroy
-   cd ../../../..                    # back to the repo root
-   ```
-
-   Added: `aws_route53_record.server[0]`, whose address shows as `(sensitive value)`. Changed: `aws_route53_record.caa[0]`. Check, a minute later (up to 15 if the resolver asked between the two applies):
-
-   ```bash
-   curl -s 'https://dns.google/resolve?name=<domain>&type=A' | jq -r '.Answer[].data'       # the server's address, alone
-   curl -s 'https://dns.google/resolve?name=<domain>&type=CAA' | jq -r '.Answer[].data'     # amazon.com and letsencrypt.org, within the hour
-   ```
-
-   The server can get its certificate once both answers are right.
-
-4. **The same record at Name.com** ([its guide](https://cs.name.com/hc/en-us/articles/115004893508-Adding-an-A-record)). Log in, then:
+1. **The record** ([Name.com's guide](https://cs.name.com/hc/en-us/articles/115004893508-Adding-an-A-record)). Log in, then:
    - **MY DOMAINS** (top right) → the domain → **Manage DNS Records**;
    - **Type** `A`, **Host** empty, **Answer** the server's address, **TTL** 300 → **Add Record**;
-   - delete any other `A`, `AAAA`, `ANAME` or `CNAME` record there with an empty host. Skip the guide's second record (`*`): the domain has no subdomains.
+   - delete any other `A`, `AAAA`, `ANAME` or `CNAME` record there with an empty host, a parking page's for example. Skip the guide's second record (`*`): the domain has no subdomains, `www` included.
 
    The page may warn that the domain doesn't use Name.com's name servers. That's right until the next step.
 
-5. **Switch to Name.com's name servers** ([its guide](https://cs.name.com/hc/en-us/articles/205188648-Using-name-com-s-default-nameservers)): **MY DOMAINS** → the domain → **Manage Nameservers** (under **Domain Actions**, lower left) → **Default Nameservers** → **Save Changes**.
+2. **The name servers** ([its guide](https://cs.name.com/hc/en-us/articles/205188648-Using-name-com-s-default-nameservers)): **MY DOMAINS** → the domain → **Manage Nameservers** (under **Domain Actions**, lower left) → **Default Nameservers** → **Save Changes**.
 
-6. **Check,** a few minutes later and again the next day:
+3. **Check,** a few minutes later and again the next day:
 
    ```bash
    curl -s https://pubapi.registry.google/rdap/domain/<domain> | jq -r '.nameservers[].ldhName'     # Name.com's, no awsdns
-   curl -s 'https://dns.google/resolve?name=<domain>&type=A' | jq -r '.Answer[].data'               # the server's address
+   curl -s 'https://dns.google/resolve?name=<domain>&type=A' | jq -r '.Answer[].data'               # the server's address, alone
    ```
 
-7. **When convenient,** `cd infra/live/_global/github-oidc && terragrunt apply`: the teardown role loses its right to delete the domain's A record, which it no longer needs.
+   The first is the registry, which changes first. A resolver may remember the old name servers for 48 hours. Two forget at once when asked to, for the domain's `NS` and `A` records: [Google](https://dns.google/cache) and [Cloudflare](https://one.one.one.one/purge-cache/).
 
-**To undo** steps 4 and 5 while the zone exists: **Manage Nameservers** → **Delete All** → add the zone's four (`terragrunt output -json name_servers` in `_global/dns`) → **Save Changes**. To undo steps 2 and 3, remove `RAREBIT_SERVER_IP` and apply `_global/dns`, then `_global/standby-page`: the reverse order.
+4. **The server's certificate,** once the first check is clean. Before that a request fails, and failed ones count against Let's Encrypt's limit.
+
+**To undo** while the zone exists: **Manage Nameservers** → **Delete All** → add the zone's four (`terragrunt output -json name_servers` in `_global/dns`) → **Save Changes**.
 
 **What changes for good:** Name.com supports neither [CAA records](https://cs.name.com/hc/en-us/articles/115013650207) nor DNSSEC on its own name servers, so any certificate authority may issue for the domain (ADR 0186).
 
@@ -128,23 +84,13 @@ The registrar is Name.com. The domain uses custom name servers there, which poin
    bash platform/aws-empty.sh empty
    ```
 
-   It lists every resource that goes, says it can't be undone, and waits for you to type `empty rarebit`. Anything else stops it with nothing changed. Then it destroys the standby page (most of the time goes to CloudFront; Terraform's output names the account's ID, so don't share this screen), the image repositories, the backups and the audit trail, and runs `list` again. What's left on the list should be the hosted zone alone.
+   First it asks the registry and two public resolvers who answers for the domain, and says what each one said. Then it lists every resource that goes, says it can't be undone, and waits for you to type `empty rarebit`. Anything else stops it with nothing changed. Then it destroys the standby page (most of the time goes to CloudFront; Terraform's output names the account's ID, so don't share this screen), the image repositories, the backups, the audit trail and the hosted zone, and runs `list` again: `VERDICT: nothing can bill but the state bucket`.
 
    **If it stops, or the terminal closes,** run the same command again.
 
+5. **If it ends with `NOT FINISHED`,** the hosted zone stayed, because somebody may still be sent to it, and the rest is gone. Run the same command again later: it takes the zone alone. If only a resolver still names AWS, ask it to forget the domain's `NS` records (Move the domain, step 3) instead of waiting out the 48 hours. The zone bills $0.50 on the first of each month, so finish before then.
+
 `github-oidc`, `cost-alerts`, `alerting`, `teardown-trigger` and the state bucket stay. They cost nothing, and coming back needs them.
-
-## Destroy the zone
-
-At least 51 hours after the name servers switched. The zone bills $0.50 on the first of each month, so before then if you can.
-
-```bash
-bash platform/aws-empty.sh domain
-```
-
-It checks that the other units are gone, that the registry and two public resolvers no longer name AWS, and that both answer with `RAREBIT_SERVER_IP`. Then it shows the zone's resources and waits for you to type the domain's name. The list at the end says `VERDICT: nothing can bill but the state bucket`.
-
-Remove `RAREBIT_SERVER_IP` from `.mise.local.toml` afterwards.
 
 ## Go back to AWS
 
@@ -180,7 +126,7 @@ An EKS session costs about $0.37 to $0.56 an hour (`docs/cost.md`), and the brin
 
 6. **Afterwards:** `plat env down`. Leave `AWS_ENABLED` at `true` while sessions go on. When they end, and only with prod down, empty the account again and `gh variable delete AWS_ENABLED`.
 
-**If prod on AWS should answer for the domain again:** remove `RAREBIT_SERVER_IP`, apply `_global/dns`, set the zone's four name servers at the registrar ([eks.md](eks.md#the-domain), steps 2 to 4), apply `_global/standby-page`, and set `prod_domain` in `infra/live/_global/shared.hcl` in a pull request. After it merges, apply `_global/github-oidc`, so the teardown role may delete prod's own record. The server then stops being reachable by the domain.
+**If prod on AWS should answer for the domain again:** apply `_global/dns`, set the zone's four name servers at the registrar ([eks.md](eks.md#the-domain), steps 2 to 4), apply `_global/standby-page`, and set `prod_domain` in `infra/live/_global/shared.hcl` in a pull request. After it merges, apply `_global/github-oidc`, so the teardown role may delete prod's own record. The server then stops being reachable by the domain.
 
 ## Verify
 

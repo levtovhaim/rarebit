@@ -371,9 +371,9 @@ Right after an `up`, a browser may keep the page for a minute or so: DNS answers
 
 **HSTS** starts at one day (`max-age=86400`, #45): browsers that visited refuse plain HTTP to the domain for a day. Raise it in `deploy/charts/service/templates/ingress.yaml` once the domain has settled; `includeSubDomains` once the domain's other names are known, and never `preload` without a decision (it can't be taken back quickly).
 
-**Another domain:** set it in `shared.hcl` and apply `_global/dns`. Terraform refuses to replace the zone (`prevent_destroy`): remove the old zone deliberately (`bash platform/aws-empty.sh domain`, once nobody asks it any more), because the registrar points at its name servers.
+**Another domain:** set it in `shared.hcl` and apply `_global/dns`. Terraform refuses to replace the zone (`prevent_destroy`): remove the old zone deliberately (`terragrunt destroy` in `_global/dns` with `RAREBIT_DESTROY_UNIT=_global/dns` set for that command, ADR 0186, once nobody is sent to it), because the registrar points at its name servers.
 
-**No domain again:** take prod down first, so `down` deletes its record. Then empty `prod_domain`: at the next `up` the Ingresses have no host and no HTTPS listener, and the game's origin is the ALB's address. `domain` stays until the zone is destroyed ([aws-on-demand.md](aws-on-demand.md) → Destroy the zone).
+**No domain again:** take prod down first, so `down` deletes its record. Then empty `prod_domain`: at the next `up` the Ingresses have no host and no HTTPS listener, and the game's origin is the ALB's address. `domain` stays until the zone is destroyed ([aws-on-demand.md](aws-on-demand.md) → Empty the account).
 
 ## Tear down
 

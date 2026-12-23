@@ -365,7 +365,7 @@ point_domain() { # point_domain <the ALB's address>: sets the caller's host and 
   old="$(records_to_prod <<<"$all")" || die "couldn't read the domain's records in $zone"
   # Another server's record: Route 53 would refuse the failover pair beside it, and it isn't ours to delete.
   [ "$(jq length <<<"$all")" = "$(jq length <<<"$old")" ] ||
-    die "$host has an A record that no up wrote, so it stays: another server answers for the domain. Remove it with the unit that made it (_global/dns: RAREBIT_SERVER_IP unset), then run again (runbook aws-on-demand.md: Go back to AWS)"
+    die "$host has an A record that no up wrote, so it stays: another server may answer for the domain. If none does, delete the record in the zone, then run again (runbook aws-on-demand.md: Go back to AWS)"
   # One batch, which Route 53 applies whole or not at all. It deletes any other record to prod first: the simple
   # record an up wrote before ADR 0161 (a simple record and failover records can't share a name and type), or a
   # PRIMARY under another set identifier (a failover pair has one).

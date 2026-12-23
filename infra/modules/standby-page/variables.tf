@@ -11,12 +11,6 @@ variable "domain" {
   }
 }
 
-variable "answers_domain" {
-  description = "Whether the domain's SECONDARY failover record points at the page. False while a server outside AWS answers for the domain (ADR 0186): its simple record (infra/modules/dns) and a failover record can't share the name."
-  type        = bool
-  default     = true
-}
-
 variable "zone_id" {
   description = "The domain's public hosted zone (infra/modules/dns): the failover record and the certificate's validation record go there."
   type        = string

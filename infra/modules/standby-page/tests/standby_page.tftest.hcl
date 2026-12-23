@@ -239,26 +239,26 @@ run "the_record_is_the_secondary_half_of_the_failover_pair" {
 
   assert {
     condition = (
-      aws_route53_record.standby[0].zone_id == "Z0000000000000000TEST" &&
-      aws_route53_record.standby[0].name == "example.com" &&
-      aws_route53_record.standby[0].type == "A"
+      aws_route53_record.standby.zone_id == "Z0000000000000000TEST" &&
+      aws_route53_record.standby.name == "example.com" &&
+      aws_route53_record.standby.type == "A"
     )
     error_message = "An A record for the domain, in its zone (the load balancer's PRIMARY is an A record too)."
   }
 
   assert {
     condition = (
-      one(aws_route53_record.standby[0].failover_routing_policy).type == "SECONDARY" &&
-      aws_route53_record.standby[0].set_identifier == "standby"
+      one(aws_route53_record.standby.failover_routing_policy).type == "SECONDARY" &&
+      aws_route53_record.standby.set_identifier == "standby"
     )
     error_message = "The page's record is the SECONDARY one (set standby): Route 53 answers with it only when the PRIMARY is missing or unhealthy."
   }
 
   assert {
     condition = (
-      one(aws_route53_record.standby[0].alias).name == "d0000000000000.cloudfront.net" &&
-      one(aws_route53_record.standby[0].alias).zone_id == "Z2FDTNDATAQYW2" &&
-      !one(aws_route53_record.standby[0].alias).evaluate_target_health
+      one(aws_route53_record.standby.alias).name == "d0000000000000.cloudfront.net" &&
+      one(aws_route53_record.standby.alias).zone_id == "Z2FDTNDATAQYW2" &&
+      !one(aws_route53_record.standby.alias).evaluate_target_health
     )
     error_message = "An alias to the distribution, which Route 53 can't health-check."
   }
@@ -346,24 +346,6 @@ run "refuses_a_file_in_a_folder" {
   }
 
   expect_failures = [var.files]
-}
-
-run "leaves_the_domain_to_a_server_outside_aws" {
-  command = plan
-
-  variables {
-    answers_domain = false
-  }
-
-  assert {
-    condition     = length(aws_route53_record.standby) == 0
-    error_message = "No failover record: a simple record for the same name, another server's, needs its place (ADR 0186)."
-  }
-
-  assert {
-    condition     = aws_cloudfront_distribution.page.enabled && length(aws_route53_record.validation) == 1
-    error_message = "The rest of the page stays: setting it back only needs the record."
-  }
 }
 
 run "refuses_a_trailing_dot" {

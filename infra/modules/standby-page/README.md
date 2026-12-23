@@ -83,7 +83,6 @@ inputs = {
 | files | The page's files, served from the domain's root: file name => its content and media type. index.html is the page every path answers with; the others are what it links to (its stylesheet). Static only: the Content-Security-Policy allows no script. | ```map(object({ content = string content_type = string }))``` | n/a | yes |
 | hsts\_max\_age\_seconds | Strict-Transport-Security's max-age, the same as the load balancer sends (deploy/charts/service/templates/ingress.yaml): a browser sees one HSTS policy for the domain, whichever answers. | `number` | n/a | yes |
 | zone\_id | The domain's public hosted zone (infra/modules/dns): the failover record and the certificate's validation record go there. | `string` | n/a | yes |
-| answers\_domain | Whether the domain's SECONDARY failover record points at the page. False while a server outside AWS answers for the domain (ADR 0186): its simple record (infra/modules/dns) and a failover record can't share the name. | `bool` | `true` | no |
 | name | The name of the CloudFront policies and origin access control, unique in the account. | `string` | `"rarebit-standby"` | no |
 
 ## Outputs
