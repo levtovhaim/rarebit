@@ -1,10 +1,10 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #491 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: 93a22d4e43f271392d0e582b6b631499ab709fbc
+  sha: 3c1f993d6a018a9ac54a281921c0d9b26590e8fd
   images:
-    bots: pr-491-93a22d4@sha256:33587d818e744a4dedbe9b7af2e31f6525fcf57382e4cc8aac428b37653ce8c3
-    game: pr-491-93a22d4@sha256:8b89828883b0ff0ddb3e422ff73e0c91582ccde055311bb42228d9dc0cba89ed
-    ingest: pr-491-93a22d4@sha256:13a260df8c730ebf63e00913a6f52eb5fa89bbdf3df73ccb9b2b25e9f6d4b749
-    validator: pr-491-93a22d4@sha256:52996576bbbeac74d352b6d051b9435d4336a4daa867a51cca19c3fe5772f9db
-    web: pr-491-93a22d4@sha256:6a4d906b3e5dff3216d387cf0522b1368fa3e0d92fbaff9367480dca646a6098
+    bots: pr-491-3c1f993@sha256:faa58cad1409da38012d0859c9f5ce79002558bbf7009070b55f775c20474087
+    game: pr-491-3c1f993@sha256:215a38970a1565d7b7739318da251d8e29aaa1fad787c5bd868570a0f9a9d2a7
+    ingest: pr-491-3c1f993@sha256:9032c60656e23bfb11a4cb7657b7bb8bac7b75cca1582aac0158ac87648fae3c
+    validator: pr-491-3c1f993@sha256:238ef9aa5ab1f766ef7cbeb4f4129bb7506d7a86a86127017568616502dc5953
+    web: pr-491-3c1f993@sha256:5596ac92dceeb8bb6ca57809eae5dd7b1cc0f6882de2f2e3387c7f5e60cb4659
