@@ -235,5 +235,6 @@ def next_steps(spec: Spec) -> str:
      GitHub's container registry.
   4. Once, after that first push: an owner of the organization makes the package public, or no cluster can pull
      it (docs/runbooks/images.md). Then its preview runs {n} with the others.
-  5. After the merge, main's build pushes rarebit/{n}, and the promotion pull request pins it in prod (ADR 0084).
+  5. After the merge, main's build pushes rarebit/{n}, and the promotion pull request pins it for the server and
+     for prod (ADR 0084).
 docs/runbooks/new-service.md has the whole path."""

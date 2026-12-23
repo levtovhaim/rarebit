@@ -77,7 +77,7 @@ The run ends with a `summary` line: games, `ok`, `failed`, `aborted`, `passed`, 
 
 ## Canary
 
-`deploy/apps/canary` runs this image's `canary` mode in prod and on kind (never in a preview), as a service of the shared chart, against the game's Service (`http://game:8080`): [ADR 0140](../../docs/adr/0140-a-synthetic-canary-in-the-cluster.md), [runbook](../../docs/runbooks/canary.md).
+`deploy/apps/canary` runs this image's `canary` mode on the server, in prod and on kind (never in a preview), as a service of the shared chart, against the game's Service (`http://game:8080`): [ADR 0140](../../docs/adr/0140-a-synthetic-canary-in-the-cluster.md), [runbook](../../docs/runbooks/canary.md).
 
 - **Its games are marked.** Its bots send `{ synthetic: true }` in the Socket.IO handshake, and the game keeps their rooms out of the players' figures and the answers stream ([game README](../game/README.md) → Protocol). The other modes don't mark theirs: their games are meant to load the real path.
 - **One game at a time**, each with its own `Stats`, so a canary that runs for days holds one game's samples at most. A game that throws counts as failed: a canary that stopped counting would look healthy.
