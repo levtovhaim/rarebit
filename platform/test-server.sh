@@ -327,10 +327,26 @@ up_with() {
   never_ran() { [ -n "${NEVER_RAN-}" ]; }
   start_anew() { echo "anew: $1"; }
   failed_jobs_again() { echo "failed jobs again"; }
-  bash() { echo "bash $*"; }
+  work="$tmp"
+  t_waits=0
+  bash() { # MISSED: how many waits for the services' metrics end without them. UNREAD: the one that can't tell
+    echo "bash $* (${KUBECONFIG##*/})"
+    t_waits=$((t_waits + 1))
+    if [ "$t_waits" = "${UNREAD:-0}" ]; then
+      printf '%s\n' "wait-add-on-kinds: couldn't read the cluster: refused" "wait-add-on-kinds: Check the login and the address" >&2
+      return 1
+    fi
+    [ "$t_waits" -gt "${MISSED:-0}" ] || { printf '%s\n' "wait-add-on-kinds: still missing: wait $t_waits" "  kubectl for a person" >&2 && return 3; }
+  }
   namespaces() { :; }
   hm() { echo "hm $*" >&2; } # its output goes nowhere
-  kc() { if [ "$3" = delete ]; then echo "kc $*"; else cat; fi; }
+  kc() {
+    case "$3" in
+      delete | rollout) echo "kc $*" ;;
+      logs) echo "the log of ${*: -1}" && [ -z "${NO_LOG-}" ] ;;
+      *) cat ;;
+    esac
+  }
   wait_synced() { echo "waits: $*"; }
   on_server() { echo 2026-01-02T03:04:05Z; }
   check_page() { echo "page checked"; }
@@ -343,12 +359,26 @@ if grep -qx '    rarebit/env: ovh' "$tmp/out" && grep -qx '    rarebit/revision:
 if grep -q '^written:' "$tmp/out"; then bad "up replaced a password that was there"; else ok; fi
 if grep -qx "    rarebit/values-postgres: '{\"backup\":{\"serverName\":\"pg-20260102030405\"},\"restore\":null}'" "$tmp/out" &&
   grep -q '^  it backs up to: pg-20260102030405, and started from: empty$' "$tmp/out"; then ok; else bad "the database's settings: $(grep -i postgres "$tmp/out")"; fi
-if grep -qx 'bash deploy/wait-add-on-kinds.sh rarebit-server ovh' "$tmp/out"; then ok; else bad "up doesn't wait for the services' metrics"; fi
+if [ "$(grep '^bash' "$tmp/out")" = 'bash deploy/wait-add-on-kinds.sh rarebit-server ovh 4 (server.kubeconfig)' ]; then ok; else bad "up doesn't wait for the services' metrics once: $(grep '^bash' "$tmp/out")"; fi
+if grep -q 'rollout' "$tmp/out"; then bad "up restarts Argo CD's controller with nothing missing"; else ok; fi
 if [ "$(grep -xE 'waits: .*|first backup|failed jobs again' "$tmp/out" | cut -d' ' -f1 | paste -sd,)" = "failed,waits:,first" ]; then ok; else bad "up doesn't make failed Jobs again, wait, and end with a backup: $(cat "$tmp/out")"; fi
+MISSED=1 passes "up when Argo CD missed a kind" in_server up_with
+if [ "$(grep -E '^(bash|kc .*rollout|page checked)|still missing|kubectl for a person' "$tmp/out" | paste -sd,)" = "bash deploy/wait-add-on-kinds.sh rarebit-server ovh 4 (server.kubeconfig),  still missing: wait 1,kc -n argocd rollout restart statefulset/argocd-application-controller,kc -n argocd rollout status statefulset/argocd-application-controller --timeout=5m,bash deploy/wait-add-on-kinds.sh rarebit-server ovh 10 (server.kubeconfig),page checked" ]; then ok; else bad "a kind Argo CD missed: $(cat "$tmp/out")"; fi
+kept_log="$tmp/home/.config/rarebit/argocd-controller.log"
+if [ "$(cat "$kept_log")" = "the log of argocd-application-controller-0" ]; then ok; else bad "the controller's log wasn't kept before its restart"; fi
+MISSED=1 NO_LOG=1 passes "up when the controller's log can't be read" in_server up_with
+if grep -q "warning: its log couldn't be kept" "$tmp/out" && grep -q 'rollout restart' "$tmp/out"; then ok; else bad "a log that can't be read: $(cat "$tmp/out")"; fi
+MISSED=2 refuses "up when the controller's restart didn't help" "still has no metrics" in_server up_with
+if [ "$(grep -c 'rollout restart' "$tmp/out")" = 1 ] && ! grep -q 'page checked' "$tmp/out"; then ok; else bad "a restart that didn't help: $(cat "$tmp/out")"; fi
+# A cluster that didn't answer says nothing about the metrics, so nothing is restarted for them
+UNREAD=1 refuses "up when the cluster doesn't answer" "lost the connection to the server" in_server up_with
+if grep -qx "  couldn't read the cluster: refused" "$tmp/out" && ! grep -qE '^kc .*rollout|still missing|Check the login|page checked' "$tmp/out"; then ok; else bad "a cluster that doesn't answer: $(cat "$tmp/out")"; fi
+MISSED=1 UNREAD=2 refuses "up when the cluster doesn't answer after the restart" "lost the connection to the server" in_server up_with
 EARLIER=1 refuses "up on a new server with an earlier one's backups" "an earlier server left backups" in_server up_with
 if grep -qE '^(hm|kc|written)' "$tmp/out"; then bad "up began before it knew what the database starts from"; else ok; fi
 NO_STORAGE=1 passes "up without a backup storage" in_server up_with
 if grep -qx 'first backup' "$tmp/out"; then bad "up waits for a backup with no storage"; else ok; fi
+if grep -qx '  no backup storage: the database is on this server only' "$tmp/out" && ! grep -qi 'warning.*backup' "$tmp/out"; then ok; else bad "up without a backup storage says: $(grep -i backup "$tmp/out")"; fi
 passes "up again, for what follows" in_server up_with
 # Helm's record of a run that was cut off goes first, and no other Secret
 if [ "$(grep -nE '^(kc|hm) ' "$tmp/out" | sed 's/^[0-9]*://' | cut -d' ' -f1-4 | paste -sd,)" = "kc -n argocd delete,hm upgrade --install argocd" ] &&
@@ -371,7 +401,7 @@ HEAD_IS=2222 refuses "up from a checkout that's behind" "git pull" in_server up_
 CHANGES=" M deploy/argocd/values.yaml" refuses "up from a checkout with changes" "aren't on origin/main" in_server up_with
 SECRETS="" passes "up without the passwords makes them" in_server up_with
 if [ "$(grep '^written:' "$tmp/out" | paste -sd,)" = "written: rarebit/redis,written: monitoring/grafana-admin" ] &&
-  grep -q 'no Secret rarebit/backup-storage' "$tmp/out"; then ok; else bad "up made: $(grep written: "$tmp/out")"; fi
+  grep -q 'no Secret monitoring/alertmanager-slack' "$tmp/out" && grep -q 'no Secret monitoring/alertmanager-heartbeat' "$tmp/out"; then ok; else bad "up made: $(grep written: "$tmp/out")"; fi
 passes "up --no-domain-check asks for no certificate" in_server up_with --no-domain-check
 if grep -qE 'domain checked|certificate asked|page checked' "$tmp/out"; then bad "up --no-domain-check checked it anyway"; else ok; fi
 RAREBIT_SERVER_REVISION='$(id)' refuses "up with a branch that isn't a name" "isn't a branch name" in_server up_with
@@ -393,7 +423,7 @@ stored() { # stored <the answer; - for none> <function...>
       *"get secret backup-storage -o json"*) jq -n '{data: ({endpoint: "https://s3.example.test.com", region: "example", bucket: "games", "access-key-id": "AKID12345678", "secret-access-key": "sekrit/key+1"} | map_values(@base64))}' ;;
       *"get secret backup-storage"*) [ -n "${NO_STORAGE-}" ] || echo secret/backup-storage ;;
       *"get namespace kube-system"*) printf 2026-03-01T10:20:30Z ;;
-      *"get secret in-cluster"*) jq -n --arg v "${T_VALUES-}" '{metadata: {annotations: (if $v == "" then {} else {"rarebit/values-postgres": $v} end)}}' ;;
+      *"get secret in-cluster"*) [ "${T_VALUES-}" != lost ] || return 1; jq -n --arg v "${T_VALUES-}" '{metadata: {annotations: (if $v == "" then {} else {"rarebit/values-postgres": $v} end)}}' ;;
       *"get customresourcedefinitions"*) [ -n "${NO_CRD-}" ] || echo crd/clusters.postgresql.cnpg.io ;;
       *"get clusters.postgresql.cnpg.io rarebit-pg"*) case "${DATABASE-}" in "") ;; lost) return 1 ;; *) echo cluster/rarebit-pg ;; esac ;;
     esac
@@ -470,8 +500,15 @@ if [ "$(T_VALUES='{"restore":{"serverName":"pg-20260101000000"}}' values "$two" 
 DATABASE=lost refuses "a read of the database that fails" "couldn't ask the cluster" in_server stored "$two" postgres_values ""
 export DATABASE=
 if [ "$(NO_CRD=1 DATABASE=lost values "$two" none)" = "pg-20260301102030 null" ]; then ok; else bad "a cluster without the operator: $(cat "$tmp/out")"; fi
-NO_STORAGE=1 passes "no backup storage" in_server stored - postgres_values ""
-if [ "$(cat "$tmp/out")" = '{}' ]; then ok; else bad "no backup storage: $(cat "$tmp/out")"; fi
+for v in "" '{}'; do
+  T_VALUES=$v NO_STORAGE=1 passes "no backup storage" in_server stored - postgres_values ""
+  if [ "$(cat "$tmp/out")" = '{}' ]; then ok; else bad "no backup storage: $(cat "$tmp/out")"; fi
+done
+# A storage that was set, and whose Secret is gone: the backups don't end without a word
+for ask in "" none; do
+  T_VALUES='{"backup":{"serverName":"pg-20260301102030"},"restore":null}' NO_STORAGE=1 refuses "a backup storage whose Secret is gone" "is gone: run secrets" in_server stored - postgres_values "$ask"
+done
+T_VALUES=lost NO_STORAGE=1 refuses "the last up's settings can't be read" "couldn't read the database's settings" in_server stored - postgres_values ""
 
 # A database whose restore failed makes room for another, but only once Argo CD has that one's settings, and only if it
 # still never ran
@@ -514,7 +551,7 @@ archive_is() { # archive_is <the Cluster's spec and status, as JSON>
 }
 arch() { in_server archive_is "$1" && cat "$tmp/out"; }
 store='"spec":{"backup":{"barmanObjectStore":{}}}'
-if [ "$(arch '{"spec":{}}')" = "NO BACKUP STORAGE: run secrets, then up" ] && [ "$(arch "{$store}")" = "changes: none archived yet" ] &&
+if [ "$(arch '{"spec":{}}')" = "no backup storage is set: the database is on this server only" ] && [ "$(arch "{$store}")" = "changes: none archived yet" ] &&
   [ "$(arch "{$store,\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"False\"},{\"type\":\"ContinuousArchiving\",\"status\":\"True\"}]}}")" = "changes: archived all the time" ] &&
   [ "$(arch "{$store,\"status\":{\"conditions\":[{\"type\":\"ContinuousArchiving\",\"status\":\"False\",\"message\":\"exit status 4\"}]}}")" = "changes: NOT ARCHIVED: exit status 4" ]; then ok; else bad "what status says of the archive: $(cat "$tmp/out")"; fi
 
@@ -528,7 +565,7 @@ b() { jq -nc --arg n "$1" --arg p "$2" --argjson h "$3" --arg s "${4:-pg-1}" '{m
 bs() { jq -sc '{items: .}' <<<"$*"; }
 if in_server backups_are "$(bs "$(b new completed 5)" "$(b old completed 29)" "$(b bad failed 1)")" && [ "$(cat "$tmp/out")" = "new, in pg-1, 5 h ago" ]; then ok; else bad "the last backup: $(cat "$tmp/out")"; fi
 if in_server backups_are "$(bs "$(b old completed 27)" "$(b stuck walArchivingFailing -1)")" && grep -q '^old, .*27 h ago: TOO OLD' "$tmp/out" && grep -q '^STUCK: stuck never started' "$tmp/out"; then ok; else bad "an old backup and a stuck one: $(cat "$tmp/out")"; fi
-if in_server backups_are '{"items":[]}' && [ "$(cat "$tmp/out")" = "NONE FINISHED" ]; then ok; else bad "no backup: $(cat "$tmp/out")"; fi
+if in_server backups_are '{"items":[]}' && [ "$(cat "$tmp/out")" = "none finished" ]; then ok; else bad "no backup: $(cat "$tmp/out")"; fi
 has_backup() { # has_backup <the Backups>: for a database that writes to pg-1
   t_json=$1
   kc() { case "$*" in *rarebit-pg*) echo '{"spec":{"backup":{"barmanObjectStore":{"serverName":"pg-1","destinationPath":"s3://b/ovh","endpointURL":"https://s3.a.b"}}}}' ;; *) printf '%s' "$t_json" ;; esac; }
