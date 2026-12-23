@@ -324,12 +324,23 @@ passwords() {
   random_once monitoring grafana-admin admin-password admin-user admin
 }
 
+# check_storage: whether the storage takes the key that's set, and keeps what an overwrite would destroy
+check_storage() {
+  if ! storage_list "$env_name/" >/dev/null; then
+    warn "the storage refused that, or didn't answer: check the four answers and run secrets again"
+  elif [ "$(storage "?versioning" 2>/dev/null | yq -p xml '.VersioningConfiguration.Status // "off"')" = Enabled ]; then
+    echo "  the storage answers this key, and keeps old versions"
+  else
+    warn "the storage answers this key, but doesn't say it keeps old versions: without versioning, whoever has the key can overwrite every backup (docs/runbooks/server.md, the backup storage)"
+  fi
+}
 ask_backups() {
   local note="Enter skips it" endpoint bucket id region
   ! has_secret rarebit backup-storage || note="set already; Enter keeps it"
   ask "Backup storage, the endpoint ($note)" '^https://s3\.[a-z0-9-]+\.[a-z0-9.-]*[a-z0-9]$' "https://s3.<region>.<provider>, with no port or path"
   if [ -z "$answer" ]; then
     echo "  backup-storage: $note"
+    ! has_secret rarebit backup-storage || check_storage
     return 0
   fi
   endpoint="$answer"
@@ -343,13 +354,7 @@ ask_backups() {
   { [ -n "$bucket" ] && [ -n "$id" ] && [ -n "$answer" ]; } || die "backup storage needs all four answers: nothing was written for it"
   put_secret rarebit backup-storage endpoint "$endpoint" region "$region" bucket "$bucket" access-key-id "$id" secret-access-key "$answer"
   answer=""
-  if ! storage_list "$env_name/" >/dev/null; then
-    warn "the storage refused that, or didn't answer: check the four answers and run secrets again"
-  elif [ "$(storage "?versioning" 2>/dev/null | yq -p xml '.VersioningConfiguration.Status // "off"')" = Enabled ]; then
-    echo "  the storage answers this key, and keeps old versions"
-  else
-    warn "the storage answers this key, but doesn't say it keeps old versions: without versioning, whoever has the key can overwrite every backup (docs/runbooks/server.md, the backup storage)"
-  fi
+  check_storage
 }
 
 # --- The database's backups (ADR 0188) ---------------------------------------------------------------

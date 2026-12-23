@@ -404,6 +404,7 @@ stored() { # stored <the answer; - for none> <function...>
     # A file is asked for by its path: each backup.info says DONE, but those in $FAILED
     case "$t_xml/$url" in
       -/*) return 22 ;;
+      *"?versioning") printf '<VersioningConfiguration>%s</VersioningConfiguration>' "${VERSIONS:+<Status>$VERSIONS</Status>}" ;;
       */backup.info) if [[ " ${FAILED-} " == *" ${url#https://s3.example.test.com/games/} "* ]]; then printf 'begin_time=x\nstatus=FAILED\n'; else printf 'begin_time=x\nstatus=DONE\n'; fi ;;
       "<"*) printf '%s' "$t_xml" ;;
       *) url="${url##*prefix=}" && folder_xml "$t_xml" "${url//%2F//}" ;;
@@ -421,6 +422,18 @@ if in_server stored '<ListBucketResult><IsTruncated>true</IsTruncated><Contents>
 passes "an empty storage is an answer" in_server stored "$(key_list)" storage_list ovh/
 if grep -qw -- --globoff "$tmp/curl-args"; then ok; else bad "curl takes brackets in a file's name as a pattern"; fi
 if in_server stored "<Error><Code>AccessDenied</Code></Error>" storage_list ovh/; then bad "the storage's error was read as a list"; else ok; fi
+# What secrets says of the storage, also when the answers are kept
+kept() { ask_backups <<<""; }
+VERSIONS=Enabled passes "secrets, with the storage set already" in_server stored "$(key_list)" kept
+if grep -q 'answers this key, and keeps old versions' "$tmp/out"; then ok; else bad "secrets of a storage that's fine: $(cat "$tmp/out")"; fi
+for v in "" Suspended; do
+  VERSIONS=$v passes "secrets, with a storage that keeps no old versions" in_server stored "$(key_list)" kept
+  if grep -q "doesn't say it keeps old versions" "$tmp/out"; then ok; else bad "secrets of a storage without versions: $(cat "$tmp/out")"; fi
+done
+passes "secrets, with a storage that refuses" in_server stored - kept
+if grep -q "refused that, or didn't answer" "$tmp/out"; then ok; else bad "secrets of a storage that refuses: $(cat "$tmp/out")"; fi
+NO_STORAGE=1 passes "secrets, with no storage and none wanted" in_server stored - kept
+if grep -q "warning" "$tmp/out"; then bad "secrets asked a storage nobody set: $(cat "$tmp/out")"; else ok; fi
 left() { # left <what up says> <what> <key...>: up on a server of 2026-03-01, with those files in the storage
   local says=$1 what=$2
   shift 2

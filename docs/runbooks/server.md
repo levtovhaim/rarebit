@@ -255,7 +255,6 @@ It ends with `the same: <n> tables, <n> rows`. It takes up to 512 MiB of memory 
 
 Either way `up` deletes the database that never started and makes the one you asked for. It refuses once a database has run.
 
-
 **The server is fine but the data is wrong** (something deleted what it shouldn't have): a restore replays every change, that one too, so none of the commands here helps. Take a `backup` first, so nothing more is lost. CloudNativePG can stop a restore at a point in time (`bootstrap.recovery.recoveryTarget.targetTime`): in a throwaway cluster like the one `restore-test` makes, from which the lost rows are copied back. That's work by hand, with its documentation open.
 
 **An older backup than the newest:** `up --restore pg-<14 digits>` takes any folder with a finished backup on a new server, and `--restore none` starts empty on purpose.
@@ -270,7 +269,7 @@ The last finished backup is more than 26 hours old, and there's one each night. 
 bash platform/server.sh backup
 ```
 
-It deletes the stuck one and makes a new one. If it fails too, the storage or its key is the cause: `secrets` tests both. There's time, but not for ever: the bucket deletes what is older than 30 days.
+It deletes the stuck one and makes a new one. If it fails too, the storage or its key is the cause: `secrets` tests both, and Enter keeps what's set. There's time, but not for ever: the bucket deletes what is older than 30 days.
 
 ### PostgresNotArchiving
 
