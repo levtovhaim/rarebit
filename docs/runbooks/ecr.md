@@ -35,14 +35,14 @@ aws ecr describe-images --profile rarebit --repository-name "$R" \
   --query 'reverse(sort_by(imageDetails,&imagePushedAt))[].[imageTags[0],imagePushedAt,imageDigest]' --output table   # newest first
 ```
 
-Deletion is guarded three ways: `prevent_destroy` in the module, `force_delete = false`, and Terragrunt's destroy guard for `_global` (ADR 0037). So:
+Deletion is guarded three ways: `prevent_destroy` in the module, `force_delete = false`, and Terragrunt's destroy guard for `_global` (ADR 0037). A human lifts all three for this unit by naming it (ADR 0186), and the repositories go with the images they hold:
 
-1. The images go first. **State-changing:** a human runs `aws ecr batch-delete-image` (CLAUDE.md → Rules, rule 2). An empty repository costs nothing.
-2. The repositories themselves go only with a reviewed pull request that removes them from `ecr_repositories` in `infra/live/_global/shared.hcl`, plans both `_global/ecr` and `_global/github-oidc`, and lifts `prevent_destroy` for that one apply, which a human runs.
+- with the rest of the account: `bash platform/aws-empty.sh empty` ([aws-on-demand.md](aws-on-demand.md#empty-the-account));
+- alone: [Destroy one unit alone](aws-on-demand.md#destroy-one-unit-alone).
 
-Don't empty them while an environment still pins an image that is only there: `bash deploy/check-images.sh prod` must pass first.
+Not while an environment still pins an image that is only there: `bash deploy/check-images.sh prod` must pass first.
 
 ## Verify
 
-- `describe-images` returns no image for an emptied repository.
+- The retired repositories are gone: `bash platform/aws-empty.sh list` shows no `ECR repository`.
 - The Redis pod is `Running` with the pinned digest: `kubectl -n <namespace> get pod <pod> -o jsonpath='{.status.containerStatuses[0].imageID}'`.

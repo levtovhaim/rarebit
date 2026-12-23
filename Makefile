@@ -69,7 +69,9 @@ infra: ## Check infra/ with no AWS credentials: validate and test each module (A
 	if grep -q '^_global/' <<<"$$destroyed"; then \
 		echo "make infra: a destroy would reach $$(grep '^_global/' <<<"$$destroyed" | tr '\n' ' ')(the exclude block in infra/live/root.hcl)" >&2; exit 1; \
 	fi; \
-	echo "$$(grep -c '^_global/' <<<"$$planned") _global units, none queued for destroy"
+	echo "$$(grep -c '^_global/' <<<"$$planned") _global units, none queued for destroy"; \
+	echo "== infra/live: a deliberate destroy names one unit (ADR 0186)"; \
+	bash infra/test-deliberate-destroy.sh
 
 deploy: ## Lint and unit-test the shared Helm chart, render every service, validate it with kubeconform and kube-linter
 	bash deploy/test/render.sh

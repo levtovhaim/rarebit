@@ -2,7 +2,9 @@
 # Tests for platform/env.sh, run by make check (the env-tests hook). point_domain (ADR 0125): with kubectl and
 # aws replaced by stubs, it points the domain only once the web Ingress names the domain Argo CD's cluster
 # Secret carries, stops when Argo CD never gets there, and checks every value before AWS sees it; it writes the
-# PRIMARY failover record and down's unpoint_domain deletes it, never the standby page's SECONDARY (ADR 0161). down
+# PRIMARY failover record and down's unpoint_domain deletes it, never the standby page's SECONDARY (ADR 0161). With
+# no domain for prod, the default, neither reads or writes a record, and with one, another server's record is never
+# theirs to change (ADR 0186); an up starts only while AWS is on for CI. down
 # deletes the logs' volume and waits for it (ADR 0139), and a down run again after it was cut off goes on from where
 # it stopped (postmortem 2026-12-10); before the gitops unit's destroy it takes Argo CD's Helm releases out of the
 # unit's state, so no Helm uninstall runs (ADR 0151). Nothing here reaches a cluster or AWS.
@@ -35,8 +37,8 @@ run_case() {
   # The stubs and domain_wait are used by env.sh's point_domain, which shellcheck can't follow into lib.sh.
   # shellcheck disable=SC2034,SC2329
   (
-    # shellcheck disable=SC1091
-    source "$tmp/lib.sh"
+    # shellcheck disable=SC1090,SC1091
+    source "${LIB:-$tmp/lib.sh}"
     set +e
     domain_wait="${WAIT:-600}"
     kc() {
@@ -178,18 +180,26 @@ quoted='example.com","Type":"TXT'
 out="$(run_case "$quoted" "$zone" "$lb_zone" "$quoted")"
 if has "isn't a domain" && lacks '^aws '; then ok; else bad "a host with quotes: $out"; fi
 
-# down's unpoint_domain (ADR 0161): with the domain from shared.hcl (down may run without a cluster), it deletes the
+# Another server's record for the domain (ADR 0186), a plain address beside the zone's other records: no up wrote it,
+# so an up stops at it, before any change.
+server='{"Name":"example.com.","Type":"A","TTL":60,"ResourceRecords":[{"Value":"192.0.2.10"}]}'
+out="$(RECORDS="[$server,$others]" run_case example.com "$zone" "$lb_zone" example.com)"
+if has 'example.com has an A record that no up wrote' && lacks change-resource-record-sets && lacks '192\.0\.2\.10' && ! is 'exit=0'; then
+  ok
+else bad "domain: another server's record stops the up: $out"; fi
+
+# down's unpoint_domain (ADR 0161): with prod's domain from shared.hcl (down may run without a cluster), it deletes the
 # domain's records to prod and never the standby page's SECONDARY; any failure returns 1, which down only reports.
 # unpoint_case <shared.hcl's content> <zone>; RECORDS as above; CHANGE_FAILS=1 makes the change fail; SHARED names
-# another shared.hcl. Prints what it printed, its status, the stubs' log.
+# another shared.hcl, and LIB another copy of env.sh's functions. Prints what it printed, its status, the stubs' log.
 unpoint_case() {
   local t_zone="$2"
   printf '%s\n' "$1" >"$tmp/shared.hcl"
   : >"$tmp/log"
   # shellcheck disable=SC2034,SC2329
   (
-    # shellcheck disable=SC1091
-    source "$tmp/lib.sh"
+    # shellcheck disable=SC1090,SC1091
+    source "${LIB:-$tmp/lib.sh}"
     set +e
     shared_hcl="${SHARED:-$tmp/shared.hcl}"
     aws() {
@@ -216,7 +226,8 @@ unpoint_case() {
     cat "$tmp/log"
   )
 }
-domain_line='  domain = "example.com"'
+# domain is what _global/dns and the standby page are named after: never prod's to act on
+domain_line=$'  domain = "other.example"\n  prod_domain = "example.com"'
 out="$(RECORDS="[$simple,$older_primary,$secondary,$others]" unpoint_case "$domain_line" "$zone")"
 batch="$(change_batch)"
 if is status=0 && has "deleted example.com's record to prod" &&
@@ -229,11 +240,28 @@ else bad "down: the records to prod are deleted, the SECONDARY and the rest stay
 if jq -e 'all(.Changes[]; .Action == "DELETE" and .ResourceRecordSet.Type == "A" and .ResourceRecordSet.Name == "example.com.")' \
   <<<"$batch" >/dev/null; then ok; else bad "down: a change the teardown role may not make: $batch"; fi
 out="$(RECORDS="[$secondary,$others]" unpoint_case "$domain_line" "$zone")"
-if is status=0 && has 'example.com has no record to prod: it shows the standby page' && lacks change-resource-record-sets; then
+if is status=0 && has 'example.com has no record to prod: nothing to delete' && lacks change-resource-record-sets; then
   ok
 else bad "down: nothing to delete: $out"; fi
-out="$(unpoint_case '  domain = ""' "$zone")"
-if is status=0 && has 'no domain in' && lacks '^aws '; then ok; else bad "down: no domain: $out"; fi
+# Another server's record stays, alone or beside prod's.
+out="$(RECORDS="[$server,$others]" unpoint_case "$domain_line" "$zone")"
+if is status=0 && lacks change-resource-record-sets; then ok; else bad "down: another server's record stays: $out"; fi
+out="$(RECORDS="[$server,$older_primary]" unpoint_case "$domain_line" "$zone")"
+if jq -e --argjson p "$older_primary" '.Changes == [{"Action":"DELETE","ResourceRecordSet":$p}]' <<<"$(change_batch)" >/dev/null; then
+  ok
+else bad "down: only the record to prod is deleted beside another server's: $out"; fi
+# Nor is an alias to a load balancer that isn't the IngressGroup's (k8s-rarebit-...) prod's.
+foreign='{"Name":"example.com.","Type":"A","AliasTarget":{"HostedZoneId":"Z215","DNSName":"other-1.eu-central-1.elb.amazonaws.com.","EvaluateTargetHealth":false}}'
+out="$(RECORDS="[$foreign,$others]" unpoint_case "$domain_line" "$zone")"
+if is status=0 && lacks change-resource-record-sets; then ok; else bad "down: an alias to another load balancer stays: $out"; fi
+out="$(RECORDS="[$foreign,$others]" run_case example.com "$zone" "$lb_zone" example.com)"
+if has 'example.com has an A record that no up wrote' && lacks change-resource-record-sets; then ok; else bad "domain: an alias to another load balancer stops the up: $out"; fi
+# No domain for prod: no call at all, whatever the other domain is.
+out="$(RECORDS="[$simple,$server]" unpoint_case $'  domain = "example.com"\n  prod_domain = ""' "$zone")"
+if is status=0 && has 'prod has no domain' && lacks '^aws '; then ok; else bad "down: no domain for prod: $out"; fi
+# A shared.hcl without the line is an error, not "no domain".
+out="$(unpoint_case '  domain = "example.com"' "$zone")"
+if is status=1 && has 'no prod_domain in' && lacks '^aws '; then ok; else bad "down: no prod_domain line: $out"; fi
 # Every failure returns 1, before any change where it can.
 out="$(RECORDS="[$simple]" CHANGE_FAILS=1 unpoint_case "$domain_line" "$zone")"
 if is status=1 && lacks '^aws route53 wait'; then ok; else bad "down: a change that fails: $out"; fi
@@ -241,15 +269,29 @@ out="$(RECORDS="[$simple]" unpoint_case "$domain_line" None)"
 if is status=1 && has 'no hosted zone for example.com' && lacks change-resource-record-sets; then ok; else bad "down: no zone: $out"; fi
 out="$(RECORDS="not json" unpoint_case "$domain_line" "$zone")"
 if is status=1 && lacks change-resource-record-sets; then ok; else bad "down: records unreadable: $out"; fi
-out="$(unpoint_case '  domain = "Example.com"' "$zone")"
+out="$(unpoint_case '  prod_domain = "Example.com"' "$zone")"
 if is status=1 && has "isn't one" && lacks '^aws '; then ok; else bad "down: a domain that isn't one: $out"; fi
-# It reads the real shared.hcl's domain, the one _global/dns and _global/standby-page use.
+# The real shared.hcl (ADR 0186): prod has no domain, so a down reads and changes no record, with the zone, its
+# standby page and another server's record all there; and the units that act for prod take the same setting.
 real_shared="$here/../infra/live/_global/shared.hcl"
 real_domain="$(grep -E '^  domain += +"' "$real_shared" | cut -d'"' -f2)"
-out="$(SHARED="$real_shared" unpoint_case "" None)"
-if [ -n "$real_domain" ] && has "^aws route53 list-hosted-zones-by-name --dns-name $real_domain\\. "; then
+real_records="$(jq -nc --arg name "$real_domain." --argjson r "[$server,$secondary]" '[$r[] | .Name = $name]')"
+out="$(RECORDS="$real_records" SHARED="$real_shared" unpoint_case "" "$zone")"
+if [ -n "$real_domain" ] && is status=0 && has 'prod has no domain' && lacks '^aws '; then
   ok
-else bad "down: shared.hcl's domain ('$real_domain') isn't what unpoint_domain reads: $out"; fi
+else bad "down: with the real shared.hcl, no record is read or changed: $out"; fi
+if grep -qE '^  domain = read_terragrunt_config\(find_in_parent_folders\("_global/shared\.hcl"\)\)\.locals\.prod_domain$' "$here/../infra/live/prod/gitops/terragrunt.hcl" &&
+  grep -qE '^  teardown_domain += local\.shared\.prod_domain$' "$here/../infra/live/_global/github-oidc/terragrunt.hcl"; then
+  ok
+else bad "prod/gitops and _global/github-oidc don't take shared.hcl's prod_domain"; fi
+# Control: the code before ADR 0186, which read the zone's own domain and took every A record but the SECONDARY for
+# prod's, deletes the server's record on the first down.
+sed -e "s/prod_domain/domain/g" -e "s/^  jq -ce '\[\.\[\] | select((\.AliasTarget.*$/  cat/" "$tmp/lib.sh" >"$tmp/before-0186.sh"
+out="$(LIB="$tmp/before-0186.sh" RECORDS="$real_records" SHARED="$real_shared" unpoint_case "" "$zone")"
+if jq -e --arg name "$real_domain." '.Changes == [{"Action":"DELETE","ResourceRecordSet":
+    {"Name":$name,"Type":"A","TTL":60,"ResourceRecords":[{"Value":"192.0.2.10"}]}}]' <<<"$(change_batch)" >/dev/null; then
+  ok
+else bad "control: the code before ADR 0186 should delete the server's record: $out"; fi
 # In down: after the check that the ALB is gone, outside the in-cluster part (a rerun without a cluster still runs
 # it), before Terraform's destroys, and only reported when it fails.
 alb_gone="$(grep -nF "die \"still there: \$left." "$here/env.sh" | head -n1 | cut -d: -f1)"
@@ -496,19 +538,55 @@ if [ -n "$forget" ] && [ -n "$gitops_d" ] && [ "$((forget + 1))" = "$gitops_d" ]
   [ "$(grep -cE '^ *forget_releases$' "$here/env.sh")" = 1 ]; then
   ok
 else bad "down: forget_releases isn't the line before the gitops unit's destroy (lines $forget $gitops_d)"; fi
-# In up: every unit's lock is checked first, before the images and before the first apply. Terraform would wait
+# In up: AWS must be on for CI (ADR 0186), or nothing would take a forgotten prod down at night. Only a variable that
+# reads exactly true lets it start; one that's missing or can't be read doesn't.
+# enabled_case <what gh prints> [its exit status]
+enabled_case() {
+  local t_out="$1" t_rc="${2:-0}"
+  : >"$tmp/log"
+  # shellcheck disable=SC2034,SC2329
+  (
+    # shellcheck disable=SC1091
+    source "$tmp/lib.sh"
+    set +e
+    gh() {
+      echo "gh $*" >>"$tmp/log"
+      printf '%s\n' "$t_out"
+      return "$t_rc"
+    }
+    (
+      set -e
+      aws_enabled
+      echo starts
+    ) 2>&1
+    echo "status=$?"
+    cat "$tmp/log"
+  )
+}
+out="$(enabled_case true)"
+if is starts && is 'gh variable get AWS_ENABLED'; then ok; else bad "an up with AWS on: $out"; fi
+for value in false TRUE "" "true false"; do
+  out="$(enabled_case "$value")"
+  if lacks '^starts' && is status=2 && is '  gh variable set AWS_ENABLED --body true'; then ok; else bad "an up with AWS_ENABLED '$value': $out"; fi
+done
+out="$(enabled_case 'variable AWS_ENABLED was not found' 1)"
+if lacks '^starts' && is status=2 && has 'was not found'; then ok; else bad "an up with no AWS_ENABLED: $out"; fi
+out="$(enabled_case true 1)"
+if lacks '^starts' && is status=2; then ok; else bad "an up when gh fails: $out"; fi
+# In up, right after AWS_ENABLED: every unit's lock is checked, before the images and before the first apply. Terraform would wait
 # up to 10 minutes for a lock (-lock-timeout in infra/live/root.hcl) and then stop without the command that
 # releases it.
 up_fn="$(line_of 'up() {')"
+up_enabled="$(line_of '  aws_enabled')"
 # shellcheck disable=SC2016 # the line as it reads in env.sh, not expanded
 up_locks="$(line_of '  for unit in network eks gitops; do check_lock "$unit"; done')"
 up_images="$(line_of '  step "Images"')"
 up_network="$(line_of '  tg network apply')"
-if [ -n "$up_fn" ] && [ -n "$up_locks" ] && [ -n "$up_images" ] && [ -n "$up_network" ] &&
-  [ "$up_fn" -lt "$up_locks" ] && [ "$up_locks" -lt "$up_images" ] && [ "$up_images" -lt "$up_network" ] &&
+if [ -n "$up_fn" ] && [ -n "$up_enabled" ] && [ -n "$up_locks" ] && [ -n "$up_images" ] && [ -n "$up_network" ] &&
+  [ "$up_fn" -lt "$up_enabled" ] && [ "$up_enabled" -lt "$up_locks" ] && [ "$up_locks" -lt "$up_images" ] && [ "$up_images" -lt "$up_network" ] &&
   [ "$(grep -cE '^ *tg [a-z]+ apply' "$here/env.sh")" = 3 ]; then
   ok
-else bad "up: every unit's lock isn't checked before its images and its applies (lines $up_fn $up_locks $up_images $up_network)"; fi
+else bad "up: AWS_ENABLED and every unit's lock aren't checked before its images and its applies (lines $up_fn $up_enabled $up_locks $up_images $up_network)"; fi
 
 # state_url reads where Terragrunt writes: infra/live/root.hcl's bucket and key, for the units under infra/live/prod.
 root="$here/../infra/live/root.hcl"

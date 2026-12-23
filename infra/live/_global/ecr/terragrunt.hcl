@@ -39,3 +39,20 @@ inputs = {
     pr   = [local.role_arn.pr, local.humans]
   }
 }
+
+# Only while a deliberate destroy names this unit (root.hcl's destroying, ADR 0186). force_delete deletes a
+# repository with its images; Terraform reads it from the state, so it's applied before the destroy.
+generate "deliberate_destroy" {
+  path        = "destroy_override.tf"
+  if_exists   = "overwrite_terragrunt"
+  disable     = !include.root.locals.destroying
+  if_disabled = "remove_terragrunt"
+  contents    = <<-EOF
+    resource "aws_ecr_repository" "this" {
+      force_delete = true
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
+  EOF
+}

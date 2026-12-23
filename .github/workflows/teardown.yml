@@ -4,6 +4,11 @@ name: teardown
 # The repository variable KEEP_ALIVE_UNTIL (a date and time, e.g. 2026-12-01T18:00Z) skips the nightly
 # run until then; a run started by hand with force takes it down anyway.
 #
+# Only while AWS is on: unless the repository variable AWS_ENABLED is exactly true, no run takes a role or calls AWS
+# (ADR 0186; ci/test-aws-off.sh). GitHub's nightly schedule then says so and ends green. A run someone started fails
+# instead: prod's own CronJob starts one every night it's up, and platform/env.sh up refuses to start while the
+# variable is off, so a start means it was turned off under a running prod, and that must not look like a teardown.
+#
 # It runs platform/env.sh down --yes, the same teardown a person runs: Postgres's last backup, the services
 # and their ALB, Karpenter's nodes, then Terraform destroys Argo CD, the cluster and the network, and the
 # leak check (docs/runbooks/eks.md).
@@ -62,12 +67,23 @@ jobs:
       TF_IN_AUTOMATION: "1"
       TG_NON_INTERACTIVE: "true"
     steps:
-      - name: Keep it up until KEEP_ALIVE_UNTIL?
+      - name: Is AWS on, and is it time?
         id: when
         env:
+          AWS_ENABLED: ${{ vars.AWS_ENABLED }}
           KEEP_ALIVE_UNTIL: ${{ vars.KEEP_ALIVE_UNTIL }}
           FORCE: ${{ inputs.force }}
+          EVENT: ${{ github.event_name }}
         run: |
+          if [ "$AWS_ENABLED" != true ]; then
+            if [ "$EVENT" != schedule ]; then
+              echo "::error::AWS is off (the repository variable AWS_ENABLED isn't true), so nothing was taken down, and prod may be up and billing: set it to true and run this again, or run env.sh down from your machine (docs/runbooks/aws-on-demand.md)."
+              exit 1
+            fi
+            echo "::notice::AWS is off (the repository variable AWS_ENABLED isn't true): nothing to take down, no role, no AWS call (docs/runbooks/aws-on-demand.md)."
+            echo "run=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -n "$KEEP_ALIVE_UNTIL" ] && [ "$FORCE" != true ]; then
             until="$(date -u -d "$KEEP_ALIVE_UNTIL" +%s 2>/dev/null)" ||
               { echo "::error::KEEP_ALIVE_UNTIL isn't a date and time: $KEEP_ALIVE_UNTIL. Taking prod down."; until=0; }
