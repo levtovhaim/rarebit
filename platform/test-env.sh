@@ -250,6 +250,12 @@ out="$(RECORDS="[$server,$older_primary]" unpoint_case "$domain_line" "$zone")"
 if jq -e --argjson p "$older_primary" '.Changes == [{"Action":"DELETE","ResourceRecordSet":$p}]' <<<"$(change_batch)" >/dev/null; then
   ok
 else bad "down: only the record to prod is deleted beside another server's: $out"; fi
+# Nor is an alias to a load balancer that isn't the IngressGroup's (k8s-rarebit-...) prod's.
+foreign='{"Name":"example.com.","Type":"A","AliasTarget":{"HostedZoneId":"Z215","DNSName":"other-1.eu-central-1.elb.amazonaws.com.","EvaluateTargetHealth":false}}'
+out="$(RECORDS="[$foreign,$others]" unpoint_case "$domain_line" "$zone")"
+if is status=0 && lacks change-resource-record-sets; then ok; else bad "down: an alias to another load balancer stays: $out"; fi
+out="$(RECORDS="[$foreign,$others]" run_case example.com "$zone" "$lb_zone" example.com)"
+if has 'example.com has an A record that no up wrote' && lacks change-resource-record-sets; then ok; else bad "domain: an alias to another load balancer stops the up: $out"; fi
 # No domain for prod: no call at all, whatever the other domain is.
 out="$(RECORDS="[$simple,$server]" unpoint_case $'  domain = "example.com"\n  prod_domain = ""' "$zone")"
 if is status=0 && has 'prod has no domain' && lacks '^aws '; then ok; else bad "down: no domain for prod: $out"; fi

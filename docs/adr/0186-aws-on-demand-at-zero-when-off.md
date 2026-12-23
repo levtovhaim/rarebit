@@ -17,10 +17,11 @@
 
 **One switch for CI: the repository variable `AWS_ENABLED`.** Only the exact value `true` means on; unset is off.
 - While it's off, the plan job and the nightly teardown start, say `AWS is off` as a notice, and end green, before any step that takes a role. `ci-ok` stays green, and `make infra` still validates and tests every module and unit against a mocked AWS.
+- **A teardown that someone starts fails instead,** and opens its issue. Prod's own CronJob (ADR 0118) starts one every night it's up, so a start while the switch is off means it was turned off under a running prod. In an empty account nothing starts one.
 - `ci/test-aws-off.sh` reads the workflows: every step that needs AWS must come after the switch and depend on it.
 - **`env.sh up` refuses to start unless the variable is `true`.** With the switch off the nightly teardown does nothing, so a forgotten prod would bill until someone noticed. `down` never asks: taking prod down must always work. `plat status` says that the teardown is off.
 
-**Prod's domain is a setting of its own,** `prod_domain` in `infra/live/_global/shared.hcl`, empty by default. `prod/gitops`, the teardown role and `env.sh` read it. Empty, prod answers on its load balancer's own address over HTTP, and `env.sh` neither reads nor changes a DNS record. With a domain, it only touches records it wrote itself (aliases to a load balancer), and `up` stops if it finds any other.
+**Prod's domain is a setting of its own,** `prod_domain` in `infra/live/_global/shared.hcl`, empty by default. `prod/gitops`, the teardown role and `env.sh` read it. Empty, prod answers on its load balancer's own address over HTTP, and `env.sh` neither reads nor changes a DNS record. With a domain, it only touches records it wrote itself (aliases to the project's own load balancer), and `up` stops if it finds any other.
 
 **`_global/dns` can point the domain at a server outside AWS,** for the days of the move, so the old zone and the registrar's new one give the same answer. The address comes from the environment (`RAREBIT_SERVER_IP`) into a sensitive variable that accepts only a public IPv4 address, and never enters git.
 - It's a **simple** A record. The standby page's failover record leaves first, because Route 53 doesn't allow both kinds under one name. So the change is two applies: the page's unit, then the zone's.
@@ -34,7 +35,7 @@
 
 **A deliberate destroy names its unit.** `RAREBIT_DESTROY_UNIT=_global/<unit>`, set for one command, does two things for that unit alone:
 - the `exclude` block in `root.hcl` lets its destroy run;
-- Terragrunt generates `destroy_override.tf` in the unit's working copy, which sets `prevent_destroy = false`, and `force_destroy` or `force_delete` where the unit holds data.
+- Terragrunt generates `destroy_override.tf` in the unit's working copy, which sets `prevent_destroy = false`, and `force_destroy` or `force_delete` where the unit holds data. For the zone that includes records Terraform doesn't know, which would otherwise keep it from going.
 
 The modules keep every guard. Five units can be named: the four above and `dns`. The state bucket's unit can't, whatever the variable says. `infra/test-deliberate-destroy.sh` (in `make infra`) proves offline that each guard refuses without the variable and that only naming the unit lifts it.
 
@@ -64,6 +65,8 @@ The modules keep every guard. Five units can be named: the four above and `dns`.
   - **While AWS is off nothing compares the code with the account.** The first plan after coming back may show drift, or find that a provider or a Kubernetes version has aged.
   - **`list` knows only what it's told to look for.** The tag check catches other things this project made, not something untagged made by hand in a service nobody listed. The bill has the last word.
   - **The registrar's DNS has no CAA records and no DNSSEC,** so after the move any certificate authority may issue for the domain. The domain had no DNSSEC before either.
+  - **The switch saves noise and money; it isn't access control.** It decides what the workflows do, and a pull request from this repository can change a workflow. What a pull request can reach is still decided by the roles' trust and policies (ADRs 0038, 0042), which stay as they are.
+  - **The server's address is in `_global/dns`'s state** until the zone goes, and the pull request plan role can read that state. The domain's own DNS answer publishes the same address, so the unit isn't private; a commit hook keeps the address out of the files.
   - **The variable that lifts the guards works for anyone with admin credentials.** It's as strong as the module guards were: against accidents, not against an admin.
 - **Coming back** is in the runbook ([aws-on-demand.md](../runbooks/aws-on-demand.md) → Go back to AWS).
 

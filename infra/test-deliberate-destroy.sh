@@ -76,11 +76,11 @@ test_unit() {
   fi
   terraform -chdir="$tmp/$name-named" plan -destroy -refresh=false -input=false -no-color >"$tmp/$name-named.txt" 2>&1 ||
     die "$unit: named, its destroy is still refused: $(cat "$tmp/$name-named.txt")"
-  # What Terraform deletes with its contents: every bucket and repository says so, as the first of the two steps
+  # What Terraform deletes with its contents: every bucket, repository and zone says so, as the first of the two steps
   # applies it (platform/aws-empty.sh).
   whole="$(cat "$module/main.tf" "$tmp/$name-named/destroy_override.tf" | grep -cE '^ +(force_destroy|force_delete) += true')" || whole=0
-  [ "$whole" = "$(grep -cE '^resource "(aws_s3_bucket|aws_ecr_repository)" ' "$module/main.tf")" ] ||
-    die "$unit: a bucket or repository would refuse to go with what it holds"
+  [ "$whole" = "$(grep -cE '^resource "(aws_s3_bucket|aws_ecr_repository|aws_route53_zone)" ' "$module/main.tf")" ] ||
+    die "$unit: a bucket, repository or zone would refuse to go with what it holds"
   # In the unit's working copy, the file is there while the unit is named, and only then. (init: no provider starts.)
   dir="$(terragrunt info print --working-dir "infra/live/$unit" 2>>"$tmp/$name.err" | jq -r .working_dir)" ||
     die "$unit: no working copy: $(cat "$tmp/$name.err")"

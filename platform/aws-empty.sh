@@ -43,7 +43,7 @@ step() {
   printf '\n== %s  [%dm%02ds]\n' "$*" $((SECONDS / 60)) $((SECONDS % 60))
 }
 
-# hide: the account's ID out of what's printed, so a screen can be shared
+# hide: the account's ID out of what this script prints. Terraform's own output, during a destroy, still names it
 hide() { printf '%s' "${1//$RAREBIT_AWS_ACCOUNT_ID/<account>}"; }
 
 at_a_terminal() { [ -t 0 ] && [ -t 1 ]; }
@@ -59,6 +59,8 @@ confirm() {
 preflight() {
   local tool account
   [ -z "${CI:-}" ] || die "a person runs this, never CI"
+  # Claude Code sets CLAUDECODE in the shells it runs commands in. Not a barrier, a reminder: the rule is CLAUDE.md's
+  [ "$cmd" = list ] || [ -z "${CLAUDECODE:-}" ] || die "a person runs $cmd in their own terminal, never an agent (CLAUDE.md, rule 2)"
   for tool in aws terragrunt terraform curl jq; do
     command -v "$tool" >/dev/null || die "$tool isn't on PATH: run this in WSL from the repo root, after mise install"
   done
@@ -127,7 +129,7 @@ tg() {
 }
 
 # destroy_unit <unit>: from wherever an earlier run stopped.
-#   1. A bucket or repository that would refuse to go with what it holds is told not to, in an apply of that resource
+#   1. A bucket, repository or hosted zone that would refuse to go with what it holds is told not to, in an apply of that resource
 #      alone: Terraform reads force_destroy and force_delete from the state, not from the code. Only what the state
 #      still has, so an interrupted run never makes one again.
 #   2. The destroy. Then the state is read again: Terragrunt ends with success, having done nothing, when a guard
@@ -141,7 +143,7 @@ destroy_unit() {
     echo "  $unit: nothing left of it, skipped"
     return 0
   fi
-  forced="$(addresses "$state" '($r.type == "aws_s3_bucket" and $a.force_destroy != true) or ($r.type == "aws_ecr_repository" and $a.force_delete != true)')"
+  forced="$(addresses "$state" '(($r.type == "aws_s3_bucket" or $r.type == "aws_route53_zone") and $a.force_destroy != true) or ($r.type == "aws_ecr_repository" and $a.force_delete != true)')"
   if [ -n "$forced" ]; then
     mapfile -t targets <<<"$forced"
     tg "$unit" apply "${targets[@]/#/-target=}" || die "$unit: the apply before its destroy failed; nothing of it was destroyed"
@@ -160,7 +162,8 @@ record() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(printf '%s' "$4" | tr '\n
 
 # ask <region> <what> <jq filter: one line for each thing found> <aws arguments...>
 # In JSON, filtered here, so the tests' stubs go through the same filters. A call that fails is "unknown", but for a
-# service the account never turned on: there's nothing of it.
+# service the account never turned on: there's nothing of it. A call that succeeds with an empty answer prints
+# nothing at all, not {}: that's how the CLI says there is none.
 ask() {
   local where=$1 what=$2 filter=$3 out lines line err="$work/$BASHPID.err"
   shift 3
@@ -169,6 +172,7 @@ ask() {
       record unknown "$where" "$what" "$(tail -c 300 "$err")"
     return 0
   fi
+  [ -n "$out" ] || out='{}'
   if ! lines="$(jq -er "[$filter] | if length == 0 then \"\" else .[] end" <<<"$out" 2>"$err")"; then
     record unknown "$where" "$what" "an answer that couldn't be read"
     return 0
@@ -182,7 +186,7 @@ ask() {
 ask_keys() {
   local where=$1 keys key what="KMS key, by the month" err="$work/$BASHPID.err"
   if ! keys="$(aws kms list-keys --region "$where" --output json 2>"$err")" ||
-    ! keys="$(jq -er '[(.Keys // [])[] | .KeyId] | join(" ")' <<<"$keys" 2>>"$err")"; then
+    ! keys="$(jq -er '[(.Keys // [])[] | .KeyId] | join(" ")' <<<"${keys:-"{}"}" 2>>"$err")"; then
     record unknown "$where" "$what" "$(tail -c 300 "$err")"
     return 0
   fi
@@ -328,7 +332,8 @@ empty() {
     state="$(read_state "$unit")"
     [ -z "$(addresses "$state")" ] || die "$unit is still up: bash platform/env.sh down first; nothing changed"
   done
-  for unit in "${empty_units[@]}"; do check_lock "$unit"; done
+  # An up in its first apply has saved no state yet: its lock is what shows it
+  for unit in prod/gitops prod/eks prod/network "${empty_units[@]}"; do check_lock "$unit"; done
 
   step "What goes, for good"
   for unit in "${empty_units[@]}"; do
@@ -435,7 +440,7 @@ domain() {
 
   step "What goes, for good"
   while IFS= read -r answer; do printf '    %s\n' "$answer"; done <<<"$(addresses "$state")"
-  printf '\nThe hosted zone of %s and its certificate in AWS. A new zone would have other name servers.\n\n' "$name"
+  printf '\nThe hosted zone of %s, with every record in it, and its certificate in AWS. A new zone would have other name servers.\n\n' "$name"
   confirm "$name"
   step "$dns_unit"
   destroy_unit "$dns_unit"

@@ -49,7 +49,7 @@ fresh() { # the account as it is before empty: prod down, the domain moved, ever
   put_state _global/ecr "$(resource aws_ecr_repository this '{"force_delete":false}' '"rarebit/game"')" "$(resource aws_ecr_lifecycle_policy this '{}' '"rarebit/game"')"
   put_state _global/backups "$(resource aws_s3_bucket backups '{"force_destroy":false}')" "$(resource aws_s3_bucket_policy backups)"
   put_state _global/audit "$(resource aws_cloudtrail this)" "$(resource aws_s3_bucket logs '{}')"
-  put_state _global/dns "$(resource aws_route53_zone this '{}' 0)" "$(resource aws_route53_record server '{}' 0)"
+  put_state _global/dns "$(resource aws_route53_zone this '{"force_destroy":false}' 0)" "$(resource aws_route53_record server '{}' 0)"
   local unit
   for unit in gitops eks network; do
     mkdir -p "$tmp/state/prod/$unit"
@@ -96,7 +96,8 @@ run() {
   printf '%s\n' "$t_typed" >"$tmp/typed"
   # shellcheck disable=SC2030,SC2031,SC2034,SC2329
   (
-    unset CI
+    unset CI CLAUDECODE
+    [ -z "${IN_AGENT:-}" ] || export CLAUDECODE=1
     [ -z "${IN_CI:-}" ] || export CI=true
     export RAREBIT_AWS_ACCOUNT_ID="${CONFIGURED-$t_account}" RAREBIT_SERVER_IP="${SERVER-$server}"
     cd "$t_root" || exit 9
@@ -135,7 +136,7 @@ run() {
       esac
     }
     # list's calls: the answer is LISTING's file for "<service>-<operation>-<region>", then "<service>-<operation>", else
-    # an empty object; a file that starts with "error" is a call that fails with the rest of it.
+    # nothing; a file that starts with "error" is a call that fails with the rest of it.
     answer() {
       local service=$1 operation=$2 where="" file
       while [ $# -gt 0 ]; do
@@ -155,7 +156,8 @@ run() {
         cat "$file"
         return 0
       done
-      echo '{}'
+      # As the CLI: nothing at all, and success, when the answer is empty
+      return 0
     }
     terragrunt() {
       local unit="${PWD#"$t_root/infra/live/"}" file target
@@ -177,8 +179,8 @@ run() {
             jq -c '.resources |= .[1:]' "$file" >"$file.new" && mv "$file.new" "$file"
             return 1
           fi
-          # As AWS: a bucket or repository that wasn't told so doesn't go with what it holds
-          if jq -e '.resources[] | select((.type == "aws_s3_bucket" and .instances[0].attributes.force_destroy != true) or
+          # As AWS: a bucket, zone or repository that wasn't told so doesn't go with what it holds
+          if jq -e '.resources[] | select(((.type == "aws_s3_bucket" or .type == "aws_route53_zone") and .instances[0].attributes.force_destroy != true) or
             (.type == "aws_ecr_repository" and .instances[0].attributes.force_delete != true))' "$file" >/dev/null; then
             echo "Error: BucketNotEmpty" >&2
             return 1
@@ -226,6 +228,11 @@ empty_cases() {
     if has "AWS doesn't know you" && is status=2 && untouched; then ok; else bad "$cmd, logged out: $out"; fi
     out="$(IN_CI=1 run "$cmd" "empty rarebit")"
     if has 'never CI' && is status=2 && lacks '^(terragrunt|aws) '; then ok; else bad "$cmd in CI: $out"; fi
+    # An agent's shell may list, and nothing more
+    out="$(IN_AGENT=1 run "$cmd" "empty rarebit")"
+    if [ "$cmd" = list ]; then
+      if has 'things can bill'; then ok; else bad "list in an agent's shell: $out"; fi
+    elif has 'never an agent' && is status=2 && lacks '^(terragrunt|aws) '; then ok; else bad "$cmd in an agent's shell: $out"; fi
     for configured in "" 12345; do
       out="$(CONFIGURED="$configured" run "$cmd" "empty rarebit")"
       if has "RAREBIT_AWS_ACCOUNT_ID isn't set" && is status=2 && lacks '^(terragrunt|aws) '; then ok; else bad "$cmd with the account ID '$configured': $out"; fi
@@ -281,8 +288,9 @@ terragrunt in _global/audit, naming _global/audit: destroy -auto-approve"
   out="$(run empty "empty rarebit")"
   if has "the state of _global/audit isn't a Terraform state" && is status=2 && lacks '^terragrunt'; then ok; else bad "empty, a state that isn't one: $out"; fi
 
-  # A lock on any unit stops it before the first destroy, with the command that releases it and not who holds it
-  for unit in $units; do
+  # A lock on any unit, prod's too (an up that has saved no state yet), stops it before the first destroy, with the
+  # command that releases it and not who holds it
+  for unit in prod/gitops prod/eks prod/network $units; do
     fresh
     remember
     echo '{"ID":"d0e3bc69-bc98-c61d-0e97-926da89757f3","Who":"someone@somehost"}' >"$tmp/state/$unit/terraform.tfstate.tflock"
@@ -337,7 +345,8 @@ terragrunt in _global/audit, naming _global/audit: destroy -auto-approve"
 domain_cases() {
   emptied
   out="$(run domain "$domain")"
-  if is status=0 && [ "$(changes)" = "terragrunt in _global/dns, naming _global/dns: destroy -auto-approve" ] && [ "$(left_in _global/dns)" = 0 ] && has '^VERDICT: '; then
+  if is status=0 && [ "$(changes)" = "terragrunt in _global/dns, naming _global/dns: apply -auto-approve -target=aws_route53_zone.this[0]
+terragrunt in _global/dns, naming _global/dns: destroy -auto-approve" ] && [ "$(left_in _global/dns)" = 0 ] && has '^VERDICT: '; then
     ok
   else bad "domain: the zone goes once nobody asks it: $out"; fi
   if ! grep -v '^aws ' <<<"$out" | grep -qF "$server"; then ok; else bad "domain prints the server's address: $out"; fi
@@ -529,6 +538,7 @@ control_cases() {
   control "the address not compared" 's/^    \[ "\$answer" = "\$RAREBIT_SERVER_IP" \] \|\|$/    true ||/' '^terragrunt in _global/dns.*destroy' domain 'A_GOOGLE={"Status":0,"Answer":[{"type":1,"data":"8.8.8.8"}]}'
   emptied
   answers ec2-describe-volumes-eu-west-1 "error occurred (AccessDenied)"
+  control "an empty answer taken for an unreadable one" "/^  \[ -n \"\\\$out\" \] \|\| out='\{\}'\$/d" '^VERDICT: unknown' list
   control "a failed check left out" 's/^      record unknown "\$where" "\$what" "\$\(tail.*$/      true/' '^VERDICT: nothing can bill' list
 }
 

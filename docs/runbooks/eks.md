@@ -82,7 +82,7 @@ Between 05:00 and 09:00 UTC, prod's cluster has EC2 nodes and has been up for mo
 1. **Kept up on purpose?** `gh variable get KEEP_ALIVE_UNTIL`. A time still ahead, and someone meant it: nothing to do.
 2. **Otherwise, why didn't the teardown run or finish?**
    - `gh run list --workflow teardown.yml --limit 5`: a failed or cancelled run has an issue "teardown: a run failed, prod may still be up" (What it means); one that ran but left prod up "outside the nightly window" was a late scheduled run (The nightly trigger).
-   - A run that ended in seconds with `AWS is off`: the repository variable `AWS_ENABLED` isn't `true` (ADR 0186). Set it.
+   - A run that failed in seconds with `AWS is off`: the repository variable `AWS_ENABLED` isn't `true` (ADR 0186). Set it.
    - No run at all last night: the trigger didn't fire. `kubectl -n teardown-trigger get jobs` and its log (`KubeJobFailed` in What it means), and GitHub's schedule skips most nights anyway.
 3. **Take it down** (rule 2: a person runs it): `bash platform/env.sh down`, or from CI `gh workflow run teardown.yml -f force=true`. Then `bash platform/env.sh status` shows nothing.
 
@@ -490,7 +490,7 @@ The order matters. The LB controller made the ALB, its target groups and securit
 ## Prevention
 
 - `platform/env.sh` runs these steps in this order, with the waits and the leak check (ADR 0049); `plat env up` and `plat env down` call it.
-- **The nightly teardown** (`.github/workflows/teardown.yml`, ADR 0075) runs `down --yes` at 21:17 UTC while the repository variable `AWS_ENABLED` is `true` (ADR 0186); otherwise it says `AWS is off` and ends. Prod starts it itself: the CronJob `teardown-trigger` (namespace `teardown-trigger`, ADR 0118) runs the workflow at that time through the `rarebit-teardown-trigger` GitHub App. GitHub's own schedule for it stays too, but it skips most nights. To keep prod up past that, set the repository variable before then, with a time it may go after:
+- **The nightly teardown** (`.github/workflows/teardown.yml`, ADR 0075) runs `down --yes` at 21:17 UTC while the repository variable `AWS_ENABLED` is `true` (ADR 0186). Otherwise GitHub's schedule does nothing, and a run that prod's CronJob or a person started fails and opens an issue. Prod starts it itself: the CronJob `teardown-trigger` (namespace `teardown-trigger`, ADR 0118) runs the workflow at that time through the `rarebit-teardown-trigger` GitHub App. GitHub's own schedule for it stays too, but it skips most nights. To keep prod up past that, set the repository variable before then, with a time it may go after:
 
   ```bash
   gh variable set KEEP_ALIVE_UNTIL --body 2026-12-01T18:00Z

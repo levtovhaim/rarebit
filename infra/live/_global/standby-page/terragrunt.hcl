@@ -32,8 +32,10 @@ terraform {
 dependency "dns" {
   config_path = "../dns"
 
+  # In a plan too, when the zone is gone (ADR 0186): CI plans every unit, and this one then shows what it would add. An
+  # apply still stops until _global/dns has a zone.
   mock_outputs                            = { zone_id = "Z0000000000000000MOCK" }
-  mock_outputs_allowed_terraform_commands = ["init", "validate"]
+  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan"]
   skip_outputs                            = contains(["init", "validate"], get_terraform_command())
 }
 

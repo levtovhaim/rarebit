@@ -28,10 +28,12 @@ RAREBIT_SERVER_IP = "<the server's public IPv4 address>"
 
 | Symptom | What's wrong |
 |---|---|
-| CI's plan job or `teardown.yml` ends green with the notice `AWS is off` | Expected while the repository variable `AWS_ENABLED` isn't exactly `true` |
+| CI's plan job or the nightly `teardown.yml` ends green with the notice `AWS is off` | Expected while the repository variable `AWS_ENABLED` isn't exactly `true` |
+| `teardown.yml` fails with `AWS is off … prod may be up and billing`, and an issue opens | Someone started it, or prod's own CronJob did, which runs only while prod is up: the variable was turned off under a running prod. `bash platform/env.sh down`, or set the variable to `true` and run it again |
 | `env.sh up` stops: `the repository variable AWS_ENABLED isn't true` | The nightly teardown is off too, so a forgotten prod would keep billing. [Go back to AWS](#go-back-to-aws), step 4 |
 | `env.sh up` stops at a record it didn't write | `prod_domain` is set while something else answers for the domain. Empty it, or move the domain back first |
-| An apply in `_global/dns` fails: `RRSet with DNS name … already exists` or `… conflicting` | The standby page's failover record is still there: do step 2 of Move the domain first. Nothing changed |
+| An apply in `_global/dns` fails: `RRSet with DNS name … already exists` or `… conflicting` | Another A record of the domain is still in the zone. Step 1 of Move the domain lists them: `standby` goes with step 2, and `prod`, which a teardown couldn't delete, by hand ([eks.md](eks.md#the-standby-page), step 1). Nothing changed |
+| A plan in `_global/dns` wants to destroy `aws_route53_record.server[0]` | The shell has no `RAREBIT_SERVER_IP`. Answer `no`, and set it |
 | A destroy in a `_global` unit prints `Early exit … no_run = true` and ends with success | The guard (ADR 0037): nothing was destroyed. `platform/aws-empty.sh` is the way through |
 | `aws-empty: … is locked` | Another run holds the unit, or one that was cut off left its lock. Make sure none is running, then run the command it prints, and the same `aws-empty.sh` command again |
 | `aws-empty: … its destroy stopped part way` | Read Terraform's error above it, then run the same command again: it goes on from what's left |
@@ -49,11 +51,16 @@ RAREBIT_SERVER_IP = "<the server's public IPv4 address>"
 
 The registrar is Name.com. The domain uses custom name servers there, which point at the zone in Route 53. First the old zone gets the server's address, then the registrar does, then the name servers switch.
 
-1. **Set `RAREBIT_SERVER_IP`** (above), and check that the shell has it:
+1. **Set `RAREBIT_SERVER_IP`** (above), and look before changing anything:
 
    ```bash
-   [ -n "$RAREBIT_SERVER_IP" ] && echo set     # set
+   cd infra/live/_global/dns
+   terragrunt plan     # Plan: 1 to add, 1 to change, 0 to destroy
+   aws route53 list-resource-record-sets --hosted-zone-id "$(terragrunt output -raw zone_id)" --query "ResourceRecordSets[?Type=='A'].[Name,SetIdentifier]" --output text     # one line, ending in standby
+   cd -
    ```
+
+   The plan refuses an address that isn't public, here rather than half way through. If the second command prints another line, delete that record first ([What it means](#what-it-means)).
 
 2. **The standby page stops answering for the domain:**
 
@@ -94,6 +101,8 @@ The registrar is Name.com. The domain uses custom name servers there, which poin
    curl -s 'https://dns.google/resolve?name=<domain>&type=A' | jq -r '.Answer[].data'               # the server's address
    ```
 
+7. **When convenient,** `cd infra/live/_global/github-oidc && terragrunt apply`: the teardown role loses its right to delete the domain's A record, which it no longer needs.
+
 **To undo** steps 4 and 5 while the zone exists: **Manage Nameservers** → **Delete All** → add the zone's four (`terragrunt output -json name_servers` in `_global/dns`) → **Save Changes**. To undo steps 2 and 3, remove `RAREBIT_SERVER_IP` and apply `_global/dns`, then `_global/standby-page`: the reverse order.
 
 **What changes for good:** Name.com supports neither [CAA records](https://cs.name.com/hc/en-us/articles/115013650207) nor DNSSEC on its own name servers, so any certificate authority may issue for the domain (ADR 0186).
@@ -118,7 +127,7 @@ The registrar is Name.com. The domain uses custom name servers there, which poin
    bash platform/aws-empty.sh empty
    ```
 
-   It lists every resource that goes, says it can't be undone, and waits for you to type `empty rarebit`. Anything else stops it with nothing changed. Then it destroys the standby page (most of the time goes to CloudFront), the image repositories, the backups and the audit trail, and runs `list` again. What's left on the list should be the hosted zone alone.
+   It lists every resource that goes, says it can't be undone, and waits for you to type `empty rarebit`. Anything else stops it with nothing changed. Then it destroys the standby page (most of the time goes to CloudFront; Terraform's output names the account's ID, so don't share this screen), the image repositories, the backups and the audit trail, and runs `list` again. What's left on the list should be the hosted zone alone.
 
    **If it stops, or the terminal closes,** run the same command again.
 
@@ -164,11 +173,11 @@ An EKS session costs about $0.37 to $0.56 an hour (`docs/cost.md`), and the brin
    gh variable set AWS_ENABLED --body true
    ```
 
-   From now on infrastructure pull requests are planned, and prod is torn down every night. A unit that was emptied and not applied again shows as "to add" in those plans.
+   From now on infrastructure pull requests are planned, and prod is torn down every night. A unit that was emptied and not applied again shows as "to add" in those plans, `standby-page` with a made-up zone.
 
 5. **Bring prod up:** `plat doctor`, then `plat env up` ([eks.md](eks.md#bring-up)). Expect old pins to have aged: a Kubernetes version in extended support, an add-on's chart, an AMI. Fix those in pull requests first.
 
-6. **Afterwards:** `plat env down`. Leave `AWS_ENABLED` at `true` while sessions go on. When they end, empty the account again and `gh variable delete AWS_ENABLED`.
+6. **Afterwards:** `plat env down`. Leave `AWS_ENABLED` at `true` while sessions go on. When they end, and only with prod down, empty the account again and `gh variable delete AWS_ENABLED`.
 
 **If prod on AWS should answer for the domain again:** remove `RAREBIT_SERVER_IP`, apply `_global/dns`, set the zone's four name servers at the registrar ([eks.md](eks.md#the-domain), steps 2 to 4), apply `_global/standby-page`, and set `prod_domain` in `infra/live/_global/shared.hcl` in a pull request. After it merges, apply `_global/github-oidc`, so the teardown role may delete prod's own record. The server then stops being reachable by the domain.
 

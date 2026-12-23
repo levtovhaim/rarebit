@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests that CI needs no AWS account while AWS is off (ADR 0186), run by make check (the ci-tests hook): unless
-# the repository variable AWS_ENABLED is exactly true, no job takes an AWS role or calls AWS, and none fails.
+# the repository variable AWS_ENABLED is exactly true, no job takes an AWS role or calls AWS, and none fails, but
+# for a teardown that someone started.
 #
 #   1. Every job in .github/workflows that needs AWS starts with a step that decides ("when", reading
 #      vars.AWS_ENABLED), and every later step waits for its yes.
@@ -30,8 +31,8 @@ done
 
 # For each job that needs AWS, "checked <file>:<job>", then one line per problem. A job needs AWS when it takes a
 # role, holds the account's ID, or runs the AWS CLI, Terragrunt or platform/env.sh. A step waits when its `if` has
-# no || and asks for steps.<id>.outputs.run == 'true', <id> being "when" or an earlier step that waits itself. The
-# one step that needn't: deleting the token's folder.
+# no || and one of its && terms is exactly steps.<id>.outputs.run == 'true', <id> being "when" or an earlier step
+# that waits itself. The one step that needn't: deleting the token's folder.
 read -r -d '' program <<'JQ'
 def uncommented: gsub("(?m)^\\s*#.*$"; "");
 def needs_aws: test("actions/aws-role|aws-actions/|secrets\\.RAREBIT_AWS_ACCOUNT_ID|(^|[^A-Za-z0-9_./-])aws +[a-z0-9-]+ |terragrunt (plan|apply|destroy|run|init|output|show)|(^|\n) *(bash )?platform/env\\.sh ");
@@ -43,9 +44,10 @@ def needs_aws: test("actions/aws-role|aws-actions/|secrets\\.RAREBIT_AWS_ACCOUNT
    then "\($name): needs AWS, and its first step isn't one with the id when that reads vars.AWS_ENABLED" else empty end),
   (reduce $j.steps[1:][] as $s ({ids: ["when"], out: []};
      . as $st
-     | ($s.if // "" | tostring) as $if
+     | ($s.if // "" | tostring | gsub("^\\s*\\$\\{\\{|\\}\\}\\s*$"; "")) as $if
+     | [$if | split("&&")[] | gsub("^\\s+|\\s+$"; "")] as $terms
      | (($if | contains("||") | not)
-        and ($st.ids | any(. as $id | $if | contains("steps.\($id).outputs.run == 'true'")))) as $waits
+        and ($st.ids | any("steps.\(.).outputs.run == 'true'" as $yes | $terms | any(. == $yes)))) as $waits
      | if $waits then (if $s.id then .ids += [$s.id] else . end)
        elif ($s.run // "" | gsub("\\s+$"; "")) == "rm -rf \"$RUNNER_TEMP/aws\"" then .
        else .out += ["\($name): the step \"\($s.name // $s.uses // "?")\" runs with AWS off"] end)
@@ -74,7 +76,8 @@ decide() {
   echo "$status $(sed -n 's/^run=//p' "$tmp/output" | tr '\n' ' ' | sed 's/ $//')"
 }
 pr=(EVENT=pull_request FROM_FORK=false)
-forced=(KEEP_ALIVE_UNTIL="" FORCE=true)
+nightly=(EVENT=schedule KEEP_ALIVE_UNTIL="" FORCE="")
+forced=(EVENT=workflow_dispatch KEEP_ALIVE_UNTIL="" FORCE=true)
 
 # --- 1. The real workflows ----------------------------------------------------------------------------------
 out="$(check "$workflows"/*.yml)"
@@ -93,8 +96,14 @@ if [ -z "$others" ]; then ok; else bad "a local action uses AWS: $others"; fi
 for on in unset false 0 1 yes TRUE True " true" "true " "true;"; do
   got="$(decide "$workflows/_tf-plan.yml" plan "$on" "${pr[@]}")"
   if [ "$got" = "0 false" ] && grep -q 'AWS is off' "$tmp/log"; then ok; else bad "the plan with AWS_ENABLED '$on': want a green no that says AWS is off, got '$got': $(cat "$tmp/log")"; fi
-  got="$(decide "$workflows/teardown.yml" teardown "$on" "${forced[@]}")"
-  if [ "$got" = "0 false" ] && grep -q 'AWS is off' "$tmp/log"; then ok; else bad "a forced teardown with AWS_ENABLED '$on': want a green no that says AWS is off, got '$got': $(cat "$tmp/log")"; fi
+  got="$(decide "$workflows/teardown.yml" teardown "$on" "${nightly[@]}")"
+  if [ "$got" = "0 false" ] && grep -q 'AWS is off' "$tmp/log"; then ok; else bad "the nightly teardown with AWS_ENABLED '$on': want a green no that says AWS is off, got '$got': $(cat "$tmp/log")"; fi
+  # Started by prod's own CronJob, or by hand: something may be up, so it fails, which opens the issue. Still no role:
+  # every later step waits for a yes.
+  for force in false true; do
+    got="$(decide "$workflows/teardown.yml" teardown "$on" EVENT=workflow_dispatch KEEP_ALIVE_UNTIL="" FORCE="$force")"
+    if [ "$got" = "1 " ] && grep -q 'error::AWS is off.*prod may be up' "$tmp/log"; then ok; else bad "a teardown someone started, force $force, with AWS_ENABLED '$on': want a failure that says why, got '$got': $(cat "$tmp/log")"; fi
+  done
 done
 got="$(decide "$workflows/_tf-plan.yml" plan true "${pr[@]}")"
 if [ "$got" = "0 true" ]; then ok; else bad "the plan with AWS on: want yes, got '$got'"; fi
@@ -106,10 +115,10 @@ for event in "EVENT=push FROM_FORK=true" "EVENT=merge_group FROM_FORK=true" "EVE
   got="$(decide "$workflows/_tf-plan.yml" plan true "${vars[@]}")"
   if [ "$got" = "0 false" ]; then ok; else bad "the plan with AWS on and $event: want no, got '$got'"; fi
 done
-got="$(decide "$workflows/teardown.yml" teardown true KEEP_ALIVE_UNTIL="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%MZ)" FORCE=false)"
+got="$(decide "$workflows/teardown.yml" teardown true EVENT=schedule KEEP_ALIVE_UNTIL="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%MZ)" FORCE=false)"
 if [ "$got" = "0 false" ] && grep -q 'prod stays up' "$tmp/log"; then ok; else bad "the teardown before KEEP_ALIVE_UNTIL: want no, got '$got'"; fi
 
-# A green teardown job opens no issue, and a green plan job is what ci-ok wants of a picked check
+# A green teardown job opens no issue and a failed one does, and a green plan job is what ci-ok wants of a picked check
 # (ci/test-ci-ok.sh): the comment job, which writes on the pull request, runs only after a plan.
 got="$(yq -r '.jobs.report.if' "$workflows/teardown.yml")"
 want="always() && (needs.teardown.result == 'failure' || needs.teardown.result == 'cancelled')"
@@ -129,6 +138,7 @@ broken() {
 broken "the plan role with no condition" _tf-plan.yml '/name: Take the plan role/{n;d}'
 broken "the teardown role with no condition" teardown.yml '/name: Take the teardown role/{n;d}'
 broken "a condition with a way around" teardown.yml "s/^(        if: steps\.up\.outputs\.run == 'true')\$/\1 || github.event_name == 'schedule'/"
+broken "a condition turned around" teardown.yml "s/^(        if: )steps\.up\.outputs\.run == 'true'\$/\1\"!(steps.up.outputs.run == 'true')\"/"
 broken "a first step that doesn't read the variable" teardown.yml '/AWS_ENABLED: /d'
 
 # flagged <name> <workflow yaml>: a job that needs AWS and doesn't ask

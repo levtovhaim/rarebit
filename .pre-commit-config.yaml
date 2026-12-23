@@ -135,6 +135,15 @@ repos:
           [ -z "$out" ] || { printf "These files contain the alert address (RAREBIT_ALERT_EMAIL):\n%s\n" "$out"; exit 1; }' --
         language: system
         types: [text]
+      - id: no-server-address
+        name: no server address in any file (RAREBIT_SERVER_IP, ADR 0186)
+        # As above, for the address of the server the domain points at.
+        entry: >-
+          bash -c '[ -n "${RAREBIT_SERVER_IP:-}" ] || exit 0;
+          out="$(grep -lwF -- "$RAREBIT_SERVER_IP" "$@")";
+          [ -z "$out" ] || { printf "These files contain the server address (RAREBIT_SERVER_IP):\n%s\n" "$out"; exit 1; }' --
+        language: system
+        types: [text]
       - id: actionlint
         name: actionlint (GitHub Actions)
         entry: actionlint

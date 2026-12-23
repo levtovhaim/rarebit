@@ -327,11 +327,11 @@ a_records() {
   jq -ce --arg name "$2." '[.[] | select(.Name == $name and .Type == "A" and .Failover != "SECONDARY")]' <<<"$all"
 }
 
-# records_to_prod: of a_records' array on stdin, those an up wrote: aliases to a load balancer, the PRIMARY or the
-# simple record from before ADR 0161. A record to anything else, another server's address, is never ours to change
-# (ADR 0186).
+# records_to_prod: of a_records' array on stdin, those an up wrote: aliases to the load balancer the controller makes
+# for the IngressGroup rarebit (k8s-rarebit-...), the PRIMARY or the simple record from before ADR 0161. A record to
+# anything else, another server's address, is never ours to change (ADR 0186).
 records_to_prod() {
-  jq -ce '[.[] | select((.AliasTarget.DNSName // "") | test("\\.elb\\.amazonaws\\.com\\.?$"))]'
+  jq -ce '[.[] | select((.AliasTarget.DNSName // "") | test("^(dualstack\\.)?k8s-rarebit-[a-z0-9-]+\\.[a-z0-9-]+\\.elb\\.amazonaws\\.com\\.?$"; "i"))]'
 }
 
 # The domain this up deploys is the one gitops has just written on Argo CD's cluster Secret. The web Ingress
