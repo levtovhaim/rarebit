@@ -2604,7 +2604,7 @@ while IFS= read -r -d '' f; do
   [ -n "$hits" ] && bound+="${f##*/}: $(tr '\n' ' ' <<<"$hits")"
 done < <(find "$tmp" -maxdepth 1 -name '*.yaml' -print0)
 # The server is one node, and nothing adds another (ADR 0188): what every pod there asks for at once must fit, with room
-# for the second pod of an update. Its kubelet gives pods about 6100 MiB of the server's 7.6 GiB (platform/server/
+# for the second pod of an update. Its kubelet gives pods about 5200 MiB of the server's 7.6 GiB (platform/server/
 # kubelet.yaml). And every container has a memory limit: without one, a leak takes the node with it.
 node_memory="$(for f in "$tmp"/ovh_*.yaml "$tmp"/addon_ovh_*.yaml "$tmp"/folder_ovh_*.yaml "$tmp/argocd.yaml"; do
   yq ea -o=json -I=0 '.' "$f"

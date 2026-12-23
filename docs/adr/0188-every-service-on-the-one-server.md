@@ -1,13 +1,13 @@
 # 0188. Every service on the one server: sized for one node, and backed up with a key that can't delete
 
-- **Status:** accepted; completes ADR 0187, supersedes ADR 0174 in part (the paths only AWS has are a folder of prod's own) and gives ADR 0073's backups a second storage
+- **Status:** accepted; completes ADR 0187 and supersedes it in part (how much memory is kept from the pods), supersedes ADR 0174 in part (the paths only AWS has are a folder of prod's own) and gives ADR 0073's backups a second storage
 - **Date:** 2026-12-23
 - **Deciders:** platform owner
 
 ## Context
 
 - **ADR 0187 set up the server and the web UI.** The game needs Redis, the validator and Postgres, and the platform its metrics, logs, alerts and policies.
-- **All of it shares one machine:** 7.6 GiB of memory, of which about 6.1 GiB is for pods after what's kept for k3s and Ubuntu. Prod has several nodes and adds more by itself.
+- **All of it shares one machine:** 7.6 GiB of memory, for the pods, k3s and Ubuntu. Prod has several nodes and adds more by itself.
 - **Prod's add-ons assume AWS in five places:** Karpenter's nodes, the load balancer's controller, External Secrets reading SSM, the nightly teardown, and Postgres's backups, which log in to S3 with a pod's AWS role.
 - **The database is the one thing git can't bring back,** and the server's disk is the only copy of it. The server is also the most exposed machine there is: whoever breaks into it holds every key on it.
 
@@ -31,8 +31,9 @@
 | Validator, ingest, web | 2 each | 64, 32, 16 | 128, 64, 64 | a second pod costs little, and covers a pod that crashes |
 | Traefik, CloudNativePG's operator | 1 each | 128 | 256 | |
 | Prometheus's operator, kube-state-metrics, Alertmanager, the canary | 1 each | 32 to 64 | 128 to 256 | |
-| **All** | **30** | **about 3500** | **about 9800** | of about 6100 for pods |
+| **All** | **30** | **about 3500** | **about 9800** | of about 5200 for pods |
 
+  - **2.3 GiB is kept from the pods, not ADR 0187's 1.3.** That was a guess from before anything ran. With every service running, k3s with containerd holds 1.9 GiB, on a test server of this size; the pods' programs hold 2.2.
   - The limits add up to more than there is. They're what a component may reach on a bad day, not all on the same one; the kubelet ends the pods furthest over their request first.
   - **Three of Kyverno's admission controllers protect against losing a node.** With one node, all three would go at once. While the one restarts, no pod can be created in the app namespace; running pods aren't touched.
 - **Postgres backs up to S3-compatible storage outside the server,** the way prod does (ADR 0073): its changes all the time, a full backup each night, each server to a folder of its own. `server.sh up` writes the settings, as Terraform does for prod.
@@ -72,4 +73,4 @@
 
 - `make deploy` renders this environment like the others: its add-ons, its network paths tried one by one, and its images against the policies.
 - `server.sh restore-test` ends with the same rows.
-- `server.sh status`: every application Synced and Healthy, memory below 80% in the evening.
+- `server.sh status`: every application Synced and Healthy, and at least 1 GB of memory available in the evening. Not Kubernetes' own percentage: it counts the file cache as used, so it can say more than 100% on a machine that's fine.

@@ -836,12 +836,11 @@ status() {
   connect
   step "The machine"
   # shellcheck disable=SC2016 # expanded on the server
-  on_server 'uptime -p; free -m | awk '\''NR == 2 {printf "memory: %d of %d MB used, %d MB available\n", $3, $2, $7}'\''; df -h / | awk '\''NR == 2 {print "disk: " $3 " of " $2 " used (" $5 ")"}'\''; for u in ufw k3s; do echo "$u: $(systemctl is-active $u)"; done; echo "fence: $(sudo -n nft list table inet rarebit_edge 2>/dev/null | grep -c "counter.*drop" | sed "s/^1$/loaded/; s/^0$/NOT LOADED: run install/")"; [ ! -e /var/run/reboot-required ] || echo "a reboot is pending (docs/runbooks/server.md, reboot)"' |
+  on_server 'uptime -p; echo "load: $(cut -d" " -f1-3 /proc/loadavg), on $(nproc) CPUs"; free -m | awk '\''NR == 2 {printf "memory: %d of %d MB used, %d MB available\n", $3, $2, $7}'\''; df -h / | awk '\''NR == 2 {print "disk: " $3 " of " $2 " used (" $5 ")"}'\''; for u in ufw k3s; do echo "$u: $(systemctl is-active $u)"; done; echo "fence: $(sudo -n nft list table inet rarebit_edge 2>/dev/null | grep -c "counter.*drop" | sed "s/^1$/loaded/; s/^0$/NOT LOADED: run install/")"; [ ! -e /var/run/reboot-required ] || echo "a reboot is pending (docs/runbooks/server.md, reboot)"' |
     sed 's/^/  /' || warn "the server didn't answer"
   use_cluster
   step "Node"
   kc get nodes -o wide | awk '{print "  " $1, $2, $5}' # not its addresses
-  kc top node 2>/dev/null | sed 's/^/  /' || echo "  no usage yet"
   step "Applications"
   kc -n argocd get applications -o custom-columns='NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status' 2>&1 |
     sed 's/^/  /' || true # before up, it says there's no such resource type
