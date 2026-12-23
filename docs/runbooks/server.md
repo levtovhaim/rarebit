@@ -73,13 +73,11 @@ Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw
 
    About 5 minutes. The first time, it shows the server's own key and waits: run `sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server's console (the provider's panel), and type `yes` only if the two are the same. It ends with `closed from here, over IPv4: 6443 …`.
 
-4. The backup storage, once, at any S3-compatible provider (**The backup storage**, below), then:
-
-   ```bash
+4. ```bash
    bash platform/server.sh secrets
    ```
 
-   Nothing you type shows. Enter skips a question, and you can run it again later for that one.
+   It asks for the alerts' addresses, and for a backup storage's bucket and key: that one is optional (ADR 0189; **The backup storage**, below), and Enter skips it. Nothing you type shows. You can run it again later for what you skipped.
 
 5. The domain's records, at whoever serves its DNS: one A record with the server's address, no AAAA record, and a CAA record that allows `letsencrypt.org` (or none).
 
@@ -87,7 +85,7 @@ Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw
    bash platform/server.sh up
    ```
 
-   10 to 20 minutes the first time. Without backup storage it warns and goes on; the database then has no backup until `secrets` and `up` run again. It stops before Argo CD if the domain doesn't point here yet, as the domain's own name servers have it: `python3 platform/dns_now.py tiktakot.app NS A AAAA CAA` shows what they say. Your browser may still remember the old address for a while. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
+   10 to 20 minutes the first time. Without backup storage it says so in one line and goes on: the database is then on this server only, and a dead disk loses every stored answer. It stops before Argo CD if the domain doesn't point here yet, as the domain's own name servers have it: `python3 platform/dns_now.py tiktakot.app NS A AAAA CAA` shows what they say. Your browser may still remember the old address for a while. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
 
 ## Rebuild from an empty server
 
@@ -211,6 +209,7 @@ sudo k3s kubectl get pvc -A
 |---|---|---|
 | `up` ends with `lost the connection to the server` | The SSH tunnel is gone: this machine slept, or its network did | Run `up` again. Argo CD goes on by itself meanwhile |
 | `validator-migrate` Degraded, its Job `Failed` | The Job ran before its database was there, or its 6 tries failed (`sudo k3s kubectl -n rarebit logs job/<name>`). Its name is a hash of its template, so nothing makes a new one | Fix the cause, then delete the Job (this changes the cluster, so a person runs it): `sudo k3s kubectl -n rarebit delete job -l app.kubernetes.io/name=validator-migrate`. Argo CD makes a new one |
+| `up` says `still missing after 4 min` and `Argo CD's controller starts again`, or a service has no metrics while its Application is Synced and Healthy | Argo CD missed Prometheus's kinds as they were installed, so it never rendered the services' ServiceMonitors (ADR 0183). It happened on 2026-12-23: `install` restarted k3s while Argo CD deployed a merge, and the API was away for the 7 seconds in which 48 of the events about new kinds were handled | Nothing: `up` restarts the controller once and waits again. Without `up`, Argo CD reads the kinds again within an hour. To avoid it, run `install` when no merge is being deployed. If `up` ends with `still has no metrics`, look for the kind's name (`servicemonitors`) in the two logs: the one from before the restart, which `up` keeps in `~/.config/rarebit/argocd-controller.log`, and today's, on the server: `sudo k3s kubectl -n argocd logs argocd-application-controller-0` |
 | An application `OutOfSync`, its last sync `Failed`, and no new attempt | It used up its retries (about 20 minutes), and Argo CD doesn't try the same commit again by itself; `up` again doesn't either | Merge the fix, or start a sync in Argo CD's UI |
 
 ### The certificate isn't issued
@@ -230,6 +229,8 @@ sudo k3s kubectl -n traefik logs deploy/traefik --tail=200 | grep -i acme
 Traefik doesn't soon ask again after a refusal. Once the cause is fixed, run `up` again: after 2 minutes without a certificate it starts Traefik again, once, which makes it ask.
 
 ### Restore
+
+**Without backup storage** there's nothing to restore: a new server starts with an empty database, `up` loads the word lists again, and the players' stored answers are gone (ADR 0189). `status` says `no backup storage is set`. The rest of this section is for a server that has one.
 
 Every change to the database goes to the backup storage within 5 minutes, and a full backup each night at 03:00 UTC. Each server writes to a folder of its own, `ovh/pg-<when its cluster was made>`.
 
@@ -277,7 +278,7 @@ For an hour, the database's changes haven't reached the backup storage. A server
 
 ### The backup storage
 
-Once, at the provider. The names here are OVHcloud's; any S3-compatible storage has the same parts:
+Optional, and off until `secrets` has its four answers (ADR 0189). It's a paid service: look at the provider's price first. Once, at the provider. The names here are OVHcloud's; any S3-compatible storage has the same parts:
 
 1. A bucket for this only, in another place than the server's, private, with **versioning on**. `secrets` warns when it isn't: the server's key can overwrite a file, and only an older version brings it back.
 2. A user of its own for the server, which doesn't own the bucket, with this policy. There's no delete in it on purpose: the key lives on the server, and whoever takes the server must not be able to destroy the backups.
@@ -296,6 +297,13 @@ Once, at the provider. The names here are OVHcloud's; any S3-compatible storage 
 
 3. A lifecycle rule on the bucket, since the server can't delete: objects expire after 30 days, versions that aren't current after 30 days, and unfinished uploads after 7. **It goes by age alone:** 30 days without a new backup, and the last one goes too. `status` shows the last backup.
 4. Its endpoint, `https://s3.<region>.<provider>`, the bucket's name and the user's key are what `secrets` asks for.
+
+**To go back to no backups:** `up` refuses when the storage was set and its Secret is gone, since the backups, and their alerts, would end without a word. If that's what you want, delete the Secret and the setting on the server, then run `up`:
+
+```bash
+sudo k3s kubectl -n rarebit delete secret backup-storage
+sudo k3s kubectl -n argocd annotate secret in-cluster rarebit/values-postgres-
+```
 
 ## Verify
 
