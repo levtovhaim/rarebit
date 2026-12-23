@@ -264,7 +264,7 @@ export const he = {
    *                                points or address, the time to the hour, a key only as keptKey allows (ADR 0168)
    *   apps/validator/internal/migrate/migrations/0003_ingest_answers.sql  the table, and maintain_partitions()'s
    *                                retention: a month's rows go once 12 whole months have passed after it
-   *   deploy/platform/postgres     the database's backups: on the server, only once their storage is set (ADR 0188)
+   *   deploy/platform/postgres     the database's backups: on the server, only once their storage is set (ADR 0189)
    */
   legal: {
     /** The home screen's link. */
