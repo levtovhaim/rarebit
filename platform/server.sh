@@ -398,16 +398,21 @@ finished() {
 # a person says which (ADR 0188): after a break-in the newest isn't to be trusted, and starting empty by mistake would
 # look like success.
 postgres_values() {
-  local ask=$1 made generation folders g older="" newest="" from="" old rc=0
+  local ask=$1 made generation folders g older="" newest="" from="" before old rc=0
+  # As the last up left them; empty on a new server
+  before="$(kc -n argocd get secret in-cluster --ignore-not-found -o json | jq -r '.metadata.annotations["rarebit/values-postgres"] // "{}"')" ||
+    die "couldn't read the database's settings from the last up: run up again"
   if ! has_secret rarebit backup-storage; then
     [ -z "$ask" ] || [ "$ask" = none ] || die "--restore needs the backup storage: run secrets first"
+    # Without its Secret the backups would end here, and both of their alerts would fall silent with them
+    [ "$(jq 'has("backup")' <<<"$before")" != true ] || die "this server backed its database up, and the Secret for that storage is gone: run secrets with its four answers, then up. To go on without backups: docs/runbooks/server.md, the backup storage"
     echo '{}'
     return 0
   fi
   made="$(kc get namespace kube-system -o jsonpath='{.metadata.creationTimestamp}')"
   generation="pg-${made//[^0-9]/}"
   [[ $generation =~ ^pg-[0-9]{14}$ ]] || die "couldn't tell when this cluster was made"
-  old="$(kc -n argocd get secret in-cluster --ignore-not-found -o json | jq -r '.metadata.annotations["rarebit/values-postgres"] // "{}" | fromjson | .restore.serverName // empty')"
+  old="$(jq -r '.restore.serverName // empty' <<<"$before")"
   if [ -z "$ask" ] && has_database; then
     from="$old"
   elif [ "$ask" = none ]; then
@@ -717,14 +722,26 @@ check_page() {
 
 # add_on_objects: a service Argo CD rendered before it knew Prometheus's kinds has no metrics, and is still Synced
 # (ADR 0183). A restart of k3s while the kinds arrive (`install` just after a merge) makes it miss some. It reads them
-# all again each hour and when it starts, so it's started again, once. What the first wait prints at its end is for a
-# person; the second one says it when this didn't help.
+# all again each hour and when it starts, so it's started again, once, and only when something is known to be missing.
+# Its log goes with the pod, and it's the only thing that says why: it's kept first.
 add_on_objects() {
-  if KUBECONFIG="$kubeconfig" bash deploy/wait-add-on-kinds.sh "$ctx" "$env_name" 4 2>/dev/null; then return 0; fi
-  echo "  still missing after 4 min: Argo CD's controller starts again, which reads every kind once more"
+  local log="$config_dir/argocd-controller.log"
+  if metrics_there 4; then return 0; fi
+  echo "  Argo CD's controller starts again, which reads every kind once more. Its log until now: $log"
+  kc -n argocd logs argocd-application-controller-0 >"$log" || warn "its log couldn't be kept"
   kc -n argocd rollout restart statefulset/argocd-application-controller
   kc -n argocd rollout status statefulset/argocd-application-controller --timeout=5m
-  KUBECONFIG="$kubeconfig" bash deploy/wait-add-on-kinds.sh "$ctx" "$env_name"
+  metrics_there 10 || die "a service still has no metrics after Argo CD's controller started again (docs/runbooks/server.md, Argo CD gave up)"
+}
+# metrics_there <minutes>: waits for them. Fails when one is missing at the end, and ends the script when the cluster
+# didn't say. What the wait prints then is for a person at a cluster with a login of its own, so only its result is shown.
+metrics_there() {
+  local rc=0
+  KUBECONFIG="$kubeconfig" bash deploy/wait-add-on-kinds.sh "$ctx" "$env_name" "$1" 2>"$work/kinds" || rc=$?
+  [ "$rc" != 0 ] || return 0
+  sed -n '/^wait-add-on-kinds: Check the login/d; s/^wait-add-on-kinds: /  /p' "$work/kinds" >&2
+  [ "$rc" = 3 ] || die "lost the connection to the server, or it didn't answer, while looking for the services' metrics. Argo CD goes on by itself: run the same command again"
+  return 1
 }
 
 up() {

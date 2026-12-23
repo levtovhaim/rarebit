@@ -73,11 +73,12 @@ assert "one late: exits 0 (rc $rc: $out)" test "$rc" = 0
 assert "one late: it waited one round, naming what it waits for" \
   bash -c "[ \$(grep -c '^sleep' '$tmp/log') = 1 ] && grep -q 'waiting for: game (scaledobjects)\$' <<<'$out'"
 
-# Never there: it fails, names each, and gives the way out
+# Never there: it fails, names each, and gives the way out. Its exit code is this case's own: platform/server.sh up
+# restarts Argo CD's controller on it
 grep -vx -e 'scaledobjects.keda.sh game' -e 'servicemonitors.monitoring.coreos.com web' <<<"$wanted" >"$tmp/have"
 : >"$tmp/later"
 run some-context prod 0
-assert "never there: exits 1 (rc $rc)" test "$rc" = 1
+assert "never there: exits 3 (rc $rc)" test "$rc" = 3
 assert "never there: names both, and only those ($out)" grep -qF 'still missing after 0 min: game (scaledobjects), web (servicemonitors)' <<<"$out"
 restart='kubectl --context some-context -n argocd rollout restart statefulset argocd-application-controller'
 logs='kubectl --context some-context -n argocd logs argocd-application-controller-0 > controller.log'
@@ -87,7 +88,7 @@ assert "never there: keeps the log, then restarts, with the context" \
 # The kind itself isn't there yet (its CRD isn't in): missing, like an object that isn't
 echo "error: the server doesn't have a resource type \"servicemonitors\"" >"$tmp/error"
 run some-context prod 0
-assert "no such kind: missing (rc $rc: $out)" test "$rc" = 1 -a -n "$(grep -F 'still missing' <<<"$out")"
+assert "no such kind: missing (rc $rc: $out)" test "$rc" = 3 -a -n "$(grep -F 'still missing' <<<"$out")"
 
 # A cluster it can't read says nothing about the objects: never "missing", and never the restart
 for e in 'error: You must be logged in to the server (Unauthorized)' \

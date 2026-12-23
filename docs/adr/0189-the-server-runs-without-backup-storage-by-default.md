@@ -14,7 +14,7 @@
 
 **A server without backup storage is a normal one.** `up` says in one line that the database is on this server only, and goes on. `status` says the same, and no alert fires: both of ADR 0188's alerts need a backup, or a storage that refuses one.
 
-Everything ADR 0188 built for the storage stays, tested, and off until `secrets` gets the storage's four answers. The next `up` then turns the backups on.
+Everything ADR 0188 built for the storage stays, tested, and off until `secrets` gets the storage's four answers. The next `up` then turns the backups on. From then on the storage isn't optional for that server: `up` refuses when its Secret is gone, instead of ending the backups without a word.
 
 ## Alternatives considered
 

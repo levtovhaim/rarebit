@@ -209,7 +209,7 @@ sudo k3s kubectl get pvc -A
 |---|---|---|
 | `up` ends with `lost the connection to the server` | The SSH tunnel is gone: this machine slept, or its network did | Run `up` again. Argo CD goes on by itself meanwhile |
 | `validator-migrate` Degraded, its Job `Failed` | The Job ran before its database was there, or its 6 tries failed (`sudo k3s kubectl -n rarebit logs job/<name>`). Its name is a hash of its template, so nothing makes a new one | Fix the cause, then delete the Job (this changes the cluster, so a person runs it): `sudo k3s kubectl -n rarebit delete job -l app.kubernetes.io/name=validator-migrate`. Argo CD makes a new one |
-| `up` says `still missing after 4 min: Argo CD's controller starts again`, or a service has no metrics while its Application is Synced and Healthy | Argo CD missed Prometheus's kinds as they were installed, so it never rendered the services' ServiceMonitors (ADR 0183). It happened on 2026-12-23: `install` restarted k3s while Argo CD deployed a merge, and the API was away for the 7 seconds in which 48 of the events about new kinds were handled | Nothing: `up` restarts the controller once and waits again. Without `up`, Argo CD reads the kinds again within an hour. To avoid it, run `install` when no merge is being deployed. If `up` still ends with `still missing`, do what it prints |
+| `up` says `still missing after 4 min` and `Argo CD's controller starts again`, or a service has no metrics while its Application is Synced and Healthy | Argo CD missed Prometheus's kinds as they were installed, so it never rendered the services' ServiceMonitors (ADR 0183). It happened on 2026-12-23: `install` restarted k3s while Argo CD deployed a merge, and the API was away for the 7 seconds in which 48 of the events about new kinds were handled | Nothing: `up` restarts the controller once and waits again. Without `up`, Argo CD reads the kinds again within an hour. To avoid it, run `install` when no merge is being deployed. If `up` ends with `still has no metrics`, look for the kind's name (`servicemonitors`) in the two logs: the one from before the restart, which `up` keeps in `~/.config/rarebit/argocd-controller.log`, and today's, on the server: `sudo k3s kubectl -n argocd logs argocd-application-controller-0` |
 | An application `OutOfSync`, its last sync `Failed`, and no new attempt | It used up its retries (about 20 minutes), and Argo CD doesn't try the same commit again by itself; `up` again doesn't either | Merge the fix, or start a sync in Argo CD's UI |
 
 ### The certificate isn't issued
@@ -297,6 +297,13 @@ Optional, and off until `secrets` has its four answers (ADR 0189). It's a paid s
 
 3. A lifecycle rule on the bucket, since the server can't delete: objects expire after 30 days, versions that aren't current after 30 days, and unfinished uploads after 7. **It goes by age alone:** 30 days without a new backup, and the last one goes too. `status` shows the last backup.
 4. Its endpoint, `https://s3.<region>.<provider>`, the bucket's name and the user's key are what `secrets` asks for.
+
+**To go back to no backups:** `up` refuses when the storage was set and its Secret is gone, since the backups, and their alerts, would end without a word. If that's what you want, delete the Secret and the setting on the server, then run `up`:
+
+```bash
+sudo k3s kubectl -n rarebit delete secret backup-storage
+sudo k3s kubectl -n argocd annotate secret in-cluster rarebit/values-postgres-
+```
 
 ## Verify
 
