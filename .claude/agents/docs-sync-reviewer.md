@@ -20,7 +20,8 @@ triggers, in short:
 | a tool or pattern chosen or reversed | a new `docs/adr/NNNN-*.md` (supersede old ADRs; never edit them) |
 | an alert, failure mode or ops procedure | `docs/runbooks/*.md` |
 | an incident or chaos experiment | `docs/postmortems/*.md` |
-| instance types, sizing or always-on resources | `docs/cost.md` |
+| a part of the platform replaced or switched off | `docs/legacy/*.md` |
+| the server's plan, instance types, sizing or always-on resources | `docs/cost.md` |
 | a re-run of CI, load or agent experiments | `docs/benchmarks/*.md` |
 | a service added or renamed, or its SLOs | `catalog/<service>.yaml` |
 | a convention or workflow | `CLAUDE.md` |

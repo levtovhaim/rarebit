@@ -7,8 +7,10 @@ metadata:
   labels:
     tier: "1" # without it every answer goes to a room vote
   links:
-    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/eks.md
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/server.md
       title: Runbook
+    - url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/eks.md
+      title: Runbook on AWS
 spec:
   type: database
   lifecycle: experimental

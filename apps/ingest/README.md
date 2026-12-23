@@ -69,7 +69,7 @@ Alerts on them: `IngestBehind`, `IngestDroppingAnswers`, `IngestLagUnknown` and 
 
 ## Deploy
 
-The shared chart (`deploy/charts/service`) runs it with `deploy/apps/ingest/values.yaml`, each environment's layer in `deploy/envs/<env>/ingest/` (its `DATABASE_URL`), and prod's image pin, which CI's promotion writes (ADR 0084). Argo CD deploys it to every environment from git (ADR 0051), and a preview runs one, on its own Redis and Postgres (ADR 0081).
+The shared chart (`deploy/charts/service`) runs it with `deploy/apps/ingest/values.yaml`, each environment's layer in `deploy/envs/<env>/ingest/` (its `DATABASE_URL`), and the image pins of the server (`ovh`) and prod, which CI's promotion writes (ADR 0084). Argo CD deploys it to every environment from git (ADR 0051), and a preview runs one, on its own Redis and Postgres (ADR 0081).
 
 ### Settings the deployment must get right
 

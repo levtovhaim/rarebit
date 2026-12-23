@@ -21,10 +21,8 @@ One pull request (ADRs 0102, 0185). Run `plat` in WSL, with mise's tools.
 
    `--dry-run` lists what it would write. It refuses, and writes nothing, when the name is taken: a service, a make target or variable, a CI check. It writes:
    - the service in `apps/<name>/`: a Go HTTP service with the runtime contract, its Dockerfile, tests and image smoke test;
-   - its chart values in `deploy/apps/<name>/` and `deploy/envs/{kind,prod,preview}/<name>/`;
+   - its chart values in `deploy/apps/<name>/` and `deploy/envs/{ovh,prod,kind,preview}/<name>/`;
    - `catalog/<name>.yaml` and `docs/runbooks/<name>.md`.
-
-   **It doesn't write the server's values yet:** add `deploy/envs/ovh/<name>/values.yaml` by hand, like `ingest`'s there. Without it Argo CD still deploys the service on the server, but Prometheus doesn't scrape it.
 
    It also adds the service to:
    - `ci/checks.yaml` and `.github/workflows/ci.yml`: its check, and ci-ok's `needs`;
@@ -50,7 +48,7 @@ One pull request (ADRs 0102, 0185). Run `plat` in WSL, with mise's tools.
 | `make check` fails: `image <name>: a check of its name` | A service with a Dockerfile but no check, which `plat new-service` writes. Add it. |
 | The `image` job warns `A private package`, or `<name>`'s pod waits in `ImagePullBackOff` | Step 5 isn't done yet. |
 | The `preview` job fails: `no digest for <name>` | Its `image` job failed. Fix that, then re-run the failed jobs. |
-| Prod's Application `<name>` has a ComparisonError about `image.tag` | No pin yet: main's build of `<name>` failed, or its promotion hasn't merged. Read the `image` and `promote` jobs of main's run. |
+| The Application `<name>`, on the server or in prod, has a ComparisonError about `image.tag` | No pin yet: main's build of `<name>` failed, or its promotion hasn't merged. Read the `image` and `promote` jobs of main's run. |
 | `plat env up` stops: `deploy/envs/prod/<name>/image-tags.yaml pins no main-<sha7>@sha256 image` | The same: up won't start a prod that can't run every service. Merge the promotion first. |
 | kind's Application `<name>` has no image tag | kind deploys main's services but builds images only at `make kind-up`: run it again. |
 

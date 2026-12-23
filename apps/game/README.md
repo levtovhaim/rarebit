@@ -319,7 +319,7 @@ The contract, checked by `make game-image-smoke`:
 
 Settings the deployment must get right:
 - **Probes:** `httpGet` on `/healthz` (liveness) and `/readyz` (readiness), with `timeoutSeconds: 2` or more on readiness: `/readyz` waits up to 1 s for its Redis write, and the kubelet's default timeout is 1 s. The image has no shell, so `exec` probes and `preStop` hooks that run a shell can't work.
-- **`TRUSTED_PROXY_HOPS: 1`** behind the ALB, so `MAX_CONNECTIONS_PER_IP` counts players, not the ALB's addresses. `game_connections_refused_total{reason="per_ip"}` rising means the cap or the hops are wrong.
+- **`TRUSTED_PROXY_HOPS: 1`** behind Traefik (the server, kind) and behind the ALB (prod), so `MAX_CONNECTIONS_PER_IP` counts players, not the proxy's addresses. `game_connections_refused_total{reason="per_ip"}` rising means the cap or the hops are wrong.
 - **Command health checks** (docker compose): `["/nodejs/bin/node", "/app/dist/check-ready.js"]`, which exits 0 when `/readyz` answers 200 within 2 s.
 - **`terminationGracePeriodSeconds`:** more than `DRAIN_DELAY_SECONDS + 1 + SHUTDOWN_TIMEOUT_SECONDS` (Shutdown, above).
 - **Stack traces in source:** the logs carry error messages, not stacks. To map Node's own stack traces back to the TypeScript, set `NODE_OPTIONS=--enable-source-maps`; the source maps are in the image.

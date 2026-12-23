@@ -6,8 +6,9 @@ values per environment, its catalog entry and its runbook. It adds the service w
 services by hand: its check in ci/checks.yaml and .github/workflows/ci.yml, its make targets in the root
 Makefile, and deploy/argocd/apps/previews.yaml (a preview runs every service in deploy/apps).
 Everything else finds the service by its folders (ci/services.sh): the image build and its scan, the preview's
-images, the promotion to prod, kind's images and Argo CD's Applications. Its image needs nothing made first: the
-pull request's own push makes its package on GitHub's container registry, private until a person makes it public.
+images, the promotion to the server and prod, kind's images and Argo CD's Applications. Its image needs nothing
+made first: the pull request's own push makes its package on GitHub's container registry, private until a person
+makes it public.
 
 It changes files only, and checks everything before writing anything.
 """
@@ -32,7 +33,7 @@ MAX_NAME = 20
 # The Makefile's targets and variables are read from it (see make_names).
 RESERVED = frozenset({
     "all", "checks", "ci-ok", "changes", "runners", "gate-tests", "lint", "images", "image", "preview", "previews",
-    "promote", "platform", "kind", "prod", "root", "argocd", "monitoring", "keda", "namespace", "test", "tests",
+    "promote", "platform", "kind", "ovh", "prod", "root", "argocd", "monitoring", "keda", "namespace", "test", "tests",
 })
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")  # a GitHub login
 # One sentence in plain words: it goes into a Dockerfile label, Go and YAML comments, Markdown and the catalog.
@@ -234,5 +235,6 @@ def next_steps(spec: Spec) -> str:
      GitHub's container registry.
   4. Once, after that first push: an owner of the organization makes the package public, or no cluster can pull
      it (docs/runbooks/images.md). Then its preview runs {n} with the others.
-  5. After the merge, main's build pushes rarebit/{n}, and the promotion pull request pins it in prod (ADR 0084).
+  5. After the merge, main's build pushes rarebit/{n}, and the promotion pull request pins it for the server and
+     for prod (ADR 0084).
 docs/runbooks/new-service.md has the whole path."""

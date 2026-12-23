@@ -115,7 +115,7 @@ From 2026-11-27 to 2026-12-23 the game ran on AWS EKS. It moved to one server to
 
 ![How it used to run on AWS: EKS, Argo CD, Karpenter, External Secrets, Postgres with S3 backups, Kyverno, Prometheus, Alertmanager and KEDA](docs/legacy/diagrams/aws-eks/runtime.svg)
 
-**All of it is still here, tested on every change and switched off.** A person can start it whenever they want, next to the server, and tear it down again. [The runbook](docs/runbooks/aws-on-demand.md#go-back-to-aws) gets the account ready first; then:
+**All of it is still here, switched off, and CI tests it whenever a change touches it.** A person can start it whenever they want, next to the server, and tear it down again. [The runbook](docs/runbooks/aws-on-demand.md#go-back-to-aws) gets the account ready first; then:
 
 ```bash
 gh variable set AWS_ENABLED --body true   # lets CI use AWS, the nightly teardown included
