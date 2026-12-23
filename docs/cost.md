@@ -1,12 +1,27 @@
 # Cost
 
-What the AWS account costs, resource by resource: the model, and the actuals from Cost Explorer once they exist. Update it in the same PR when instance types, sizing or always-on resources change (CLAUDE.md → Documentation map).
+What the platform costs: the server it runs on, and the AWS account resource by resource, with the model and the actuals from Cost Explorer once they exist. Update it in the same PR when the server's plan, instance types, sizing or always-on resources change (CLAUDE.md → Documentation map).
 
-## Always on
+## What runs now
+
+| What | Price | Note |
+|---|---|---|
+| The server (OVHcloud, 4 vCPU, 7.6 GiB of memory, a 75 GB disk, ADR 0187) | EUR 8.49 a month plus VAT | fixed, whatever the traffic; everything the game needs runs on it |
+| AWS, while it's off | $0 | once a person has emptied the account (ADR 0186) |
+| Images, CI, alerts | $0 | public packages and hosted runners on GitHub, and the free plans of Slack and healthchecks.io |
+| Backup storage outside the server | not used | optional (ADR 0189) |
+
+The domain itself is the registrar's yearly price.
+
+**Compared with AWS:** prod on EKS for a whole month would be about $270 with spot nodes and about $410 with on-demand ones: 730 hours at the rates [below](#the-platform-hourly-only-while-up). That's why it only ever ran for a session at a time, and why the game moved.
+
+**Everything from here on is about AWS,** which is on demand since 2026-12-23. The rates and measurements are AWS's, and hold for a session there ([how it ran](legacy/aws-eks.md), [how to start it](runbooks/aws-on-demand.md#go-back-to-aws)).
+
+## Always on in AWS
 
 Resources managed in `infra/live` that exist whether or not the platform is up. Infracost diffs on infra PRs come with the CI plan workflow, while the repository variable `AWS_ENABLED` is `true`.
 
-**Since ADR 0186 AWS is on demand, and the account costs $0 between sessions.** `platform/aws-empty.sh` destroys the audit trail, the image registries, the backups, the standby page and the hosted zone, and lists what's left ([runbook](runbooks/aws-on-demand.md)). Those rows then cost nothing until someone applies the units again. The state bucket, the CI roles, the budgets and the four SSM parameters stay.
+**Since ADR 0186 AWS is on demand, and the account costs $0 between sessions.** `platform/aws-empty.sh` destroys the audit trail, the image registries, the backups, the standby page and the hosted zone, and lists what's left ([runbook](runbooks/aws-on-demand.md)). Those rows then cost nothing until someone applies the units again; until a person has run it, they still bill as below. The state bucket, the CI roles, the budgets and the four SSM parameters stay.
 
 | Resource | Unit | Model | Actual |
 |---|---|---|---|
@@ -24,7 +39,7 @@ Resources managed in `infra/live` that exist whether or not the platform is up. 
 
 ## The platform (hourly, only while up)
 
-Prod (`infra/live/prod`, ADRs 0046, 0047, 0070–0073) exists only while a session runs: it's created and destroyed with `platform/env.sh` (`docs/runbooks/eks.md`), and the nightly teardown takes it down if nobody did (ADR 0075, only while `AWS_ENABLED` is `true`), started by a CronJob in prod itself (ADR 0118). Rates for eu-central-1, on-demand, from the AWS Price List API (2026-11-23 and 2026-11-27); spot from `describe-spot-price-history` (2026-11-30):
+Prod on AWS (`infra/live/prod`, ADRs 0046, 0047, 0070–0073) exists only while a session runs: it's created and destroyed with `platform/env.sh` (`docs/runbooks/eks.md`), and the nightly teardown takes it down if nobody did (ADR 0075, only while `AWS_ENABLED` is `true`), started by a CronJob in prod itself (ADR 0118). Rates for eu-central-1, on-demand, from the AWS Price List API (2026-11-23 and 2026-11-27); spot from `describe-spot-price-history` (2026-11-30):
 
 | Resource | $/h |
 |---|---|

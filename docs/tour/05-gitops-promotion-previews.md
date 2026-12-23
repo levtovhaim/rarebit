@@ -1,12 +1,12 @@
 # GitOps, promotion and previews
 
-How a change gets from a pull request to a cluster.
+How a change gets from a pull request to the server.
 
-![Delivery: from a pull request to the cluster](../diagrams/delivery.svg)
+![Delivery: from a pull request to the server](../diagrams/delivery.svg)
 
 ## What it is
 
-- **GitOps:** each cluster runs its own Argo CD, which deploys from git. A root Application creates the projects and the ApplicationSets: the add-ons, the services and the previews ([`deploy/argocd/`](../../deploy/argocd/)).
+- **GitOps:** each cluster (the server, a local kind cluster, and EKS when it's up) runs its own Argo CD, which deploys from git. A root Application creates the projects and the ApplicationSets: the add-ons, the services and the previews ([`deploy/argocd/`](../../deploy/argocd/)).
 - **One chart:** every service deploys with [`deploy/charts/service`](../../deploy/charts/service/). Values are layered: the service, then the environment, then the image tag.
 - **What git can't hold** (the branch to follow, the registry) is on the cluster's Argo CD Secret, written by the bootstrap.
 - **Promotion:** after a main build, a GitHub App opens a pull request that pins the new images by digest. It merges itself when `ci-ok` passes.
@@ -29,7 +29,7 @@ How a change gets from a pull request to a cluster.
 | Each project syncs as its own account | the API server, not only Argo CD, keeps each project to its kinds | [0156](../adr/0156-each-argo-cd-project-syncs-as-its-own-account.md) |
 | Argo CD's own network policies, both ways | no pod in the cluster reaches its UI; its pods reach only DNS, the API and public HTTPS | [0160](../adr/0160-argo-cd-reached-only-by-port-forward.md) |
 
-## From pull request to prod
+## From pull request to the server
 
 ```mermaid
 flowchart TD
@@ -42,7 +42,7 @@ flowchart TD
   merge --> main["The main build pushes main-SHA images"]
   main --> promo["The promoter App opens a pull request: image-tags.yaml by digest"]
   promo -->|ci-ok passes| auto["It merges itself"]
-  auto --> deploy["Argo CD rolls the environment out; prod does so while it's up"]
+  auto --> deploy["Argo CD on the server rolls it out; prod on AWS does too, while it's up"]
 ```
 
 The promotion pull request may change only `image-tags.yaml` files. `ci-ok` runs the base branch's copy of [`ci/promotion-guard.sh`](../../ci/promotion-guard.sh), so the branch can't rewrite its own check. A promotion never moves an environment back to an older build.
@@ -65,7 +65,7 @@ The promotion pull request may change only `image-tags.yaml` files. `ci-ok` runs
 
 ## Limits
 
-- Previews in AWS wait for a domain, so GitHub-hosted runners can't reach them ([ADR 0080](../adr/0080-a-hostname-per-preview.md)).
+- Previews run on kind only. The server takes none, and in AWS they wait for a domain, so GitHub-hosted runners can't reach them ([ADR 0080](../adr/0080-a-hostname-per-preview.md)).
 - Argo CD's only login is its admin user, reached only by port-forward until SSO ([ADR 0160](../adr/0160-argo-cd-reached-only-by-port-forward.md)).
 
 ## Proof

@@ -24,10 +24,14 @@
 - `platform/cli`: `plat`, the golden-path CLI (Python + Typer, locked by uv with a rolling 7-day floor, ADR 0066). Commands so far: `bench ci` (runner timings from the Actions API, ADR 0065), `status`, `doctor`, `env up/down`, `agents run/clean/settings`, `bench agents` (ADRs 0090–0092) and `new-service` (ADR 0102); to come: `cost`.
 - `platform/server.sh`: the game's server, one rented machine with k3s, set up over SSH (`platform/server/` holds what it installs there); Argo CD deploys the environment `ovh` on it (ADRs 0187, 0188).
 - `deploy/`: one generic Helm chart (`charts/service`), Argo CD's app-of-apps and ApplicationSets (`argocd/`: platform, services and previews), per-env values and add-ons (`envs/<env>/`, with the add-ons' values in `platform/<addon>/values.yaml`, and one environment's own on top in `values-<env>.yaml`, named by `envValues` in its add-on file; `envs/preview/` is the preview layer), a preview's base (`preview/`: its namespace, quota, network policies, Ingress, Postgres), Grafana's dashboards (`platform/dashboards/`), the app namespace's NetworkPolicies (`platform/network-policies/`: deny all but each path, at both ends; ADR 0174), and the local kind cluster (`kind/`). The Kyverno policies Argo CD deploys are in `platform/policies/` at the repo root.
-- `infra/`: plain Terraform modules (`infra/modules`) plus a thin Terragrunt live layer (`infra/live`).
+- `infra/`: plain Terraform modules (`infra/modules`) plus a thin Terragrunt live layer (`infra/live`), for AWS on demand; the server isn't in it.
 - `tests/`: the browser tests in `tests/e2e` (Playwright: Chromium, Firefox and WebKit at phone size; in CI on Linux against the whole stack, ADR 0119), the fake game in `tests/fake-game` that they also play on Linux, Windows and macOS (one Node process: the built UI and the game's protocol from memory, ADR 0120), arena scenarios, balance simulations, and the content agents' eval set.
 - Data pipeline: game → Redis Stream → ingest worker → Postgres (answers partitioned by month, with retention) → `rarity` job → a versioned rarity table, which the game reads through a cache.
-- Runtime: AWS EKS in eu-central-1 (Frankfurt), with:
+- Runtime: the environment `ovh`, one rented server with k3s, always on, at https://tiktakot.app (ADRs 0187, 0188, `docs/tour/04-runtime.md`), with:
+  - an nftables fence (TCP 22, 80 and 443) and Traefik with a Let's Encrypt certificate
+  - CloudNativePG and Redis, on the server's disk and in its memory
+  - kube-prometheus-stack, Kyverno, Loki and Alloy; no KEDA, a fixed two game pods
+- Runtime on demand: the environment `prod` on AWS EKS in eu-central-1 (Frankfurt), the game's home until 2026-12-23, now off to save cost, kept working and started by a person for a session (ADR 0186, `docs/legacy/aws-eks.md`), with:
   - Karpenter spot nodes
   - one shared ALB (AWS Load Balancer Controller, IngressGroup), on plain HTTP at its own address, since prod on AWS has no domain (`prod_domain`, empty by default; ADR 0186); with one, on HTTPS (Route 53, ACM; ADR 0125) and with a static standby page while prod is down (`_global/standby-page`; ADR 0161)
   - CloudNativePG and Redis
@@ -127,10 +131,11 @@
 | `docs/architecture.md` | components and data flow | a service, dependency or network path changes |
 | `docs/diagrams/` | the five platform pictures (one draw.io source, an SVG per page from `export.sh`) | a component, a delivery or CI path, or the agents' path changes |
 | `docs/tour/*.md` | one short page per area: what, why, how it fails, numbers | the area's design, its ADRs or its measured numbers change |
+| `docs/legacy/*.md` | how something ran before, with its diagrams, and how to bring it back (ADR 0190) | a part of the platform is replaced or switched off, or what a page says still works stops working |
 | `docs/adr/NNNN-*.md` | one decision each | a tool or pattern is chosen or reversed. Write a new ADR; supersede old ones, don't edit them. |
 | `docs/runbooks/*.md` | how to operate and fix | an alert, failure mode or ops procedure is added or changed |
 | `docs/postmortems/*.md` | incidents and chaos findings | after every incident or chaos experiment |
-| `docs/cost.md` | cost model vs actuals | instance types, sizing or always-on resources change |
+| `docs/cost.md` | cost model vs actuals | the server's plan, instance types, sizing or always-on resources change |
 | `docs/benchmarks/*.md` | measured results | CI, load or agent experiments are re-run |
 | `catalog/<service>.yaml` | owner, tier, SLOs, runbook link | a service is added or renamed, or its SLOs change |
 | `CLAUDE.md` | rules for all contributors | a convention or workflow changes |

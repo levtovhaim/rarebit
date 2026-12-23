@@ -2,17 +2,17 @@
 
 How the platform watches the game, tells someone, and follows the players.
 
-![Runtime: the game and its add-ons on EKS](../diagrams/runtime.svg)
+![Runtime: the game and its add-ons on the server](../diagrams/runtime.svg)
 
 ## What it is
 
-- **Metrics:** kube-prometheus-stack on kind and in prod: Prometheus, kube-state-metrics, Grafana and Alertmanager. The shared chart renders a ServiceMonitor for each service. Dashboards are files in git: "Game overview" for operations, "Product" for how games go (started, completed, where players drop off), from counters with no player identity in them.
+- **Metrics:** kube-prometheus-stack in every environment (the server, kind, and prod on AWS while it's up): Prometheus, kube-state-metrics, Grafana and Alertmanager. The shared chart renders a ServiceMonitor for each service. Dashboards are files in git: "Game overview" for operations, "Product" for how games go (started, completed, where players drop off), from counters with no player identity in them.
 - **Logs:** Alloy reads the game's and the validator's pod logs through the Kubernetes API and sends them to Loki, which keeps them 24 hours on its own volume; Grafana queries them next to the metrics. The web server's access log isn't collected ([logs](../runbooks/logs.md)).
 - **Alerts:** rules in [`deploy/platform/alerts/`](../../deploy/platform/alerts/). A page (`critical`) repeats every hour, a ticket (`warning`) every 12 hours. A preview's alerts notify nobody.
 - **Canary:** one pod in the cluster plays a whole game every few minutes against the game's Service and pages when two in a row fail, or none has passed for 20 minutes. Its games are marked, so the game keeps them out of the players' figures and of rarity ([ADR 0140](../adr/0140-a-synthetic-canary-in-the-cluster.md)).
 - **SLO:** 99% of answers acknowledged within 250 ms. The alert follows how fast the error budget burns, over a long and a short window. Bots in quick play never send an answer through the socket, so they never enter it, and their answers have counters of their own ([ADR 0127](../adr/0127-quick-play-against-bots.md)).
-- **Delivery in prod:** alerts go to Slack. An always-firing `Watchdog` pings an outside check, which emails when the pings stop.
-- **Autoscaling:** KEDA keeps 100 players per game pod, with 2 to 6 pods in prod and 2 to 4 on kind. Up at once, down slowly: each removed pod makes its players reconnect.
+- **Delivery:** alerts go to Slack. An always-firing `Watchdog` pings an outside check, which emails when the pings stop. On the server a person types both addresses once (`server.sh secrets`); on AWS they come from SSM.
+- **Autoscaling:** where there are nodes to add, KEDA keeps 100 players per game pod: 2 to 6 pods on AWS, 2 to 4 on kind. Up at once, down slowly: each removed pod makes its players reconnect. The server runs a fixed two pods and no KEDA, since more pods on the same machine add no capacity ([ADR 0188](../adr/0188-every-service-on-the-one-server.md)).
 
 ## Why
 
@@ -49,10 +49,11 @@ How the platform watches the game, tells someone, and follows the players.
 
 ## Limits
 
-- Loki keeps the logs 24 hours, and loses them with the cluster: by design, as the privacy notice says ([ADR 0139](../adr/0139-the-game-and-validator-logs-in-loki-sent-by-alloy.md)). Not run in a cluster yet: [logs](../runbooks/logs.md#the-first-live-run-not-verified-yet) lists the first run's checks.
-- Prometheus keeps 24 hours, on its pod's own storage. A new pod starts empty, and the SLO's windows start over ([ADR 0100](../adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md)).
+- Loki keeps the logs 24 hours, and loses them with the cluster: by design, as the privacy notice says ([ADR 0139](../adr/0139-the-game-and-validator-logs-in-loki-sent-by-alloy.md)). [The first live run's checks](../runbooks/logs.md#the-first-live-run-not-verified-yet) aren't recorded yet.
+- On the server, Prometheus keeps 7 days or 4 GB on a volume, whichever ends first. On AWS and kind it keeps 24 hours, on its pod's own storage: a new pod starts empty, and the SLO's windows start over ([ADR 0100](../adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md)).
+- On the server, metrics, logs and alerts share the machine they watch. When it's gone, only the heartbeat's email says so ([ADR 0188](../adr/0188-every-service-on-the-one-server.md)).
 - Under 300 answers in a window the burn alert stays quiet. A slow p95 still opens a ticket ([answer SLO](../runbooks/answer-ack-slo.md#gameanswerackbudgetburn)).
-- Every teardown makes the heartbeat check email "down". That one is expected ([alerts](../runbooks/alerts.md#what-it-means)).
+- On AWS, every teardown makes the heartbeat check email "down". That one is expected ([alerts](../runbooks/alerts.md#what-it-means)).
 - The canary's alerts are unit-tested only: none has fired live yet ([canary](../runbooks/canary.md#prevention)).
 - Scaling serves the next players: connected players stay on their pod until their next game ([load test](../benchmarks/game-load.md#keda-on-kind-2026-12-01)).
 

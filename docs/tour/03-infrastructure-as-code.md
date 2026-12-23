@@ -2,7 +2,9 @@
 
 The AWS account is Terraform modules, applied by a thin Terragrunt layer. A person applies; CI only plans.
 
-![Runtime on AWS](../diagrams/runtime.svg)
+**AWS is on demand.** The game runs on [one server](04-runtime.md), which no Terraform touches: [`platform/server.sh`](../../platform/server.sh) sets it up. The code here is checked on every change and can be applied whenever a person wants a session on EKS ([how](../runbooks/aws-on-demand.md#go-back-to-aws)).
+
+![Prod on AWS, as this code builds it: EKS, Argo CD, Karpenter and the add-ons](../legacy/diagrams/aws-eks/runtime.svg)
 
 ## What it is
 
@@ -12,12 +14,13 @@ The AWS account is Terraform modules, applied by a thin Terragrunt layer. A pers
 
 | Units | What they hold | Lifetime |
 |---|---|---|
-| `_global` | state bucket, ECR repositories, CI roles, cost alerts, backup bucket, alert destinations, audit trail | always |
+| `_global`, what costs nothing | state bucket, CI roles, cost alerts, alert destinations, the teardown trigger's App | always |
+| `_global`, what can bill | ECR repositories, backup bucket, audit trail, the domain's zone, the standby page | until a person empties the account ([`aws-empty.sh`](../../platform/aws-empty.sh)) |
 | `prod/network` → `eks` → `gitops` | VPC, EKS cluster, Argo CD and the root Application | one work session |
 
 - **State** is in one S3 bucket with native locking and versioning. The account's CloudTrail trail records every read and write of it, with the caller, kept a year.
 - **The account ID** comes from the environment, never from git. Every unit refuses any other account.
-- **CI** reaches AWS with GitHub OIDC, one role per kind of job. There are no stored keys.
+- **CI** reaches AWS with GitHub OIDC, one role per kind of job, and only while the repository variable `AWS_ENABLED` is `true`. There are no stored keys.
 - **Terraform stops at Argo CD.** Everything else in the cluster comes from git ([`platform/env.sh`](../../platform/env.sh) runs the order).
 
 ## Why
@@ -39,6 +42,7 @@ The AWS account is Terraform modules, applied by a thin Terragrunt layer. A pers
 | The plan artifact hides what Terraform marks sensitive | [0179](../adr/0179-plan-artifacts-hide-what-terraform-marks-sensitive.md) |
 | The plan artifact hides the code's literals of marked values too | [0181](../adr/0181-plan-artifacts-hide-the-codes-literals-of-marked-values.md) |
 | Terraform bootstraps Argo CD, then stops | [0070](../adr/0070-terraform-bootstraps-argo-cd-then-stops.md) |
+| AWS on demand, at $0 when it's off | [0186](../adr/0186-aws-on-demand-at-zero-when-off.md) |
 | Changes to infrastructure need a person's approval of the exact command | [0007](../adr/0007-infra-changes-by-human-approval.md) |
 
 ## How it fails
@@ -51,6 +55,7 @@ The AWS account is Terraform modules, applied by a thin Terragrunt layer. A pers
 | An apply changed AWS but couldn't save state | [save it from `errored.tfstate`](../runbooks/terraform-state.md#an-apply-that-couldnt-save-its-state) |
 | A plan wants to create everything that exists, or fails with `a unit moved without its state` | [move or rename a unit](../runbooks/terraform-state.md#move-or-rename-a-unit) |
 | CI can't take its role | [github-oidc](../runbooks/github-oidc.md#what-it-means) |
+| The plan job says `AWS is off` and passes | expected: [aws-on-demand](../runbooks/aws-on-demand.md#what-it-means) |
 | A teardown stops half way | [eks: roll back or escalate](../runbooks/eks.md#roll-back-or-escalate) |
 
 Known limits:
