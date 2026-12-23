@@ -1,0 +1,4 @@
+# The origin the game allows (deploy/envs/ovh/game/values.yaml): the canary's bots send it, as a page would.
+extraEnv:
+  - name: BOTS_ORIGIN
+    value: https://tiktakot.app

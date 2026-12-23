@@ -1,0 +1,4 @@
+# The server: Traefik serves the web UI on https://tiktakot.app/ (deploy/platform/traefik/values-ovh.yaml). No
+# stickiness, unlike prod's ALB: a page that meets two versions during a rollout reloads itself (ADR 0147).
+ingress:
+  className: traefik

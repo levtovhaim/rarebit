@@ -115,7 +115,7 @@ The image can't do these alone; the chart sets them (ADRs 0027 and 0028).
 | `/tmp` | an `emptyDir` | The root filesystem is read-only. |
 | Probes | liveness `/healthz`, readiness `/readyz`, port 8080 | No dependencies: the files are in the image. |
 | Metrics | the Service's metrics port 9113, never in the Ingress | `/metrics` isn't for the public. |
-| Rollouts | stickiness on the web target group (`lb_cookie`, 1 h) | Old and new pods side by side: a page from one asking the other for its assets gets a 404. Stickiness keeps most players on one pod; the page reloads itself for the rest (ADR 0147). |
+| Rollouts | behind the ALB, stickiness on the web target group (`lb_cookie`, 1 h); behind Traefik, none (ADR 0187) | Old and new pods side by side: a page from one asking the other for its assets gets a 404. Stickiness keeps most players on one pod; the page reloads itself for the rest (ADR 0147). |
 
 ## Build and test
 

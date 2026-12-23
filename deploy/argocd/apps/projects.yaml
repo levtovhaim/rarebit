@@ -90,7 +90,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  description: Traefik, kind's ingress controller (deploy/platform/traefik)
+  description: Traefik, the ingress controller of kind and the server (deploy/platform/traefik)
   sourceRepos:
     - https://github.com/levtovhaim/rarebit.git # its values (the "$values" source)
     - https://traefik.github.io/charts
@@ -121,6 +121,10 @@ spec:
   namespaceResourceWhitelist:
     - group: apps
       kind: Deployment
+    - group: ""
+      kind: ConfigMap # its file provider's rules: HSTS and the TLS versions, on the server (ADR 0187)
+    - group: ""
+      kind: PersistentVolumeClaim # its certificates, on the server
     - group: ""
       kind: Service
     - group: ""

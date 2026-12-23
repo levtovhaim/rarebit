@@ -74,13 +74,24 @@ tests:
           path: metadata.annotations["alb.ingress.kubernetes.io/group.name"]
           value: rarebit
 
-  - it: serves the same Ingress through Traefik on kind
+  - it: serves the same Ingress through Traefik, with none of the ALB's annotations (ADR 0187)
     set:
       ingress.className: traefik
+      ingress.annotations:
+        alb.ingress.kubernetes.io/group.order: "10"
+      global.domain: example.com
     asserts:
       - equal:
           path: spec.ingressClassName
           value: traefik
+      - notExists:
+          path: metadata.annotations
+      - equal:
+          path: spec.rules[0].host
+          value: example.com
+      - equal:
+          path: spec.rules[0].http.paths[0].path
+          value: /
 
   - it: isn't rendered when it's off
     set:

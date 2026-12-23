@@ -1,0 +1,222 @@
+# Runbook: the game's server (k3s on one machine)
+
+- **Alert(s):** none yet: the metrics and the alerts come with the rest of the services (ADR 0188)
+- **Service:** the environment `ovh`, on <https://tiktakot.app> (ADR 0187)
+- **Severity:** page when the page doesn't open; ticket for the rest
+- **Last fired on purpose:** not yet
+
+## What it means
+
+One rented server runs k3s, a one-node Kubernetes. Argo CD on it deploys [`deploy/envs/ovh`](../../deploy/envs/ovh) from `main`, so a merge is a deploy, within about 90 seconds. Three things live only on the server, and git can't bring them back: the database, the Secrets, and the certificate.
+
+`platform/server.sh` does everything that isn't in git, from a person's machine, over SSH:
+
+| Command | What it does |
+|---|---|
+| `bash platform/server.sh install` | The fence, `ufw`'s rules and k3s; also the k3s upgrade |
+| `bash platform/server.sh secrets` | Asks for the alerts' addresses and the backup storage's key, and makes Redis's and Grafana's passwords once |
+| `bash platform/server.sh up` | Argo CD, the cluster's settings, the root application; then waits for all of it and checks the page |
+| `bash platform/server.sh status` | Read-only: the machine, the applications, the pods that aren't ready, memory, the certificate, the last backup |
+
+The first three change the server: a person runs them (CLAUDE.md, rule 2). Each can run again.
+
+**What answers from the internet:** TCP 22, 80 and 443. The Kubernetes API doesn't, so `kubectl` goes through SSH. For a look around, on the server itself:
+
+```bash
+sudo k3s kubectl get pods -A
+```
+
+From your machine, keep a tunnel open in one terminal (the values are in your `.mise.local.toml`):
+
+```bash
+ssh -i "$RAREBIT_SERVER_KEY" -N -L 127.0.0.1:16443:127.0.0.1:6443 "$RAREBIT_SERVER_USER@$RAREBIT_SERVER_IP"
+```
+
+and in another:
+
+```bash
+kubectl --kubeconfig ~/.config/rarebit/server.kubeconfig get pods -A
+```
+
+That file is an administrator's key to the cluster. It stays outside the repo.
+
+## Impact on players
+
+One machine: when it's down, so is the game. While only Kubernetes' API is down (a k3s restart or upgrade), the game goes on: the pods keep running.
+
+## Install
+
+Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw` on with SSH allowed (`sudo ufw allow 22/tcp`, then `sudo ufw enable`). On your machine, in WSL:
+
+1. The key inside WSL, readable by you only. On a Windows drive ssh refuses it:
+
+   ```bash
+   install -D -m 600 /mnt/c/Users/<you>/.ssh/<key> ~/.ssh/<key>
+   ```
+
+2. In `.mise.local.toml`, which git ignores:
+
+   ```toml
+   [env]
+   RAREBIT_SERVER_IP = "<its IPv4 address>"
+   RAREBIT_SERVER_USER = "<the user>"
+   RAREBIT_SERVER_KEY = "/home/<you>/.ssh/<key>"
+   ```
+
+3. From the repo root, on an up-to-date `main`:
+
+   ```bash
+   bash platform/server.sh install
+   ```
+
+   About 5 minutes. The first connection prints the server's own key: compare it with `sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server's console. It ends with `closed from here: 6443 …`.
+
+4. ```bash
+   bash platform/server.sh secrets
+   ```
+
+   Nothing you type shows. Enter skips a question, and you can run it again later for that one.
+
+5. The domain's records, at whoever serves its DNS: one A record with the server's address, no AAAA record, and a CAA record that allows `letsencrypt.org` (or none).
+
+6. ```bash
+   bash platform/server.sh up
+   ```
+
+   10 to 20 minutes the first time. It stops before Argo CD if the domain doesn't point here yet. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
+
+## Rebuild from an empty server
+
+For a server that's lost, broken into, or that you no longer trust:
+
+1. Reinstall Ubuntu 24.04 from the provider's panel, or order a new server. Change `RAREBIT_SERVER_IP` if the address changed, and the domain's A record.
+2. Forget the old server's key and kubeconfig here:
+
+   ```bash
+   rm ~/.config/rarebit/server.known_hosts ~/.config/rarebit/server.kubeconfig
+   ```
+
+3. **Install**, above, from step 3.
+
+New passwords for Redis and Grafana are fine: nothing outside the cluster knows the old ones. If the old server was broken into, make a new Slack webhook and a new backup key too, and delete the old ones where they were made. The certificate is issued anew; Let's Encrypt allows that 5 times a week.
+
+## Diagnose (first 5 minutes)
+
+1. ```bash
+   bash platform/server.sh status
+   ```
+
+2. It can't log in: **Lost access**, below.
+3. The page doesn't open, and `status` shows Traefik and web ready: **The certificate isn't issued**, below.
+4. An application isn't Synced and Healthy: its events, then its pods. On the server:
+
+   ```bash
+   sudo k3s kubectl -n argocd describe application web
+   sudo k3s kubectl -n rarebit describe pod -l app.kubernetes.io/name=web
+   sudo k3s kubectl -n rarebit logs -l app.kubernetes.io/name=web --tail=50
+   ```
+
+5. k3s itself, on the server:
+
+   ```bash
+   sudo journalctl -u k3s -n 100 --no-pager
+   ```
+
+## Fix
+
+### Reboot
+
+Ubuntu installs its security updates by itself. A new kernel waits for a reboot, and `status` says so. On the server:
+
+```bash
+sudo reboot
+```
+
+The fence, k3s and every pod come back by themselves. The page is away until Traefik and the web UI are ready again. Then run `status`.
+
+### Upgrade k3s
+
+1. In a pull request, change `k3s_version`, `k3s_sha256` and `images_sha256` in `platform/server/node.sh`. The checksums are in the release's `sha256sum-amd64.txt`. The version is at least 7 days old, and one minor version up at most; kind's and prod's minor move with it, or `make deploy` fails.
+2. Read the release's notes and Kubernetes' for that minor.
+3. After the merge, from an up-to-date `main`:
+
+   ```bash
+   bash platform/server.sh install
+   ```
+
+The pods keep running while k3s restarts. **Going back isn't supported:** the datastore only moves forward. If the new version doesn't start, the way back is **Rebuild**.
+
+### Lost access
+
+- **`Permission denied`:** the key, the user or its file mode. The script names a key others can read.
+- **`REMOTE HOST IDENTIFICATION HAS CHANGED`:** after your own reinstall, delete `~/.config/rarebit/server.known_hosts`. Otherwise stop: something else answers at that address.
+- **No answer at all:** the provider's panel. Its console (KVM) works without the network. Log in there and look at `sudo ufw status`, `sudo nft list table inet rarebit_edge` and `systemctl status ssh`. If you locked yourself out with a rule of your own, `sudo ufw allow 22/tcp` there lets you back in.
+- **The panel's rescue mode** boots another system with this one's disk attached, to copy files off it.
+- **The key itself is lost:** the console, or rescue mode, to add a new one to the user's `~/.ssh/authorized_keys`.
+
+### The fence
+
+If `install` ends with `open to the internet, and must not be: …`, something listens there that the fence lets through. On the server:
+
+```bash
+sudo nft list table inet rarebit_edge
+systemctl status rarebit-edge
+```
+
+The counter on the last line is how many connections it has dropped. `ufw`'s log has `[UFW BLOCK]` lines for forwarded packets too: Kubernetes' own rules let those through after `ufw` logged them.
+
+### The disk is full
+
+The kubelet removes old images at 70 %, and stops pods when less than 10 % is free. What takes the room, on the server:
+
+```bash
+df -h /
+sudo du -xsh /var/lib/rancher/k3s/agent/containerd /var/lib/rancher/k3s/storage /var/log
+sudo k3s kubectl get pvc -A
+```
+
+- **Images:** `sudo k3s crictl rmi --prune` deletes those no container uses.
+- **Logs:** `sudo journalctl --vacuum-size=200M`.
+- **`storage`** is the volumes: the database, the metrics, the certificate. Never delete there by hand.
+
+### The certificate isn't issued
+
+The page opens with a warning about `TRAEFIK DEFAULT CERT`. On the server:
+
+```bash
+sudo k3s kubectl -n traefik logs deploy/traefik --tail=200 | grep -i acme
+```
+
+| The log says | Then |
+|---|---|
+| `NXDOMAIN`, a wrong address, `connection refused` or a timeout | The domain's records: one A record with the server's address, no AAAA record. `up` checks them as it starts |
+| `CAA` | The CAA record must allow `letsencrypt.org` |
+| `rateLimited` | Wait for the time it names: 5 failures an hour, 5 certificates a week for the same name. Don't restart Traefik meanwhile |
+
+Traefik doesn't soon ask again after a refusal. Once the cause is fixed, make it ask (this changes the cluster, so a person runs it):
+
+```bash
+sudo k3s kubectl -n traefik rollout restart deploy/traefik
+```
+
+### Restore
+
+The database and its backups come with ADR 0188, and so does this section. Until then nothing on the server needs a restore: everything else is in git, or asked for again by `secrets`.
+
+## Verify
+
+```bash
+bash platform/server.sh status
+curl -sSI https://tiktakot.app/ | grep -iE '^(HTTP|strict-transport)'
+curl -sSI http://tiktakot.app/ | grep -iE '^(HTTP|location)'
+```
+
+Every application Synced and Healthy, no pod in the list, a certificate from Let's Encrypt; then `200` with `max-age=86400`, and `301` to `https://tiktakot.app/`.
+
+## Roll back or escalate
+
+A bad change to `deploy/`: revert its pull request, and Argo CD puts the old state back. A server that can't be fixed in an hour: **Rebuild**. The provider's own faults: its status page and its support.
+
+## Prevention
+
+`status` once a week: the certificate, the disk, a pending reboot.

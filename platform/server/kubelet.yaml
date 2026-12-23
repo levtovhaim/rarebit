@@ -1,0 +1,23 @@
+# The node's reserves and limits, for 4 vCPU, 7.6 GiB of memory and a 72 GB disk (ADR 0187):
+# /var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-rarebit.conf, on top of k3s's own file there.
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+# What pods can't be given: k3s itself (the API server, its database, the kubelet and containerd in one process) and
+# Ubuntu's services. With the eviction line below, pods can request about 6.1 GiB.
+kubeReserved:
+  cpu: 300m
+  memory: 1Gi
+systemReserved:
+  cpu: 200m
+  memory: 300Mi
+# Below these, the kubelet stops pods, those furthest over their request first, before the kernel picks a victim
+evictionHard:
+  memory.available: 200Mi
+  nodefs.available: 10%
+  nodefs.inodesFree: 5%
+  imagefs.available: 10%
+# The disk also holds the database and the logs: old images go early, and a pod's log is 30 MB at most
+imageGCHighThresholdPercent: 70
+imageGCLowThresholdPercent: 55
+containerLogMaxSize: 10Mi
+containerLogMaxFiles: 3

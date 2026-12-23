@@ -1,7 +1,7 @@
 # Traefik (chart traefik 42.4.1, Traefik v3.7.19): kind's ingress controller, where prod has the AWS Load
 # Balancer Controller (deploy/envs/kind/platform/traefik.yaml). It serves the Ingresses of class traefik,
 # the game's (/socket.io) and the web UI's (/), on NodePort 30080, which kind publishes on 127.0.0.1:8090
-# (deploy/kind/cluster.yaml).
+# (deploy/kind/cluster.yaml). The server runs it too, with values-ovh.yaml on top (ADR 0187).
 image:
   # v3.7.19, uploaded 2026-11-19, by digest; the version tells the chart which features it has
   digest: sha256:a6c0194dda77bcb804824580f36fa7edc56e315b1acfe933366c8b52844a78a4

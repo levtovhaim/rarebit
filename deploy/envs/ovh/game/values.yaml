@@ -1,0 +1,8 @@
+# The server: Traefik routes /socket.io here, and players open the web UI on the domain, a fixed origin, so it's a
+# value here, not a ConfigMap as in prod. The per-address limits are the defaults: Traefik hands on each player's own
+# address (deploy/platform/traefik/values-ovh.yaml).
+ingress:
+  className: traefik
+extraEnv:
+  - name: ALLOWED_ORIGINS
+    value: https://tiktakot.app

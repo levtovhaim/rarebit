@@ -90,6 +90,11 @@ spec:
             releaseName: {{ .addon | toJson }}
             valueFiles:
               - {{ printf "$values/deploy/platform/%s/values.yaml" .addon | toJson }}
+            {{- /* What one environment sets on top (ADR 0187): deploy/platform/<addon>/values-<envValues>.yaml. A
+            file it names and git doesn't hold fails the Application, never a silent skip. */}}
+            {{- if hasKey . "envValues" }}
+              - {{ printf "$values/deploy/platform/%s/values-%s.yaml" .addon .envValues | toJson }}
+            {{- end }}
         - repoURL: https://github.com/levtovhaim/rarebit.git
           targetRevision: {{ or (index .metadata.annotations "rarebit/revision") (fail "the cluster Secret has no rarebit/revision annotation") | toJson }}
           ref: values
