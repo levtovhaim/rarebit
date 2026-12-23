@@ -52,5 +52,6 @@ Known limits:
 - **It plays 12 games at once with room to spare:** 36 bots played them against the public address on 2026-12-23, from a home connection about 80 ms away. All 12 finished, with no reconnects ([the run](../benchmarks/game-load.md#on-the-server-2026-12-23)).
   - Answers were acknowledged in 74 ms at p50, 85 ms at p95 and 92 ms at p99, network included. Measured on the server they took under 5 ms at p99, and all were within the 250 ms objective.
   - The pods used about 0.3 of the 4 cores. 4.6 GB of memory was in use, and 3.1 GB available.
-- **Only the three ports answer:** from outside, only TCP 22, 80 and 443 did, the same evening.
+- **It comes back from a reboot by itself:** on 2026-12-23 the page answered 56 s after the reboot was asked for, and players could join after 66 s. Every pod was ready, and every application Synced and Healthy, after 245 s.
+- **Only the three ports answer:** from outside, only TCP 22, 80 and 443 did, before and after that reboot.
 - **The script's guards are tested** both ways by `make check` ([`platform/test-server.sh`](../../platform/test-server.sh)), and `make deploy` renders and checks this environment like the others.
