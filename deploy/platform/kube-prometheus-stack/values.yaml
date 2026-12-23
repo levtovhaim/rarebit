@@ -340,7 +340,7 @@ grafana:
   # dashboard must not keep the metrics and the alerts from being there at all.
   annotations:
     argocd.argoproj.io/sync-wave: "2"
-  # On a busy machine its first start takes minutes (its database, then its plugins). The chart's liveness probe would
+  # On a busy machine its first start can take minutes (its database, then its plugins). The chart's liveness probe would
   # end it after about 160 s, and each new try starts over; it counts only once this one has passed, within 10 minutes.
   startupProbe:
     httpGet:
@@ -397,6 +397,9 @@ grafana:
   resources:
     requests:
       cpu: 20m
-      memory: 128Mi
+      memory: 256Mi
+    # Its program file is 490 MB, and what it uses of that counts here too. With 384Mi it never ran out, and never got
+    # ready: it hit the limit over a million times and read 230 GB back from the disk in 9 minutes, slowing every pod
+    # of the node.
     limits:
-      memory: 384Mi
+      memory: 768Mi
