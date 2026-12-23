@@ -120,8 +120,8 @@ No game pod in the namespace has been ready for 2 minutes: nobody can join. Star
 ### GameConnectionsRefused
 
 More than 3 connections a minute refused for 10 minutes, labeled with the `reason` (Diagnose step 5):
-- `origin`: the page the players opened isn't in `ALLOWED_ORIGINS` (in prod, the ConfigMap `game-origin` from [eks.md](eks.md); on kind, `deploy/envs/kind/game/values.yaml`).
-- `per_ip`: over `MAX_CONNECTIONS_PER_IP`. Many players at once behind the ALB: check that `TRUSTED_PROXY_HOPS` is 1. A load test from one address: raise the cap on the target for the test.
+- `origin`: the page the players opened isn't in `ALLOWED_ORIGINS` (on the server, `deploy/envs/ovh/game/values.yaml`; on kind, `deploy/envs/kind/game/values.yaml`; in prod, the ConfigMap `game-origin` from [eks.md](eks.md)).
+- `per_ip`: over `MAX_CONNECTIONS_PER_IP`. Many players at once behind Traefik or the ALB: check that `TRUSTED_PROXY_HOPS` is 1. A load test from one address: raise the cap on the target for the test.
 - `not_ready`: some pod is unready while clients reach it, for longer than a rollout. Usually one pod without Redis (Diagnose step 1).
 - `rate_limited`: one address keeps opening connections past `RATE_LIMIT_CONNECTIONS` a window, or a client sends a second handshake on one WebSocket (our clients never do): see [GameAddressLimited](#gameaddresslimited), the same diagnosis.
 

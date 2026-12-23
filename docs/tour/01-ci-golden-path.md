@@ -15,7 +15,7 @@ One workflow checks every change, builds the images, and ends in one check, `ci-
 5. **Deliver.** A pull request that changes what a preview runs gets one. A `main` build that pushed images opens a promotion pull request.
 6. **Decide.** `ci-ok` waits for every job and is the check to require.
 
-Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_build-native.yml`](../../.github/workflows/_build-native.yml) (C++ per OS) and [`_tf-plan.yml`](../../.github/workflows/_tf-plan.yml) (plan and cost comment on infrastructure changes). A new service reuses them: `plat new-service` adds its check, and its image and deployment are found by its folders.
+Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_build-native.yml`](../../.github/workflows/_build-native.yml) (C++ per OS) and [`_tf-plan.yml`](../../.github/workflows/_tf-plan.yml) (plan and cost comment on infrastructure changes, only while AWS is switched on; `make infra` checks the code either way). A new service reuses them: `plat new-service` adds its check, and its image and deployment are found by its folders.
 
 ## Why
 
@@ -25,7 +25,7 @@ Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_b
 | CI installs the same tool pins as a laptop, without mise's `[env]` and without the Actions cache | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
 | Every tool download is locked in `mise.lock` (URL and checksum per platform), and CI installs only from it: a replaced release file or a tool missing from the lock fails the job | [0164](../adr/0164-ci-installs-tools-only-from-mise-lock.md) |
 | Separate build and push jobs, so nothing a build runs can push an image | [0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md) |
-| A Terraform plan and cost estimate on infrastructure pull requests, from a read-only role | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md) |
+| A Terraform plan and cost estimate on infrastructure pull requests, from a read-only role | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md), [0186](../adr/0186-aws-on-demand-at-zero-when-off.md) |
 | Dependency updates from Renovate, never younger than 7 days | [0063](../adr/0063-dependency-updates-with-renovate.md) |
 | Services found by their folders | [0102](../adr/0102-new-services-from-one-template-found-by-their-folders.md) |
 | macOS builds on `main` and manual runs, not on pull requests | [0103](../adr/0103-macos-builds-on-main-not-on-pull-requests.md) |

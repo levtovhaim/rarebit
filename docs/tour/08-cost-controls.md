@@ -1,10 +1,16 @@
 # Cost controls
 
-The AWS account runs on limited credits. Prod exists only while someone works on it, and other guards catch what's left on.
+The game runs on one server for a fixed price. AWS costs $0 while it's off, once a person has emptied the account, and guards catch what a session there leaves on.
 
-![Runtime on AWS](../diagrams/runtime.svg)
+![Delivery, and AWS on demand](../diagrams/delivery.svg)
 
 ## What it is
+
+**The server:** EUR 8.49 a month plus VAT, whatever it does. Images are free public packages on GitHub, CI runs on GitHub's free runners, and nothing else is rented ([ADR 0189](../adr/0189-the-server-runs-without-backup-storage-by-default.md)).
+
+**AWS, off:** CI doesn't touch it, `env.sh up` refuses to start, and [`aws-empty.sh`](../../platform/aws-empty.sh) lists what can still bill and destroys it ([ADR 0186](../adr/0186-aws-on-demand-at-zero-when-off.md)).
+
+The rest of this page is about **AWS while it's on**, about $0.37 to $0.56 an hour.
 
 **Don't create it:**
 - No NAT Gateway: one small NAT instance.
@@ -21,13 +27,14 @@ The AWS account runs on limited credits. Prod exists only while someone works on
 - Budgets (monthly, daily, credits) and an anomaly monitor, kept in Terraform. They count usage before credits.
 - An Infracost estimate on infrastructure pull requests.
 - Tags on every AWS resource through the provider's `default_tags`.
-- Registry lifecycle: pull request images expire after 7 days; each main repository keeps the newest 50.
 - Model spend for agents has its own caps ([Many agents](09-many-agents.md)).
 
 ## Why
 
 | Decision | ADR |
 |---|---|
+| One rented server, online all the time for a fixed price | [0187](../adr/0187-an-always-on-environment-on-one-rented-server.md) |
+| AWS on demand, at $0 when it's off | [0186](../adr/0186-aws-on-demand-at-zero-when-off.md) |
 | Images in public packages on GitHub, which cost nothing | [0185](../adr/0185-images-are-public-packages-on-githubs-container-registry.md) |
 | Budgets and the anomaly monitor imported into Terraform | [0041](../adr/0041-cost-alerts-imported.md) |
 | A NAT instance instead of a NAT Gateway | [0046](../adr/0046-vpc-with-a-nat-instance.md) |
@@ -36,7 +43,7 @@ The AWS account runs on limited credits. Prod exists only while someone works on
 | Plans and cost estimates on pull requests | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md) |
 | Karpenter nodes, spot first | [0072](../adr/0072-karpenter-nodes-spot-first.md) |
 | A nightly teardown from CI | [0075](../adr/0075-nightly-teardown-from-ci.md) |
-| A demo, not an always-on product: prod is up only while it's used | [0143](../adr/0143-rarebit-is-a-demo.md) |
+| Prod on AWS is up only while it's used | [0143](../adr/0143-rarebit-is-a-demo.md) |
 | The teardown role limited to prod's resources | [0109](../adr/0109-teardown-role-scoped-by-name-in-iam-and-by-tag-for-the-network.md) |
 | A monthly cap and a live off switch for agents | [0114](../adr/0114-agent-spend-capped-at-10-dollars-with-a-live-off-switch.md) |
 
@@ -44,6 +51,7 @@ The AWS account runs on limited credits. Prod exists only while someone works on
 
 | Symptom | Runbook |
 |---|---|
+| AWS is off, and something there still bills | [aws-on-demand: empty the account](../runbooks/aws-on-demand.md#empty-the-account) |
 | A budget or anomaly email arrives | [what it means](../runbooks/cost-alerts.md#what-it-means), [first five minutes](../runbooks/cost-alerts.md#diagnose-first-5-minutes) |
 | The teardown stops with something `still there` | [eks: what it means](../runbooks/eks.md#what-it-means) |
 | Postgres's volume is kept on purpose after a failed backup | [eks: what it means](../runbooks/eks.md#what-it-means) |

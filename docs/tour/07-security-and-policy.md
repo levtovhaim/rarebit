@@ -6,8 +6,9 @@ Who can change what, and what stops them.
 
 ## What it is
 
-- **No static cloud keys:** CI gets a short-lived AWS role through GitHub OIDC. There is one role per kind of job, and each trusts one exact subject and audience.
-- **No secrets in git:** the cluster's passwords and URLs are in SSM Parameter Store, and External Secrets copies them into the cluster.
+- **The server:** only TCP 22, 80 and 443 answer from the internet. An nftables fence drops the rest before Kubernetes can open a port of its own, and the Kubernetes API is reached through SSH ([ADR 0187](../adr/0187-an-always-on-environment-on-one-rented-server.md)). Players come in over HTTPS, with a Let's Encrypt certificate.
+- **No static cloud keys:** CI pushes images with the job's own GitHub token. For AWS, while it's switched on, it gets a short-lived role through GitHub OIDC. There is one role per kind of job, and each trusts one exact subject and audience.
+- **No secrets in git:** on the server, `server.sh` makes the passwords and a person types the alerts' addresses, and k3s encrypts them in its datastore. On AWS they're in SSM Parameter Store, and External Secrets copies them into the cluster.
 - **Supply chain:** actions are pinned by commit, images by digest, and tools by version. Dependency updates wait 7 days, except security fixes. Images are scanned before they're pushed ([ADR 0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md)). The upstream Redis comes from ECR Public's mirror of the official images, not Docker Hub, and loads none of its bundled modules ([ADR 0153](../adr/0153-docker-official-images-from-ecr-public.md)).
 - **The database:** the validator answers players as a Postgres role that can only read; only its `migrate` Job connects as the tables' owner, and grants that role `SELECT`. CloudNativePG makes the role, and its password is random, made once by the chart and never in git or SSM ([ADR 0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md)). The ingest worker connects as a role that may only add answers and keep their partitions, granted the same way; the rows it adds name no room, player or address ([ADR 0168](../adr/0168-ingest-stores-one-row-per-answer-without-room-or-player.md)).
 - **In the cluster:** services run non-root with a read-only root filesystem. [Six Kyverno policies](../../platform/policies/) check the golden path, one of them any new binding to `cluster-admin`, in every namespace. Two of them refuse a pod in the app namespace: an image by tag, or from outside our registries; the others report ([ADR 0162](../adr/0162-the-image-rules-enforce-and-fail-closed.md)). Kyverno's own pods may connect only to kube-dns, and to private addresses on the Kubernetes API's ports. Native admission policies refuse writes: one fences previews, one KEDA's operator, one the global parameters' readers, one the ALB's Ingresses outside the app namespace.
@@ -18,6 +19,7 @@ Who can change what, and what stops them.
 
 | Choice | Reason | ADR |
 |---|---|---|
+| A fence in front of Kubernetes on the server | a host firewall never sees a port that Kubernetes opens | [0187](../adr/0187-an-always-on-environment-on-one-rented-server.md) |
 | One OIDC role per kind of job | a pull request job can't take main's rights | [0038](../adr/0038-github-oidc-roles.md) |
 | Images are public, and run only by digest | no cluster holds a pull credential; a tag that moves changes nothing that runs | [0185](../adr/0185-images-are-public-packages-on-githubs-container-registry.md) |
 | Official images from ECR Public, Redis without modules | no Docker Hub limit shared through the NAT instance's one address on the game's path, and Redis runs only the code the game calls | [0153](../adr/0153-docker-official-images-from-ecr-public.md) |
@@ -28,7 +30,7 @@ Who can change what, and what stops them.
 | The validator reads as a read-only role | a bug or an injection in the code that serves players can't change or drop the word lists | [0155](../adr/0155-the-validator-reads-as-its-own-read-only-role.md) |
 | Ingest adds answers through an insert-only role, as rows with no room, player or address | a bug in it can't read, change or delete the answers, and a row names no player or game, only a hash that its players could compute | [0168](../adr/0168-ingest-stores-one-row-per-answer-without-room-or-player.md), [0177](../adr/0177-migrate-owns-the-answers-table-and-ingest-writes-through-an-insert-only-role.md) |
 | Kyverno audits first | a rule proves itself before it blocks | [0054](../adr/0054-policies-as-code-with-kyverno-audit-first.md) |
-| The image rules enforce, and fail closed | a pod by tag or from another registry is refused even when it bypasses git, and a Kyverno outage can't skip the check; three replicas keep that outage rare | [0162](../adr/0162-the-image-rules-enforce-and-fail-closed.md) |
+| The image rules enforce, and fail closed | a pod by tag or from another registry is refused even when it bypasses git, and a Kyverno outage can't skip the check; three replicas keep that outage rare (one on the server, which has one node) | [0162](../adr/0162-the-image-rules-enforce-and-fail-closed.md) |
 | PolicyExceptions only from Kyverno's namespace, the image rules on `kubectl debug` | an exception written elsewhere can't hide a pod from the reports, and an ephemeral container's image is checked at admission like any other | [0165](../adr/0165-policy-exceptions-from-kyvernos-namespace-and-the-image-rules-on-kubectl-debug.md) |
 | The ALB takes Ingresses only from the app namespace | an Ingress in any other namespace can't join the shared load balancer and take a host or a path from the game | [0175](../adr/0175-the-alb-belongs-to-the-app-namespace.md) |
 | No binding to `cluster-admin` but the platform's own | one binding would outrank every other guard; `make deploy` covers the namespaces Kyverno doesn't see | [0157](../adr/0157-no-binding-to-cluster-admin.md) |
@@ -45,7 +47,7 @@ Who can change what, and what stops them.
 |---|---|---|
 | CI can't assume its role | the push or plan step fails; running environments aren't affected | [CI and AWS: what it means](../runbooks/github-oidc.md#what-it-means) |
 | A pod in the app's namespace breaks a golden-path policy | it's admitted, reported and alerted on; an image by tag or from another registry is refused instead | [policy violations](../runbooks/policy-violations.md#policyviolation) |
-| Kyverno's admission controller is down, all three replicas | no new or changed pod in the app namespace until one answers, nor a write of a Deployment, Job or other pod controller there; running pods keep running, and every other namespace is untouched | [policy violations: Kyverno is down](../runbooks/policy-violations.md#kyverno-is-down) |
+| Kyverno's admission controller is down: all three replicas, or the server's one | no new or changed pod in the app namespace until one answers, nor a write of a Deployment, Job or other pod controller there; running pods keep running, and every other namespace is untouched | [policy violations: Kyverno is down](../runbooks/policy-violations.md#kyverno-is-down) |
 | The validator's role is missing, can write, or has the wrong password | migrate stops before the rollout, or the new pods stay unready while the old ones serve | [validator: diagnose](../runbooks/validator.md#diagnose-first-5-minutes) |
 | A service calls something no path in the app namespace allows | the connection times out, and the caller's own alert fires; `make deploy` fails first when the call is in its settings | [network policies](../runbooks/network-policies.md#diagnose-first-5-minutes) |
 | Ingest's role is missing, can do more, or has the wrong password | migrate stops, or ingest stays unready and the answers wait in the stream | [ingest: fix](../runbooks/ingest.md#fix) |
@@ -60,11 +62,12 @@ Who can change what, and what stops them.
 ## Limits
 
 - Two of Kyverno's policies enforce, the image rules; the others still audit (#82). The registry rule reads the tag, not who built the digest, and accepts kind's registry in every environment (#433).
-- The app namespace's NetworkPolicies are proven on kind, and in prod only at the next `up`; Postgres may open HTTPS to any public address, for S3 ([ADR 0174](../adr/0174-the-app-namespace-denies-all-but-its-paths.md)).
-- Grafana's images (Grafana, Loki, Alloy) still come from Docker Hub without an account, through the NAT instance's one address (#72).
+- The person with the server's SSH key has the whole cluster, and Traefik, which faces the internet, can read every Secret in the app namespace ([ADR 0187](../adr/0187-an-always-on-environment-on-one-rented-server.md)).
+- The app namespace's NetworkPolicies are proven on kind, and in prod on AWS only at the next `up`; Postgres may open HTTPS to any public address, for S3 ([ADR 0174](../adr/0174-the-app-namespace-denies-all-but-its-paths.md)).
+- Grafana's images (Grafana, Loki, Alloy) still come from Docker Hub without an account, through one address: the server's, or the NAT instance's on AWS (#72).
 - A required approval isn't enforced on `main` yet: it asks for a pull request and a green `ci-ok`. So the agents' App token could merge a green pull request ([ADR 0090](../adr/0090-agents-hold-no-github-credential.md)).
 - The teardown role can still remove two kinds of untagged resource in its region: network interfaces, and its own cluster's Pod Identity associations. In the cluster it can patch any PersistentVolume and any ScaledObject in `rarebit`, for the two changes `env.sh down` makes to them, but read no Secret ([ADR 0151](../adr/0151-teardown-role-needs-the-tag-and-gets-only-its-cleanup-rbac.md)).
-- Players reach the load balancer over plain HTTP until there's a domain and TLS (#45, [eks](../runbooks/eks.md#verify)).
+- Prod on AWS, when it's up, answers over plain HTTP at its load balancer's address: the domain belongs to the server ([ADR 0186](../adr/0186-aws-on-demand-at-zero-when-off.md), [eks](../runbooks/eks.md#verify)).
 - The game's limits are per address: many addresses at once (a botnet) meet only Redis's cap; there's no WAF ([ADR 0130](../adr/0130-per-address-limits-in-redis-and-a-redis-that-refuses-writes-when-full.md)).
 - Some of the agents' sandbox controls haven't been tried in a live session ([agents runbook](../runbooks/agents.md)).
 

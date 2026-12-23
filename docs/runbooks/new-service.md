@@ -5,7 +5,7 @@
 - **Severity:** none
 - **Last fired on purpose:** not an alert
 
-How a new service gets from `plat new-service` to prod, and what to look at when a step stops. The path is the same one every other change takes: checks, preview, merge, promotion, Argo CD.
+How a new service gets from `plat new-service` to the server players use (and to prod on AWS, when it's up), and what to look at when a step stops. The path is the same one every other change takes: checks, preview, merge, promotion, Argo CD.
 
 ## The path
 
@@ -24,6 +24,8 @@ One pull request (ADRs 0102, 0185). Run `plat` in WSL, with mise's tools.
    - its chart values in `deploy/apps/<name>/` and `deploy/envs/{kind,prod,preview}/<name>/`;
    - `catalog/<name>.yaml` and `docs/runbooks/<name>.md`.
 
+   **It doesn't write the server's values yet:** add `deploy/envs/ovh/<name>/values.yaml` by hand, like `ingest`'s there. Without it Argo CD still deploys the service on the server, but Prometheus doesn't scrape it.
+
    It also adds the service to:
    - `ci/checks.yaml` and `.github/workflows/ci.yml`: its check, and ci-ok's `needs`;
    - the root Makefile: `make <name>`, `make <name>-image` and `make <name>-image-smoke`;
@@ -32,9 +34,10 @@ One pull request (ADRs 0102, 0185). Run `plat` in WSL, with mise's tools.
 3. **Check it:** `make <name> <name>-image-smoke`, then `make check` and `make deploy`.
 4. **Describe it** in `docs/architecture.md` (CLAUDE.md → Documentation map), commit (`feat: …`), push, and open the pull request. Its `image` job makes the package `rarebit/<name>` with its first push.
 5. **Make the package public,** once: an owner of the organization, by hand ([images.md](images.md#make-a-package-public)). Until then no cluster can pull it, and the preview's `<name>` pod waits in `ImagePullBackOff`. After that the preview runs `<name>` with the others (`pr-<number>`, docs/runbooks/previews.md).
-6. **Merge.** Main's build pushes `rarebit/<name>:main-<sha7>`, and the promotion pull request writes `deploy/envs/prod/<name>/image-tags.yaml` for the first time. It merges itself when ci-ok passes (ADR 0084).
+6. **Merge.** Main's build pushes `rarebit/<name>:main-<sha7>`, and the promotion pull request writes `deploy/envs/ovh/<name>/image-tags.yaml` and `deploy/envs/prod/<name>/image-tags.yaml` for the first time. It merges itself when ci-ok passes (ADR 0084).
 7. **Where it runs next:**
-   - prod: Argo CD deploys it on the next sync;
+   - the server: Argo CD deploys it on the next sync;
+   - prod on AWS: the same, while a session is up;
    - kind: at the next `make kind-up`, which builds its image.
 
 ## Diagnose (first 5 minutes)

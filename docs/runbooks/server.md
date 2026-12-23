@@ -134,7 +134,7 @@ Ubuntu installs its security updates by itself. A new kernel waits for a reboot,
 sudo reboot
 ```
 
-The fence, k3s and every pod come back by themselves. The page is away until Traefik and the web UI are ready again. Then run `status`.
+The fence, k3s and every pod come back by themselves. The page is away until Traefik and the web UI are ready again: measured on 2026-12-23, it answered 56 s after the reboot was asked for, players could join after 66 s, and all 21 applications were Synced and Healthy after about 4 minutes (245 s). Then run `status`.
 
 ### Upgrade k3s
 

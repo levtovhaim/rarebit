@@ -27,7 +27,7 @@ None while pods keep running. It matters when a pod has to start: a rollout, a r
 All read-only, and no login needed:
 
 ```bash
-bash deploy/check-images.sh prod                                        # every image the environment pins
+bash deploy/check-images.sh ovh                                         # every image the server pins; prod: AWS's
 docker buildx imagetools inspect ghcr.io/levtovhaim/rarebit/game@sha256:<digest>
 kubectl -n <namespace> describe pod <pod> | grep -A3 -E 'Failed|Back-off'   # the pull error, word for word
 ```
@@ -66,7 +66,7 @@ Break-glass, run by a person, since it publishes images:
 
 ```bash
 gh auth refresh --scopes write:packages          # the right to push, which gh's usual login doesn't have
-bash deploy/push-images.sh prod                  # builds origin/main in a clean checkout, pushes, writes the pins
+bash deploy/push-images.sh ovh                   # builds origin/main in a clean checkout, pushes, writes the server's pins
 gh auth refresh --remove-scopes write:packages
 ```
 
@@ -74,7 +74,7 @@ Then commit the `image-tags.yaml` files on a branch and open a pull request. The
 
 ## Verify
 
-- `bash deploy/check-images.sh prod` lists every service and exits 0.
+- `bash deploy/check-images.sh ovh` (and `prod`, for AWS) lists every service and exits 0.
 - The pod is `Running` with the pinned digest: `kubectl -n <namespace> get pod <pod> -o jsonpath='{.status.containerStatuses[0].imageID}'`.
 
 ## Roll back or escalate

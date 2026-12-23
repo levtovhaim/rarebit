@@ -24,6 +24,8 @@ A critical alert hides the warning one of the same name and namespace (inhibit r
 - `alertmanager-slack`, file `url`: the Slack incoming webhook;
 - `alertmanager-heartbeat`, files `url` (the check's ping) and `fail-url` (the same plus `/fail`).
 
+On the server, a person types both into `bash platform/server.sh secrets`, which writes the two Secrets ([server.md](server.md#install)). Nothing there reads SSM.
+
 In prod, External Secrets makes both from the SSM parameters `/rarebit/global/alerting/slack-webhook-url` and `/rarebit/global/alerting/heartbeat-url`, which a person writes once (Fix: Turn delivery on) and which outlive every teardown. Until a parameter exists, its ExternalSecret makes no Secret and stays Ready (so an up isn't held), and `plat env up` warns about it. Without a Secret, Alertmanager runs, holds every alert, and each notification to that destination fails. That's what `AlertmanagerFailedToSendAlerts` reports, so on a cluster without them (kind, by default) it fires by design.
 
 **The heartbeat check's emails:**
@@ -61,6 +63,8 @@ None directly: the alerting path is how anyone hears about the game's problems. 
 
 ## Fix
 
+**Turn delivery on, on the server:** make the webhook and the check as in steps 1 and 2 below, then run `bash platform/server.sh secrets` in a terminal and paste each URL when it asks (nothing shows). Then Verify.
+
 **Turn delivery on, in prod** (once; the parameters outlive every teardown, ADR 0110). Both URLs are credentials: anyone with the webhook can post to the channel, and anyone with the ping URL can keep the heartbeat green while alerting is down.
 
 1. **Slack** (free plan): in the workspace, make a channel for alerts. At https://api.slack.com/apps → **Create New App** → **From scratch**, name it (e.g. "Rarebit Alertmanager") in that workspace → **Incoming Webhooks** → turn on **Activate Incoming Webhooks** → **Add New Webhook to Workspace** → pick the channel → **Allow**. Copy the webhook URL (`https://hooks.slack.com/services/...`).
@@ -94,7 +98,7 @@ Alertmanager reads the files at each notification: no restart. The kubelet refre
 
 **A 404 `no_service` from Slack** in Alertmanager's log (`Notify failed … unexpected status code 404: no_service`) means the stored webhook was removed or revoked in Slack: replace it as below. Seen on 2026-12-02, when the first webhook was removed after it leaked.
 
-**Replace the webhook** (it leaked, or someone left): create a new one in Slack. In prod: raise `slack_webhook_url_version` by one in `infra/live/_global/alerting/terragrunt.hcl` (a pull request), then the apply above with the new URL; External Secrets picks it up within its hour, or at once with the force-sync above. Fire a test alert and see it arrive (Verify), then **revoke the old webhook in Slack**: until then, the old URL still posts. **Replace the heartbeat** the same way: a new check, `heartbeat_url_version` raised, then delete the old check.
+**Replace the webhook** (it leaked, or someone left): create a new one in Slack. On the server: run `bash platform/server.sh secrets` again and paste the new URL; Enter keeps what's set for the rest. In prod: raise `slack_webhook_url_version` by one in `infra/live/_global/alerting/terragrunt.hcl` (a pull request), then the apply above with the new URL; External Secrets picks it up within its hour, or at once with the force-sync above. Fire a test alert and see it arrive (Verify), then **revoke the old webhook in Slack**: until then, the old URL still posts. **Replace the heartbeat** the same way: a new check, its URL typed into `secrets` on the server or `heartbeat_url_version` raised in prod, then delete the old check.
 
 **Silence an alert** while you work on it (expires by itself; Alertmanager keeps silences in its pod's emptyDir, so a restart forgets them):
 ```bash
