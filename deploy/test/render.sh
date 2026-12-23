@@ -114,7 +114,9 @@ render_folder() {
   local env=$1 dir args=()
   dir="$root/$(yq '.manifests' "$2")"
   if [ -f "$dir/Chart.yaml" ]; then
-    [ "$env" != kind ] && [ -f "$here/values-$(yq '.addon' "$2").yaml" ] && args+=(-f "$here/values-$(yq '.addon' "$2").yaml")
+    local sample
+    sample="$here/values-$(yq '.addon' "$2")"
+    if [ -f "$sample-$env.yaml" ]; then args+=(-f "$sample-$env.yaml"); elif [ "$env" != kind ] && [ -f "$sample.yaml" ]; then args+=(-f "$sample.yaml"); fi
     helm template "$(yq '.addon' "$2")" "$dir" --kube-version "$kube_version" -n "$(yq '.namespace' "$2")" "${args[@]}"
   else
     local m
@@ -359,6 +361,16 @@ for env in "${environments[@]}"; do
   assert "$env/postgres: backs up to its own generation, restores from the previous one, takes a base backup at once" \
     yq ea -e '[select(.kind == "Cluster") | ((.spec.backup.barmanObjectStore.serverName != .spec.externalClusters[0].barmanObjectStore.serverName)
       and (.spec.bootstrap.recovery.source == .spec.externalClusters[0].name))] + [select(.kind == "ScheduledBackup") | .spec.immediate] | [length == 2, all] | all' "$out"
+  # How it logs in to its storage: in prod with the pod's own AWS role, and it removes its old backups; on the server
+  # with a key from a Secret, at the storage's own address, and it removes nothing (that key can't, ADR 0188)
+  want='["the pod role","the pod role","7d",0]'
+  [ "$env" != ovh ] || want='["key at https://s3.example.test.com","key at https://s3.example.test.com",null,2]'
+  assert "$env/postgres: it reads and writes its backups as this environment does" test "$(yq ea -o=json -I=0 'select(.kind == "Cluster") | .spec' "$out" | jq -c '
+    def login: if .s3Credentials == {inheritFromIAMRole: true} and .endpointURL == null then "the pod role"
+      elif .s3Credentials == ({accessKeyId: "access-key-id", secretAccessKey: "secret-access-key", region: "region"} | map_values({name: "backup-storage", key: .}))
+      then "key at \(.endpointURL)" else "neither: \(.)" end;
+    [(.backup.barmanObjectStore | login), (.externalClusters[0].barmanObjectStore | login), .backup.retentionPolicy,
+      ([.env[]? | select(.name == ("AWS_REQUEST_CHECKSUM_CALCULATION", "AWS_RESPONSE_CHECKSUM_VALIDATION") and .value == "when_required")] | length)]')" = "$want"
 done
 # The roles the services log in as, in each environment's Postgres and in a preview's: the validator's, which only
 # reads (ADR 0155), and ingest's, which only adds answers (ADR 0177). CloudNativePG's two managed roles, each a plain
@@ -711,7 +723,8 @@ assert "an environment binds the ALB's class to the app namespace (environments 
 # Kyverno's admission controller, now that two policies fail closed (ADR 0162): three replicas, Kyverno's minimum for
 # a highly available admission controller; a PodDisruptionBudget on them that keeps one serving through a drain and
 # never holds up one that isn't ready; no webhook forced to fail open over the policies' own choice; and its own
-# namespace and kube-system outside every webhook it registers, so its pods can always restart.
+# namespace and kube-system outside every webhook it registers, so its pods can always restart. The server is one node:
+# three replicas would go together, so it runs one, and no budget, which could only block (ADR 0188).
 # kyverno_pdbs <PDB specs, one JSON per line> <the admission controller's pod labels, JSON>: the budgets that select
 # those pods by exact labels, keep at least one available and always let an unready one go, one per line
 kyverno_pdbs() {
@@ -728,12 +741,13 @@ for out in "$tmp"/addon_*_kyverno.yaml; do
   [ -e "$out" ] || continue
   env="${out#"$tmp"/addon_}"; env="${env%_kyverno.yaml}"
   admission='select(.kind == "Deployment" and .metadata.name == "kyverno-admission-controller")'
-  assert "$env/kyverno: the admission controller runs 3 replicas or more" \
-    yq ea -e "[$admission | .spec.replicas >= 3] | [length == 1, all] | all" "$out"
+  if [ "$env" = ovh ]; then want_replicas="== 1" want_pdbs=0; else want_replicas=">= 3" want_pdbs=1; fi
+  assert "$env/kyverno: the admission controller's replicas are $want_replicas" \
+    yq ea -e "[$admission | .spec.replicas $want_replicas] | [length == 1, all] | all" "$out"
   pod_labels="$(yq ea -o=json -I0 "$admission | .spec.template.metadata.labels" "$out")"
   pdbs="$(kyverno_pdbs "$(yq ea -o=json -I0 'select(.kind == "PodDisruptionBudget") | .spec' "$out")" "${pod_labels:-null}")"
-  assert "$env/kyverno: one PodDisruptionBudget keeps an admission controller serving and lets an unready one go (minAvailable, AlwaysAllow)" \
-    test -n "$pod_labels" -a "$(grep -c . <<<"$pdbs")" = 1
+  assert "$env/kyverno: PodDisruptionBudgets that keep an admission controller serving and let an unready one go (minAvailable, AlwaysAllow): $want_pdbs" \
+    test -n "$pod_labels" -a "$(grep -c . <<<"$pdbs")" = "$want_pdbs"
   assert "$env/kyverno: no webhook is forced to fail open (--forceFailurePolicyIgnore=false on the admission controller)" \
     yq ea -e "[$admission | .spec.template.spec.containers[] | select(.name == \"kyverno\") | .args[] |
       select(test(\"^--forceFailurePolicyIgnore\"))] | join(\" \") == \"--forceFailurePolicyIgnore=false\"" "$out"
@@ -1320,7 +1334,7 @@ enforced_envs=""
 for env in "${environments[@]}"; do
   grep -lqx 'addon: policies' "$envs/$env"/platform/*.yaml 2>/dev/null && enforced_envs+="$env "
 done
-assert "the environments with the policies are kind and prod (${enforced_envs:-none})" test "$enforced_envs" = "kind prod "
+assert "the environments with the policies are kind, ovh and prod (${enforced_envs:-none})" test "$enforced_envs" = "kind ovh prod "
 for pol in require-image-digest restrict-image-registries; do
   terms="$(image_terms "$policies/$pol.yaml")"
   assert "platform/policies/$pol.yaml: its rule is one list of i.matches and i.startsWith terms over every container's image" test -n "$terms"
@@ -2163,12 +2177,23 @@ np_port() {
 }
 # np_case <allow|deny> <name> <from> <to> <port> [protocol]: one connection to try
 np_case() { printf '{"want":"%s","name":"%s","src":%s,"dst":%s,"port":%s,"proto":"%s"}\n' "$1" "$2" "$3" "$4" "$5" "${6:-TCP}" >>"$cases"; }
-np_envs=0
+np_paths_aws='alb [Ingress] game+web; in from 10.40.0.0/24 | 10.40.1.0/24 @ TCP/8080
+postgres-pod-identity [Egress] cnpg.io/cluster=rarebit-pg; out to 169.254.170.23/32 @ TCP/80'
+np_envs=""
 for env in "${environments[@]}"; do
   [ -f "$envs/$env/platform/network-policies.yaml" ] || continue
-  np_envs=$((np_envs + 1))
+  np_envs+="$env "
   np_out="$tmp/folder_${env}_network-policies.yaml"
   [ -s "$np_out" ] || { bad "$env/network-policies: not rendered"; continue; }
+  # Prod's paths to and from addresses of AWS's own are a folder that only prod runs (ADR 0188)
+  np_aws=""
+  [ "$env" != prod ] || np_aws="$(printf '%s\n' "$np_paths_aws")"$'\n'
+  assert "$env: deploy/platform/network-policies-aws is an add-on of prod only" \
+    test "$([ -f "$envs/$env/platform/network-policies-aws.yaml" ] && echo yes)" = "${np_aws:+yes}"
+  if [ -n "$np_aws" ]; then
+    { cat "$np_out"; echo ---; cat "$tmp/folder_${env}_network-policies-aws.yaml"; } >"$tmp/np_${env}_both.yaml"
+    np_out="$tmp/np_${env}_both.yaml"
+  fi
   nps="$tmp/np_${env}.json"
   yq ea -o=json -I=0 'select(.kind == "NetworkPolicy")' "$np_out" | jq -s . >"$nps"
   ns="$(yq '.namespace' "$envs/$env/platform/network-policies.yaml")"
@@ -2180,25 +2205,26 @@ for env in "${environments[@]}"; do
     test "$(jq -c 'map({key: .metadata.name, value: (.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0")}) | from_entries |
       [.["deny-all"], ([to_entries[] | select(.key != "deny-all") | .value] | unique)]' "$nps")" = '["1",["0"]]'
   np_table="$(jq -r -L "$here" 'include "netpol"; .[] | policy_text' "$nps" | LC_ALL=C sort)"
-  assert_shown "$env/network-policies: the rules are exactly ADR 0174's" diff <(cat <<'POLICIES'
+  assert_shown "$env/network-policies: the rules are exactly ADR 0174's" diff <({ printf '%s' "$np_aws"; cat; } <<'POLICIES' | LC_ALL=C sort
 deny-all [Egress,Ingress] ALL
 dns [Egress] ALL; out to kube-system/k8s-app=kube-dns @ TCP/53,UDP/53
-game [Ingress] game; in from traefik/ | 10.40.0.0/24 | 10.40.1.0/24 @ TCP/8080; in from canary @ TCP/8080
+game [Ingress] game; in from traefik/ @ TCP/8080; in from canary @ TCP/8080
 game-clients [Egress] canary; out to game @ TCP/8080
 metrics [Ingress] app.kubernetes.io/part-of=rarebit; in from monitoring/prometheus @ TCP/8080,TCP/9113
 postgres [Ingress] cnpg.io/cluster=rarebit-pg; in from ingest+validator+validator-migrate @ TCP/5432; in from cnpg-system/ @ TCP/8000; in from cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000
 postgres-clients [Egress] ingest+validator+validator-migrate; out to cnpg.io/cluster=rarebit-pg @ TCP/5432
-postgres-out [Egress] cnpg.io/cluster=rarebit-pg; out to cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000; out to 10.0.0.0/8 | 172.16.0.0/12 | 192.168.0.0/16 @ TCP/443,TCP/6443; out to 0.0.0.0/0 except 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16 @ TCP/443; out to 169.254.170.23/32 @ TCP/80
+postgres-out [Egress] cnpg.io/cluster=rarebit-pg; out to cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000; out to 10.0.0.0/8 | 172.16.0.0/12 | 192.168.0.0/16 @ TCP/443,TCP/6443; out to 0.0.0.0/0 except 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16 @ TCP/443
 redis [Ingress] redis; in from game+ingest @ TCP/6379
 redis-clients [Egress] game+ingest; out to redis @ TCP/6379
 validator [Ingress] validator; in from game @ TCP/8080
 validator-clients [Egress] game; out to validator @ TCP/8080
-web [Ingress] web; in from traefik/ | 10.40.0.0/24 | 10.40.1.0/24 @ TCP/8080
+web [Ingress] web; in from traefik/ @ TCP/8080
 POLICIES
   ) <(printf '%s\n' "$np_table")
   # The addresses the ALB sends from are prod's public subnets: a change to them in Terraform fails here first.
-  assert "$env/network-policies: the only addresses let in are prod's public subnets (infra/live/prod/network: $public_subnets)" \
-    test "$(jq -r '[.[].spec.ingress[]?.from[]? | .ipBlock.cidr // empty] | unique | join(" ")' "$nps")" = "$public_subnets"
+  np_in="${np_aws:+$public_subnets}"
+  assert "$env/network-policies: the only addresses let in are: ${np_in:-none} (in prod its public subnets, infra/live/prod/network)" \
+    test "$(jq -r '[.[].spec.ingress[]?.from[]? | .ipBlock.cidr // empty] | unique | join(" ")' "$nps")" = "$np_in"
   # Prometheus's pods, as kube-prometheus-stack's own Alertmanager policy admits them (the path Watchdog takes, ADR 0108)
   prom_ns="$(yq '.namespace' "$envs/$env/platform/kube-prometheus-stack.yaml" 2>/dev/null)"
   prom="{\"ns\":\"$prom_ns\",\"labels\":{\"app.kubernetes.io/name\":\"prometheus\"}}"
@@ -2213,7 +2239,7 @@ POLICIES
   pg="$(yq ea -N 'select(.kind == "Cluster") | .metadata.name' "$tmp/folder_${env}_postgres.yaml" 2>/dev/null)"
   pg_pod="{\"ns\":\"$ns\",\"labels\":{\"cnpg.io/cluster\":\"$pg\",\"cnpg.io/podRole\":\"instance\"}}"
   dns='{"ns":"kube-system","labels":{"k8s-app":"kube-dns"}}'
-  # The environment's entry points: Traefik's pods on kind; in prod the ALB, from an address in each public subnet
+  # The environment's entry points: Traefik's pods on kind and on the server; in prod the ALB, from an address in each public subnet
   entries=()
   entry_names=()
   if [ -f "$envs/$env/platform/traefik.yaml" ]; then
@@ -2280,12 +2306,14 @@ POLICIES
     np_case allow "postgres to the API server on kind's node" "$pg_pod" '{"ip":"172.18.0.2"}' 6443
     np_case allow "postgres to the API server in a private subnet (prod)" "$pg_pod" '{"ip":"10.40.16.10"}' 443
     np_case allow "postgres to S3" "$pg_pod" '{"ip":"52.219.170.1"}' 443
-    np_case allow "postgres to EKS Pod Identity's agent" "$pg_pod" '{"ip":"169.254.170.23"}' 80
+    np_case "$([ -n "$np_aws" ] && echo allow || echo deny)" "postgres to EKS Pod Identity's agent" "$pg_pod" '{"ip":"169.254.170.23"}' 80
+    np_case allow "postgres to the server's API address" "$pg_pod" '{"ip":"10.44.0.1"}' 6443
     np_case deny "postgres to the internet over HTTP" "$pg_pod" '{"ip":"52.219.170.1"}' 80
     np_case deny "postgres to the instance metadata service" "$pg_pod" '{"ip":"169.254.169.254"}' 80
   fi
   np_case deny "a node or another namespace's pod in prod's private subnets to the game" '{"ip":"10.40.16.10"}' "$(np_pod game)" 8080
   np_case deny "an address outside prod's public subnets to the web UI" '{"ip":"10.40.2.10"}' "$(np_pod web)" 8080
+  [ -n "$np_aws" ] || np_case deny "an address of prod's ALB, anywhere else, to the web UI" '{"ip":"10.40.0.10"}' "$(np_pod web)" 8080
   # Every pair: who calls (the namespace's pods, Postgres, Prometheus, the entry points, a pod no path names, a pod of
   # another namespace) and what listens (each port of each pod here), refused unless a path above allows it.
   # Prometheus's one policy admits it to every service's scraped ports.
@@ -2328,7 +2356,7 @@ POLICIES
   assert "$env/network-policies: each of the $tried connections tried has a verdict" test "$(grep -c . <<<"$results")" = "$tried"
   assert "$env/network-policies: at least 80 connections tried ($tried)" test "$tried" -ge 80
 done
-assert "the app namespace's NetworkPolicies were checked in kind and prod ($np_envs)" test "$np_envs" -ge 2
+assert "the app namespace's NetworkPolicies were checked in kind, ovh and prod (${np_envs:-none})" test "$np_envs" = "kind ovh prod "
 
 # --- Part 3: shutdown timing (each service's README), on deploy/apps ----------------------------------
 # seconds <duration>: a Go or plain number of seconds ("5s", "20s", "15") as an integer
@@ -2575,6 +2603,21 @@ while IFS= read -r -d '' f; do
   fi
   [ -n "$hits" ] && bound+="${f##*/}: $(tr '\n' ' ' <<<"$hits")"
 done < <(find "$tmp" -maxdepth 1 -name '*.yaml' -print0)
+# The server is one node, and nothing adds another (ADR 0188): what every pod there asks for at once must fit, with room
+# for the second pod of an update. Its kubelet gives pods about 5200 MiB of the server's 7.6 GiB (platform/server/
+# kubelet.yaml). And every container has a memory limit: without one, a leak takes the node with it.
+node_memory="$(for f in "$tmp"/ovh_*.yaml "$tmp"/addon_ovh_*.yaml "$tmp"/folder_ovh_*.yaml "$tmp/argocd.yaml"; do
+  yq ea -o=json -I=0 '.' "$f"
+done | jq -rs 'def mib: if . == null then 0 elif endswith("Gi") then .[:-2] | tonumber * 1024 elif endswith("Mi") then .[:-2] | tonumber else error("a unit: \(.)") end;
+  [.[] | select(. != null) |
+    if .kind == "Deployment" or .kind == "StatefulSet" or .kind == "DaemonSet" then {kind, name: .metadata.name, n: (.spec.replicas // 1), c: .spec.template.spec.containers}
+    elif .kind == "Prometheus" or .kind == "Alertmanager" or (.kind == "Cluster" and .apiVersion == "postgresql.cnpg.io/v1") then {kind, name: .metadata.name, n: 1, c: [.spec]}
+    else empty end] as $w |
+  "\([$w[] | .n * ([.c[].resources.requests.memory | mib] | add)] | add) \([$w[] | .n] | add) \([$w[] | select(any(.c[]; .resources.limits.memory == null)) | .name] | join(","))"')"
+read -r node_mib node_pods node_unlimited <<<"$node_memory"
+assert "ovh: every pod's memory requests fit on the one node, with room for an update (${node_mib:-?} MiB in ${node_pods:-?} pods, at most 4600)" \
+  test "${node_mib:-0}" -ge 2000 -a "${node_mib:-9999}" -le 4600
+assert "ovh: every container has a memory limit (without: ${node_unlimited:-none})" test -z "$node_unlimited"
 assert "every render: read the services', the add-ons' and Argo CD's ($scanned files)" test "$scanned" -ge 20 -a -e "$tmp/argocd.yaml"
 assert "every render: no binding to cluster-admin${bound:+ (in: $bound)}" test -z "$bound"
 

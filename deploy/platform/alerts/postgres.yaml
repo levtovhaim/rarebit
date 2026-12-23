@@ -1,0 +1,39 @@
+# The database's backups, on the server that keeps its data (docs/runbooks/server.md, ADR 0188). CloudNativePG gives up
+# on a backup when its storage doesn't answer for 10 minutes, and makes no other while that one is there; and Postgres
+# keeps every change it couldn't archive, until the disk is full. Nothing else says so: the database runs on, and its
+# application stays Healthy. The metrics are kube-state-metrics', of the Cluster and its Backups
+# (deploy/platform/kube-prometheus-stack/values-ovh.yaml): only that environment has them. Tested in
+# deploy/test/alerts/postgres.test.yaml.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: postgres
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: rarebit
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    - name: postgres
+      rules:
+        # One backup a night, at 03:00 UTC, which takes minutes: 26 hours is one missed.
+        - alert: PostgresBackupTooOld
+          expr: time() - max by (namespace) (kube_cnpg_backup_stopped_at{phase="completed"}) > 26 * 3600
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The last backup of the database in {{ $labels.namespace }} is {{ $value | humanizeDuration }} old."
+            description: "There is one each night. A backup that never started holds up every later one, and the storage deletes what is older than 30 days."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/server.md#postgresbackuptooold
+        # Not for a restart or a slow upload: an hour of changes is up to 200 MB on the disk.
+        - alert: PostgresNotArchiving
+          expr: min by (namespace, cluster) (kube_cnpg_cluster_condition{condition="ContinuousArchiving"}) == 0
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The changes of the database {{ $labels.cluster }} in {{ $labels.namespace }} haven't reached the backup storage for an hour."
+            description: "A lost server would lose them, and they pile up on its disk, up to 4.5 GB a day."
+            runbook_url: https://github.com/levtovhaim/rarebit/blob/main/docs/runbooks/server.md#postgresnotarchiving

@@ -2,6 +2,10 @@
 # cluster's annotation rarebit/values-postgres (infra/modules/gitops, ADR 0073):
 #   backup:  {destinationPath: s3://<bucket>/prod, serverName: pg-<14 digits>}   this cluster's generation
 #   restore: {destinationPath: s3://<bucket>/prod, serverName: pg-<14 digits>}   the one it starts from
+# The server's come the same way, written by platform/server.sh up, with two more keys in each (ADR 0188): storage that
+# isn't AWS's has an address, and a key instead of a role:
+#   endpointURL: https://s3.<region>.<provider>
+#   secretName: backup-storage   a Secret with access-key-id, secret-access-key and region
 
 # CloudNativePG's system image: Postgres with the barman-cloud tools its built-in backups run (the minimal
 # and standard images leave them out). The newest 18.7 build at least 7 days old on 2026-11-30, the same

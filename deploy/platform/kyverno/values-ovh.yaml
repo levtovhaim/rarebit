@@ -1,0 +1,9 @@
+# The server's values, on top of values.yaml (deploy/envs/ovh/platform/kyverno.yaml, ADR 0188): one replica of the
+# admission controller. Three keep it answering while a node goes; here all three would go with the one node, and each
+# holds 128 MiB. While its pod restarts, no pod can be created in the app namespace (its webhook refuses when it's
+# away); those that run aren't touched, and a reboot starts the same pods again without asking it.
+admissionController:
+  replicas: 1
+  # With one replica it could only ever block
+  podDisruptionBudget:
+    enabled: false

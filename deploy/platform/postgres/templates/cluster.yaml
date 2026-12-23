@@ -9,7 +9,28 @@
 # pods get by its service account, named after the cluster (infra/modules/eks). With restore set, a new
 # cluster starts from the previous generation's latest base backup and replays its WAL to the end, then
 # writes to its own folder: two clusters never write to one archive. kind sets neither: an empty
-# database, which the migrate Job fills from git.
+# database, which the migrate Job fills from git. The server's storage isn't AWS's: with secretName set, its key comes
+# from that Secret, and endpointURL is its address (ADR 0188).
+{{- define "postgres.storage" -}}
+destinationPath: {{ required "destinationPath is required" .destinationPath | quote }}
+serverName: {{ required "serverName is required" .serverName | quote }}
+{{- if .secretName }}
+endpointURL: {{ required "endpointURL is required with secretName" .endpointURL | quote }}
+s3Credentials:
+  accessKeyId:
+    name: {{ .secretName | quote }}
+    key: access-key-id
+  secretAccessKey:
+    name: {{ .secretName | quote }}
+    key: secret-access-key
+  region:
+    name: {{ .secretName | quote }}
+    key: region
+{{- else }}
+s3Credentials:
+  inheritFromIAMRole: true # Pod Identity, through the AWS SDK's default chain
+{{- end }}
+{{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -74,28 +95,35 @@ spec:
   externalClusters:
     - name: previous-generation
       barmanObjectStore:
-        destinationPath: {{ required "restore.destinationPath is required" .destinationPath | quote }}
-        serverName: {{ required "restore.serverName is required" .serverName | quote }}
-        s3Credentials:
-          inheritFromIAMRole: true # Pod Identity, through the AWS SDK's default chain
+        {{- include "postgres.storage" . | nindent 8 }}
         wal:
           maxParallel: 4
   {{- end }}
   {{- with .Values.backup }}
   backup:
+    {{- if not .secretName }}
     # Old base backups, and the WAL only they need, go after this long. The generation's newest backup
     # always stays, whatever its age.
     retentionPolicy: {{ $.Values.retention | quote }}
+    {{- end }}
+    # With a key from a Secret, nothing here deletes: that key may only add and read, so that whoever gets hold of it
+    # can't destroy the backups, and the bucket's own rule removes the old ones (ADR 0188).
     barmanObjectStore:
-      destinationPath: {{ required "backup.destinationPath is required" .destinationPath | quote }}
-      serverName: {{ required "backup.serverName is required" .serverName | quote }}
-      s3Credentials:
-        inheritFromIAMRole: true # Pod Identity, through the AWS SDK's default chain
+      {{- include "postgres.storage" . | nindent 6 }}
       wal:
         compression: gzip
         maxParallel: 2
       data:
         compression: gzip
+  {{- end }}
+  {{- if or (.Values.backup | default dict).secretName (.Values.restore | default dict).secretName }}
+  # The AWS SDK in the backup tools adds a checksum header to every upload that other storages may refuse; asked for
+  # only where the protocol needs one, the way it was before
+  env:
+    - name: AWS_REQUEST_CHECKSUM_CALCULATION
+      value: when_required
+    - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+      value: when_required
   {{- end }}
   storage:
     size: 2Gi

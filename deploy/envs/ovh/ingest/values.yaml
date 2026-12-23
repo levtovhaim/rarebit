@@ -7,3 +7,7 @@ extraEnv:
       secretKeyRef:
         name: rarebit-pg-ingest
         key: uri
+
+# Prometheus scrapes it (deploy/envs/ovh/platform/kube-prometheus-stack.yaml)
+serviceMonitor:
+  enabled: true

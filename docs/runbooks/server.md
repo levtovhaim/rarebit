@@ -1,6 +1,6 @@
 # Runbook: the game's server (k3s on one machine)
 
-- **Alert(s):** none yet: the metrics and the alerts come with the rest of the services (ADR 0188)
+- **Alert(s):** `PostgresBackupTooOld`, `PostgresNotArchiving`. Each service's alerts link their own runbooks ([alerts](alerts.md)). When the whole server is away, the heartbeat's service is what tells you
 - **Service:** the environment `ovh`, on <https://tiktakot.app> (ADR 0187)
 - **Severity:** page when the page doesn't open; ticket for the rest
 - **Last fired on purpose:** not yet
@@ -16,9 +16,11 @@ One rented server runs k3s, a one-node Kubernetes. Argo CD on it deploys [`deplo
 | `bash platform/server.sh install` | The fence, `ufw`'s rules and k3s; also the k3s upgrade |
 | `bash platform/server.sh secrets` | Asks for the alerts' addresses and the backup storage's key. Before or after `up`; each can be skipped |
 | `bash platform/server.sh up` | Redis's and Grafana's passwords, made once, Argo CD, the cluster's settings, the root application; then waits for all of it and checks the page. `--only namespace,traefik,web` waits for those three only |
+| `bash platform/server.sh backup` | A backup of the database now, besides the one each night |
+| `bash platform/server.sh restore-test` | Takes a backup, restores it into a throwaway database, and compares every table's rows |
 | `bash platform/server.sh status` | Read-only: the machine, the applications, the pods that aren't ready, memory, the certificate, the last backup |
 
-The first three change the server: a person runs them (CLAUDE.md, rule 2). Each can run again, also after it was cut off at any point: a lost connection, Ctrl-C, a power cut.
+All but `status` change the server: a person runs them (CLAUDE.md, rule 2). Each can run again, also after it was cut off at any point: a lost connection, Ctrl-C, a power cut.
 
 **What answers from the internet:** TCP 22, 80 and 443. The Kubernetes API doesn't, so `kubectl` goes through SSH. For a look around, on the server itself:
 
@@ -71,7 +73,9 @@ Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw
 
    About 5 minutes. The first time, it shows the server's own key and waits: run `sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server's console (the provider's panel), and type `yes` only if the two are the same. It ends with `closed from here, over IPv4: 6443 …`.
 
-4. ```bash
+4. The backup storage, once, at any S3-compatible provider (**The backup storage**, below), then:
+
+   ```bash
    bash platform/server.sh secrets
    ```
 
@@ -80,10 +84,10 @@ Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw
 5. The domain's records, at whoever serves its DNS: one A record with the server's address, no AAAA record, and a CAA record that allows `letsencrypt.org` (or none).
 
 6. ```bash
-   bash platform/server.sh up --only namespace,traefik,web
+   bash platform/server.sh up
    ```
 
-   Until the rest of the environment is in git (ADR 0188), only these three can become healthy; after that, without `--only`. 10 to 20 minutes the first time. It stops before Argo CD if the domain doesn't point here yet, as the domain's own name servers have it: `python3 platform/dns_now.py tiktakot.app NS A AAAA CAA` shows what they say. Your browser may still remember the old address for a while. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
+   10 to 20 minutes the first time. Without backup storage it warns and goes on; the database then has no backup until `secrets` and `up` run again. It stops before Argo CD if the domain doesn't point here yet, as the domain's own name servers have it: `python3 platform/dns_now.py tiktakot.app NS A AAAA CAA` shows what they say. Your browser may still remember the old address for a while. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
 
 ## Rebuild from an empty server
 
@@ -96,7 +100,7 @@ For a server that's lost, broken into, or that you no longer trust:
    rm ~/.config/rarebit/server.known_hosts ~/.config/rarebit/server.kubeconfig
    ```
 
-3. **Install**, above, from step 3.
+3. **Install**, above, from step 3. **Run `secrets` before `up`, with the same bucket.** `up` then names the newest backup of the server before and stops: run it again with `--restore <that folder>`. If the old server was broken into, or its storage key leaked, read **Which backup to trust** first. Without the storage the database starts empty, and one that exists is never replaced.
 
 New passwords for Redis and Grafana are fine: nothing outside the cluster knows the old ones. If the old server was broken into, reinstall it (step 1) before you run any of the script's commands against it, compare the new server's key as **Install** says, then make a new Slack webhook and a new backup key, and delete the old ones where they were made. The certificate is issued anew; Let's Encrypt allows that 5 times a week.
 
@@ -173,6 +177,7 @@ Someone else may have the SSH key, or `server.kubeconfig`:
 
 1. **The SSH key:** make a new one, add it to the user's `~/.ssh/authorized_keys` on the server, check that it logs in, then delete the old line. Point `RAREBIT_SERVER_KEY` at the new one.
 2. **The kubeconfig** is an administrator's certificate, good for about a year, and Kubernetes can't revoke one. It's of use only through SSH, or from a pod. If the SSH key leaked with it, someone could have used both: **Rebuild**.
+3. **The backup storage's key** reads every backup, and can't delete one, but it can add one. At the provider, make a new key for that user and delete the old one, then `bash platform/server.sh secrets` with the new one. CloudNativePG reads the Secret again by itself. Then compare the bucket's `ovh/` folder with `status`, which names this server's own folder: delete, as the bucket's owner, any folder no server of ours made.
 
 ### The fence
 
@@ -198,7 +203,7 @@ sudo k3s kubectl get pvc -A
 - **Images:** `sudo k3s crictl rmi --prune` deletes those no container uses.
 - **Logs:** `sudo journalctl --vacuum-size=200M`.
 - **`before-upgrade`**, next to them, is the copy from the last k3s upgrade: `sudo rm -r /var/lib/rancher/k3s/before-upgrade` once the new version has run for a while.
-- **`storage`** is the volumes: the database, the metrics, the certificate. Never delete there by hand.
+- **`storage`** is the volumes: the database, the metrics, the certificate. Never delete there by hand. If the database is what grows, its backup storage refuses or doesn't answer: Postgres keeps every change until it's archived, up to 4.5 GB a day. `status` says `NOT ARCHIVED` under the last backup, and `sudo k3s kubectl -n rarebit describe clusters.postgresql.cnpg.io rarebit-pg` says why (`ContinuousArchiving`). Fix the storage or its key, and the disk empties by itself. Only a running Postgres can do that: if its pod was evicted already, free some room first (images, logs, `before-upgrade`) until it runs again.
 
 ### Argo CD gave up
 
@@ -226,7 +231,71 @@ Traefik doesn't soon ask again after a refusal. Once the cause is fixed, run `up
 
 ### Restore
 
-The database and its backups come with ADR 0188, and so does this section. Until then nothing on the server needs a restore: everything else is in git, or asked for again by `secrets`.
+Every change to the database goes to the backup storage within 5 minutes, and a full backup each night at 03:00 UTC. Each server writes to a folder of its own, `ovh/pg-<when its cluster was made>`.
+
+**Prove that it works,** any time, in about 5 minutes. Nothing touches the real database:
+
+```bash
+bash platform/server.sh restore-test
+```
+
+It ends with `the same: <n> tables, <n> rows`. It takes up to 512 MiB of memory while it runs.
+
+**A lost server:** **Rebuild from an empty server**, above. It loses at most the last 5 minutes.
+
+**Which backup to trust:** a backup is a whole database, with code that runs in the new one. If someone was on the server or had its storage key, the newest folder may be theirs, or hold what they changed.
+
+- **The key leaked, the server is clean:** use the folder that server wrote to (`status` named it; its name is when the cluster was made). With versioning on, the provider's panel shows every file's older versions, should one have been overwritten after the leak.
+- **The server was broken into:** its own folder isn't to be trusted from that day on. Restore an earlier server's folder, or start empty with `--restore none` and copy back what you've checked by hand. The players' answers are all there is to lose: the word lists come from git.
+
+**Postgres stays in `Setting up primary` after `up --restore`:** its restore failed. The log of the pod `rarebit-pg-1-full-recovery-…` in `rarebit` says why. The database never held anything, so it can be made again:
+
+- **The storage didn't answer:** when it does, run the same `up --restore` again.
+- **That backup can't be restored:** `up --restore` with another folder.
+
+Either way `up` deletes the database that never started and makes the one you asked for, and the migration that gave up waiting for it runs again. It refuses once a database has run.
+
+**The server is fine but the data is wrong** (something deleted what it shouldn't have): a restore replays every change, that one too, so none of the commands here helps. Take a `backup` first, so nothing more is lost. CloudNativePG can stop a restore at a point in time (`bootstrap.recovery.recoveryTarget.targetTime`): in a throwaway cluster like the one `restore-test` makes, from which the lost rows are copied back. That's work by hand, with its documentation open.
+
+**An older backup than the newest:** `up --restore pg-<14 digits>` takes any folder with a finished backup on a new server, and `--restore none` starts empty on purpose.
+
+**A new bucket or a new provider:** `secrets` with the four answers, `up`, which makes the first backup there. The old bucket keeps what it has until its lifecycle rule removes it.
+
+### PostgresBackupTooOld
+
+The last finished backup is more than 26 hours old, and there's one each night. `status` says `TOO OLD`, and `STUCK` when the storage didn't answer for 10 minutes one night: that backup never started, and holds up every later one.
+
+```bash
+bash platform/server.sh backup
+```
+
+It deletes the stuck one and makes a new one. If it fails too, the storage or its key is the cause: `secrets` tests both, and Enter keeps what's set. There's time, but not for ever: the bucket deletes what is older than 30 days.
+
+### PostgresNotArchiving
+
+For an hour, the database's changes haven't reached the backup storage. A server lost now loses them, and they pile up on its disk, up to 4.5 GB a day, which is about ten days. `status` says `NOT ARCHIVED` and why. Usually it's the storage (the provider's status page), or its key: `secrets` tests both. What piled up is sent by itself afterwards. If the disk is nearly full already: **The disk is full**.
+
+### The backup storage
+
+Once, at the provider. The names here are OVHcloud's; any S3-compatible storage has the same parts:
+
+1. A bucket for this only, in another place than the server's, private, with **versioning on**. `secrets` warns when it isn't: the server's key can overwrite a file, and only an older version brings it back.
+2. A user of its own for the server, which doesn't own the bucket, with this policy. There's no delete in it on purpose: the key lives on the server, and whoever takes the server must not be able to destroy the backups.
+
+   ```json
+   {
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket", "s3:GetBucketLocation", "s3:GetBucketVersioning", "s3:ListMultipartUploadParts", "s3:ListBucketMultipartUploads", "s3:AbortMultipartUpload"],
+         "Resource": ["arn:aws:s3:::<bucket>", "arn:aws:s3:::<bucket>/*"]
+       }
+     ]
+   }
+   ```
+
+3. A lifecycle rule on the bucket, since the server can't delete: objects expire after 30 days, versions that aren't current after 30 days, and unfinished uploads after 7. **It goes by age alone:** 30 days without a new backup, and the last one goes too. `status` shows the last backup.
+4. Its endpoint, `https://s3.<region>.<provider>`, the bucket's name and the user's key are what `secrets` asks for.
 
 ## Verify
 

@@ -1,7 +1,7 @@
 # The app namespace's network (ADR 0174): nothing comes into or goes out of a pod in rarebit unless a policy below
 # allows it. Each path is allowed twice, where it leaves (egress, at the caller) and where it arrives (ingress, at
-# the callee), as Argo CD's own policies are (ADR 0160). kind's network plugin and prod's VPC CNI both enforce them
-# (ADR 0108). deploy/test/render.sh holds the list of every rule, and tries each path, allowed and refused.
+# the callee), as Argo CD's own policies are (ADR 0160). kind's network plugin, prod's VPC CNI and k3s on the server
+# all enforce them (ADRs 0108, 0187). deploy/test/render.sh holds the list of every rule, and tries each path, allowed and refused.
 #
 # A new service gets DNS and Prometheus's scrape from the policies that select every pod; whoever calls it, and
 # whatever it calls, is a path added here in the same pull request (docs/runbooks/network-policies.md).
@@ -73,10 +73,8 @@ spec:
           port: 9113
 ---
 # 4. Players reach the web UI and the game through the environment's one entry point, and the canary plays the
-#    game through its Service. The entry point is Traefik's namespace on kind, and the ALB in prod, which sends to
-#    the pods' own addresses (target type ip) from its interfaces in prod's two public subnets
-#    (infra/live/prod/network). Each matches nothing in the other environment: kind has no such addresses, prod no
-#    such namespace.
+#    game through its Service. The entry point is Traefik's namespace on kind and on the server; prod has no such
+#    namespace, and its ALB comes in through deploy/platform/network-policies-aws.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -93,10 +91,6 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: traefik
-        - ipBlock:
-            cidr: 10.40.0.0/24
-        - ipBlock:
-            cidr: 10.40.1.0/24
       ports:
         - protocol: TCP
           port: 8080
@@ -144,10 +138,6 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: traefik
-        - ipBlock:
-            cidr: 10.40.0.0/24
-        - ipBlock:
-            cidr: 10.40.1.0/24
       ports:
         - protocol: TCP
           port: 8080
@@ -301,10 +291,9 @@ spec:
           port: 5432
 ---
 # What Postgres's own pods send: to each other; to the Kubernetes API, which their instance manager watches (443,
-# or the API server's own 6443 once the Service's address is translated), at a private address; and in prod, its
-# backups and WAL to S3 (ADR 0073) over public HTTPS, with the credentials EKS Pod Identity's agent serves on the
-# node at 169.254.170.23:80. S3 has no fixed address range a policy can name, so HTTPS goes to any public address,
-# as the teardown trigger's does (ADR 0118).
+# or the API server's own 6443 once the Service's address is translated), at a private address; and, in prod and on the
+# server, its backups and WAL to object storage (ADRs 0073, 0188) over public HTTPS. Such storage has no fixed address
+# range a policy can name, so HTTPS goes to any public address, as the teardown trigger's does (ADR 0118).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -350,9 +339,3 @@ spec:
       ports:
         - protocol: TCP
           port: 443
-    - to:
-        - ipBlock:
-            cidr: 169.254.170.23/32
-      ports:
-        - protocol: TCP
-          port: 80

@@ -2,3 +2,7 @@
 # stickiness, unlike prod's ALB: a page that meets two versions during a rollout reloads itself (ADR 0147).
 ingress:
   className: traefik
+
+# Prometheus scrapes it (deploy/envs/ovh/platform/kube-prometheus-stack.yaml)
+serviceMonitor:
+  enabled: true
