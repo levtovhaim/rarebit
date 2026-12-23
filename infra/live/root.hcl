@@ -27,6 +27,13 @@ locals {
 
   # Who owns the infrastructure, in the service catalog's owner format (catalog/README.md).
   owner = "user:haimlevtov"
+
+  # A deliberate destroy of one _global unit (ADR 0186): RAREBIT_DESTROY_UNIT names it, and platform/aws-empty.sh sets
+  # that for one command at a time. It lifts two guards for that unit alone: the exclude below, and the module's
+  # prevent_destroy, through the override file such a unit generates (deliberate_destroy in its terragrunt.hcl). Only
+  # these units: the state bucket, CI's access and the alerts cost nothing and stay.
+  destroyable = ["_global/standby-page", "_global/ecr", "_global/backups", "_global/audit", "_global/dns"]
+  destroying  = contains(local.destroyable, path_relative_to_include()) && get_env("RAREBIT_DESTROY_UNIT", "") == path_relative_to_include()
 }
 
 # The destroy command never runs in the account's foundation (_global: the state bucket, the
@@ -34,8 +41,9 @@ locals {
 # out of its queue, and `destroy` in the unit itself stops early with exit 0 (no_run). This catches
 # the destroy command only: `apply -destroy`, or a resource removed from the code, still deletes.
 # The modules' prevent_destroy stops those, and review and rule 2 come before any apply (ADR 0037).
+# The one way past it is a deliberate destroy, which names the unit (ADR 0186).
 exclude {
-  if      = local.env == "global"
+  if      = local.env == "global" && !local.destroying
   actions = ["destroy"]
   no_run  = true
 }

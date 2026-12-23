@@ -31,7 +31,7 @@ infra/
         ├── bootstrap/       unit: the state bucket
         ├── audit/           unit: the audit trail and its log bucket ([runbook](../docs/runbooks/audit-trail.md))
         ├── cost-alerts/     unit: the budgets and the anomaly monitor, planned locally only ([runbook](../docs/runbooks/cost-alerts.md))
-        ├── dns/             unit: the domain's zone and certificate, empty until a domain is set ([runbook](../docs/runbooks/eks.md#the-domain))
+        ├── dns/             unit: the domain's zone and certificate, until the domain has moved ([runbook](../docs/runbooks/aws-on-demand.md))
         ├── ecr/             unit: the image registries, unused since ADR 0185 ([runbook](../docs/runbooks/ecr.md))
         └── github-oidc/     unit: the CI roles ([runbook](../docs/runbooks/github-oidc.md))
 ```
@@ -73,13 +73,18 @@ These change real infrastructure or its state: `apply`, `destroy`, `import`, `re
 
 Terragrunt's destroy command skips units under `_global`, the account's foundation (the `exclude` block in `root.hcl`, ADR 0037). A `run --all destroy` leaves them out of its queue. A `destroy` in the unit prints `Early exit … due to exclude block with no_run = true` and exits 0, and nothing was destroyed. That guard knows only the command: `apply -destroy`, or a resource removed from the code, still deletes, and the modules' `prevent_destroy` is what refuses those.
 
+**To destroy one on purpose,** a person names it in `RAREBIT_DESTROY_UNIT`, which lifts both guards for that command only ([runbook](../docs/runbooks/aws-on-demand.md#destroy-one-unit-alone)). `bash platform/aws-empty.sh empty` does it for all five, one after another. Five units can be named (`destroyable` in `root.hcl`), and never the state bucket's (ADR 0186).
+
+**The account may be empty.** Between sessions on EKS only `bootstrap`, `github-oidc`, `cost-alerts`, `alerting` and `teardown-trigger` stay applied, and CI plans pull requests only while the repository variable `AWS_ENABLED` is `true`.
+
 The state bucket's unit is special the first time: its state starts in a local file and then moves into the bucket it created (ADR 0034; [runbook](../docs/runbooks/terraform-state.md) → Bootstrap from nothing).
 
 ## Checks
 
 - `make infra` runs with no AWS credentials at all, so nothing can reach AWS:
   - for every module, `init -lockfile=readonly`, `validate`, `terraform test` against a mocked AWS provider, and its example's `validate`;
-  - for every unit, the generated provider and backend are validated with a placeholder account ID and no backend, and the unit must refuse an empty account ID and wait 10 minutes for the state lock on apply, destroy and import.
+  - for every unit, the generated provider and backend are validated with a placeholder account ID and no backend, and the unit must refuse an empty account ID and wait 10 minutes for the state lock on apply, destroy and import;
+  - for the five units that can be destroyed on purpose, the guards refuse unless that unit is named (`test-deliberate-destroy.sh`, ADR 0186).
 
   It needs network access the first time, to download the provider.
 - `make check` (the pre-commit hooks): `terraform fmt`, `terragrunt hcl format`, tflint (the `terraform` rules, all of them, and the AWS ruleset), `trivy config` with the checks built into the pinned Trivy (every severity fails; an accepted finding gets a `#trivy:ignore:<ID>` comment with its reason) and terraform-docs (each module README's inputs and outputs table is up to date). The tflint AWS ruleset is a mise tool, installed by `mise install` from `mise.lock` (ADR 0180).

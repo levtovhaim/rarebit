@@ -72,6 +72,18 @@ def test_keep_alive(value, keeps):
     assert env.keep_alive(value, NOW)[0] is keeps
 
 
+@pytest.mark.parametrize("value", [None, "", "false", "True", "TRUE", "1", "true "])
+def test_no_teardown_is_promised_while_aws_is_off(value):
+    line = env.nightly_teardown(value, None, NOW)
+    assert line.startswith("off: ")
+    assert "21:17" not in line
+
+
+def test_the_teardown_is_announced_while_aws_is_on():
+    assert env.nightly_teardown("true", None, NOW).startswith("next at 2026-11-30 21:17 UTC. ")
+    assert "skips prod" in env.nightly_teardown("true", "2026-12-01T18:00Z", NOW)
+
+
 def test_next_teardown_today_or_tomorrow():
     assert env.next_teardown(datetime(2026, 11, 30, 12, 0, tzinfo=UTC)) == datetime(2026, 11, 30, 21, 17, tzinfo=UTC)
     assert env.next_teardown(datetime(2026, 11, 30, 22, 0, tzinfo=UTC)) == datetime(2026, 12, 1, 21, 17, tzinfo=UTC)

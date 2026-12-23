@@ -60,8 +60,8 @@ def status() -> None:
     identity = env_lib.probe(["aws", "sts", "get-caller-identity", "--query", "Arn", "--output", "text"])
     typer.echo(f"AWS: {'logged in' if identity else 'not logged in (aws login --profile rarebit)'}")
     keep = env_lib.probe(["gh", "variable", "get", "KEEP_ALIVE_UNTIL"], cwd=root)
-    _, why = env_lib.keep_alive(keep, now)
-    typer.echo(f"Nightly teardown: next at {env_lib.next_teardown(now):%Y-%m-%d %H:%M} UTC. {why}")
+    enabled = env_lib.probe(["gh", "variable", "get", "AWS_ENABLED"], cwd=root)
+    typer.echo(f"Nightly teardown: {env_lib.nightly_teardown(enabled, keep, now)}")
     code = env_lib.run(env_lib.env_command("status", False), root)
     # env.sh status exits 0 either way; a non-zero code means it couldn't read something.
     raise typer.Exit(code)
