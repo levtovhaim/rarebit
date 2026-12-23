@@ -1020,6 +1020,18 @@ for env in "${environments[@]}"; do
 done
 assert "Grafana has Loki in the logging namespace as a data source" yq -e '[.grafana.additionalDataSources[] | select(.type == "loki") |
   .url] | ((length == 1) and (.[0] == "http://loki.logging.svc.cluster.local:3100"))' "$root/deploy/platform/kube-prometheus-stack/values.yaml"
+# A slow Grafana takes nothing with it: it's in no earlier sync wave than Prometheus and Alertmanager, which would wait
+# for it, and its first start has 10 minutes before the liveness probe counts.
+for env in "${environments[@]}"; do
+  out="$tmp/addon_${env}_kube-prometheus-stack.yaml"
+  [ -e "$envs/$env/platform/kube-prometheus-stack.yaml" ] || continue
+  grafana="$(yq ea -o=json -I=0 'select((.kind == "Deployment" and .metadata.name == "*-grafana") or .kind == "Prometheus" or .kind == "Alertmanager")' "$out")"
+  waves="$(jq -rs 'map("\(.kind)=\(.metadata.annotations["argocd.argoproj.io/sync-wave"] // "0")") | sort | join(" ")' <<<"$grafana")"
+  assert "$env: Prometheus and Alertmanager don't wait for Grafana (sync waves: ${waves:-none})" test "$waves" = "Alertmanager=2 Deployment=2 Prometheus=2"
+  budget="$(jq -s '[.[] | select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "grafana") | .startupProbe |
+    select(.httpGet.path == "/api/health") | .periodSeconds * .failureThreshold] | add // 0' <<<"$grafana")"
+  assert "$env: Grafana has 10 minutes to start before its liveness probe counts (${budget:-0} s)" test "${budget:-0}" -ge 600
+done
 
 # Traefik, the ingress controller of kind (ADR 0166) and of the server (ADR 0187): it reads the namespaces it serves and nothing else. The chart's own
 # RBAC is off; its values hold a ClusterRole with the two cluster-scoped kinds Traefik watches (IngressClasses,

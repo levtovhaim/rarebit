@@ -221,11 +221,17 @@ if [ -s "$tmp/stdin" ]; then bad "a skipped webhook was written"; else ok; fi
 passes "a wrong answer is asked again" in_server answers_are slack "https://example.com/planted" "$hook"
 if grep -q "example.com" "$tmp/out"; then bad "a wrong answer is on the terminal"; else ok; fi
 if [ "$(written alertmanager-slack)" = "monitoring url=$hook" ]; then ok; else bad "after a wrong answer: $(written alertmanager-slack)"; fi
+if [ "$(yq ea -N '.metadata.labels | keys | join(",")' "$tmp/stdin")" = app.kubernetes.io/part-of ]; then ok; else bad "a label too many on the webhook's Secret"; fi
+beat() { ask_url alertmanager-heartbeat "Heartbeat" '^https://[A-Za-z0-9.-]+/[A-Za-z0-9/_-]+$' "https://<service>/<check>"; }
+passes "the heartbeat's address is written" in_server answers_are beat https://hc.example.com/check-1/
+if [ "$(written alertmanager-heartbeat)" = "monitoring url=https://hc.example.com/check-1/ fail-url=https://hc.example.com/check-1/fail" ]; then ok; else bad "the heartbeat's Secret: $(written alertmanager-heartbeat)"; fi
 refuses "three wrong answers" "nothing was written" in_server answers_are slack a b c
 key_id="$(printf 'A%.0s' {1..12})" key="$(printf 'x%.0s' {1..20})"
 passes "backup storage: four answers" in_server answers_are ask_backups https://s3.example.net bucket-1 "$key_id" "$key"
-if [ "$(written backup-storage)" = "rarebit endpoint=https://s3.example.net bucket=bucket-1 access-key-id=$key_id secret-access-key=$key" ]; then ok; else bad "backup storage's Secret: $(written backup-storage)"; fi
+if [ "$(written backup-storage)" = "rarebit endpoint=https://s3.example.net region=example bucket=bucket-1 access-key-id=$key_id secret-access-key=$key" ]; then ok; else bad "backup storage's Secret: $(written backup-storage)"; fi
+if [ "$(yq ea -N 'select(.metadata.name == "backup-storage") | .metadata.labels["cnpg.io/reload"]' "$tmp/stdin")" = true ]; then ok; else bad "Postgres wouldn't take a changed storage key at once"; fi
 if grep -q "$key" "$tmp/args" "$tmp/out"; then bad "the storage key is on kubectl's command line or on the terminal"; else ok; fi
+refuses "backup storage: an address with no region in it" "nothing was written" in_server answers_are ask_backups https://storage.example.net https://s3.example https://s3.example.net:9000
 refuses "backup storage: an answer missing" "needs all four answers" in_server answers_are ask_backups https://s3.example.net bucket-1 "" "$key"
 if [ -s "$tmp/stdin" ]; then bad "half of backup storage was written"; else ok; fi
 password() {
@@ -244,11 +250,10 @@ password_no_openssl() {
 }
 refuses "an empty password" "openssl made no password" in_server password_no_openssl
 traced() {
-  has_terminal() { return 0; }
   set -x
-  secrets
+  preflight
 }
-refuses "secrets under bash -x" "not with bash -x" in_server traced
+refuses "any command under bash -x" "not with bash -x" in_server traced
 refuses "secrets without a terminal" "run it in a terminal" in_server secrets
 
 # --- The domain, before a certificate is asked for ------------------------------------------------------------------

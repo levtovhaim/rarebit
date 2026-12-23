@@ -336,6 +336,19 @@ kube-state-metrics:
 grafana:
   image:
     sha: 54e297ac67e2b72572f926892f4e06074dc4f79f2a56ed9a9ca9a88a46f28733
+  # In Prometheus' own wave, not an earlier one: Argo CD starts a wave only when the one before is healthy, and a slow
+  # dashboard must not keep the metrics and the alerts from being there at all.
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  # On a busy machine its first start takes minutes (its database, then its plugins). The chart's liveness probe would
+  # end it after about 160 s, and each new try starts over; it counts only once this one has passed, within 10 minutes.
+  startupProbe:
+    httpGet:
+      path: /api/health
+      port: grafana
+    timeoutSeconds: 5
+    periodSeconds: 10
+    failureThreshold: 60
   # The admin password: a Secret the bootstrap makes once (deploy/kind/kind.sh), never in git. The chart's
   # own default password is a well-known string, and a random one would change on every Argo CD render.
   admin:

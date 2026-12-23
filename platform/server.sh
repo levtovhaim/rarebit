@@ -53,6 +53,8 @@ hm() { helm --kubeconfig "$kubeconfig" --kube-context "$ctx" "$@"; }
 # --- This machine ---------------------------------------------------------------------------------------
 preflight() {
   local tool mode
+  # bash -x would print every password and key on the terminal, and into any log of it
+  [[ $- != *x* ]] || die "not with bash -x: it would print the secrets"
   for tool in ssh tar kubectl helm yq jq git curl openssl base64 python3; do
     command -v "$tool" >/dev/null || die "$tool isn't on PATH: run this in WSL from the repo root, after mise install"
   done
@@ -252,13 +254,15 @@ has_secret() {
 # only: printf is bash's own, so they're on no command line, and a server-side apply keeps no copy of them in an
 # annotation (kubectl.kubernetes.io/last-applied-configuration), as a plain apply would.
 put_secret() {
-  local ns=$1 name=$2 data=""
+  local ns=$1 name=$2 data="" more=""
+  # CloudNativePG takes a changed key at once from a Secret with this label, and otherwise at some later time
+  [ "$name" != backup-storage ] || more='\n    cnpg.io/reload: "true"'
   shift 2
   while [ $# -gt 0 ]; do
     data+="  $1: $(printf '%s' "$2" | base64 -w0)"$'\n'
     shift 2
   done
-  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\n  labels:\n    app.kubernetes.io/part-of: rarebit\ntype: Opaque\ndata:\n%s' \
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\n  labels:\n    app.kubernetes.io/part-of: rarebit'"$more"'\ntype: Opaque\ndata:\n%s' \
     "$name" "$ns" "$data" | kc apply --server-side --force-conflicts --field-manager=rarebit-server -f - >/dev/null ||
     die "couldn't write the Secret $ns/$name"
   echo "  written: $ns/$name"
@@ -289,7 +293,10 @@ ask_url() {
   local note="Enter skips it"
   ! has_secret monitoring "$1" || note="set already; Enter keeps it"
   ask "$2 ($note)" "$3" "$4"
-  if [ -n "$answer" ]; then put_secret monitoring "$1" url "$answer"; else echo "  $1: $note"; fi
+  # Alertmanager tells the heartbeat's service that Slack fails at a second address of the same check (docs/runbooks/alerts.md)
+  local more=()
+  [ "$1" != alertmanager-heartbeat ] || more=(fail-url "${answer%/}/fail")
+  if [ -n "$answer" ]; then put_secret monitoring "$1" url "$answer" "${more[@]}"; else echo "  $1: $note"; fi
   answer=""
 }
 
@@ -313,27 +320,27 @@ passwords() {
 }
 
 ask_backups() {
-  local note="Enter skips it" endpoint bucket id
+  local note="Enter skips it" endpoint bucket id region
   ! has_secret rarebit backup-storage || note="set already; Enter keeps it"
-  ask "Backup storage, the endpoint ($note)" '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$' "https://s3.<region>.<provider>, with no path"
+  ask "Backup storage, the endpoint ($note)" '^https://s3\.[a-z0-9-]+\.[a-z0-9.-]*[a-z0-9]$' "https://s3.<region>.<provider>, with no port or path"
   if [ -z "$answer" ]; then
     echo "  backup-storage: $note"
     return 0
   fi
   endpoint="$answer"
+  region="${endpoint#https://s3.}"
+  region="${region%%.*}"
   ask "Backup storage, the bucket's name" '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$' "a bucket name: 3 to 63 lower-case letters, digits, dots and dashes"
   bucket="$answer"
   ask "Backup storage, the access key's ID" '^[A-Za-z0-9]{8,128}$' "letters and digits"
   id="$answer"
   ask "Backup storage, the access key's secret" '^[A-Za-z0-9/+=_-]{16,256}$' "16 characters or more"
   { [ -n "$bucket" ] && [ -n "$id" ] && [ -n "$answer" ]; } || die "backup storage needs all four answers: nothing was written for it"
-  put_secret rarebit backup-storage endpoint "$endpoint" bucket "$bucket" access-key-id "$id" secret-access-key "$answer"
+  put_secret rarebit backup-storage endpoint "$endpoint" region "$region" bucket "$bucket" access-key-id "$id" secret-access-key "$answer"
   answer=""
 }
 
 secrets() {
-  # bash -x would print every value on the terminal, and into any log of it
-  [[ $- != *x* ]] || die "not with bash -x: it would print the secrets"
   has_terminal || die "secrets asks questions: run it in a terminal"
   step "Connect"
   connect
