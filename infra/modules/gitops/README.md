@@ -1,6 +1,6 @@
 # gitops
 
-The IaC/GitOps boundary for an environment's cluster (ADR 0070): Terraform installs Argo CD, writes what git can't hold, applies the root Application, and stops. From then on everything in the cluster comes from git through Argo CD (`deploy/argocd`, ADR 0051).
+The IaC/GitOps boundary for an environment's cluster (ADR 0070): Terraform installs Argo CD, writes the cluster's own settings, applies the root Application, and stops. From then on everything in the cluster comes from git through Argo CD (`deploy/argocd`, ADR 0051).
 
 What it creates:
 
@@ -8,7 +8,7 @@ What it creates:
 - **The cluster Secret** `argocd/in-cluster`, which the ApplicationSets read (ADR 0051):
   - label `rarebit/env`: which `deploy/envs/<env>/` the cluster deploys;
   - `rarebit/revision`: the git branch (`main`; another one only to try a branch);
-  - `rarebit/registry`: this account's ECR host (the account ID stays out of git, ADR 0035);
+  - `rarebit/registry`: where our images come from (`image_registry`, ADR 0185);
   - `rarebit/values-postgres`: the Postgres add-on's backup and restore settings (below).
 - **The root project and Application** from `deploy/argocd/root.yaml`, the file kind's bootstrap applies too, with the branch set.
 - **The passwords** in `generated_secrets`: random, SecureString parameters under `parameter_path`, which External Secrets copies into the cluster (ADR 0071). Ephemeral and write-only, so no value reaches the state or a plan.
@@ -38,6 +38,7 @@ dependency "eks" {
 inputs = {
   cluster_name      = dependency.eks.outputs.cluster_name
   env               = "prod"
+  image_registry    = "ghcr.io/levtovhaim"
   argocd_chart      = yamldecode(file("${get_repo_root()}/deploy/argocd/chart.yaml"))
   argocd_values     = file("${get_repo_root()}/deploy/argocd/values.yaml")
   root_manifests    = file("${get_repo_root()}/deploy/argocd/root.yaml")
@@ -73,10 +74,8 @@ inputs = {
 | [helm_release.argocd](https://registry.terraform.io/providers/hashicorp/helm/3.3.0/docs/resources/release) | resource |
 | [helm_release.bootstrap](https://registry.terraform.io/providers/hashicorp/helm/3.3.0/docs/resources/release) | resource |
 | [aws_acm_certificate.domain](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/acm_certificate) | data source |
-| [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/caller_identity) | data source |
 | [aws_eks_cluster.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/eks_cluster) | data source |
 | [aws_eks_cluster_auth.this](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/eks_cluster_auth) | data source |
-| [aws_region.current](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/region) | data source |
 | [aws_s3_objects.base](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/s3_objects) | data source |
 | [aws_s3_objects.generations](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/s3_objects) | data source |
 
@@ -90,6 +89,7 @@ inputs = {
 | backup\_prefix | This environment's folder in the backup bucket, e.g. prod (the Postgres role may use only this one, infra/modules/eks). | `string` | n/a | yes |
 | cluster\_name | The EKS cluster to bootstrap (infra/modules/eks). | `string` | n/a | yes |
 | env | The environment's name: the cluster Secret's rarebit/env label, which picks deploy/envs/<env>/ (ADR 0051). | `string` | n/a | yes |
+| image\_registry | Where the cluster pulls our images from, without a login: a registry and its owner, e.g. ghcr.io/levtovhaim for ghcr.io/levtovhaim/rarebit/<service> (ADR 0185). The shared chart accepts only the registries it names (deploy/charts/service). | `string` | n/a | yes |
 | parameter\_path | This environment's path in SSM Parameter Store, e.g. /rarebit/prod (External Secrets' role reads only under it, infra/modules/eks). | `string` | n/a | yes |
 | root\_manifests | The root project and Application, as YAML documents (deploy/argocd/root.yaml). Its Application's targetRevision is set to revision. | `string` | n/a | yes |
 | domain | The domain players open the game at (ADR 0125), from infra/live/\_global/shared.hcl. Written on the cluster Secret as rarebit/domain, which the services' Ingresses take as their host, once its certificate (the \_global/dns unit's) is issued. Empty: no domain, and the game is on the load balancer's own address over HTTP. | `string` | `""` | no |

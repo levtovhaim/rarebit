@@ -37,6 +37,9 @@ inputs = {
   # so push it first.
   revision = get_env("RAREBIT_PROD_REVISION", "main")
 
+  # Our images: public packages on GitHub's container registry, pulled without a login (ADR 0185)
+  image_registry = "ghcr.io/levtovhaim"
+
   argocd_chart = {
     repository = local.argocd_chart.repository
     name       = local.argocd_chart.name

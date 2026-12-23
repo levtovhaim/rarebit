@@ -10,10 +10,10 @@
 # reads git from GitHub, so it deploys the branch as pushed: push before up (KIND_REVISION picks another).
 # up can run again: it rebuilds the images, and Argo CD rolls out the ones that changed.
 #
-# Previews (ADRs 0080, 0081, 0085): the cluster takes them when the previews GitHub App's settings are set
-# (RAREBIT_PREVIEWS_APP_ID, RAREBIT_PREVIEWS_APP_INSTALLATION_ID, RAREBIT_PREVIEWS_APP_KEY_FILE, in .mise.local.toml)
-# and AWS answers: their images are CI's, in ECR, which the nodes pull through a local mirror holding a 12-hour
-# ECR token (read-only use of AWS: no change there). up again renews the token. KIND_PREVIEWS=off skips them.
+# Previews (ADRs 0080, 0081, 0185): the cluster takes them when the previews GitHub App's settings are set
+# (RAREBIT_PREVIEWS_APP_ID, RAREBIT_PREVIEWS_APP_INSTALLATION_ID, RAREBIT_PREVIEWS_APP_KEY_FILE, in .mise.local.toml).
+# Their images are CI's, public packages on GitHub's container registry, which the nodes pull without a login.
+# KIND_PREVIEWS=off skips them.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,10 +26,9 @@ registry_port=5001
 registry_image=docker.io/library/registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
 # The Argo CD chart, the one every environment installs (deploy/argocd/chart.yaml)
 argocd_chart=deploy/argocd/chart.yaml
-# Previews: the ECR mirror (the same registry image, in proxy mode), and where players reach a preview: any name
-# under .localhost is this machine (RFC 6761), so pr-<n>.preview.localhost needs no DNS (ADR 0080).
-ecr_mirror=kind-ecr-mirror
-aws_region=eu-central-1
+# Previews: where their images come from (ADR 0185), and where players reach one: any name under .localhost is
+# this machine (RFC 6761), so pr-<n>.preview.localhost needs no DNS (ADR 0080).
+preview_registry=ghcr.io/levtovhaim
 preview_origin="http://*.preview.localhost:$port"
 
 die() {
@@ -100,39 +99,6 @@ previews_wanted() {
   [[ $RAREBIT_PREVIEWS_APP_ID =~ ^[0-9]+$ && $RAREBIT_PREVIEWS_APP_INSTALLATION_ID =~ ^[0-9]+$ ]] ||
     die "RAREBIT_PREVIEWS_APP_ID and RAREBIT_PREVIEWS_APP_INSTALLATION_ID are numbers"
   [ -r "$RAREBIT_PREVIEWS_APP_KEY_FILE" ] || die "can't read the previews App's key: $RAREBIT_PREVIEWS_APP_KEY_FILE"
-  command -v aws >/dev/null || die "previews pull CI's images from ECR: aws isn't on PATH"
-}
-
-# The ECR registry's host: it holds the account ID, so it comes from AWS, never from git (ADR 0035).
-ecr_host() {
-  local account
-  account="$(aws sts get-caller-identity --query Account --output text)" ||
-    die "AWS doesn't answer (aws login?): previews pull CI's images from ECR (or KIND_PREVIEWS=off)"
-  [[ $account =~ ^[0-9]{12}$ ]] || die "unexpected account ID from AWS"
-  echo "$account.dkr.ecr.$aws_region.amazonaws.com"
-}
-
-# start_ecr_mirror <ECR host>: a registry in proxy mode on kind's network, logged in to ECR with a token that
-# lasts 12 hours, and each node's containerd sends pulls from that host to it. The token reaches the container
-# through a file only this user can read, deleted at once, never the command line. Read-only use of AWS.
-start_ecr_mirror() {
-  local host=$1 token node dir
-  token="$(aws ecr get-login-password --region "$aws_region")"
-  envfile="$(mktemp)"
-  # Gone however up ends, an interrupt included (a global, so the trap still sees it after this returns)
-  trap 'rm -f "${envfile:-}"' EXIT
-  chmod 600 "$envfile"
-  printf 'REGISTRY_PROXY_REMOTEURL=https://%s\nREGISTRY_PROXY_USERNAME=AWS\nREGISTRY_PROXY_PASSWORD=%s\n' "$host" "$token" >"$envfile"
-  docker rm -fv "$ecr_mirror" >/dev/null 2>&1 || true
-  docker run -d --restart=unless-stopped --network kind --name "$ecr_mirror" --env-file "$envfile" "$registry_image" >/dev/null ||
-    { rm -f "$envfile"; die "the ECR mirror didn't start"; }
-  rm -f "$envfile"
-  dir="/etc/containerd/certs.d/$host"
-  for node in $(kind get nodes --name "$cluster"); do
-    docker exec "$node" mkdir -p "$dir"
-    printf 'server = "https://%s"\n\n[host."http://%s:5000"]\n  capabilities = ["pull", "resolve"]\n' "$host" "$ecr_mirror" |
-      docker exec -i "$node" cp /dev/stdin "$dir/hosts.toml"
-  done
 }
 
 # previews_secrets: the previews GitHub App's key, twice in argocd: for the pull request generator (its repo-creds
@@ -188,7 +154,7 @@ wait_synced() {
 }
 
 up() {
-  local revision svc img apps=() f previews=false ecr=""
+  local revision svc img apps=() f previews=false
   local -A built=()
   revision="$(revision_to_deploy)"
 
@@ -199,12 +165,7 @@ up() {
   kind get clusters 2>/dev/null | grep -x "$cluster" >/dev/null ||
     kind create cluster --config deploy/kind/cluster.yaml --wait 3m
   connect_registry
-  if previews_wanted; then
-    previews=true
-    step "Previews: the ECR mirror, with a new 12-hour token"
-    ecr="$(ecr_host)"
-    start_ecr_mirror "$ecr"
-  fi
+  if previews_wanted; then previews=true; fi
 
   # Images before Argo CD: its first sync needs every tag. One per image the services in deploy/apps run
   # (ci/services.sh, ADR 0102). Each tag names the commit it's built from, read just before its build, as the
@@ -259,7 +220,7 @@ EOF
     rarebit/previews: enabled"
     annotations+="
     rarebit/preview-origin: \"$preview_origin\"
-    rarebit/preview-registry: \"$ecr\"
+    rarebit/preview-registry: \"$preview_registry\"
     rarebit/preview-ingress-class: traefik"
   fi
   # Each service's tag is its image's: the migrate Job runs the validator's own.
@@ -302,7 +263,7 @@ EOF
   bash deploy/wait-add-on-kinds.sh "$ctx" kind || exit 1
   printf '\nRarebit on kind: http://127.0.0.1:%s\n' "$port"
   if [ "$previews" = true ]; then
-    printf 'Previews: pull requests labeled preview, at %s (ECR token good for 12 hours: run up again to renew it)\n' "$preview_origin"
+    printf 'Previews: pull requests labeled preview, at %s\n' "$preview_origin"
   fi
   printf 'Argo CD: kubectl --context %s -n argocd port-forward svc/argocd-server 8091:80, then http://127.0.0.1:8091 as admin\n' "$ctx"
   printf '         (password: kubectl --context %s -n argocd get secret argocd-initial-admin-secret -o jsonpath={.data.password} | base64 -d)\n' "$ctx"
@@ -313,8 +274,8 @@ EOF
 down() {
   step "Cluster"
   kind delete cluster --name "$cluster"
-  step "Registries (the local one and the ECR mirror), and the images built for it"
-  docker rm -fv "$registry" "$ecr_mirror" >/dev/null 2>&1 || true
+  step "Registry, and the images built for it"
+  docker rm -fv "$registry" >/dev/null 2>&1 || true
   local image
   docker image ls --format '{{.Repository}}:{{.Tag}}' | grep "^localhost:$registry_port/rarebit/" |
     while IFS= read -r image; do docker image rm "$image" >/dev/null; done || true

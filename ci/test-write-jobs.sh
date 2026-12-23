@@ -70,7 +70,7 @@ out="$(check "$workflows"/*.yml)"
 problems="$(grep -v '^checked ' <<<"$out")"
 if [ -z "$problems" ]; then ok; else bad "the workflows' write jobs run code from the pull request:"$'\n'"$problems"; fi
 # The jobs it must have looked at: a checker that reads nothing would pass everything.
-for job in ci.yml:preview previews.yml:janitor _tf-plan.yml:comment; do
+for job in ci.yml:preview previews.yml:janitor _tf-plan.yml:comment _build-service.yml:push; do
   if grep -qxF "checked $job" <<<"$out"; then ok; else bad "the checker looked at $job, a job a pull request runs with write access"; fi
 done
 # And not at the ones it must skip: promote, report-on-main and the queue-time report run on main only; the plan

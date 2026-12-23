@@ -11,7 +11,7 @@ One workflow checks every change, builds the images, and ends in one check, `ci-
 1. **Resolve runners.** [`_runners.yml`](../../.github/workflows/_runners.yml) picks a runner for each job class ([CI runners](02-ci-runners.md)).
 2. **Pick the checks.** [`ci/checks.yaml`](../../ci/checks.yaml) maps each check to the paths it covers. Lint (`make check`) always runs. A change to the CI wiring, the tool pins or the Makefile runs every check.
 3. **Run them.** Each check is a `make` target, run through a reusable workflow with the versions in `.mise.toml`.
-4. **Build images.** [`_build-service.yml`](../../.github/workflows/_build-service.yml) builds, scans and pushes each changed service. The build job has no AWS token. The push job takes a role through OIDC. Trivy fails the build on a HIGH or CRITICAL vulnerability with a fix, or on a secret.
+4. **Build images.** [`_build-service.yml`](../../.github/workflows/_build-service.yml) builds, scans and pushes each changed service. The build job can't write anything. The push job writes to GitHub's container registry with its own token. Trivy fails the build on a HIGH or CRITICAL vulnerability with a fix, or on a secret.
 5. **Deliver.** A pull request that changes what a preview runs gets one. A `main` build that pushed images opens a promotion pull request.
 6. **Decide.** `ci-ok` waits for every job and is the check to require.
 
@@ -24,7 +24,7 @@ Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_b
 | Pick checks by path, and sum them up in `ci-ok`. A skipped job counts as passed on GitHub, so one check must know what was needed. | [0043](../adr/0043-pull-request-checks-by-path-with-ci-ok.md) |
 | CI installs the same tool pins as a laptop, without mise's `[env]` and without the Actions cache | [0044](../adr/0044-ci-tools-from-mise-without-its-env.md) |
 | Every tool download is locked in `mise.lock` (URL and checksum per platform), and CI installs only from it: a replaced release file or a tool missing from the lock fails the job | [0164](../adr/0164-ci-installs-tools-only-from-mise-lock.md) |
-| Separate build and push jobs, so nothing a build runs can reach AWS | [0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md) |
+| Separate build and push jobs, so nothing a build runs can push an image | [0061](../adr/0061-ci-builds-scans-and-pushes-the-images.md) |
 | A Terraform plan and cost estimate on infrastructure pull requests, from a read-only role | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md) |
 | Dependency updates from Renovate, never younger than 7 days | [0063](../adr/0063-dependency-updates-with-renovate.md) |
 | Services found by their folders | [0102](../adr/0102-new-services-from-one-template-found-by-their-folders.md) |
