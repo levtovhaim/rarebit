@@ -5,9 +5,8 @@
 #   bash deploy/push-images.sh <env> [<commit on origin/main>]   (default: origin/main)
 #
 # CI does this on every merge that changes an image (ADRs 0061, 0084, 0185). This is for when CI can't. It publishes
-# images, so a person runs it
-# (docs/runbooks/images.md). Main images come only from commits on origin/main, built in a clean checkout of that
-# commit, so the tag always names what was built.
+# images, so a person runs it (docs/runbooks/images.md). Main images come only from commits on origin/main, built in
+# a clean checkout of that commit, so the tag always names what was built.
 # Needs: docker, git, make, curl, jq, yq, and gh logged in with the right to write packages, which its usual login
 # doesn't have: gh auth refresh --scopes write:packages (and --remove-scopes write:packages afterwards).
 set -euo pipefail
