@@ -6,3 +6,7 @@ ingress:
 extraEnv:
   - name: ALLOWED_ORIGINS
     value: https://tiktakot.app
+
+# Prometheus scrapes it (deploy/envs/ovh/platform/kube-prometheus-stack.yaml)
+serviceMonitor:
+  enabled: true

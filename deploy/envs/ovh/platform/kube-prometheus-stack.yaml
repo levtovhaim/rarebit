@@ -1,0 +1,11 @@
+# Metrics: Prometheus, Grafana, Alertmanager and kube-state-metrics (deploy/platform/kube-prometheus-stack, ADR
+# 0053), with a week of metrics on the server's disk and sizes for one node (values-ovh.yaml, ADR 0188).
+addon: kube-prometheus-stack
+namespace: monitoring
+appProject: platform
+createNamespace: true
+envValues: ovh
+chart:
+  repoURL: https://prometheus-community.github.io/helm-charts
+  name: kube-prometheus-stack
+  version: 93.7.0 # 2026-11-22; 93.8.0 and newer are under 7 days old

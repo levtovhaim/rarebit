@@ -6,9 +6,11 @@
 #   bash platform/server.sh secrets                 asks for what only a person has: the alerts' addresses, the backups' key
 #   bash platform/server.sh up [--only app,app...]  Argo CD, the cluster's settings and the root; then Argo CD deploys
 #                                                   everything from git. --only waits for those applications only
+#   bash platform/server.sh backup                  a backup of the database now, besides the one each night
+#   bash platform/server.sh restore-test            that backup into a throwaway database, and the rows compared
 #   bash platform/server.sh status                  what runs, what doesn't, memory, disk, certificate (read-only)
 #
-# install, secrets and up change the server, so a person runs them or approves them (CLAUDE.md rule 2): in WSL, from
+# All but status change the server, so a person runs them or approves them (CLAUDE.md rule 2): in WSL, from
 # the repo root. The server's address, user and key are in .mise.local.toml, which git ignores:
 #
 #   [env]
@@ -39,7 +41,7 @@ die() {
   printf 'server: %s\n' "$*" >&2
   exit 2
 }
-usage() { die "usage: bash platform/server.sh install | secrets | up [--only app,app...] | status"; }
+usage() { die "usage: bash platform/server.sh install | secrets | up [--only app,app...] [--restore pg-<14 digits>|none] | backup | restore-test | status"; }
 warn() { printf '  warning: %s\n' "$*" >&2; }
 current="start"
 step() {
@@ -129,8 +131,10 @@ disconnect() {
   [ ! -S "$work/ssh" ] || ssh -F none -o ControlPath="$work/ssh" -O exit "$RAREBIT_SERVER_USER@$RAREBIT_SERVER_IP" 2>/dev/null || true
   rm -rf "$work"
 }
+dropping=0 # 1 while restore-test's namespace is there
 on_exit() {
   local rc=$?
+  [ "$dropping" = 0 ] || drop_restore_test || warn "the namespace restore-test is still there: run restore-test again, which deletes it first"
   disconnect
   [ "$rc" = 0 ] || [ "$current" = start ] || printf '\nserver: %s stopped at: %s [%dm%02ds]. Fix the cause, then run the same command again.\n' \
     "${cmd:-}" "$current" $((SECONDS / 60)) $((SECONDS % 60)) >&2
@@ -313,22 +317,193 @@ passwords() {
 }
 
 ask_backups() {
-  local note="Enter skips it" endpoint bucket id
+  local note="Enter skips it" endpoint bucket id region
   ! has_secret rarebit backup-storage || note="set already; Enter keeps it"
-  ask "Backup storage, the endpoint ($note)" '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$' "https://s3.<region>.<provider>, with no path"
+  ask "Backup storage, the endpoint ($note)" '^https://s3\.[a-z0-9-]+\.[a-z0-9.-]*[a-z0-9]$' "https://s3.<region>.<provider>, with no port or path"
   if [ -z "$answer" ]; then
     echo "  backup-storage: $note"
     return 0
   fi
   endpoint="$answer"
+  region="${endpoint#https://s3.}"
+  region="${region%%.*}"
   ask "Backup storage, the bucket's name" '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$' "a bucket name: 3 to 63 lower-case letters, digits, dots and dashes"
   bucket="$answer"
   ask "Backup storage, the access key's ID" '^[A-Za-z0-9]{8,128}$' "letters and digits"
   id="$answer"
   ask "Backup storage, the access key's secret" '^[A-Za-z0-9/+=_-]{16,256}$' "16 characters or more"
   { [ -n "$bucket" ] && [ -n "$id" ] && [ -n "$answer" ]; } || die "backup storage needs all four answers: nothing was written for it"
-  put_secret rarebit backup-storage endpoint "$endpoint" bucket "$bucket" access-key-id "$id" secret-access-key "$answer"
+  put_secret rarebit backup-storage endpoint "$endpoint" region "$region" bucket "$bucket" access-key-id "$id" secret-access-key "$answer"
   answer=""
+  if storage_list "$env_name/" >/dev/null; then echo "  the storage answers, and takes this key"; else warn "the storage refused that, or didn't answer: check the four answers and run secrets again"; fi
+}
+
+# --- The database's backups (ADR 0188) ---------------------------------------------------------------
+# storage_list <prefix>: what's in that folder of the backup bucket, files and folders, not what's in the folders. The
+# access key reaches curl on its stdin, so it's on no command line. Fails when the storage refuses or doesn't answer,
+# and when the list is cut off (at 1000 names).
+storage_list() {
+  local secret xml
+  secret="$(kc -n rarebit get secret backup-storage -o json)" || return 1
+  field() { jq -r --arg k "$1" '.data[$k] // "" | @base64d' <<<"$secret"; }
+  # The query in the order and the encoding its signature needs
+  xml="$(printf 'user = "%s:%s"\n' "$(field access-key-id)" "$(field secret-access-key)" |
+    curl -fsS --max-time 30 --retry 2 --config - --aws-sigv4 "aws:amz:$(field region):s3" \
+      "$(field endpoint)/$(field bucket)/?delimiter=%2F&list-type=2&prefix=${1//\//%2F}")" || return 1
+  yq -p xml -o json <<<"$xml" | jq -re '.ListBucketResult // error("no list") | if (.IsTruncated | tostring) == "true" then error("cut off") else . end |
+    [(.Contents // empty | if type == "array" then .[] else . end | .Key), (.CommonPrefixes // empty | if type == "array" then .[] else . end | .Prefix)] | join("\n")' 2>/dev/null
+}
+
+# newest_backup <this server's generation>: the newest older generation that holds a finished base backup (its
+# backup.info, as infra/modules/gitops has it for prod, ADR 0073), or nothing when there is none. It never lists the
+# WAL: that's thousands of files.
+newest_backup() {
+  local folders generation backups b files
+  folders="$(storage_list "$env_name/")" || return 1
+  while IFS= read -r generation; do
+    [[ -n $generation && $generation < $1 ]] || continue
+    backups="$(storage_list "$env_name/$generation/base/")" || return 1
+    while IFS= read -r b; do
+      [[ $b == */ ]] || continue
+      files="$(storage_list "$b")" || return 1
+      if grep -qxF "${b}backup.info" <<<"$files"; then
+        echo "$generation"
+        return 0
+      fi
+    done <<<"$backups"
+  done < <(sed -nE "s#^$env_name/(pg-[0-9]{14})/\$#\1#p" <<<"$folders" | sort -r)
+}
+
+# postgres_values <what --restore asks for, or nothing>: the database add-on's values (deploy/platform/postgres/
+# values.yaml), as JSON. Each server is a generation, named after its cluster's creation time, and writes to a folder
+# of its own. A new database starts from the newest older one; one that exists keeps what it started from.
+postgres_values() {
+  local ask=$1 made generation from="" old
+  has_secret rarebit backup-storage || { echo '{}'; return 0; }
+  made="$(kc get namespace kube-system -o jsonpath='{.metadata.creationTimestamp}')"
+  generation="pg-${made//[^0-9]/}"
+  [[ $generation =~ ^pg-[0-9]{14}$ ]] || die "couldn't tell when this cluster was made"
+  old="$(kc -n argocd get secret in-cluster --ignore-not-found -o json | jq -r '.metadata.annotations["rarebit/values-postgres"] // "{}" | fromjson | .restore.serverName // empty')"
+  if has_database; then
+    from="$old"
+  elif [ "$ask" = none ]; then
+    from=""
+  elif [ -n "$ask" ]; then
+    from="$ask"
+  else
+    from="$(newest_backup "$generation")" || die "couldn't read the backup storage, so there's no telling whether an earlier server left a backup. Fix it (secrets asks again), or start with an empty database on purpose: up --restore none"
+  fi
+  kc -n rarebit get secret backup-storage -o json | jq -c --arg env "$env_name" --arg to "$generation" --arg from "$from" '
+    (.data | map_values(@base64d)) as $s |
+    def folder($name): {destinationPath: "s3://\($s.bucket)/\($env)", serverName: $name, endpointURL: $s.endpoint, secretName: "backup-storage"};
+    {backup: folder($to), restore: (if $from == "" then null else folder($from) end)}'
+}
+# A read that fails isn't "no database": what a new one starts from hangs on the answer
+has_database() {
+  local found
+  found="$(kc get customresourcedefinitions.apiextensions.k8s.io clusters.postgresql.cnpg.io --ignore-not-found -o name)" || die "couldn't ask the cluster whether there's a database"
+  [ -n "$found" ] || return 1
+  found="$(kc -n rarebit get clusters.postgresql.cnpg.io rarebit-pg --ignore-not-found -o name)" || die "couldn't ask the cluster whether there's a database"
+  [ -n "$found" ]
+}
+
+# backup_now: one base backup, waited for. It ends with a WAL switch, so a restore of it holds everything up to now.
+backup_now() {
+  local name phase="" end stuck
+  has_database || die "there's no database here yet: run up first"
+  [ -n "$(kc -n rarebit get clusters.postgresql.cnpg.io rarebit-pg -o jsonpath='{.spec.backup.barmanObjectStore.destinationPath}')" ] ||
+    die "the database has no backup storage: run secrets, then up"
+  # A backup that found the archive failing never started, holds nothing, and blocks every later one (ADR 0073)
+  stuck="$(kc -n rarebit get backups.postgresql.cnpg.io -o json | jq -r '.items[] | select(.status.phase == "walArchivingFailing") | .metadata.name')"
+  while IFS= read -r name; do
+    [ -z "$name" ] || kc -n rarebit delete backups.postgresql.cnpg.io "$name"
+  done <<<"$stuck"
+  name="by-hand-$(date -u +%Y%m%d%H%M%S)"
+  printf 'apiVersion: postgresql.cnpg.io/v1\nkind: Backup\nmetadata:\n  name: %s\n  namespace: rarebit\nspec:\n  method: barmanObjectStore\n  cluster:\n    name: rarebit-pg\n' "$name" | kc apply -f -
+  end=$((SECONDS + 900))
+  until [ "$phase" = completed ]; do
+    phase="$(kc -n rarebit get backups.postgresql.cnpg.io "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    [ "$phase" != failed ] || die "the backup failed: $(kc -n rarebit get backups.postgresql.cnpg.io "$name" -o jsonpath='{.status.error}')"
+    [ "$SECONDS" -lt "$end" ] || die "the backup isn't done after 15 min (phase: ${phase:-none}; docs/runbooks/server.md, restore)"
+    [ "$phase" = completed ] || sleep 5
+  done
+  echo "  $name: completed"
+}
+backup() {
+  step "Connect"
+  connect
+  use_cluster
+  step "A backup of the database"
+  backup_now
+}
+
+# rows <namespace> <cluster>: each table and how many rows it has, counted
+rows() {
+  local pod
+  pod="$(kc -n "$1" get pods -l "cnpg.io/cluster=$2,cnpg.io/instanceRole=primary" -o name)"
+  [ -n "$pod" ] || die "the database $1/$2 has no pod"
+  kc -n "$1" exec "$pod" -c postgres -- psql -d app -AtX -F ' ' -c "select format('%I.%I', schemaname, relname),
+    (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I.%I', schemaname, relname), false, true, '')))[1]
+    from pg_stat_user_tables order by 1"
+}
+# same_rows <before> <restored> <after>: every table is there, with a count between the database's before the backup and
+# after the restore (players add rows meanwhile). Prints the tables that aren't so, or that there was nothing to compare.
+same_rows() {
+  awk -v b="$1" -v r="$2" -v a="$3" 'BEGIN {
+    split(b, x, "\n"); for (i in x) {split(x[i], f, " "); if (f[1] != "") before[f[1]] = f[2]}
+    split(r, x, "\n"); for (i in x) {split(x[i], f, " "); if (f[1] != "") got[f[1]] = f[2]}
+    split(a, x, "\n"); for (i in x) {split(x[i], f, " "); if (f[1] != "") after[f[1]] = f[2]}
+    for (t in before) {
+      n++
+      if (t in got) total += got[t]
+      if (!(t in after)) continue
+      lo = before[t] < after[t] ? before[t] : after[t]; hi = before[t] < after[t] ? after[t] : before[t]
+      if (!(t in got)) print t ": missing"; else if (got[t] + 0 < lo + 0 || got[t] + 0 > hi + 0) print t ": " got[t] " rows, not " before[t]
+    }
+    if (!n || !total) print "no rows at all: nothing was compared"
+  }'
+}
+drop_restore_test() { kc delete namespace restore-test --ignore-not-found --wait=true --timeout=3m; }
+restore_test() {
+  local before restored after wrong
+  step "Connect"
+  connect
+  use_cluster
+  step "A backup of the database"
+  has_database || die "there's no database here yet: run up first"
+  before="$(rows rarebit rarebit-pg)"
+  backup_now
+  step "Its restore, into a throwaway database (2 to 5 min)"
+  drop_restore_test
+  dropping=1 # on_exit deletes it, whatever happens
+  kc create -f - <<'YAML'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: restore-test
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.37
+YAML
+  kc -n rarebit get secret backup-storage -o json |
+    jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name, namespace: "restore-test"}}' | kc create -f - >/dev/null
+  # The database itself, with the same image, volume and storage; it only reads the backups, and makes none
+  kc -n rarebit get clusters.postgresql.cnpg.io rarebit-pg -o json | jq '{apiVersion, kind,
+    metadata: {name: "restored", namespace: "restore-test"},
+    spec: {instances: 1, enablePDB: false, imageName: .spec.imageName, env: .spec.env, storage: .spec.storage, resources: .spec.resources,
+      bootstrap: {recovery: {source: "backup"}},
+      externalClusters: [{name: "backup", barmanObjectStore: (.spec.backup.barmanObjectStore | del(.data) | .wal = {maxParallel: 4})}]}}' | kc create -f -
+  kc -n restore-test wait clusters.postgresql.cnpg.io/restored --for=condition=Ready --timeout=15m ||
+    die "the backup didn't restore: bash platform/server.sh status, and docs/runbooks/server.md, restore"
+  step "The rows, compared"
+  restored="$(rows restore-test restored)"
+  after="$(rows rarebit rarebit-pg)"
+  wrong="$(same_rows "$before" "$restored" "$after")"
+  [ -z "$wrong" ] || die "the restored database isn't the same: $wrong"
+  awk '{n++; r += $2} END {printf "  the same: %d tables, %d rows\n", n, r}' <<<"$restored"
+  step "Clean up"
+  drop_restore_test
+  dropping=0
 }
 
 secrets() {
@@ -451,12 +626,17 @@ check_page() {
 }
 
 up() {
-  local only="" check=1 apps=() app known since
+  local only="" check=1 apps=() app known since restore="" values
   while [ $# -gt 0 ]; do
     case "$1" in
       --only)
         [ $# -ge 2 ] || usage
         only="$2"
+        shift 2
+        ;;
+      --restore)
+        [ $# -ge 2 ] && [[ $2 =~ ^(none|pg-[0-9]{14})$ ]] || usage
+        restore="$2"
         shift 2
         ;;
       --no-domain-check)
@@ -498,6 +678,9 @@ up() {
 
   # This cluster as Argo CD sees it. The ApplicationSets read these (deploy/argocd/apps).
   step "This cluster's settings for Argo CD"
+  [ -z "$restore" ] || ! has_database || die "--restore is for a new server: this one has a database already (docs/runbooks/server.md, restore)"
+  values="$(postgres_values "$restore")"
+  jq -r '"  the database backs up to: \(.backup.serverName // "nowhere yet"), and started from: \(.restore.serverName // "empty")"' <<<"$values"
   kc apply -f - <<YAML
 apiVersion: v1
 kind: Secret
@@ -511,6 +694,7 @@ metadata:
     rarebit/revision: "$revision"
     rarebit/registry: "$registry"
     rarebit/domain: "$domain"
+    rarebit/values-postgres: '$values'
 type: Opaque
 stringData:
   name: in-cluster
@@ -524,6 +708,8 @@ YAML
 
   step "Argo CD deploys from git: ${apps[*]} (10 to 20 min the first time)"
   wait_synced 25 "$since" root "${apps[@]}"
+  # A service Argo CD rendered before Prometheus's kinds were in has no metrics, and is still Synced (ADR 0183)
+  [ -n "$only" ] || KUBECONFIG="$kubeconfig" bash deploy/wait-add-on-kinds.sh "$ctx" "$env_name"
 
   if [ "$check" = 1 ] && printf '%s\n' "${apps[@]}" | grep -x web >/dev/null; then
     step "The certificate and the page"
@@ -536,6 +722,14 @@ YAML
 }
 
 # --- status --------------------------------------------------------------------------------------------
+# archiving: whether the database's changes reach its backup storage. If not, they pile up on the disk.
+archiving() {
+  kc -n rarebit get clusters.postgresql.cnpg.io rarebit-pg -o json | jq -r '
+    if .spec.backup.barmanObjectStore == null then "NO BACKUP STORAGE: run secrets, then up"
+    else [.status.conditions[]? | select(.type == "ContinuousArchiving")][0] |
+      if . == null then "changes: none archived yet" elif .status == "True" then "changes: archived all the time" else "changes: NOT ARCHIVED: \(.message)" end end'
+}
+
 status() {
   local cert
   step "Connect"
@@ -563,6 +757,7 @@ status() {
   step "Last database backup"
   kc -n rarebit get backups.postgresql.cnpg.io --sort-by=.status.stoppedAt \
     -o custom-columns='NAME:.metadata.name,PHASE:.status.phase,DONE:.status.stoppedAt' 2>&1 | tail -n 1 | sed 's/^/  /' || true # without a database, it says there's no such resource type
+  archiving 2>/dev/null | sed 's/^/  /' || true
 }
 
 # Sourced by the tests (platform/test-server.sh): the functions only
@@ -571,11 +766,11 @@ status() {
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
-  install | secrets | status) [ $# -eq 0 ] || usage ;;
+  install | secrets | backup | restore-test | status) [ $# -eq 0 ] || usage ;;
   up) ;;
   *) usage ;;
 esac
 trap on_exit EXIT
 trap 'exit 130' INT TERM
 preflight
-"$cmd" "$@"
+"${cmd//-/_}" "$@"

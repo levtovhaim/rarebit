@@ -224,7 +224,7 @@ if [ "$(written alertmanager-slack)" = "monitoring url=$hook" ]; then ok; else b
 refuses "three wrong answers" "nothing was written" in_server answers_are slack a b c
 key_id="$(printf 'A%.0s' {1..12})" key="$(printf 'x%.0s' {1..20})"
 passes "backup storage: four answers" in_server answers_are ask_backups https://s3.example.net bucket-1 "$key_id" "$key"
-if [ "$(written backup-storage)" = "rarebit endpoint=https://s3.example.net bucket=bucket-1 access-key-id=$key_id secret-access-key=$key" ]; then ok; else bad "backup storage's Secret: $(written backup-storage)"; fi
+if [ "$(written backup-storage)" = "rarebit endpoint=https://s3.example.net region=example bucket=bucket-1 access-key-id=$key_id secret-access-key=$key" ]; then ok; else bad "backup storage's Secret: $(written backup-storage)"; fi
 if grep -q "$key" "$tmp/args" "$tmp/out"; then bad "the storage key is on kubectl's command line or on the terminal"; else ok; fi
 refuses "backup storage: an answer missing" "needs all four answers" in_server answers_are ask_backups https://s3.example.net bucket-1 "" "$key"
 if [ -s "$tmp/stdin" ]; then bad "half of backup storage was written"; else ok; fi
@@ -313,6 +313,9 @@ up_with() {
   has_secret() { [[ " ${SECRETS-rarebit/redis monitoring/grafana-admin} " == *" $1/$2 "* ]]; }
   put_secret() { echo "written: $1/$2"; }
   ask_certificate() { echo "certificate asked"; }
+  has_database() { [ -n "${DATABASE-}" ]; }
+  postgres_values() { echo '{"backup":{"serverName":"pg-20260102030405"},"restore":null}'; }
+  bash() { echo "bash $*"; }
   namespaces() { :; }
   hm() { echo "hm $*" >&2; } # its output goes nowhere
   kc() { if [ "$3" = delete ]; then echo "kc $*"; else cat; fi; }
@@ -323,14 +326,21 @@ up_with() {
   up "$@"
 }
 passes "up waits for every application" in_server up_with
-if grep -qE '^waits: 25 2026-01-02T03:04:05Z root namespace traefik .*web$' "$tmp/out" && grep -qx 'page checked' "$tmp/out"; then ok; else bad "up waited for: $(grep waits: "$tmp/out")"; fi
+if grep -qE '^waits: 25 2026-01-02T03:04:05Z root alerts .*namespace .*traefik .*web$' "$tmp/out" && grep -qx 'page checked' "$tmp/out"; then ok; else bad "up waited for: $(grep waits: "$tmp/out")"; fi
 if grep -qx '    rarebit/env: ovh' "$tmp/out" && grep -qx '    rarebit/revision: "main"' "$tmp/out" && grep -qx '    rarebit/registry: "ghcr.io/levtovhaim"' "$tmp/out"; then ok; else bad "the cluster's settings"; fi
 if grep -q '^written:' "$tmp/out"; then bad "up replaced a password that was there"; else ok; fi
+if grep -qx "    rarebit/values-postgres: '{\"backup\":{\"serverName\":\"pg-20260102030405\"},\"restore\":null}'" "$tmp/out" &&
+  grep -q '^  the database backs up to: pg-20260102030405, and started from: empty$' "$tmp/out"; then ok; else bad "the database's settings: $(grep -i postgres "$tmp/out")"; fi
+if grep -qx 'bash deploy/wait-add-on-kinds.sh rarebit-server ovh' "$tmp/out"; then ok; else bad "up doesn't wait for the services' metrics"; fi
 # Helm's record of a run that was cut off goes first, and no other Secret
 if [ "$(grep -nE '^(kc|hm) ' "$tmp/out" | sed 's/^[0-9]*://' | cut -d' ' -f1-4 | paste -sd,)" = "kc -n argocd delete,hm upgrade --install argocd" ] &&
   grep -qF "delete secret -l owner=helm,name=argocd,status in (pending-install,pending-upgrade,pending-rollback)" "$tmp/out"; then ok; else bad "Helm's cut-off run: $(grep -E '^(kc|hm) ' "$tmp/out")"; fi
 passes "up --only waits for those" in_server up_with --only namespace,traefik,web
 if grep -qx 'waits: 25 2026-01-02T03:04:05Z root namespace traefik web' "$tmp/out" && grep -qx 'domain checked' "$tmp/out"; then ok; else bad "up --only waited for: $(grep waits: "$tmp/out")"; fi
+if grep -q '^bash' "$tmp/out"; then bad "up --only waits for every service's metrics"; else ok; fi
+passes "up --restore on a new server" in_server up_with --restore pg-20260101000000
+DATABASE=1 refuses "up --restore with a database here" "has a database already" in_server up_with --restore pg-20260101000000
+refuses "up --restore with a name that isn't one" "usage:" in_server up_with --restore latest
 refuses "up --only with a name that isn't one" "there's no application wbe" in_server up_with --only namespace,wbe
 refuses "up with an unknown argument" "usage:" in_server up_with --force
 HEAD_IS=2222 refuses "up from a checkout that's behind" "git pull" in_server up_with
@@ -341,6 +351,121 @@ if [ "$(grep '^written:' "$tmp/out" | paste -sd,)" = "written: rarebit/redis,wri
 passes "up --no-domain-check asks for no certificate" in_server up_with --no-domain-check
 if grep -qE 'domain checked|certificate asked|page checked' "$tmp/out"; then bad "up --no-domain-check checked it anyway"; else ok; fi
 RAREBIT_SERVER_REVISION='$(id)' refuses "up with a branch that isn't a name" "isn't a branch name" in_server up_with
+# --- The database's backups -------------------------------------------------------------------------------------------
+# The storage: its keys in $t_xml, one per line, or its whole answer when that's XML. The access key must not be on
+# curl's command line.
+key_list() { printf '%s\n' "$@"; }
+folder_xml() { # folder_xml <keys> <prefix>: the XML for one folder, as S3 answers with a delimiter
+  printf '<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>b</Name><IsTruncated>false</IsTruncated>'
+  awk -v p="$2" 'index($0, p) == 1 && $0 != "" {r = substr($0, length(p) + 1); i = index(r, "/")
+    if (!i) print "<Contents><Key>" $0 "</Key><Size>1</Size></Contents>"; else if (!seen[f = p substr(r, 1, i)]++) print "<CommonPrefixes><Prefix>" f "</Prefix></CommonPrefixes>"}' <<<"$1"
+  printf '</ListBucketResult>'
+}
+storage() { # storage <the answer; - for none> <function...>
+  t_xml=$1
+  shift
+  kc() {
+    case "$*" in
+      *"get secret backup-storage -o json"*) jq -n '{data: ({endpoint: "https://s3.example.test.com", region: "example", bucket: "games", "access-key-id": "AKID12345678", "secret-access-key": "sekrit/key+1"} | map_values(@base64))}' ;;
+      *"get secret backup-storage"*) [ -n "${NO_STORAGE-}" ] || echo secret/backup-storage ;;
+      *"get namespace kube-system"*) printf 2026-03-01T10:20:30Z ;;
+      *"get secret in-cluster"*) jq -n --arg v "${T_VALUES-}" '{metadata: {annotations: (if $v == "" then {} else {"rarebit/values-postgres": $v} end)}}' ;;
+      *"get customresourcedefinitions"*) [ -n "${NO_CRD-}" ] || echo crd/clusters.postgresql.cnpg.io ;;
+      *"get clusters.postgresql.cnpg.io rarebit-pg"*) case "${DATABASE-}" in "") ;; lost) return 1 ;; *) echo cluster/rarebit-pg ;; esac ;;
+    esac
+  }
+  curl() {
+    printf '%s\n' "$*" >"$tmp/curl-args"
+    cat >"$tmp/curl-in"
+    local url="${*: -1}"
+    case "$t_xml" in -) return 22 ;; "<"*) printf '%s' "$t_xml" ;; *) url="${url##*prefix=}" && folder_xml "$t_xml" "${url//%2F//}" ;; esac
+  }
+  "$@"
+}
+old=ovh/pg-20260101000000/base/20260102T030000 newer=ovh/pg-20260201000000/base/20260202T030000
+passes "the storage's list" in_server storage "$(key_list ovh/a/b ovh/c ovh/a/d other/e)" storage_list ovh/
+if [ "$(cat "$tmp/out")" = $'ovh/c\novh/a/' ]; then ok; else bad "the storage's list: $(cat "$tmp/out")"; fi
+if grep -q 'sekrit\|AKID' "$tmp/curl-args"; then bad "the storage's key is on curl's command line"; else ok; fi
+if [ "$(cat "$tmp/curl-in")" = 'user = "AKID12345678:sekrit/key+1"' ] && grep -qF 'https://s3.example.test.com/games/?delimiter=%2F&list-type=2&prefix=ovh%2F' "$tmp/curl-args" &&
+  grep -qF -- '--aws-sigv4 aws:amz:example:s3' "$tmp/curl-args"; then ok; else bad "how the storage is asked: $(cat "$tmp/curl-args")"; fi
+if in_server storage '<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>ovh/a</Key></Contents></ListBucketResult>' storage_list ovh/; then bad "a list that was cut off was read as all of it"; else ok; fi
+passes "an empty storage is an answer" in_server storage "$(key_list)" storage_list ovh/
+if in_server storage "<Error><Code>AccessDenied</Code></Error>" storage_list ovh/; then bad "the storage's error was read as a list"; else ok; fi
+newest() { # newest <key...>: which one a server of 2026-03-01 starts from
+  in_server storage "$(key_list "$@")" newest_backup pg-20260301102030
+  cat "$tmp/out"
+}
+if [ "$(newest "$old/backup.info" "$newer/backup.info" "$newer/data.tar.gz")" = pg-20260201000000 ]; then ok; else bad "the newest backup: $(cat "$tmp/out")"; fi
+if [ "$(newest "$old/backup.info" ovh/pg-20260201000000/wals/0000/1.gz "$newer/data.tar.gz")" = pg-20260101000000 ]; then ok; else bad "a server that never finished a backup was chosen: $(cat "$tmp/out")"; fi
+if [ -z "$(newest ovh/pg-20260301102030/base/1/backup.info ovh/pg-20270101000000/base/1/backup.info prod/pg-20260101000000/base/1/backup.info)" ]; then ok; else bad "its own, a later or another environment's backup was chosen: $(cat "$tmp/out")"; fi
+values() { # values <the key list, or -> <--restore's value>: "<where to> <where from>"
+  in_server storage "$1" postgres_values "$2" || return 1
+  jq -r '"\(.backup.serverName) \(.restore.serverName)"' "$tmp/out"
+}
+two="$(key_list "$old/backup.info" "$newer/backup.info")"
+if [ "$(values "$two" "")" = "pg-20260301102030 pg-20260201000000" ]; then ok; else bad "a new server's database: $(cat "$tmp/out")"; fi
+if jq -e '.backup == {destinationPath: "s3://games/ovh", serverName: "pg-20260301102030", endpointURL: "https://s3.example.test.com", secretName: "backup-storage"}' "$tmp/out" >/dev/null; then ok; else bad "the backup's settings: $(cat "$tmp/out")"; fi
+if [ "$(yq -o json -I 0 '[.backup, .restore] | map(keys | sort)' deploy/test/values-postgres-ovh.yaml)" = "$(jq -c '[.backup, .restore] | map(keys)' "$tmp/out")" ]; then ok; else bad "deploy/test/values-postgres-ovh.yaml isn't what up writes: $(cat "$tmp/out")"; fi
+if [ "$(values "$(key_list)" "")" = "pg-20260301102030 null" ]; then ok; else bad "the first server's database: $(cat "$tmp/out")"; fi
+if [ "$(values "$two" none)" = "pg-20260301102030 null" ] && [ "$(values "$two" pg-20260101000000)" = "pg-20260301102030 pg-20260101000000" ]; then ok; else bad "--restore: $(cat "$tmp/out")"; fi
+refuses "a new server whose storage doesn't answer" "couldn't read the backup storage" in_server storage - postgres_values ""
+export DATABASE=1
+if [ "$(values - "")" = "pg-20260301102030 null" ]; then ok; else bad "a database that's there: $(cat "$tmp/out")"; fi
+if [ "$(T_VALUES='{"restore":{"serverName":"pg-20260101000000"}}' values "$two" "")" = "pg-20260301102030 pg-20260101000000" ]; then ok; else bad "a restored database's settings changed: $(cat "$tmp/out")"; fi
+DATABASE=lost refuses "a read of the database that fails" "couldn't ask the cluster" in_server storage "$two" postgres_values ""
+export DATABASE=
+if [ "$(NO_CRD=1 DATABASE=lost values "$two" "")" = "pg-20260301102030 pg-20260201000000" ]; then ok; else bad "a cluster without the operator: $(cat "$tmp/out")"; fi
+NO_STORAGE=1 passes "no backup storage" in_server storage - postgres_values ""
+if [ "$(cat "$tmp/out")" = '{}' ]; then ok; else bad "no backup storage: $(cat "$tmp/out")"; fi
+
+# What status says of the archive
+archive_is() { # archive_is <the Cluster's spec and status, as JSON>
+  t_json=$1
+  kc() { printf '%s' "$t_json"; }
+  archiving
+}
+arch() { in_server archive_is "$1" && cat "$tmp/out"; }
+store='"spec":{"backup":{"barmanObjectStore":{}}}'
+if [ "$(arch '{"spec":{}}')" = "NO BACKUP STORAGE: run secrets, then up" ] && [ "$(arch "{$store}")" = "changes: none archived yet" ] &&
+  [ "$(arch "{$store,\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"False\"},{\"type\":\"ContinuousArchiving\",\"status\":\"True\"}]}}")" = "changes: archived all the time" ] &&
+  [ "$(arch "{$store,\"status\":{\"conditions\":[{\"type\":\"ContinuousArchiving\",\"status\":\"False\",\"message\":\"exit status 4\"}]}}")" = "changes: NOT ARCHIVED: exit status 4" ]; then ok; else bad "what status says of the archive: $(cat "$tmp/out")"; fi
+
+# The restored rows: the same, or between what the database had before the backup and after the restore
+same() { in_server same_rows "$1" "$2" "$3" && cat "$tmp/out"; }
+if [ -z "$(same $'a.x 5\na.y 0' $'a.x 5\na.y 0' $'a.x 5\na.y 0')" ] && [ -z "$(same 'a.x 5' 'a.x 6' 'a.x 9')" ]; then ok; else bad "the same rows: $(cat "$tmp/out")"; fi
+if [ "$(same 'a.x 5' 'a.x 4' 'a.x 5')" = "a.x: 4 rows, not 5" ]; then ok; else bad "a row lost: $(cat "$tmp/out")"; fi
+if [ "$(same 'a.x 5' 'a.x 9' 'a.x 7')" = "a.x: 9 rows, not 5" ]; then ok; else bad "rows from nowhere: $(cat "$tmp/out")"; fi
+if [ "$(same $'a.x 5\na.y 1' 'a.x 5' $'a.x 5\na.y 1')" = "a.y: missing" ]; then ok; else bad "a table lost: $(cat "$tmp/out")"; fi
+if [ "$(same '' '' '')" = "no rows at all: nothing was compared" ] && [ "$(same 'a.x 0' 'a.x 0' 'a.x 0')" = "no rows at all: nothing was compared" ]; then ok; else bad "nothing to compare: $(cat "$tmp/out")"; fi
+
+# restore-test, with the database in a stub: what it creates, that a difference is an error, and that it cleans up
+restoring() {
+  connect() { :; }
+  use_cluster() { :; }
+  has_database() { true; }
+  backup_now() { echo "backed up"; }
+  disconnect() { :; }
+  rows() { if [ "$1" = restore-test ]; then echo "public.words ${RESTORED:-7}"; else echo "public.words 7"; fi; }
+  kc() {
+    case "$*" in
+      *"get secret backup-storage -o json"*) echo '{"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{"bucket":"Yg=="},"metadata":{"name":"backup-storage","namespace":"rarebit","uid":"1"}}' ;;
+      *"get clusters.postgresql.cnpg.io rarebit-pg -o json"*) echo '{"apiVersion":"postgresql.cnpg.io/v1","kind":"Cluster","metadata":{"name":"rarebit-pg"},"spec":{"imageName":"pg@sha256:1","storage":{"size":"2Gi"},"managed":{},"backup":{"barmanObjectStore":{"serverName":"pg-1","data":{}}}}}' ;;
+      *"create -f -"*) cat >>"$tmp/created" ;;
+      *) echo "kc $*" ;;
+    esac
+  }
+  trap on_exit EXIT
+  restore_test
+}
+: >"$tmp/created"
+passes "restore-test" in_server restoring
+if grep -q '  the same: 1 tables, 7 rows' "$tmp/out" && [ "$(grep -c '^kc delete namespace restore-test' "$tmp/out")" = 2 ]; then ok; else bad "restore-test: $(tail -n 4 "$tmp/out")"; fi
+if grep '^{' "$tmp/created" | jq -se '.[1] | .metadata == {name: "restored", namespace: "restore-test"} and (.spec | has("backup") or has("managed") | not) and
+  .spec.externalClusters[0].barmanObjectStore == {serverName: "pg-1", wal: {maxParallel: 4}}' >/dev/null 2>&1 ||
+  sed -n '/^{/,$p' "$tmp/created" | jq -se '.[1] | .metadata.name == "restored" and (.spec | has("backup") or has("managed") | not)' >/dev/null; then ok; else bad "the throwaway database: $(cat "$tmp/created")"; fi
+RESTORED=6 refuses "restore-test: a row is missing" "isn't the same: public.words: 6 rows, not 7" in_server restoring
+if [ "$(grep -c '^kc delete namespace restore-test' "$tmp/out")" = 2 ]; then ok; else bad "a failed restore-test leaves its database: $(tail -n 4 "$tmp/out")"; fi
+
 # Argo CD's applications, as "name sync health branch compared-at": waited for until each is done, on this branch, since then
 waits() { # waits <lines of applications> <application...>: wait_synced, with that answer at every look; - no answer
   t_apps=$1

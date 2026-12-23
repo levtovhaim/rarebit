@@ -1,0 +1,13 @@
+# A sample of what platform/server.sh up writes for the Postgres add-on on the server (the cluster annotation
+# rarebit/values-postgres, ADR 0188), for deploy/test/render.sh to render it with. platform/test-server.sh checks that
+# the script writes these keys and no others.
+backup:
+  destinationPath: s3://example-bucket/ovh
+  serverName: pg-20260301102030
+  endpointURL: https://s3.example.test.com
+  secretName: backup-storage
+restore:
+  destinationPath: s3://example-bucket/ovh
+  serverName: pg-20260201000000
+  endpointURL: https://s3.example.test.com
+  secretName: backup-storage

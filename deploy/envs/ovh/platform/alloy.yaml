@@ -1,0 +1,10 @@
+# Reads the game's and the validator's logs through the Kubernetes API and sends them to Loki
+# (deploy/platform/alloy, ADR 0139). Its project allows it one Role and RoleBinding in the app namespace.
+addon: alloy
+namespace: logging
+appProject: logging
+createNamespace: false # Loki's add-on creates it; Alloy syncs once it exists (retry)
+chart:
+  repoURL: https://grafana.github.io/helm-charts
+  name: alloy
+  version: 1.16.0 # Alloy v1.22.0, 2026-11-13

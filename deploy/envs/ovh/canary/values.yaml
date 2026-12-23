@@ -2,3 +2,7 @@
 extraEnv:
   - name: BOTS_ORIGIN
     value: https://tiktakot.app
+
+# Prometheus scrapes it (deploy/envs/ovh/platform/kube-prometheus-stack.yaml)
+serviceMonitor:
+  enabled: true

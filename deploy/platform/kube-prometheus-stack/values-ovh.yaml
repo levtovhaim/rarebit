@@ -1,0 +1,28 @@
+# The server's values, on top of values.yaml (deploy/envs/ovh/platform/kube-prometheus-stack.yaml, ADR 0188): one node
+# with 7.6 GiB of memory that is never taken down.
+prometheus:
+  prometheusSpec:
+    # Always on, so a week tells more than a day. Whichever comes first ends it: a volume on this server is a folder on
+    # its disk, and nothing but this holds it to its size.
+    retention: 7d
+    retentionSize: 4GB
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 5Gi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1Gi
+
+kube-state-metrics:
+  # No KEDA here (the game runs a fixed number of pods), so no ScaledObjects to read
+  rbac:
+    extraRules: []
+  customResourceState:
+    enabled: false

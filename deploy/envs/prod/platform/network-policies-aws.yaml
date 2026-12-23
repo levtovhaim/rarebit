@@ -1,0 +1,7 @@
+# The three paths of the app namespace that only prod has (deploy/platform/network-policies-aws, ADR 0188): the ALB to
+# the web UI and the game, and Postgres to EKS Pod Identity's agent.
+addon: network-policies-aws
+namespace: rarebit
+appProject: rarebit-platform
+createNamespace: false
+manifests: deploy/platform/network-policies-aws

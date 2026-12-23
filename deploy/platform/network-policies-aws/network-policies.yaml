@@ -1,0 +1,47 @@
+# What only prod's pods may do besides deploy/platform/network-policies (ADRs 0174, 0188): NetworkPolicies add up, so
+# these open three more paths, all to or from addresses that exist only in AWS. No other environment runs this folder.
+#
+# 1. The ALB reaches the web UI and the game: it sends to the pods' own addresses (target type ip), from its interfaces
+#    in prod's two public subnets (infra/live/prod/network).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alb
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [game, web]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.40.0.0/24
+        - ipBlock:
+            cidr: 10.40.1.0/24
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# 2. Postgres's backups log in to S3 (ADR 0073) with the credentials EKS Pod Identity's agent serves on the node.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-pod-identity
+  labels:
+    app.kubernetes.io/part-of: rarebit
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: rarebit-pg
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+      ports:
+        - protocol: TCP
+          port: 80
