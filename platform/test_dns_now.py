@@ -56,7 +56,9 @@ class World:
         if isinstance(server, bytes):
             return query[:2] + server
         kind = struct.unpack(">H", query[-4:-2])[0]
-        plain = {k: v for k, v in server.items() if k != "records"}
+        if kind in server.get("silent", ()):
+            raise TimeoutError
+        plain = {k: v for k, v in server.items() if k not in ("records", "silent")}
         return reply(query, answer=[("example.app", kind, v) for v in server.get("records", {}).get(kind, [])], **plain)
 
 
@@ -88,6 +90,10 @@ class DnsNow(unittest.TestCase):
     def test_nobody_answers(self):
         self.assertEqual(run(World(NEW=None, NEW2=None), "A")[0], 1)
         self.assertEqual(run(World(ROOT=None), "A")[0], 1)
+
+    def test_nobody_answers_about_one_type(self):
+        silent = {"final": True, "silent": [A]}
+        self.assertEqual(run(World(NEW=silent, NEW2=silent), "A")[0], 1)
 
     def test_an_error_is_no_answer(self):
         broken = {"final": True, "code": 2}
