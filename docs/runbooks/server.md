@@ -253,7 +253,7 @@ It ends with `the same: <n> tables, <n> rows`. It takes up to 512 MiB of memory 
 - **The storage didn't answer:** when it does, run the same `up --restore` again.
 - **That backup can't be restored:** `up --restore` with another folder.
 
-Either way `up` deletes the database that never started and makes the one you asked for. It refuses once a database has run.
+Either way `up` deletes the database that never started and makes the one you asked for, and the migration that gave up waiting for it runs again. It refuses once a database has run.
 
 **The server is fine but the data is wrong** (something deleted what it shouldn't have): a restore replays every change, that one too, so none of the commands here helps. Take a `backup` first, so nothing more is lost. CloudNativePG can stop a restore at a point in time (`bootstrap.recovery.recoveryTarget.targetTime`): in a throwaway cluster like the one `restore-test` makes, from which the lost rows are copied back. That's work by hand, with its documentation open.
 

@@ -326,6 +326,7 @@ up_with() {
   first_backup() { echo "first backup"; }
   never_ran() { [ -n "${NEVER_RAN-}" ]; }
   start_anew() { echo "anew: $1"; }
+  failed_jobs_again() { echo "failed jobs again"; }
   bash() { echo "bash $*"; }
   namespaces() { :; }
   hm() { echo "hm $*" >&2; } # its output goes nowhere
@@ -343,7 +344,7 @@ if grep -q '^written:' "$tmp/out"; then bad "up replaced a password that was the
 if grep -qx "    rarebit/values-postgres: '{\"backup\":{\"serverName\":\"pg-20260102030405\"},\"restore\":null}'" "$tmp/out" &&
   grep -q '^  it backs up to: pg-20260102030405, and started from: empty$' "$tmp/out"; then ok; else bad "the database's settings: $(grep -i postgres "$tmp/out")"; fi
 if grep -qx 'bash deploy/wait-add-on-kinds.sh rarebit-server ovh' "$tmp/out"; then ok; else bad "up doesn't wait for the services' metrics"; fi
-if [ "$(grep -xE 'waits: .*|first backup' "$tmp/out" | cut -d' ' -f1 | paste -sd,)" = "waits:,first" ]; then ok; else bad "up doesn't end with a backup"; fi
+if [ "$(grep -xE 'waits: .*|first backup|failed jobs again' "$tmp/out" | cut -d' ' -f1 | paste -sd,)" = "failed,waits:,first" ]; then ok; else bad "up doesn't make failed Jobs again, wait, and end with a backup: $(cat "$tmp/out")"; fi
 EARLIER=1 refuses "up on a new server with an earlier one's backups" "an earlier server left backups" in_server up_with
 if grep -qE '^(hm|kc|written)' "$tmp/out"; then bad "up began before it knew what the database starts from"; else ok; fi
 NO_STORAGE=1 passes "up without a backup storage" in_server up_with
@@ -491,6 +492,19 @@ if [ "$(cat "$tmp/out")" = "kc -n rarebit delete clusters.postgresql.cnpg.io rar
 refuses "a failed restore, before Argo CD knows the new settings" "didn't take the database's new settings" in_server anew '{"old":1}' ""
 refuses "a failed restore that worked after all" "has started meanwhile" in_server anew '{"new":1}' rarebit-pg-1
 refuses "a failed restore when the cluster doesn't answer" "couldn't ask whether the database ever ran" in_server anew '{"new":1}' lost
+
+# A migration that gave up is made again; one that's running, or done after a failed try, stays
+jobs_are() { # jobs_are <the Jobs, as JSON>
+  t_json=$1
+  kc() { case "$*" in *"get jobs"*) [ -n "$t_json" ] && printf '%s' "$t_json" ;; *) echo "kc $*" ;; esac; }
+  failed_jobs_again
+}
+passes "Jobs that gave up" in_server jobs_are '{"items":[{"metadata":{"name":"gave-up"},"status":{"failed":1,"conditions":[{"type":"FailureTarget","status":"True"},{"type":"Failed","status":"True"}]}},
+  {"metadata":{"name":"runs"},"status":{"failed":3,"active":1}},{"metadata":{"name":"done"},"status":{"failed":1,"conditions":[{"type":"Failed","status":"False"},{"type":"Complete","status":"True"}]}}]}'
+if [ "$(cat "$tmp/out")" = "kc -n rarebit delete jobs.batch gave-up" ]; then ok; else bad "Jobs that gave up: $(cat "$tmp/out")"; fi
+passes "no Jobs at all" in_server jobs_are '{"items":[]}'
+if [ ! -s "$tmp/out" ]; then ok; else bad "no Jobs at all: $(cat "$tmp/out")"; fi
+refuses "Jobs, when the cluster doesn't answer" "couldn't ask whether a Job had failed" in_server jobs_are ""
 
 # What status says of the archive
 archive_is() { # archive_is <the Cluster's spec and status, as JSON>

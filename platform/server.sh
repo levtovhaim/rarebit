@@ -463,6 +463,18 @@ start_anew() {
   kc -n rarebit delete clusters.postgresql.cnpg.io rarebit-pg --timeout=3m
 }
 
+# failed_jobs_again: a Job that ran out of tries stays failed, and Argo CD leaves it so: its name changes only with its
+# settings. Without the migration no validator gets ready, and what the Job waited for, the database, may come only now.
+# Argo CD makes it again.
+failed_jobs_again() {
+  local failed job
+  failed="$(kc -n rarebit get jobs.batch -o json | jq -r '.items[] | select(any(.status.conditions[]?; .type == "Failed" and .status == "True")) | .metadata.name')" ||
+    die "couldn't ask whether a Job had failed"
+  while IFS= read -r job; do
+    [ -z "$job" ] || kc -n rarebit delete jobs.batch "$job"
+  done <<<"$failed"
+}
+
 # backup_now: one base backup, waited for. It ends with a WAL switch, so a restore of it holds everything up to now.
 backup_now() {
   local name phase="" end stuck lost=0
@@ -792,6 +804,7 @@ YAML
     step "The database that never started goes, for the one you asked for"
     start_anew "$values"
   fi
+  failed_jobs_again
 
   step "Argo CD deploys from git: ${apps[*]} (10 to 20 min the first time)"
   wait_synced 25 "$since" root "${apps[@]}"
@@ -846,6 +859,7 @@ status() {
     sed 's/^/  /' || true # before up, it says there's no such resource type
   step "Pods that aren't ready"
   kc get pods -A -o json | jq -r '[.items[] | select(.status.phase != "Succeeded") |
+      select((.status.phase == "Failed" and any(.metadata.ownerReferences[]?; .kind == "Job")) | not) | # a try: its Job says how it ended
       select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) |
       "  \(.metadata.namespace)/\(.metadata.name): \(.status.phase) \([.status.containerStatuses[]?.state.waiting.reason // empty] | join(" "))"] |
       if length == 0 then "  none" else .[] end'
