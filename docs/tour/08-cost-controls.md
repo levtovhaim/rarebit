@@ -1,6 +1,6 @@
 # Cost controls
 
-The game runs on one server for a fixed price. AWS costs $0 while it's off, and guards catch what a session there leaves on.
+The game runs on one server for a fixed price. AWS costs $0 while it's off, once a person has emptied the account, and guards catch what a session there leaves on.
 
 ![Delivery, and AWS on demand](../diagrams/delivery.svg)
 

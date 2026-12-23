@@ -7,7 +7,7 @@
 ## Context
 
 - **The game moved on 2026-12-23** from EKS, brought up for a session at a time, to one rented server that's always on (ADRs 0187, 0188). The README, the architecture page, the tour and the diagrams still showed EKS as the runtime.
-- **The AWS side is off, not gone** (ADR 0186): its Terraform, `env.sh`, the teardown, `deploy/envs/prod` and the runbooks are tested on every change, and a person can start it whenever they want.
+- **The AWS side is off, not gone** (ADR 0186): its Terraform, `env.sh`, the teardown and `deploy/envs/prod` are still tested in CI, its runbooks are kept, and a person can start it whenever they want.
 - **So there are two truths to tell apart:** what runs now, and what can be started. A reader who mixes them up looks for a cluster that isn't there.
 - **CI's second runner fleet set an example:** a page in `docs/legacy/` with its diagrams, how it worked and how to bring it back (ADR 0184).
 

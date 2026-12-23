@@ -1,6 +1,6 @@
 # Game load: players per pod, and the autoscaling target
 
-What a game pod costs per connected player, and how fast it acknowledges answers as players grow, to set the target KEDA keeps per pod (`autoscaling.targetPerPod` in `deploy/envs/<env>/game/values.yaml`, ADR 0101). This first round is local; the EKS round with KEDA scaling follows (below).
+What a game pod costs per connected player, and how fast it acknowledges answers as players grow, to set the target KEDA keeps per pod (`autoscaling.targetPerPod` in `deploy/envs/<env>/game/values.yaml`, ADR 0101). This first round is local; the EKS round with KEDA scaling and a run on the server players use, which has no KEDA, follow (below).
 
 ## Method (2026-12-01, local)
 
@@ -74,6 +74,18 @@ Prod, brought up from main (`plat env up`), with the game at `main-38632e0`: KED
 **What this run doesn't show:** at 15:51 one bots pod finished with more than 2 failed games, and because the Job had `backoffLimit: 0`, the Job failed and took the other 29 down before they wrote their summaries, so the bots' failure reasons and their reconnect counts per player are lost. The game's side saw no error. The next run uses an Indexed Job with a backoff limit per index, and keeps the bots' logs. How many times a player reconnects in one rollout at 6 pods (with `maxSurge: 2`, a drained player can land on an old pod and be drained again) is still to measure.
 
 **Also seen:** on a new environment the game runs at one pod for about 7 minutes (15:25:38 to 15:32:30), until KEDA's HPA exists and raises it to its minimum of 2: the chart leaves `replicas` out as soon as autoscaling is on, before KEDA serves its kind (docs/runbooks/autoscaling.md).
+
+## On the server (2026-12-23)
+
+The one rented server (ADRs 0187, 0188), with the game at a fixed two pods and every other service and add-on running. The bots played against the public address, over HTTPS, from a home connection about 80 ms away.
+
+**36 bots in 12 games at once** (22:02 to 22:09 UTC): all 12 games finished, with no reconnects.
+
+- **At the player,** answers were acknowledged in 74 ms at p50, 85 ms at p95 and 92 ms at p99. A smaller run earlier that day, three bots over ten rounds, had 81 ms at p95.
+- **On the server itself** the acknowledgements took under 5 ms at p99, and all were within the SLO's 250 ms: what the player waits for is the network.
+- **The machine had room:** all pods together used about 0.3 of the 4 cores, 4.6 GB of memory was in use and 3.1 GB available.
+
+**What this doesn't show:** the most players the server can carry. Every bot of one machine shares its address, and the game takes 20 connections per address per pod (`MAX_CONNECTIONS_PER_IP`).
 
 ## Rolling restarts under KEDA, on kind (2026-12-02)
 

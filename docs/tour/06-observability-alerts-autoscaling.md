@@ -44,12 +44,12 @@ How the platform watches the game, tells someone, and follows the players.
 | Rounds don't finish correctly | the canary's games fail: a page after two in a row, or after 20 minutes without a passed game | [canary](../runbooks/canary.md#gamecanaryfailing) |
 | KEDA can't read its metric | the pod count holds; it never drops | [autoscaling: fallback](../runbooks/autoscaling.md#kedascaledobjectfallback) |
 | KEDA's metrics API is down | the HPA holds; deleted namespaces stay `Terminating` | [autoscaling: API down](../runbooks/autoscaling.md#kubeaggregatedapidown) |
-| Argo CD doesn't know an add-on's kind yet (a new cluster) | services run without metrics, and the game without its autoscaler, all Synced and Healthy: an `up` waits for both and fails without them ([ADR 0183](../adr/0183-argo-cd-rereads-the-kinds-hourly-and-an-up-waits-for-the-gated-objects.md)) | [eks: what it means](../runbooks/eks.md#what-it-means) |
+| Argo CD doesn't know an add-on's kind yet (a new cluster) | services run without metrics, and the game without its autoscaler, all Synced and Healthy: an `up` waits for both and fails without them ([ADR 0183](../adr/0183-argo-cd-rereads-the-kinds-hourly-and-an-up-waits-for-the-gated-objects.md)) | [server: Argo CD gave up](../runbooks/server.md#argo-cd-gave-up), [eks: what it means](../runbooks/eks.md#what-it-means) |
 | Loki or Alloy is down | Grafana shows no logs; `kubectl logs` still reads live pods; no alert yet | [logs: diagnose](../runbooks/logs.md#diagnose-first-5-minutes-no-logs-in-grafana) |
 
 ## Limits
 
-- Loki keeps the logs 24 hours, and loses them with the cluster: by design, as the privacy notice says ([ADR 0139](../adr/0139-the-game-and-validator-logs-in-loki-sent-by-alloy.md)). [The first live run's checks](../runbooks/logs.md#the-first-live-run-not-verified-yet) aren't recorded yet.
+- Loki keeps the logs 24 hours, then deletes them within a few more, by design ([ADR 0139](../adr/0139-the-game-and-validator-logs-in-loki-sent-by-alloy.md)). On the server, each container's own log file also stays on the disk until its pod is replaced, 30 MB at most ([`kubelet.yaml`](../../platform/server/kubelet.yaml)), so it can hold lines Loki has deleted. [The first live run's checks](../runbooks/logs.md#the-first-live-run-not-verified-yet) aren't recorded yet.
 - On the server, Prometheus keeps 7 days or 4 GB on a volume, whichever ends first. On AWS and kind it keeps 24 hours, on its pod's own storage: a new pod starts empty, and the SLO's windows start over ([ADR 0100](../adr/0100-alerts-from-git-with-alertmanager-and-a-burn-rate-slo.md)).
 - On the server, metrics, logs and alerts share the machine they watch. When it's gone, only the heartbeat's email says so ([ADR 0188](../adr/0188-every-service-on-the-one-server.md)).
 - Under 300 answers in a window the burn alert stays quiet. A slow p95 still opens a ticket ([answer SLO](../runbooks/answer-ack-slo.md#gameanswerackbudgetburn)).

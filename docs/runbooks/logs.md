@@ -1,7 +1,7 @@
 # Runbook: the logs (Loki and Alloy)
 
 - **Alert(s):** none yet (ADR 0139 → Follow-ups)
-- **Service:** the `loki` and `alloy` add-ons in namespace `logging`, project `logging` (`deploy/platform/loki`, `deploy/platform/alloy`); kind and prod
+- **Service:** the `loki` and `alloy` add-ons in namespace `logging`, project `logging` (`deploy/platform/loki`, `deploy/platform/alloy`); every environment
 - **Severity:** ticket (logs help diagnose; players never notice them missing)
 - **Last fired on purpose:** not yet: no alert
 
@@ -51,7 +51,7 @@ Within a minute of a game: `{app="game"}` shows its lines, each once; `{app="web
 
 ## The first live run (not verified yet)
 
-`make deploy` checks the render; nothing has run in a cluster yet. On the first kind run with this change (`make kind-up` on a pushed branch, or on main after the merge) and the next prod `up`:
+`make deploy` checks the render. The server runs both add-ons since 2026-12-23, Synced and Healthy, but the rest of these checks isn't recorded for any environment yet. On the server, on kind (`make kind-up`) and at the next prod `up`:
 
 1. `kubectl -n argocd get applications loki alloy`: both Synced and Healthy (Alloy may retry until Loki's namespace exists).
 2. `kubectl -n logging get pods,pvc`: `loki-0` 1/1, `alloy-…` 2/2, the claim Bound (2Gi).

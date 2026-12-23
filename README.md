@@ -23,7 +23,7 @@ Until 2026-12-23 it ran on AWS, a session at a time: [how it used to run](#how-i
 | GitOps, promotion and previews | Argo CD deploys from git; a GitHub App promotes each main build by digest; a preview per labeled pull request | [tour](docs/tour/05-gitops-promotion-previews.md) |
 | Observability, alerts and autoscaling | Prometheus, Grafana, the game's and the validator's logs in Loki for a day, alerts tested offline with a burn-rate SLO; on clusters with more than one node, KEDA scales the game on its players | [tour](docs/tour/06-observability-alerts-autoscaling.md) |
 | Security and policy | Least-privilege roles, Kyverno policies, enforced NetworkPolicies, pinned everything | [tour](docs/tour/07-security-and-policy.md) |
-| Cost controls | A fixed price for the server, and AWS at $0 while it's off; for a session there, a nightly teardown, budgets and anomaly alerts | [tour](docs/tour/08-cost-controls.md) |
+| Cost controls | A fixed price for the server, and AWS at $0 while it's off and emptied; for a session there, a nightly teardown, budgets and anomaly alerts | [tour](docs/tour/08-cost-controls.md) |
 | Many agents in parallel | Headless agents in sandboxes, one issue each, no GitHub credential, a spend cap and a live off switch | [tour](docs/tour/09-many-agents.md) |
 | Developer experience | `plat`, mise, make and a local Kubernetes cluster that deploys like the server | [tour](docs/tour/10-developer-experience.md) |
 
@@ -54,7 +54,7 @@ The end-to-end picture, with the runners and the agents: [docs/diagrams/ci-end-t
 
 | What | Number | Source |
 |---|---|---|
-| Answers on the server, from a home connection | acknowledged at p95 in 81 ms, network included: three bots over ten rounds, 2026-12-23 | [tour](docs/tour/04-runtime.md#proof) |
+| On the server: 12 games at once, played by 36 bots | all finished; answers acknowledged at p95 in 85 ms from a home connection, network included, and in under 5 ms at p99 on the server itself | [load test](docs/benchmarks/game-load.md#on-the-server-2026-12-23) |
 | On AWS: the whole environment up, and down again | about 25 and 20 minutes | [EKS runbook](docs/runbooks/eks.md) |
 | On AWS: 600 players | 6 ready game pods in 90 s; answers acknowledged at p95 in about 4.8 ms, measured inside the cluster, against an SLO of 250 ms | [load test](docs/benchmarks/game-load.md) |
 | Incredibuild (until 2026-12-22) against GitHub-hosted, same compile | 2.7× faster on Linux (8 vCPUs against 4), 1.9× on Windows (4 against 4) | [runner findings](docs/benchmarks/ci-runner-findings.md) |

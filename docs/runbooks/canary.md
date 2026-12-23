@@ -7,7 +7,7 @@
 
 ## What it means
 
-The canary is the bots image in its `canary` mode ([apps/bots/README.md](../../apps/bots/README.md) → Canary), one pod in namespace `rarebit` on prod and on kind (never in a preview). It plays one private game after another with 3 bots against the game's Service (`http://game:8080`, not the ALB), a minute apart, and judges each game the way the synthetic run does: it ended, every bot saw the end, the scores add up, no phase sat more than 30 s past its deadline. A game, from connecting to the end, takes at most `BOTS_TIMEOUT` (8 minutes) before it counts as failed. Its `/metrics` keep the running total, and the alerts fire on it:
+The canary is the bots image in its `canary` mode ([apps/bots/README.md](../../apps/bots/README.md) → Canary), one pod in namespace `rarebit` on the server, on kind and in prod (never in a preview). It plays one private game after another with 3 bots against the game's Service (`http://game:8080`, not Traefik or the ALB), a minute apart, and judges each game the way the synthetic run does: it ended, every bot saw the end, the scores add up, no phase sat more than 30 s past its deadline. A game, from connecting to the end, takes at most `BOTS_TIMEOUT` (8 minutes) before it counts as failed. Its `/metrics` keep the running total, and the alerts fire on it:
 
 | Metric | Means |
 |---|---|
@@ -68,7 +68,7 @@ Signs it's the canary, not the game:
 
 | Seen | Means | Fix |
 |---|---|---|
-| every game fails at once with `websocket error` | the game refuses the canary's origin: `BOTS_ORIGIN` (from the ConfigMap `game-origin` on prod) isn't in the game's `ALLOWED_ORIGINS`. `env.sh up` restarts the game and the canary when it changes the ConfigMap; a change made by hand restarts neither | restart the canary (below) |
+| every game fails at once with `websocket error` | the game refuses the canary's origin: `BOTS_ORIGIN` (from the ConfigMap `game-origin` in prod; on the server, a value in `deploy/envs/ovh/canary/values.yaml`) isn't in the game's `ALLOWED_ORIGINS` (on the server, in `deploy/envs/ovh/game/values.yaml`). In prod, `env.sh up` restarts the game and the canary when it changes the ConfigMap; a change made by hand restarts neither | on the server, a pull request that makes the two values the same; in prod, restart the canary (below) |
 | games fail with `not connected within 10000 ms` or `closed before connecting` | the game opened the connection but never let the bots in: its handshake waits on Redis (the per-address limits) | the game's [runbook](game.md) → Redis |
 | no `game` line in its log for over 10 minutes | a game ends within 8 minutes whatever happens, so the canary is stuck | restart it (below), and open an issue with its log |
 | `invalid options` in its log, the pod in CrashLoopBackOff | its settings are refused at startup (`BOTS_INTERVAL`, `BOTS_PORT`, `BOTS_URL`) | fix `deploy/apps/canary/values.yaml` by PR |

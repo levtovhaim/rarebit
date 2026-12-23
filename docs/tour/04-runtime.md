@@ -6,7 +6,7 @@ Where the game runs: <https://tiktakot.app>, on one rented server, all the time.
 
 ## What it is
 
-The game runs on one virtual server at OVHcloud in Germany: 4 vCPU, 7.6 GiB of memory, a 75 GB disk, Ubuntu 24.04. On it runs k3s, a Kubernetes with one node. Until 2026-12-23 the game ran on EKS, a session at a time: [how that worked, and how to start it again](../legacy/aws-eks.md).
+The game runs on one virtual server at OVHcloud in Germany: 4 vCPU, 7.6 GiB of memory, a 75 GB disk (72 GB as Ubuntu counts it), Ubuntu 24.04. On it runs k3s, a Kubernetes with one node. Until 2026-12-23 the game ran on EKS, a session at a time: [how that worked, and how to start it again](../legacy/aws-eks.md).
 
 - **Setup:** one script, [`platform/server.sh`](../../platform/server.sh), over SSH. `install` puts the firewall and k3s there, `secrets` asks for what git can't hold, and `up` installs Argo CD. Argo CD deploys the rest from [`deploy/envs/ovh`](../../deploy/envs/ovh/), so a merge is a deploy ([page 5](05-gitops-promotion-previews.md)).
 - **The way in:** Traefik on ports 80 and 443, with a Let's Encrypt certificate it renews itself. It sends `/` to the web UI and `/socket.io` to the game, and hands on each player's own address.
@@ -26,7 +26,7 @@ The game runs on one virtual server at OVHcloud in Germany: 4 vCPU, 7.6 GiB of m
 | Requests and limits set for one node | about 3.5 GiB requested by 30 pods, and 2.3 GiB kept for k3s and Ubuntu | [0188](../adr/0188-every-service-on-the-one-server.md) |
 | No backup outside the server by default | what it holds is the word lists, which are in git too, and answers with no player in them; the storage would be a second bill | [0189](../adr/0189-the-server-runs-without-backup-storage-by-default.md) |
 | Game pods replace their Redis connections themselves; Redis keeps nothing on disk | a connection that hangs costs a pod a few seconds, not a restart | [0163](../adr/0163-the-game-replaces-its-redis-connections-after-a-failover-or-a-hang.md) |
-| AWS kept, switched off | it costs $0 while it's off, and a session on EKS is still one command away | [0186](../adr/0186-aws-on-demand-at-zero-when-off.md) |
+| AWS kept, switched off | it costs $0 while it's off, once a person has emptied the account, and a session on EKS is one runbook away | [0186](../adr/0186-aws-on-demand-at-zero-when-off.md) |
 
 ## How it fails
 
@@ -48,6 +48,9 @@ Known limits:
 
 ## Proof
 
-- **Everything runs on it:** on 2026-12-23, all 21 Argo CD applications were Synced and Healthy, with about 4.4 GB of memory in use, a bit over half of what there is.
-- **It's quick enough from a home connection:** three bots played ten rounds against the public address on 2026-12-23. No game failed, and answers were acknowledged at p95 in 81 ms, network included.
+- **Everything runs on it:** on 2026-12-23, all 21 Argo CD applications were Synced and Healthy.
+- **It plays 12 games at once with room to spare:** 36 bots played them against the public address on 2026-12-23, from a home connection about 80 ms away. All 12 finished, with no reconnects ([the run](../benchmarks/game-load.md#on-the-server-2026-12-23)).
+  - Answers were acknowledged in 74 ms at p50, 85 ms at p95 and 92 ms at p99, network included. Measured on the server they took under 5 ms at p99, and all were within the 250 ms objective.
+  - The pods used about 0.3 of the 4 cores. 4.6 GB of memory was in use, and 3.1 GB available.
+- **Only the three ports answer:** from outside, only TCP 22, 80 and 443 did, the same evening.
 - **The script's guards are tested** both ways by `make check` ([`platform/test-server.sh`](../../platform/test-server.sh)), and `make deploy` renders and checks this environment like the others.
