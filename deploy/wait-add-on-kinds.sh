@@ -6,8 +6,8 @@
 #
 #   bash deploy/wait-add-on-kinds.sh <kubectl context> <environment> [minutes]
 #
-# It only reads. The list comes from this checkout's values (ci/services.sh add-on-kinds). After the wait it exits 1
-# and says which of two things happened: an object is missing, or the cluster couldn't be read. 10 minutes by
+# It only reads. The list comes from this checkout's values (ci/services.sh add-on-kinds). After the wait it exits 3
+# when an object is missing, and 1 when it can't tell: the cluster couldn't be read. It says which. 10 minutes by
 # default: Argo CD works through a new cluster's CRDs one at a time, then renders each service again within about 90
 # seconds.
 set -euo pipefail
@@ -65,4 +65,4 @@ the kind when its CRD was installed. Keep its controller's log, then restart it:
 Then run up again, or only this check: bash deploy/wait-add-on-kinds.sh $ctx $env
 If the cluster deploys another branch than this checkout, that branch's values may ask for less.
 END
-exit 1
+exit 3
