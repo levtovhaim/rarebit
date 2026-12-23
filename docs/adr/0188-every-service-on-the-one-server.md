@@ -35,10 +35,11 @@
 
   - The limits add up to more than there is. They're what a component may reach on a bad day, not all on the same one; the kubelet ends the pods furthest over their request first.
   - **Three of Kyverno's admission controllers protect against losing a node.** With one node, all three would go at once. While the one restarts, no pod can be created in the app namespace; running pods aren't touched.
-- **Postgres backs up to S3-compatible storage outside the server,** the way prod does (ADR 0073): its changes all the time, a full backup each night, each server to a folder of its own, and a new server starts from the newest folder of an older one. `server.sh up` writes that into the cluster's settings, as Terraform does for prod.
+- **Postgres backs up to S3-compatible storage outside the server,** the way prod does (ADR 0073): its changes all the time, a full backup each night, each server to a folder of its own. `server.sh up` writes the settings, as Terraform does for prod.
   - **The key on the server may add and read, not delete.** Bucket versioning keeps what an overwrite would destroy, and the bucket's own lifecycle rule removes what's older than 30 days, so CloudNativePG's retention is off here.
-  - `up` stops when the storage doesn't answer on a new server. Starting empty by mistake would look like success.
-  - `server.sh restore-test` restores the backup it has just taken into a throwaway database and compares every table's rows.
+  - **A person says what a new server starts from.** When earlier servers left backups, `up` names the newest finished one and stops, before it installs anything; `--restore` takes that one, another, or none. Starting empty by mistake would look like success. And someone who broke into the old server, or has its key, could have put a newer folder there: a backup is a whole database, with code of its own.
+  - `up` stops too when the storage doesn't answer, and it ends only when the changes reach the storage and a backup of this server's own is finished.
+  - `server.sh restore-test` restores the backup it has just taken into a throwaway database, in a namespace with the same network rules, and compares every table's rows.
 - **NetworkPolicies: the paths only AWS has move to a folder that only prod runs,** `deploy/platform/network-policies-aws`: the load balancer's subnets, and the agent that hands Postgres its AWS login. Policies add up, so prod allows what it did.
 - **The passwords of Redis and Grafana are made by `up`,** once. The alerts' addresses and the backup key are typed by a person (`secrets`). None of them is in git.
 
@@ -49,6 +50,7 @@
 | `pg_dump` each night, copied off the server | Loses up to a day, and needs a job, a copy and a restore procedure of its own; CloudNativePG does all three |
 | A full-access key, with CloudNativePG's own retention, as in prod | One stolen server would lose the game's data and every backup of it |
 | The backups on the server's own disk, or the provider's machine snapshot | The same disk, or a copy of the disk with every Secret on it that only the whole machine can be restored from |
+| A new server takes the newest backup by itself, as prod does | Prod's backups are made and read with roles no pod can hand on. Here one key sits on the most exposed machine, and the newest folder may be the attacker's |
 | KEDA with a maximum of two | An operator and an API of its own, to keep a number that never changes |
 | No Kyverno here | Its two enforced rules are what keeps an image that isn't ours from running in the app namespace |
 | Prometheus and Loki as a hosted service | Another account and another key; the volumes are small and nothing depends on them |
@@ -58,11 +60,12 @@
 - **Good:** the whole game on one fixed-price machine, with the same charts, policies, dashboards and alerts as prod and kind; and a server that can be thrown away, since a new one starts from the last backup.
 - **Bad / risks:**
   - the lifecycle rule goes by age alone: 30 days without a new backup, and the last one goes too;
+  - CloudNativePG gives up on a backup when the storage doesn't answer for 10 minutes, and makes no other while that one is there (ADR 0073). `status` says so and `backup` clears it, but nothing calls anyone yet: the first follow-up;
   - a database that wrote for less than 5 minutes since its last upload loses that;
   - metrics, logs and Alertmanager's silences live on the server's disk or in memory, and go with it. The heartbeat's service outside is what notices a dead server;
   - storage that refuses the backups fills the disk: Postgres keeps what it couldn't archive, up to 4.5 GB a day, so about ten days until the kubelet acts;
   - Kyverno down means no new pods in the app namespace until it's back.
-- **Follow-ups:** a restore to an earlier point in time as a command (CloudNativePG can, `server.sh` can't yet); and an alert when the last backup is older than a day, which needs Prometheus to read Postgres's own metrics.
+- **Follow-ups:** alerts when the last backup is older than a day, and when the changes haven't reached the storage for an hour; a restore to an earlier point in time as a command (CloudNativePG can, `server.sh` can't yet).
 
 ## How we'll know it was right
 

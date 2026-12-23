@@ -100,7 +100,7 @@ For a server that's lost, broken into, or that you no longer trust:
    rm ~/.config/rarebit/server.known_hosts ~/.config/rarebit/server.kubeconfig
    ```
 
-3. **Install**, above, from step 3. **Run `secrets` before `up`, with the same bucket:** a new server's database starts from the newest backup of the one before, and `up` says which. Without the storage it starts empty, and a database that exists is never replaced.
+3. **Install**, above, from step 3. **Run `secrets` before `up`, with the same bucket.** `up` then names the newest backup of the server before and stops: run it again with `--restore <that folder>`. If the old server was broken into, or its storage key leaked, read **Which backup to trust** first. Without the storage the database starts empty, and one that exists is never replaced.
 
 New passwords for Redis and Grafana are fine: nothing outside the cluster knows the old ones. If the old server was broken into, reinstall it (step 1) before you run any of the script's commands against it, compare the new server's key as **Install** says, then make a new Slack webhook and a new backup key, and delete the old ones where they were made. The certificate is issued anew; Let's Encrypt allows that 5 times a week.
 
@@ -177,7 +177,7 @@ Someone else may have the SSH key, or `server.kubeconfig`:
 
 1. **The SSH key:** make a new one, add it to the user's `~/.ssh/authorized_keys` on the server, check that it logs in, then delete the old line. Point `RAREBIT_SERVER_KEY` at the new one.
 2. **The kubeconfig** is an administrator's certificate, good for about a year, and Kubernetes can't revoke one. It's of use only through SSH, or from a pod. If the SSH key leaked with it, someone could have used both: **Rebuild**.
-3. **The backup storage's key** reads every backup, and can't delete one. At the provider, make a new key for that user and delete the old one, then `bash platform/server.sh secrets` with the new one. CloudNativePG reads the Secret again by itself.
+3. **The backup storage's key** reads every backup, and can't delete one, but it can add one. At the provider, make a new key for that user and delete the old one, then `bash platform/server.sh secrets` with the new one. CloudNativePG reads the Secret again by itself. Then compare the bucket's `ovh/` folder with `status`, which names this server's own folder: delete, as the bucket's owner, any folder no server of ours made.
 
 ### The fence
 
@@ -203,7 +203,7 @@ sudo k3s kubectl get pvc -A
 - **Images:** `sudo k3s crictl rmi --prune` deletes those no container uses.
 - **Logs:** `sudo journalctl --vacuum-size=200M`.
 - **`before-upgrade`**, next to them, is the copy from the last k3s upgrade: `sudo rm -r /var/lib/rancher/k3s/before-upgrade` once the new version has run for a while.
-- **`storage`** is the volumes: the database, the metrics, the certificate. Never delete there by hand. If the database is what grows, its backup storage refuses or doesn't answer: Postgres keeps every change until it's archived, up to 4.5 GB a day. `status` says `NOT ARCHIVED` under the last backup, and `sudo k3s kubectl -n rarebit describe clusters.postgresql.cnpg.io rarebit-pg` says why (`ContinuousArchiving`). Fix the storage or its key, and the disk empties by itself.
+- **`storage`** is the volumes: the database, the metrics, the certificate. Never delete there by hand. If the database is what grows, its backup storage refuses or doesn't answer: Postgres keeps every change until it's archived, up to 4.5 GB a day. `status` says `NOT ARCHIVED` under the last backup, and `sudo k3s kubectl -n rarebit describe clusters.postgresql.cnpg.io rarebit-pg` says why (`ContinuousArchiving`). Fix the storage or its key, and the disk empties by itself. Only a running Postgres can do that: if its pod was evicted already, free some room first (images, logs, `before-upgrade`) until it runs again.
 
 ### Argo CD gave up
 
@@ -243,15 +243,29 @@ It ends with `the same: <n> tables, <n> rows`. It takes up to 512 MiB of memory 
 
 **A lost server:** **Rebuild from an empty server**, above. It loses at most the last 5 minutes.
 
+**Which backup to trust:** a backup is a whole database, with code that runs in the new one. If someone was on the server or had its storage key, the newest folder may be theirs, or hold what they changed.
+
+- **The key leaked, the server is clean:** use the folder that server wrote to (`status` named it; its name is when the cluster was made). With versioning on, the provider's panel shows every file's older versions, should one have been overwritten after the leak.
+- **The server was broken into:** its own folder isn't to be trusted from that day on. Restore an earlier server's folder, or start empty with `--restore none` and copy back what you've checked by hand. The players' answers are all there is to lose: the word lists come from git.
+
+**Postgres stays in `Setting up primary` after `up --restore`:** its restore failed. The log of the pod `rarebit-pg-1-full-recovery-…` in `rarebit` says why. The database never held anything, so it's safe to make again:
+
+- **The storage didn't answer:** when it does, delete the Cluster, and Argo CD makes it again: `sudo k3s kubectl -n rarebit delete cluster.postgresql.cnpg.io rarebit-pg` on the server.
+- **That backup can't be restored:** delete the Cluster the same way, and right after it run `up --restore` with another folder.
+
+**No new backup** (`status` says `TOO OLD` or `STUCK`): the storage didn't answer for 10 minutes one night, and that backup, which never started, holds up every later one. `bash platform/server.sh backup` deletes it and makes a new one. If that fails too, the storage or its key is the cause: `secrets` tests both.
+
 **The server is fine but the data is wrong** (something deleted what it shouldn't have): a restore replays every change, that one too, so none of the commands here helps. Take a `backup` first, so nothing more is lost. CloudNativePG can stop a restore at a point in time (`bootstrap.recovery.recoveryTarget.targetTime`): in a throwaway cluster like the one `restore-test` makes, from which the lost rows are copied back. That's work by hand, with its documentation open.
 
-**An older backup than the newest:** `up --restore pg-<14 digits>` chooses the folder on a new server, and `--restore none` starts empty on purpose.
+**An older backup than the newest:** `up --restore pg-<14 digits>` takes any folder with a finished backup on a new server, and `--restore none` starts empty on purpose.
+
+**A new bucket or a new provider:** `secrets` with the four answers, `up`, which makes the first backup there. The old bucket keeps what it has until its lifecycle rule removes it.
 
 ### The backup storage
 
 Once, at the provider. The names here are OVHcloud's; any S3-compatible storage has the same parts:
 
-1. A bucket for this only, in another place than the server's, private, with **versioning on**.
+1. A bucket for this only, in another place than the server's, private, with **versioning on**. `secrets` warns when it isn't: the server's key can overwrite a file, and only an older version brings it back.
 2. A user of its own for the server, which doesn't own the bucket, with this policy. There's no delete in it on purpose: the key lives on the server, and whoever takes the server must not be able to destroy the backups.
 
    ```json
@@ -259,7 +273,7 @@ Once, at the provider. The names here are OVHcloud's; any S3-compatible storage 
      "Statement": [
        {
          "Effect": "Allow",
-         "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket", "s3:GetBucketLocation", "s3:ListMultipartUploadParts", "s3:ListBucketMultipartUploads", "s3:AbortMultipartUpload"],
+         "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket", "s3:GetBucketLocation", "s3:GetBucketVersioning", "s3:ListMultipartUploadParts", "s3:ListBucketMultipartUploads", "s3:AbortMultipartUpload"],
          "Resource": ["arn:aws:s3:::<bucket>", "arn:aws:s3:::<bucket>/*"]
        }
      ]
