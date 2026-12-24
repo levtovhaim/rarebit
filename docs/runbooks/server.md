@@ -85,7 +85,7 @@ Before: an Ubuntu 24.04 server with your SSH key on a user with `sudo`, and `ufw
    bash platform/server.sh up
    ```
 
-   10 to 20 minutes the first time. Without backup storage it says so in one line and goes on: the database is then on this server only, and a dead disk loses every stored answer. It stops before Argo CD if the domain doesn't point here yet, as the domain's own name servers have it: `python3 platform/dns_now.py tiktakot.app NS A AAAA CAA` shows what they say. Your browser may still remember the old address for a while. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
+   10 to 20 minutes the first time. Without backup storage it says so in one line and goes on: the database is then on this server only, and a dead disk loses every stored answer but their counts per word (ADR 0192). It stops before Argo CD if the domain doesn't point here yet, as the domain's own name servers have it: `python3 platform/dns_now.py tiktakot.app NS A AAAA CAA` shows what they say. Your browser may still remember the old address for a while. It ends with `The game is on https://tiktakot.app` and the certificate's issuer.
 
 ## Rebuild from an empty server
 
@@ -230,7 +230,7 @@ Traefik doesn't soon ask again after a refusal. Once the cause is fixed, run `up
 
 ### Restore
 
-**Without backup storage** there's nothing to restore: a new server starts with an empty database, `up` loads the word lists again, and the players' stored answers are gone (ADR 0189). `status` says `no backup storage is set`. The rest of this section is for a server that has one.
+**Without backup storage** there's nothing to restore: a new server starts with an empty database, `up` loads the word lists again, and the players' stored answers are gone (ADR 0189). How often each word was answered isn't: it's on the repository's branch `answer-counts`, up to the last save (ADR 0192), and the new database's counts go beside it in files of their own. `status` says `no backup storage is set`. The rest of this section is for a server that has one.
 
 Every change to the database goes to the backup storage within 5 minutes, and a full backup each night at 03:00 UTC. Each server writes to a folder of its own, `ovh/pg-<when its cluster was made>`.
 
@@ -257,6 +257,8 @@ It ends with `the same: <n> tables, <n> rows`. It takes up to 512 MiB of memory 
 Either way `up` deletes the database that never started and makes the one you asked for, and the migration that gave up waiting for it runs again. It refuses once a database has run.
 
 **The server is fine but the data is wrong** (something deleted what it shouldn't have): a restore replays every change, that one too, so none of the commands here helps. Take a `backup` first, so nothing more is lost. CloudNativePG can stop a restore at a point in time (`bootstrap.recovery.recoveryTarget.targetTime`): in a throwaway cluster like the one `restore-test` makes, from which the lost rows are copied back. That's work by hand, with its documentation open.
+
+**After any restore,** the public counts of the answers ([ADR 0192](../adr/0192-the-counts-of-the-answers-are-saved-in-the-repository.md)) stay as they were saved: a word's new answers show there only once they pass its saved count, since a restored database keeps its name.
 
 **An older backup than the newest:** `up --restore pg-<14 digits>` takes any folder with a finished backup on a new server, and `--restore none` starts empty on purpose.
 

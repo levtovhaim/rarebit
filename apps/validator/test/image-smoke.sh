@@ -147,6 +147,12 @@ if [ "${categories##*$'\n'}" != 200 ] || ! grep -q '"id":"country"' <<<"$categor
   fail "categories: $categories"
 fi
 pass "lists the playable categories"
+
+counts="$(curl -s --max-time 5 -w '\n%{http_code}' "$api/answer-counts.json")"
+if [ "${counts##*$'\n'}" != 200 ] || ! grep -qE '^\{"database":"[0-9a-f-]{36}","months":\{\}\}$' <<<"$counts"; then
+  fail "answer counts: $counts"
+fi
+pass "serves the counts of the answers (none yet)"
 words="$(printf '%s' '{"category":"country","letter":"י","count":3}' | curl -s --max-time 5 -w '\n%{http_code}' \
   -H 'Content-Type: application/json' --data-binary @- "$api/v1/words")"
 if [ "${words##*$'\n'}" != 200 ] || ! grep -q '"words":\["' <<<"$words"; then

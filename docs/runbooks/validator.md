@@ -1,6 +1,6 @@
 # Runbook: validator not ready, or `validator migrate` fails
 
-- **Alert(s):** [`ValidatorNotReady`](#validatornotready) and [`ValidatorMigrateFailed`](#validatormigratefailed) (pages), [`ValidatorErrors`](#validatorerrors) and [`ValidatorNormalizerMismatch`](#validatornormalizermismatch) (tickets), from [`deploy/platform/alerts/validator.yaml`](../../deploy/platform/alerts/validator.yaml).
+- **Alert(s):** [`ValidatorNotReady`](#validatornotready) and [`ValidatorMigrateFailed`](#validatormigratefailed) (pages), [`ValidatorErrors`](#validatorerrors), [`ValidatorNormalizerMismatch`](#validatornormalizermismatch) and [`AnswerCountsNotSaved`](#answercountsnotsaved) (tickets), from [`deploy/platform/alerts/validator.yaml`](../../deploy/platform/alerts/validator.yaml).
 - **Service:** [`catalog/validator.yaml`](../../catalog/validator.yaml)
 - **Severity:** page (players' answers can't be checked)
 - **Last fired on purpose:** 2026-12-01, on kind: `ValidatorMigrateFailed` (a migrate Job with a database URL that is not one: firing within a minute, resolved when the Job was deleted) and `ValidatorNormalizerMismatch` (the latest content load marked with another normalizer version for 16 minutes: firing after 15). `ValidatorNotReady` and `ValidatorErrors` (Postgres hibernated for 13 minutes, `cnpg.io/hibernation=on`, and `/v1/validate` called on a pod directly through a port-forward: Postgres stopped about 3½ minutes after the annotation, both pods went unready, `ValidatorNotReady` fired 5 minutes later, `ValidatorErrors` 10 minutes after the first 503s; both resolved once Postgres was back). Before that, 2026-11-24, locally:
@@ -75,6 +75,23 @@ The migrate Job's Failed condition: it ran out of retries (`backoffLimit`) or ti
 
 For 15 minutes, a ready validator pod has served word-list keys from an earlier load than the latest one, because the latest load came from another build of `native/hebrew-normalize` (ADR 0152). Answers still match correctly: each pod reads only its own build's keys. What can be stale is content: a list change loaded only by the other build doesn't reach this pod. Usual causes: a rollout that changed the library didn't finish (the new pods are unready on `no word-list keys for this build's normalizer`, Diagnose step 2), or an older image's migrate ran last, as after a rollback. Check that the validator and validator-migrate run the same image (`deploy/envs/<env>/*/image-tags.yaml`), then run the migrate Job of the current render: it rewrites this build's key set from the image's lists. The database keeps the three most recently loaded key sets, so a rollback to an image older than that waits unready until its own migrate runs.
 
+### AnswerCountsNotSaved
+
+Nobody got a 200 from `/answer-counts.json` in 3 days, on an environment that publishes it: the scheduled workflow [`answer-counts.yml`](../../.github/workflows/answer-counts.yml), which saves how often each word was answered on the branch `answer-counts` (ADR 0192), isn't running or can't reach the server. Players notice nothing, and nothing is lost yet: each run reads the last three months. Until one works, the counts since the last one are only on the server's disk.
+
+1. What the workflow did last: `gh run list --workflow answer-counts.yml --limit 5`.
+   - **No run in days:** GitHub isn't starting it. It turns a schedule off after 60 days without a commit in the repository (Actions → answer counts → **Enable workflow**), and drops some runs when it's busy. Start one by hand: `gh workflow run answer-counts.yml --ref main`.
+   - **Red runs:** the last line of the log says why. `couldn't read https://…`: the next step. `isn't the counts`: the path serves something else, or a word list has a key with a character the script doesn't know (`ci/save-answer-counts.sh`). `couldn't write`: GitHub refused; run it again. `the branch answer-counts isn't there`: **don't start it by hand yet,** that makes an empty branch. Put the deleted one back first, below.
+2. What the server answers: `curl -si https://tiktakot.app/answer-counts.json | head -c 600`. 200 with `"database"` is right. The web UI's 404 means the validator's Ingress is gone (`deploy/envs/ovh/validator/values.yaml`). A 502, a 504, or a 503 without JSON is Traefik's: no validator pod is ready, or the NetworkPolicy doesn't admit Traefik ([network-policies.md](network-policies.md)). A 503 `unavailable` is Postgres: the validator's log has `counting the answers failed` and the error.
+
+That request resolves the alert by itself, for 3 days. It's fixed only when a run of the workflow is green.
+
+**What was saved:** `git fetch origin answer-counts && git log --stat origin/answer-counts`.
+
+**The branch was deleted, or its history rewritten:** GitHub still has its last commit for a while. `gh api "repos/levtovhaim/rarebit/activity?ref=refs/heads/answer-counts"` names it, in the newest entry's `before`. Put the branch back there: `git fetch origin <that commit> && git push origin <that commit>:refs/heads/answer-counts`.
+
+**A count that can't be true** (someone was on the server): counts never go down by themselves, so revert the commit that brought it, on the branch: `git switch answer-counts && git revert <commit> && git push`. Stop whoever serves it first, or the next run saves it again.
+
 ## Fix
 
 Match the error in the log:
@@ -122,6 +139,7 @@ In a shared environment a human runs them or approves the exact command (CLAUDE.
 - `curl -s <pod or service>/readyz` → `{"status":"ready"}`;
 - a sample answer: `curl -s -X POST <service>/v1/validate -d '{"category":"country","letter":"י","answer":"ישראל"}'` → `"result":"valid"`;
 - the playable categories: `curl -s <service>/v1/categories` → a non-empty `categories` list;
+- the public counts: `curl -s https://tiktakot.app/answer-counts.json` → `"database"` and `"months"`; while `/v1/categories` and `/metrics` there get the web UI's own answer (a redirect, a 404), never the validator's;
 - the bots' words: `curl -s -X POST <service>/v1/words -d '{"category":"country","letter":"י","count":3}'` → up to 3 words in `words`;
 - the migrate Job log ends with `"msg":"migrate done"` with `"reader_role":"validator"` and `"ingest_role":"ingest"`, and a rerun shows `"migrations_applied":0,"content_changed":false`;
 - each validator pod logs `"msg":"database pool"` with `"db_user":"validator"`: it reads as the read-only role (ADR 0155);

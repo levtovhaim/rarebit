@@ -9,7 +9,7 @@ Where the game runs: <https://tiktakot.app>, on one rented server, all the time.
 The game runs on one virtual server at OVHcloud in Germany: 4 vCPU, 7.6 GiB of memory, a 75 GB disk (72 GB as Ubuntu counts it), Ubuntu 24.04. On it runs k3s, a Kubernetes with one node. Until 2026-12-23 the game ran on EKS, a session at a time: [how that worked, and how to start it again](../legacy/aws-eks.md).
 
 - **Setup:** one script, [`platform/server.sh`](../../platform/server.sh), over SSH. `install` puts the firewall and k3s there, `secrets` asks for what git can't hold, and `up` installs Argo CD. Argo CD deploys the rest from [`deploy/envs/ovh`](../../deploy/envs/ovh/), so a merge is a deploy ([page 5](05-gitops-promotion-previews.md)).
-- **The way in:** Traefik on ports 80 and 443, with a Let's Encrypt certificate it renews itself. It sends `/` to the web UI and `/socket.io` to the game, and hands on each player's own address.
+- **The way in:** Traefik on ports 80 and 443, with a Let's Encrypt certificate it renews itself. It sends `/` to the web UI, `/socket.io` to the game and `/answer-counts.json`, that one path, to the validator, and hands on each player's own address.
 - **The fence:** an nftables table drops every new connection from the internet but TCP 22, 80 and 443, before Kubernetes sees it. The Kubernetes API is reached through SSH only.
 - **Services:** the web UI, the game, the validator and ingest run two pods each. The second covers a pod that crashes or is being replaced, not the machine.
 - **State:** rooms are in Redis, so any game pod serves any room. The word lists and the stored answers are in Postgres, run by CloudNativePG, on the server's disk.
@@ -25,6 +25,7 @@ The game runs on one virtual server at OVHcloud in Germany: 4 vCPU, 7.6 GiB of m
 | A fixed two game pods, no KEDA | more pods on the same machine add no capacity | [0188](../adr/0188-every-service-on-the-one-server.md) |
 | Requests and limits set for one node | about 3.5 GiB requested by 30 pods, and 2.3 GiB kept for k3s and Ubuntu | [0188](../adr/0188-every-service-on-the-one-server.md) |
 | No backup outside the server by default | what it holds is the word lists, which are in git too, and answers with no player in them; the storage would be a second bill | [0189](../adr/0189-the-server-runs-without-backup-storage-by-default.md) |
+| How often each word was answered is saved in the repository | it's the part of the answers that can't be made again; a scheduled GitHub job reads one public path, so it costs nothing and neither side holds the other's key | [0192](../adr/0192-the-counts-of-the-answers-are-saved-in-the-repository.md) |
 | Game pods replace their Redis connections themselves; Redis keeps nothing on disk | a connection that hangs costs a pod a few seconds, not a restart | [0163](../adr/0163-the-game-replaces-its-redis-connections-after-a-failover-or-a-hang.md) |
 | AWS kept, switched off | it costs $0 while it's off, once a person has emptied the account, and a session on EKS is one runbook away | [0186](../adr/0186-aws-on-demand-at-zero-when-off.md) |
 
@@ -34,7 +35,7 @@ The game runs on one virtual server at OVHcloud in Germany: 4 vCPU, 7.6 GiB of m
 |---|---|---|
 | The server is down | so is the game. The heartbeat's service outside emails when the pings stop | [server: impact on players](../runbooks/server.md#impact-on-players) |
 | It reboots | everything comes back by itself; games in play end, since Redis keeps nothing on disk | [server: reboot](../runbooks/server.md#reboot) |
-| The disk dies | the stored answers are gone; a new server starts empty and the game plays as before | [server: rebuild](../runbooks/server.md#rebuild-from-an-empty-server) |
+| The disk dies | the stored answers are gone, but how often each word was answered is on the branch `answer-counts`, up to the last save; a new server starts empty and the game plays as before | [server: rebuild](../runbooks/server.md#rebuild-from-an-empty-server) |
 | The disk fills up | the kubelet removes old images, then stops pods | [server: the disk is full](../runbooks/server.md#the-disk-is-full) |
 | The certificate isn't issued | the page doesn't open: `.app` works over HTTPS only | [server: the certificate](../runbooks/server.md#the-certificate-isnt-issued) |
 | An application isn't Synced and Healthy | `server.sh status` names it | [server: diagnose](../runbooks/server.md#diagnose-first-5-minutes) |
