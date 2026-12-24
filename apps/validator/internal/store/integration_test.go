@@ -304,6 +304,89 @@ func checkWordsLoaded(t *testing.T, ctx context.Context, conn *pgx.Conn, db *sto
 	}
 }
 
+// The categories a category refuses (ADR 0194) follow its file: an answer that is a word of one of
+// them, exactly or as a spelling variant, is refused, whichever normalizer build wrote its keys.
+func TestRefusedCategories(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dbURL := freshDatabase(t, ctx)
+	conn, err := store.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	db := openStore(t, ctx, dbURL, 2, schemaVersion(t), content.ThisBuild())
+	v := validate.New(db, 64, 500)
+	validateAll := func(step string, answers map[string]string) {
+		t.Helper()
+		for answer, want := range answers {
+			out, err := v.Validate(ctx, "food", string([]rune(answer)[:1]), answer)
+			if err != nil {
+				t.Fatalf("%s: Validate(%s): %v", step, answer, err)
+			}
+			if got := string(out.Result) + "/" + out.Match + out.Reason; got != want {
+				t.Errorf("%s: Validate(%s) = %s (%+v), want %s", step, answer, got, out, want)
+			}
+		}
+	}
+	load := func(sha string, categories ...content.Category) {
+		t.Helper()
+		if _, changed := migrateAndLoad(t, ctx, conn, content.Set{Categories: categories, SHA256: sha}); !changed {
+			t.Fatalf("the load of %q changed nothing", sha)
+		}
+	}
+	category := func(id string, refuses []string, words ...string) content.Category {
+		return content.Category{ID: id, Name: id, Kind: "regular", Refuses: refuses,
+			Lists: []content.List{{Source: "test", License: "MIT", Words: words}}}
+	}
+	plant := category("plant", nil, "חסה", "עגבנייה", "פלפל", "תות")
+	fruit := category("fruit", nil, "גת")
+
+	load("refuses two", category("food", []string{"plant", "fruit"}, "חלה", "פלאפל"), plant, fruit)
+	validateAll("refuses two", map[string]string{
+		"פלאפל":   "valid/exact",
+		"פלאפן":   "valid/fuzzy",
+		"פלפל":    "invalid/refused", // one letter from פלאפל
+		"חסה":     "invalid/refused",
+		"עגבניה":  "invalid/refused", // a spelling variant
+		"גת":      "invalid/refused", // two letters: no spelling key
+		"פלפל חם": "unknown/",
+	})
+	if out, err := v.Validate(ctx, "plant", "פ", "פלפל"); err != nil || out.Result != validate.Valid {
+		t.Errorf("Validate(plant, פלפל) = %+v, %v; want valid in its own category", out, err)
+	}
+
+	// Another build's load leaves this build's words and says what is refused for both.
+	other := content.Build{Normalizer: "9.9.9", Unicode: "1.0.0"}
+	set := content.Set{Categories: []content.Category{category("food", []string{"plant"}, "פלאפל"), plant, fruit}, SHA256: "another build"}
+	migrateAndLoadAs(t, ctx, conn, set, other)
+	validateAll("another build's load", map[string]string{"פלפל": "invalid/refused", "גת": "unknown/"})
+
+	// An image from before migration 0005 writes a category without the column: a new one refuses
+	// nothing, and one that is there keeps what it refuses.
+	for _, id := range []string{"food", "drink"} {
+		if _, err := conn.Exec(ctx, `INSERT INTO categories (id, name, kind) VALUES ($1, $1, 'regular')
+			ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, retired_at = NULL`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var food, drink []string
+	if err := conn.QueryRow(ctx, `SELECT (SELECT refuses FROM categories WHERE id = 'food'),
+		(SELECT refuses FROM categories WHERE id = 'drink')`).Scan(&food, &drink); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(food, []string{"plant"}) || len(drink) != 0 {
+		t.Errorf("after an older image's insert: food refuses %q and drink %q; want plant and nothing", food, drink)
+	}
+
+	load("refuses nothing", category("food", nil, "חלה", "פלאפל"), plant)
+	validateAll("refuses nothing", map[string]string{"פלפל": "valid/fuzzy", "חסה": "unknown/", "תות": "unknown/"})
+
+	// A retired category has no words left to refuse.
+	load("the refused one retired", category("food", []string{"plant"}, "חלה", "פלאפל"))
+	validateAll("the refused one retired", map[string]string{"חסה": "unknown/", "תות": "unknown/"})
+}
+
 // The bots' answers (/v1/words): only the letter's entries of a live category, at most the
 // limit, each once, in an order that changes between calls, and each one a valid exact answer.
 // TestTiesGoByByteOrder: an answer as close to two entries gets the one first in byte order, as in

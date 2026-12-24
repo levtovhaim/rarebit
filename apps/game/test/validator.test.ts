@@ -38,6 +38,18 @@ async function fake(replies: Reply[]): Promise<{ url: string; calls: () => numbe
 describe("validator client", () => {
   it.each([
     { name: "valid", replies: [{ status: 200, body: { result: "valid", key: "ישראל" } }], want: { result: "valid", key: "ישראל" }, calls: 1 },
+    {
+      name: "a refused word, with its reason",
+      replies: [{ status: 200, body: { result: "invalid", reason: "refused", key: "תפוח" } }],
+      want: { result: "invalid", reason: "refused", key: "תפוח" },
+      calls: 1,
+    },
+    {
+      name: "any other reason stays in the validator",
+      replies: [{ status: 200, body: { result: "invalid", reason: "wrong_letter", key: "תפוח" } }],
+      want: { result: "invalid", key: "תפוח" },
+      calls: 1,
+    },
     { name: "unknown", replies: [{ status: 200, body: { result: "unknown", key: "גונדור" } }], want: { result: "unknown", key: "גונדור" }, calls: 1 },
     {
       name: "a 503 is retried once",

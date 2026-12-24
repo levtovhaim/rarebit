@@ -1,6 +1,7 @@
 // The word lists (data/categories/<id>.json) and the validator's rules for one answer: the same
-// steps and thresholds as apps/validator/internal/validate (exact key, spelling variant, one-edit
-// typo), with each entry's keys computed as the validator's content load computes them.
+// steps and thresholds as apps/validator/internal/validate (exact key, spelling variant, a word of a
+// refused category, one-edit typo), with each entry's keys computed as the validator's content load
+// computes them.
 #pragma once
 
 #include <cstddef>
@@ -35,6 +36,8 @@ struct Category {
   std::string name;
   std::string kind;
   std::vector<Entry> entries;  // sorted by word, byte order
+  std::vector<std::string> refuses;  // ids of the categories whose words are wrong here (ADR 0194)
+  std::vector<Entry> refused;        // those categories' entries
 };
 
 // A category file that can't be read or doesn't follow data/README.md.
@@ -56,8 +59,9 @@ class RequestError : public std::runtime_error {
 // True when letter is exactly one of kLetters.
 [[nodiscard]] bool valid_letter(std::string_view letter) noexcept;
 
-// Reads dir/<id>.json. Throws RequestError for an id that can't exist or has no file, and
-// DataError for a file that breaks the rules the validator's content load enforces.
+// Reads dir/<id>.json and the files of the categories it refuses. Throws RequestError for an id that
+// can't exist or has no file, and DataError for a file that breaks the rules the validator's content
+// load enforces, a refused category without a file included.
 [[nodiscard]] Category load(const std::filesystem::path& dir, std::string_view id);
 
 // The keys of one entry, as the content load computes them. Throws DataError when the key
@@ -67,7 +71,7 @@ class RequestError : public std::runtime_error {
 // The validator's answer to one request (its JSON fields; empty means omitted, except key).
 struct Outcome {
   std::string result;  // valid, invalid, unknown
-  std::string reason;  // invalid: too_long, empty, wrong_letter
+  std::string reason;  // invalid: too_long, empty, wrong_letter, refused
   std::string match;   // valid: exact, variant, fuzzy
   std::string entry;   // valid: the entry that matched
   std::string key;     // the comparison key: for valid, the matched entry's; otherwise the answer's own

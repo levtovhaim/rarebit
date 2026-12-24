@@ -19,7 +19,10 @@ One file per category in `categories/`, named by its id:
 }
 ```
 
-- `kind` is `regular` (ארץ, עיר, חי, צומח, שם, מקצוע) or `creative`.
+- `kind` is `regular` (ארץ, עיר, חי, צומח, שם, מקצוע, מאכל, קינוח, משקה) or `creative`.
+- Two optional fields name other categories by id ([ADR 0194](../docs/adr/0194-a-category-can-refuse-anothers-words.md)):
+  - `refuses`, a list: categories whose words are wrong here, with no vote. `food` and `dessert` refuse `plant`, so אורז and תפוח are no food; the whole answer counts, never a part of it, so אורז לבן and עוגת תפוחים are judged as any other answer. The category's own words come first: חרדל is in both lists, and it's a food. A plant one letter from a listed dish (סלק, סלט) is refused too, not read as a typo of it.
+  - `within`, one id: the category that must hold every word of this one. Every `dessert` is a `food`, so a new dessert goes into both files.
 - **Each list carries its own `source` and `license`**, so every word's provenance is clear.
   - A list from open data adds `url`, `query` (how it was produced) and `retrieved` (a date).
   - Allowed licenses: `CC0-1.0` and `MIT`. Adding another is a decision for review.
@@ -42,6 +45,8 @@ Spellings that differ in other letters do need their own entry, e.g. שבדיה 
 **Names and titles** (people, surnames, brands, companies, movies, series) are listed as players write them. The round's letter is the first letter of the answer, so:
 - list the full name, and also the surname alone when that's how people say it (דוד בן גוריון, בן גוריון);
 - list a foreign title by its Hebrew title in Israel (מלך האריות), or by the original name when that's what people say (פרוזן).
+
+**Plants** are listed in the singular and, for the ones people name in the plural (תפוחים, עדשים), in the plural too: neither is a food, and a form that isn't listed goes to the vote there. A mushroom isn't a plant, so פטריות goes to the vote as a food.
 
 Different words can share a spelling key, e.g. שירה / שרה, תומר / תמר, אורז / ארז. Keep both. The validator checks exact matches first, and within one category both are valid answers anyway.
 
@@ -91,4 +96,4 @@ Answers that a room accepted by vote are a good source of missing words, but a v
 
 Any spelling the validator takes for the same word is turned down with it, and `check_data.py` fails when one of them is also on the category's lists. No word comes this way for מפורסם and the historical figures: those answers are people's names, so they aren't kept as typed. Nor does a first name or a surname of more than one word, or what looks like a full name in another category (ADR 0195): add those by hand.
 
-**To add such a word by hand,** first check that no entry matches it already (`rarebit-cli check <category> <letter> <answer>` exits 1 for an unknown answer, 0 if a list word already matches it, exactly or as a spelling variant or typo). Historical figures are people who have died; living ones go under מפורסם.
+**To add such a word by hand,** first check that no entry matches it already (`rarebit-cli check <category> <letter> <answer>` exits 1 for an unknown answer, or a refused one, and 0 if a list word already matches it, exactly or as a spelling variant or typo). Historical figures are people who have died; living ones go under מפורסם.

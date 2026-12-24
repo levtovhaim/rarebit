@@ -35,14 +35,15 @@ export function manualClock(start = 1_700_000_000_000) {
 
 /**
  * A word-list directory with one playable category: "animal" has only א with 3+ words, so every
- * round is (animal, א). Also "thin", whose letters all have fewer than 3 words.
+ * round is (animal, א). Also "thin", whose letters all have fewer than 3 words, and whose words
+ * "animal" refuses (ADR 0194).
  */
 export function wordsDir() {
   const dir = mkdtempSync(join(tmpdir(), "fake-game-words-"));
-  const write = (id, name, words) =>
-    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, name, kind: "regular", lists: [{ source: "test", license: "MIT", words }] }));
-  write("animal", "חי", ["אריה", "ארנב", "אווז", "אלפקה", "אנקונדה", "בבון", "בונה"]);
-  write("thin", "דק", ["גמל", "גדי", "דב"]);
+  const write = (id, name, words, more = {}) =>
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, name, kind: "regular", ...more, lists: [{ source: "test", license: "MIT", words }] }));
+  write("animal", "חי", ["אריה", "ארנב", "אווז", "אלפקה", "אנקונדה", "בבון", "בונה"], { refuses: ["thin"] });
+  write("thin", "דק", ["גמל", "גדי", "דב", "אורן", "אווז"]);
   return dir;
 }
 

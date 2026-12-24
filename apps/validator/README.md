@@ -30,10 +30,20 @@ The answer comes back `valid`, `invalid` or `unknown`. The game sends unknown an
 | Result | Extra fields | Example |
 |---|---|---|
 | `valid` | `match`: `exact`, `variant` (full or defective spelling) or `fuzzy` (a one-letter typo, 4+ letters); `entry`: the word-list entry | אסטריה → `variant`, entry אוסטריה |
-| `invalid` | `reason`: `wrong_letter`, `empty` (nothing left after normalizing) or `too_long` | ישראל for the letter ב → `wrong_letter` |
+| `invalid` | `reason`: `wrong_letter`, `empty` (nothing left after normalizing), `too_long`, or `refused` (a word of a category this one refuses, ADR 0194; the game shows the player why) | ישראל for the letter ב → `wrong_letter`; תפוח in `food` → `refused` |
 | `unknown` | | not in the list |
 
-Every response carries `key`, the key the game compares answers by. For `valid`, it's the key of the entry that matched, so a `variant` or a `fuzzy` match gets the key its entry's correct spelling gets, and the two share their points in a game. For any other result, it's the answer's own normalized form (empty for `too_long`). The lookup order is the one the library's README prescribes: exact, then variant, then fuzzy among entries with the same first letter and a length within one (at most `VALIDATOR_FUZZY_CANDIDATES` of them, see Configuration). When several entries match at the same step, the one first in byte order wins (as for suggestions, below), so an answer gets the same entry, and the same key, in every environment and in rarebit-cli. That's up to four indexed queries per answer, the category check included.
+Every response carries `key`, the key the game compares answers by. For `valid`, it's the key of the entry that matched, so a `variant` or a `fuzzy` match gets the key its entry's correct spelling gets, and the two share their points in a game. For any other result, it's the answer's own normalized form (empty for `too_long`). When several entries match at the same step, the one first in byte order wins (as for suggestions, below), so an answer gets the same entry, and the same key, in every environment and in rarebit-cli.
+
+The lookup order is the one the library's README prescribes, with one step added (ADR 0194):
+
+1. **exact:** an entry of the category has the answer's key;
+2. **variant:** an entry has its spelling key;
+3. **refused:** an entry of a category this one `refuses` has either (`plant`, for `food` and `dessert`): `invalid`, with no vote. The whole answer, never a part of it: אורז is refused, אורז לבן isn't. It comes before the typo step because many plants are one letter from a dish (סלק, סלט), and after the category's own entries, so a word in both lists (חרדל) is valid;
+4. **fuzzy:** an entry is a one-letter typo away, among those with the same first letter and a length within one (at most `VALIDATOR_FUZZY_CANDIDATES` of them, see Configuration);
+5. otherwise **unknown**.
+
+That's up to five indexed queries per answer, the category check included.
 
 Errors from `/v1/validate` are JSON, `{"error": "<code>", "message": "..."}`:
 
@@ -49,7 +59,7 @@ Errors from `/v1/validate` are JSON, `{"error": "<code>", "message": "..."}`:
 On a 502, 503 or 504, or a connection error, the game tries again within its budget, after the `Retry-After` (when there is one) plus a random pause; then, or after any other error, it treats the answer as `unknown` (apps/game/README.md → Calls to the validator). Other paths and methods (a `GET` on `/v1/validate`, say) get Go's plain-text 404 or 405.
 
 `POST /v1/suggest`, with the same body, finds the entry closest to an answer that matched nothing, for the game's "did you mean …?" (ADR 0050). It answers `{"suggestion": "<entry>"}` or `{"suggestion": null}`:
-- only for an `unknown` answer: valid and invalid ones get `null`;
+- only for an `unknown` answer: valid and invalid ones get `null`, a refused word included;
 - by edit distance (insert, delete, replace, or swap two neighbours), among entries with the same first letter;
 - at most two edits from five letters on, one for four letters, none below;
 - ties go to the entry first in byte order: the Hebrew alphabet's order, with a space, a geresh or a hyphen before any letter, the same in every environment whatever the database's collation.
@@ -189,9 +199,12 @@ make validator               # builds the library into native/build/hn-prefix, t
 make validator-integration   # the same tests plus the Postgres ones, against a throwaway postgres:18.7 container
 ```
 
+The unit tests also run the check over the repository's own lists, from memory: every plant is refused as a food and as a dessert, those one letter from a dish included (unless the category lists it too, or a dish it's a spelling variant of), and every dessert is a food.
+
 The Postgres tests cover:
 - the migrate run, its lock and its checksums;
 - every kind of lookup;
+- refused categories (ADR 0194): exact and in another spelling, only for the category that refuses, and gone when its file stops naming them;
 - the category list: each letter it lists has at least 3 words, the thinner ones are left out, and retired categories drop out;
 - the bots' words: only the letter's entries of a live category, at most the limit, each once, in an order that varies between calls, and each a valid exact answer;
 - retiring and restoring a category;

@@ -40,6 +40,8 @@ export interface ResultLine {
   nickname: string;
   answer: string;
   verdict: Verdict;
+  /** Why it's "invalid", when the game says: "refused", a word of a category this one refuses (ADR 0194). */
+  reason?: string;
   final: "valid" | "invalid";
   points: number;
   strike: boolean;

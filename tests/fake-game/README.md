@@ -43,7 +43,7 @@ Everything a private game of 2–8 players and a quick-play game go through, wit
 
 ## What it doesn't
 
-- **The validator's matching.** An answer is valid when its key (niqqud, final letters, spaces and punctuation removed) equals a listed word's key for the round's category, and invalid when it has no letters or starts with another letter; everything else is unknown and goes to the vote. The validator also accepts spelling variants (שולחן = שלחן) and one-edit typos from four letters on, so some answers it accepts are voted on here.
+- **The validator's matching.** An answer is valid when its key (niqqud, final letters, spaces and punctuation removed) equals a listed word's key for the round's category, and invalid when it has no letters, starts with another letter, or equals a listed word's key in a category this one refuses (a plant as a food, with `reason: "refused"` on its results line, ADR 0194); everything else is unknown and goes to the vote. The validator also accepts spelling variants (שולחן = שלחן) and one-edit typos from four letters on, so some answers it accepts are voted on here.
 - **The offensive-word filter:** no nickname is refused as `nickname_blocked`, and no answer is `blocked`.
 - **Bots that miss a round:** the real game's bots now and then answer nothing (a strike), and take their words from the validator (`POST /v1/words`); the fake's always answer, from the word lists here.
 - **Several pods, Redis and failures:** one process holds every room; there's no `server:draining`, no `busy` or `unavailable`, no per-address connection limit, no waiting for categories, no rarity bonus (the real game's is 0 until its rarity table exists), no `/metrics` and no answer stream.

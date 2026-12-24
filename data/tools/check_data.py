@@ -10,6 +10,9 @@ or more lists. Each list names its source and license and holds words that are a
 (see words.py), sorted, and unique within the whole category. Words from the first list win
 when --fix drops duplicates, so put the authoritative source first.
 
+A category may also name categories whose words it refuses (refuses: a plant is no food, ADR 0194)
+and one that holds every one of its words (within: a dessert is a food too).
+
 No starting letter of a category may hold more words than the validator's typo search reads
 (VALIDATOR_FUZZY_CANDIDATES, its default read from the validator's config): past that, a typo of
 a word late in the alphabet would be reported unknown.
@@ -34,6 +37,7 @@ CATEGORIES = ROOT / "data" / "categories"
 REFUSED = ROOT / "data" / "voted-words-refused.json"
 KINDS = {"regular", "creative"}
 TOP_KEYS = {"id", "name", "kind", "lists"}
+OPTIONAL_TOP_KEYS = {"refuses", "within"}  # category ids: a list of them, and one
 LIST_KEYS = {"source", "license", "words"}
 OPTIONAL_LIST_KEYS = {"url", "query", "retrieved"}
 THIN = 3  # fewer words than this for a letter: the game skips that letter for the category
@@ -66,8 +70,8 @@ def fix(doc: dict) -> None:
 def check(path: Path, doc: dict) -> list[str]:
     errors = []
     where = path.relative_to(ROOT).as_posix()
-    if set(doc) != TOP_KEYS:
-        errors.append(f"{where}: keys must be {sorted(TOP_KEYS)}, got {sorted(doc)}")
+    if set(doc) - OPTIONAL_TOP_KEYS != TOP_KEYS:
+        errors.append(f"{where}: keys must be {sorted(TOP_KEYS)}, with {sorted(OPTIONAL_TOP_KEYS)} optional, got {sorted(doc)}")
         return errors
     if doc["id"] != path.stem:
         errors.append(f"{where}: id {doc['id']!r} must match the file name")
@@ -101,6 +105,48 @@ def check(path: Path, doc: dict) -> list[str]:
             if word in seen:
                 errors.append(f"{label}: {word!r} is already in {seen[word]} (run with --fix)")
             seen[word] = lst["source"]
+    return errors
+
+
+def words_of(doc: dict) -> set[str]:
+    return {w for lst in doc.get("lists", []) if isinstance(lst, dict) for w in lst.get("words", []) if isinstance(w, str)}
+
+
+def check_references(docs: dict[str, dict]) -> list[str]:
+    """The optional keys that name other categories: refuses (a list of ids) and within (one id).
+
+    The validator refuses a word of a category in refuses, and an id that isn't a category would
+    refuse nothing, silently. A word missing from the category in within would be right in the
+    narrow category and unknown in the wide one.
+    """
+    errors = []
+    for stem, doc in docs.items():
+        where = f"data/categories/{stem}.json"
+        if "refuses" in doc:
+            refuses = doc["refuses"]
+            if not isinstance(refuses, list) or not refuses or not all(isinstance(r, str) for r in refuses):
+                errors.append(f"{where}: refuses must be a list of category ids, one at least")
+            else:
+                if len(set(refuses)) != len(refuses):
+                    errors.append(f"{where}: refuses names a category twice")
+                for other in refuses:
+                    if other == stem:
+                        errors.append(f"{where}: refuses names itself")
+                    elif other not in docs:
+                        errors.append(f"{where}: refuses {other!r}, which isn't a category")
+        if "within" in doc:
+            holder = doc["within"]
+            if not isinstance(holder, str):
+                errors.append(f"{where}: within must be a category id")
+            elif holder == stem:
+                errors.append(f"{where}: within names itself")
+            elif holder not in docs:
+                errors.append(f"{where}: within {holder!r}, which isn't a category")
+            else:
+                errors += [
+                    f"{where}: {word!r} isn't in data/categories/{holder}.json, which holds every word of {stem}"
+                    for word in sorted(words_of(doc) - words_of(docs[holder]))
+                ]
     return errors
 
 
@@ -214,6 +260,7 @@ def main(argv: list[str]) -> int:
         errors += check(path, doc)
         errors += check_letter_groups(path, doc, limit)
         docs[path.stem] = doc
+    errors += check_references(docs)
     errors += check_refused(docs)
     for error in errors:
         print(error, file=sys.stderr)

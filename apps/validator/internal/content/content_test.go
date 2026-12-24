@@ -3,6 +3,7 @@ package content
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,6 +72,43 @@ func TestReadRejects(t *testing.T) {
 			_, err := Read(dir)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("Read() error = %v, want it to mention %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// A category may refuse others' words (ADR 0194), and name one that holds all of its own.
+func TestReadRefuses(t *testing.T) {
+	plant := strings.Replace(good, `"animal"`, `"plant"`, 1)
+	with := func(extra string) string { return strings.Replace(good, `"kind"`, extra+`, "kind"`, 1) }
+	tests := []struct {
+		name, animal, wantErr string
+		refuses               []string
+	}{
+		{name: "nothing", animal: good},
+		{name: "a category", animal: with(`"refuses": ["plant"]`), refuses: []string{"plant"}},
+		{name: "a category, within another", animal: with(`"refuses": ["plant"], "within": "plant"`), refuses: []string{"plant"}},
+		{name: "one that doesn't exist", animal: with(`"refuses": ["plant", "planet"]`), wantErr: `animal.json: refuses "planet"`},
+		{name: "itself", animal: with(`"refuses": ["animal"]`), wantErr: `animal.json: refuses "animal"`},
+		{name: "not a list", animal: with(`"refuses": "plant"`), wantErr: "refuses"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeCategory(t, dir, "animal.json", tt.animal)
+			writeCategory(t, dir, "plant.json", plant)
+			set, err := Read(dir)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("Read() error = %v, want it to mention %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := set.Categories[0].Refuses; !slices.Equal(got, tt.refuses) {
+				t.Errorf("Refuses = %q, want %q", got, tt.refuses)
 			}
 		})
 	}

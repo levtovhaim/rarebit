@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "wordlist.hpp"
 
@@ -113,6 +114,12 @@ TEST(WordlistLoad, RejectsWhatTheContentLoadRejects) {
            R"({"id":"animal","name":"","kind":"regular","lists":)" + ok_list + "}",
            R"({"id":"animal","name":"חי","kind":"other","lists":)" + ok_list + "}",
            R"({"id":"animal","name":"חי","kind":"regular","lists":)" + ok_list + R"(,"more":true})",
+           R"({"id":"animal","name":"חי","kind":"regular","refuses":"plant","lists":)" + ok_list + "}",
+           R"({"id":"animal","name":"חי","kind":"regular","refuses":[1],"lists":)" + ok_list + "}",
+           R"({"id":"animal","name":"חי","kind":"regular","refuses":["animal"],"lists":)" + ok_list + "}",
+           R"({"id":"animal","name":"חי","kind":"regular","refuses":["plant"],"lists":)" + ok_list + "}",  // no such file
+           R"({"id":"animal","name":"חי","kind":"regular","refuses":["../animal"],"lists":)" + ok_list + "}",
+           R"({"id":"animal","name":"חי","kind":"regular","within":1,"lists":)" + ok_list + "}",
        }) {
     EXPECT_THROW((void)w::load(TempCategory(bad).dir(), "animal"), w::DataError) << bad;
   }
@@ -147,6 +154,39 @@ TEST(WordlistCheck, OneEditTypo) {
   EXPECT_EQ(check("כ", "כלא").result, "unknown");
 }
 
+// The same answers as the validator's TestValidateRefuses, in the same order of steps (ADR 0194).
+TEST(WordlistCheck, RefusedCategories) {
+  const w::Category food = w::load(kFixture, "food");
+  EXPECT_EQ(food.refuses, std::vector<std::string>{"vegetable"});
+  EXPECT_EQ(food.entries.size(), 5U);
+  EXPECT_EQ(food.refused.size(), 7U);
+
+  struct Case {
+    std::string letter, answer, result, detail, key;  // detail: the match or the reason
+  };
+  for (const Case& c : {
+           Case{"א", "אורז", "invalid", "refused", "אורז"},
+           Case{"ע", "עגבניה", "invalid", "refused", "עגבניה"},     // a spelling variant
+           Case{"ג", "גת", "invalid", "refused", "גת"},             // too short for a spelling key
+           Case{"פ", "פלפל", "invalid", "refused", "פלפל"},         // one letter from פלאפל
+           Case{"ח", "חסה", "invalid", "refused", "חסה"},           // one letter from חלה
+           Case{"א", "אורז לבן", "valid", "exact", "אורזלבנ"},      // the whole answer, never a part
+           Case{"א", "אורז ורוד", "unknown", "", "אורזורוד"},
+           Case{"ח", "חרדל", "valid", "exact", "חרדל"},             // in both lists
+           Case{"ב", "ברוש", "valid", "variant", "בריוש"},          // a dish's spelling variant wins
+           Case{"פ", "פלאפן", "valid", "fuzzy", "פלאפל"},
+           Case{"ע", "עגבנחה", "unknown", "", "עגבנחה"},            // a typo of a refused word isn't it
+       }) {
+    const w::Outcome o = w::check(food, c.letter, c.answer);
+    EXPECT_EQ(o.result, c.result) << c.answer;
+    EXPECT_EQ(o.match + o.reason, c.detail) << c.answer;
+    EXPECT_EQ(o.key, c.key) << c.answer;
+  }
+  // In its own category the word is right, and a category that refuses nothing doesn't know it.
+  EXPECT_EQ(w::check(w::load(kFixture, "vegetable"), "פ", "פלפל").result, "valid");
+  EXPECT_EQ(check("פ", "פלפל").result, "unknown");
+}
+
 TEST(WordlistCheck, Unknown) {
   const w::Outcome o = check("ח", "חמור");
   EXPECT_EQ(o.result, "unknown");
@@ -177,5 +217,6 @@ TEST(WordlistJson, TheValidatorsShape) {
   EXPECT_EQ(w::to_json({"valid", "", "exact", "חתול", "חתול"}),
             R"({"result":"valid","match":"exact","entry":"חתול","key":"חתול"})");
   EXPECT_EQ(w::to_json({"invalid", "too_long", "", "", ""}), R"({"result":"invalid","reason":"too_long","key":""})");
+  EXPECT_EQ(w::to_json({"invalid", "refused", "", "", "אורז"}), R"({"result":"invalid","reason":"refused","key":"אורז"})");
   EXPECT_EQ(w::to_json({"unknown", "", "", "", "חמור"}), R"({"result":"unknown","key":"חמור"})");
 }

@@ -207,6 +207,22 @@ test("the vote doesn't wait for a player who left, and gives one who dropped a m
   assert.equal(t.engine.sync(t.code).deadline, t.clock.now());
 });
 
+test("a word of a category this one refuses: no vote, a strike, and its line alone says why (ADR 0194)", () => {
+  const { engine, rec, clock, code, players } = started(3);
+  engine.answer(code, players[0], 1, "אורן"); // refused
+  engine.answer(code, players[1], 1, "בבון"); // the wrong letter
+  engine.answer(code, players[2], 1, "אריה");
+  clock.advance(20_000 + GRACE_MS);
+  assert.equal(rec.of("vote:start").length, 0);
+  const [r] = rec.of("round:results");
+  assert.deepEqual(r.answers.map((x) => [x.verdict, x.reason, x.points, x.strike]), [
+    ["invalid", "refused", 0, true],
+    ["invalid", undefined, 0, true],
+    ["valid", undefined, 10, false],
+  ]);
+  assert.deepEqual(r.answers.map((x) => "reason" in x), [true, false, false]);
+});
+
 test("strikes eliminate, and the game ends when one player is left", () => {
   const { engine, rec, clock, code, players } = started(2, { maxStrikes: 1, maxRounds: 5 });
   engine.answer(code, players[0], 1, "אריה");

@@ -49,6 +49,9 @@ TEST(CliCheck, ValidExitsZeroWithTheValidatorsJson) {
 TEST(CliCheck, NotValidExitsOne) {
   EXPECT_EQ(run({"check", "--data=" + kData, "animal", "ח", "חמור"}).code, c::kNotValid);
   EXPECT_EQ(run({"check", "--data=" + kData, "animal", "ח", "כלב"}).code, c::kNotValid);
+  const Result refused = run({"check", "--data", kData, "--json", "food", "פ", "פלפל"});
+  EXPECT_EQ(refused.code, c::kNotValid);
+  EXPECT_EQ(refused.out, "{\"result\":\"invalid\",\"reason\":\"refused\",\"key\":\"פלפל\"}\n");
 }
 
 TEST(CliCheck, TextOutput) {
@@ -57,6 +60,8 @@ TEST(CliCheck, TextOutput) {
   EXPECT_EQ(run({"check", "--data", kData, "animal", "ח", "חמור"}).out,
             "unknown: not in the word lists; in a game, the room votes on it\nkey: חמור\n");
   EXPECT_EQ(run({"check", "--data", kData, "animal", "ח", "כלב"}).out, "invalid: doesn't start with ח\nkey: כלב\n");
+  EXPECT_EQ(run({"check", "--data", kData, "food", "פ", "פלפל"}).out,
+            "invalid: a word of a category this one refuses\nkey: פלפל\n");
 }
 
 TEST(CliCheck, AnAnswerThatLooksLikeAnOption) {

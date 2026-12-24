@@ -108,6 +108,9 @@ std::string describe(const wordlist::Outcome& o, std::string_view letter) {
   if (o.reason == "empty") {
     return "invalid: no letters";
   }
+  if (o.reason == "refused") {
+    return "invalid: a word of a category this one refuses";
+  }
   return "invalid: doesn't start with " + std::string(letter);
 }
 

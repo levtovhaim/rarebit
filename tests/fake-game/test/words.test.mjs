@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -41,6 +42,32 @@ test("validate: valid when listed, invalid for the wrong letter or no letters, u
   assert.equal(validate(animal, "א", "Aryeh").verdict, "invalid");
   assert.equal(validate(animal, "א", "אפרוחון").verdict, "unknown");
   assert.equal(validate(animal, "א", "אריה").key, validate(animal, "א", "אַרְיֵה").key);
+});
+
+test("validate: a word of a category this one refuses is invalid, with the reason (ADR 0194)", () => {
+  const [animal, thin] = loadCategories(wordsDir());
+  assert.deepEqual(validate(animal, "א", "אוֹרֶן"), { verdict: "invalid", reason: "refused", key: "אורנ" });
+  assert.deepEqual(validate(animal, "א", "אורן ירוק"), { verdict: "unknown", key: "אורנירוק" }); // the whole answer only
+  assert.deepEqual(validate(animal, "א", "אווז"), { verdict: "valid", key: "אווז" }); // in both lists: its own wins
+  assert.deepEqual(validate(animal, "א", "בבון"), { verdict: "invalid", key: "בבונ" }); // any other invalid answer has no reason
+  assert.equal(validate(thin, "א", "אורן").verdict, "valid");
+  assert.equal(suggest(animal, "א", "אורן"), null);
+});
+
+test("loadCategories: a refused category must have a file", () => {
+  const dir = wordsDir();
+  writeFileSync(join(dir, "odd.json"), JSON.stringify({ id: "odd", name: "אחר", refuses: ["nowhere"], lists: [] }));
+  assert.throws(() => loadCategories(dir), /odd\.json: refuses "nowhere"/);
+});
+
+test("the repo's lists: a raw plant is no food and no dessert, a dish made of it is", () => {
+  const here = fileURLToPath(new URL(".", import.meta.url));
+  const byId = new Map(loadCategories(join(here, "..", "..", "..", "data", "categories")).map((c) => [c.id, c]));
+  assert.equal(validate(byId.get("food"), "ת", "תפוח").reason, "refused");
+  assert.equal(validate(byId.get("dessert"), "ת", "תפוח").reason, "refused");
+  assert.equal(validate(byId.get("plant"), "ת", "תפוח").verdict, "valid");
+  assert.equal(validate(byId.get("food"), "ת", "תפוח בדבש").verdict, "valid");
+  assert.equal(validate(byId.get("food"), "ת", "תפוח מטוגן בסוכר").verdict, "unknown");
 });
 
 test("suggest: the closest entry within the edit limit, only for unknown answers of 4+ letters", () => {
