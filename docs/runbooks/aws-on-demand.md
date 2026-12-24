@@ -29,7 +29,7 @@ Don't empty the account first: the domain would answer nothing until it's moved.
 | `aws-empty: the hosted zone is …'s, but the domain in …shared.hcl is …` | `domain` was changed before the old zone was destroyed. Set it back in your checkout, without committing, for this run. Nothing changed |
 | `aws-empty: … is locked` | Another run holds the unit, or one that was cut off left its lock. Make sure none is running, then run the command it prints, and the same `aws-empty.sh` command again |
 | `aws-empty: … its destroy stopped part way` | Read Terraform's error above it, then run the same command again: it goes on from what's left |
-| `list` ends with `VERDICT: unknown` | A check failed, and its line says which. Often an expired login: `aws login --profile rarebit`, and again |
+| `list` ends with `VERDICT: unknown` | A check failed, and its line says which. Often an expired login: `aws login --profile rarebit`, and again. A service AWS keeps from free accounts (registering domains) isn't a failed check: a free account can have nothing there |
 | `empty` ends with `NOT FINISHED` | Everything else is gone, and the hosted zone had to stay: the registry or a public resolver still sends people to AWS for the domain, or didn't answer. Its lines under "Who answers for the domain" say which. [Empty the account](#empty-the-account), step 5 |
 
 ## Impact on players
