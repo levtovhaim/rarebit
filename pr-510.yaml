@@ -1,10 +1,10 @@
 # Written by CI (ci/preview-state.sh) after the images were pushed: the preview of pull request #510 runs
 # this commit, with these images (ADR 0082).
 preview:
-  sha: 5ab42e42cbe4be74fd49c6647a9629725f1533e9
+  sha: 14559ba3bf9f4559633f8e47a3450638fc5bc2db
   images:
-    bots: pr-510-5ab42e4@sha256:b482ce82a0e8c1c0e126b4c9441989b0f8409255b41c27f03b3ad82325c54229
-    game: pr-510-5ab42e4@sha256:1445e737898ed0ec9d1e307eaace3f0eeeb8adf6610d35c7a8f1782337c01d2d
-    ingest: pr-510-5ab42e4@sha256:b3d93cff785983cbaeb7e5b11f85c27a21c791f03c3b70b2c35c07504e74ed9e
-    validator: pr-510-5ab42e4@sha256:d0e6c2dc90489e3e4ddede9a69744f1f6f85d90ceb7e12975ee11cae6e2777ca
-    web: pr-510-5ab42e4@sha256:c6d5dad21e8955b9919f82ccd0cd98406f8c05c15986f0d924c1b0f8c78f3022
+    bots: pr-510-14559ba@sha256:5a349978a8ca2547209e136e747b0b04264098d5da3ff66831d17ef11032ed37
+    game: pr-510-14559ba@sha256:5022d9edf01e224b6499e7f11e1c670539d99d869ae1cd74abcd2621cee04e6d
+    ingest: pr-510-14559ba@sha256:34a81dac6ec7933a5df2eecd83445e35ddc58e0a160ccdb608c6253c3111669e
+    validator: pr-510-14559ba@sha256:18a7f2312adf8868999e7a527b33deeb33b292ec0e3c643c2ff8e05e9ca0f80f
+    web: pr-510-14559ba@sha256:bf3ad61e4e6108acd5e9cfdde988d0455f0368f8b57caf0915000c469687b6dd
