@@ -86,7 +86,7 @@ RAREBIT_ROUND_SECONDS=5 RAREBIT_MAX_ROUNDS=2 make up e2e
 make down
 ```
 
-Without Docker, `make e2e-fake` plays the same tests against a fake game server ([tests/fake-game](tests/fake-game/README.md)); CI runs it on Linux and Windows, and on macOS on `main`.
+Without Docker, `make e2e-fake` plays the same tests against a fake game server ([tests/fake-game](tests/fake-game/README.md)); CI runs it on Linux and Windows, and on macOS twice a week.
 
 The same services on local Kubernetes, deployed by Argo CD from your branch on GitHub (push it first):
 

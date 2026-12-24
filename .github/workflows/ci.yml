@@ -211,16 +211,16 @@ jobs:
       tools: python uv jq aqua:mikefarah/yq
       targets: cli
 
-  # The C++ code on every OS it ships for (ADR 0064): Linux and Windows on every pull request and in the merge
-  # queue, and macOS too on main and in manual runs (ADR 0103). GitHub's macOS pool drops jobs often enough to
-  # block merges for capacity alone; main runs many times a day, and report-on-main reports a red run there.
+  # The C++ code on Linux and Windows (ADR 0064). GitHub's macOS pool often drops a job (queued, then cancelled with no
+  # runner), and one dropped job turns the whole run red, so macOS has a workflow of its own, twice a week and by
+  # hand (macos.yml, ADR 0191).
   native:
     needs: [runners, changes]
     if: contains(fromJSON(needs.changes.outputs.checks), 'native')
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["linux","windows"]' || '["linux","windows","macos"]') }}
+        os: [linux, windows]
     uses: ./.github/workflows/_build-native.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -303,8 +303,7 @@ jobs:
   # The same browser tests against the fake game (ADR 0120): one Node process that serves the built UI and the
   # game's protocol from memory, for the hosts where the stack's Linux containers can't run. Linux too, the
   # drift check: a test that passes on the stack but not on the fake (or the reverse) shows the fake has
-  # drifted from the game. On pull requests and in the merge queue, Linux and Windows; on main and in manual
-  # runs, macOS too (ADR 0103's pattern; report-on-main reports a red run there).
+  # drifted from the game. Linux and Windows; macOS is macos.yml's (ADR 0191).
   # It gets no AWS role, no id-token and no secrets, and the fake holds none.
   e2e-fake:
     needs: [runners, changes]
@@ -312,7 +311,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["linux","windows"]' || '["linux","windows","macos"]') }}
+        os: [linux, windows]
     uses: ./.github/workflows/_e2e-fake.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -477,7 +476,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # the run's jobs, for the macOS legs GitHub dropped
     steps:
       # GitHub's merge commit and its base (HEAD^1), with deploy/ for the promotion check below.
       - name: Check out ci/ and deploy/
@@ -499,39 +497,17 @@ jobs:
         run: |
           git show 'HEAD^1:ci/promotion-guard.sh' >"$RUNNER_TEMP/promotion-guard.sh"
           bash "$RUNNER_TEMP/promotion-guard.sh" 'HEAD^1'
-      # GitHub's hosted macOS pool sometimes queues a job, then cancels it without ever giving it a runner (ADR 0103).
-      # Such a drop isn't a failure of the code: main's next push runs it again (ADR 0132). Only main and manual runs
-      # have a macOS leg. A failed API call fails ci-ok. Not in a cancelled run: a macOS leg still queued when someone
-      # cancels looks like a drop, and a cancelled run must fail ci-ok.
-      - name: List the macOS legs GitHub dropped
-        id: dropped
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !cancelled()
-        shell: bash # -eo pipefail: a failed page fails the step, instead of passing a partial list
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[]' |
-            jq -s . >"$RUNNER_TEMP/jobs.json"
-          checks="$(bash ci/run-jobs.sh dropped-checks "$RUNNER_TEMP/jobs.json")"
-          # A warning per dropped leg on the run's page (names come from main's own workflows; % escaped as GitHub asks).
-          bash ci/run-jobs.sh dropped "$RUNNER_TEMP/jobs.json" | sed 's/%/%25/g; s/^/::warning title=GitHub dropped a macOS leg (no runner)::/'
-          echo "checks=$checks" >>"$GITHUB_OUTPUT"
       - name: Decide
         env:
           NEEDS: ${{ toJSON(needs) }}
           CHECKS: ${{ needs.changes.outputs.checks }}
           IMAGES: ${{ needs.changes.outputs.images }}
           EVENT: ${{ github.event_name }}
-          DROPPED: ${{ steps.dropped.outputs.checks }}
         run: bash ci/ci-ok.sh
 
   # On main, a red ci-ok opens one issue, "ci: a check failed on main", or comments on the open one: every failed job
-  # with its failed steps, and the run's link (ADR 0132). A macOS leg GitHub dropped isn't a failure: ci-ok passes
-  # over it, and a report names it apart. A run someone cancelled reports nothing. It runs after ci-ok, so ci-ok
-  # doesn't wait for it; on main only, so ci/ is main's own, merged copy.
+  # with its failed steps, and the run's link (ADR 0132). A run someone cancelled reports nothing. It runs after ci-ok,
+  # so ci-ok doesn't wait for it; on main only, so ci/ is main's own, merged copy.
   report-on-main:
     name: report a failure on main
     needs: [runners, ci-ok]

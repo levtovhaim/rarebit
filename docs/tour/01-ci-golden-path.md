@@ -28,8 +28,8 @@ Other reusable workflows: [`_make.yml`](../../.github/workflows/_make.yml), [`_b
 | A Terraform plan and cost estimate on infrastructure pull requests, from a read-only role | [0062](../adr/0062-terraform-plans-and-infracost-on-pull-requests.md), [0186](../adr/0186-aws-on-demand-at-zero-when-off.md) |
 | Dependency updates from Renovate, never younger than 7 days | [0063](../adr/0063-dependency-updates-with-renovate.md) |
 | Services found by their folders | [0102](../adr/0102-new-services-from-one-template-found-by-their-folders.md) |
-| macOS builds on `main` and manual runs, not on pull requests | [0103](../adr/0103-macos-builds-on-main-not-on-pull-requests.md) |
-| One issue for any red check on `main`; a macOS leg GitHub dropped doesn't fail it | [0132](../adr/0132-one-report-for-any-red-check-on-main.md) |
+| macOS tests in a workflow of their own, twice a week, not on pull requests or `main` | [0191](../adr/0191-macos-tests-in-their-own-workflow-twice-a-week.md), [0103](../adr/0103-macos-builds-on-main-not-on-pull-requests.md) |
+| One issue for any red check on `main` | [0132](../adr/0132-one-report-for-any-red-check-on-main.md) |
 | Integration suites fail in CI without their service, and deadline tests don't race a clock | [0133](../adr/0133-integration-tests-fail-in-ci-without-their-service.md) |
 | Each app's unit tests keep their coverage at or above a floor, kept in `ci/` | [0138](../adr/0138-a-unit-test-coverage-floor-per-app.md) |
 
@@ -54,6 +54,6 @@ Limits:
 ## Proof
 
 - **The picker, `ci-ok` and the report on `main` have their own tests,** run by `make check` ([`ci/test-changed-checks.sh`](../../ci/test-changed-checks.sh), [`ci/test-ci-ok.sh`](../../ci/test-ci-ok.sh), [`ci/test-report-on-main.sh`](../../ci/test-report-on-main.sh)).
-- **Red runs on `main`, 2026-11-27 to 2026-12-08:** 18 of 100 push runs had a red attempt; 12 of them only because GitHub dropped a macOS leg, which no longer fails `main` ([ADR 0132](../adr/0132-one-report-for-any-red-check-on-main.md)).
+- **Red runs on `main`, 2026-11-27 to 2026-12-08:** 18 of 100 push runs had a red attempt; 12 of them only because GitHub dropped a macOS job. From 2026-12-14 to 12-23 it was 16 of 40, against 1 real failure, so macOS left `ci` ([ADR 0191](../adr/0191-macos-tests-in-their-own-workflow-twice-a-week.md)).
 - **Speed, one pull request at a time:** the 31 pull request runs from 2026-11-27 to 2026-12-01 had a median of 12 jobs (max 25). From run created to `ci-ok`: median 2.6 min, p95 14.7 min ([baseline](../benchmarks/parallel-agents.md#baseline-one-pull-request-at-a-time-today), [rows](../benchmarks/data/ci-pr-baseline.csv)). macOS still ran on pull requests then.
 - **Under load:** what 5 and 10 pull requests at once do is on [Many agents](09-many-agents.md).
