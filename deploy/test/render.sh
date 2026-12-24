@@ -52,8 +52,9 @@ done
 kube_minor="$(sed -n 's/^[[:space:]]*kubernetes_version[[:space:]]*=[[:space:]]*"\(1[.][0-9][0-9]*\)".*/\1/p' "$root/infra/live/prod/eks/terragrunt.hcl")"
 [[ $kube_minor =~ ^1[.][0-9]+$ ]] || { echo "render.sh: no kubernetes_version in infra/live/prod/eks/terragrunt.hcl" >&2; exit 2; }
 kube_version="$kube_minor.0"
-# kconform <kubeconform args...>: kubeconform with that version's schemas, not the newest published ones
-kconform() { kubeconform -kubernetes-version "$kube_version" "$@"; }
+# kconform (kubeconform with that version's schemas) and pull_chart: what this check downloads
+# shellcheck source=deploy/test/fetch.sh
+source "$here/fetch.sh"
 
 # What a render needs and the service's values don't hold: our images' registry (the cluster's own setting, ADR 0070),
 # and, for deploy/apps alone, an image tag (an environment's image-tags.yaml holds the real one).
@@ -203,7 +204,7 @@ check_render() {
   if render "$svc" "$env" >"$out" 2>"$out.err"; then
     pass=$((pass + 1))
     renders+=("$id")
-    assert "$id passes kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$out"
+    assert_shown "$id passes kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$out"
   else
     bad "$id renders: $(grep -m1 -v '^$' "$out.err")"
   fi
@@ -285,7 +286,7 @@ for env in "${environments[@]}"; do
       # rendered first, as Argo CD renders it, with the values a bootstrap writes for it (render_folder).
       out="$tmp/folder_${env}_$addon.yaml"
       if render_folder "$env" "$f" >"$out" 2>"$out.err"; then
-        assert "$id: its manifests pass kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
+        assert_shown "$id: its manifests pass kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" \
           -schema-location default -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
           -skip postgresql.cnpg.io/v1/Cluster,external-secrets.io/v1/ClusterSecretStore "$out"
       else
@@ -495,20 +496,13 @@ done
 #     to a container as a flag (the Prometheus Operator's config reloader);
 #   - every object it puts in a namespace lands in one its project allows (deploy/argocd/apps/projects.yaml),
 #     the add-on's own by default.
-# helm template fetches the chart, at its pinned version, from its repository: up to three tries, since a
-# chart repository is a web page that can blink.
-# A repository without a scheme is an OCI registry, as Argo CD writes it (deploy/envs/prod/platform/karpenter.yaml):
-# helm template takes the chart's name after --repo, or the chart's whole oci:// reference.
+# The chart comes from its repository at its pinned version (pull_chart, deploy/test/fetch.sh).
 helm_fetch() { # helm_fetch <out> <release> <chart> <repository> <version> <namespace> <values file>...
-  local try from=("$3" --repo "$4") out=$1 release=$2 version=$5 ns=$6 f values=()
-  [[ $4 == https://* ]] || from=("oci://$4/$3")
+  local dir out=$1 release=$2 log="$tmp/charts/$3-$5.log" ns=$6 f values=()
+  dir="$(pull_chart "$3" "$4" "$5")" || { cp "$log" "$out.err"; return 1; }
   shift 6
   for f in "$@"; do values+=(-f "$f"); done
-  for try in 1 2 3; do
-    helm template "$release" "${from[@]}" --version "$version" --kube-version "$kube_version" -n "$ns" "${values[@]}" >"$out" 2>"$out.err" && return 0
-    [ "$try" = 3 ] || sleep $((try * 5))
-  done
-  return 1
+  helm template "$release" "$dir" --kube-version "$kube_version" -n "$ns" "${values[@]}" >"$out" 2>"$out.err"
 }
 fetch_chart() { # fetch_chart <add-on file> <out>
   local values
@@ -652,7 +646,7 @@ for f in "$envs"/*/platform/aws-load-balancer-controller.yaml; do
   out="$tmp/addon_${env}_$(yq '.addon' "$f").yaml"
   classes="$tmp/ingressclasses_$env.yaml"
   yq e 'select(.kind == "List") | .items[] | split_doc' "$out" >"$classes" 2>/dev/null # with "---" between them
-  assert "$env/aws-load-balancer-controller: its IngressClass and IngressClassParams pass kubeconform" \
+  assert_shown "$env/aws-load-balancer-controller: its IngressClass and IngressClassParams pass kubeconform" \
     kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
     -schema-location "$here/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" "$classes"
   # The class and group the environment's Ingresses name: one each, or the checks below would compare nothing.
@@ -1701,7 +1695,7 @@ preview_out="$tmp/preview-base.yaml"
 if preview_render >"$preview_out" 2>"$preview_out.err"; then
   pass=$((pass + 1))
   pq() { yq ea -e "$1" "$preview_out" >/dev/null 2>&1; }
-  assert "deploy/preview passes kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
+  assert_shown "deploy/preview passes kubeconform" kconform -strict -summary -cache "${KUBECONFORM_CACHE:-$tmp}" -schema-location default \
     -skip postgresql.cnpg.io/v1/Cluster "$preview_out"
   assert "deploy/preview: namespace pr-12, restricted Pod Security enforced" \
     pq 'select(.kind == "Namespace") | ((.metadata.name == "pr-12") and (.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"))'
@@ -1977,24 +1971,14 @@ assert_shown "deploy/platform/teardown-trigger: the script's tests (deploy/test/
 # previews), a preview's base (previews-base), and deploy/argocd/apps (root).
 # An add-on's chart is rendered again here as Argo CD renders it on a running cluster: with its crds/ folder (which
 # helm template leaves out), and with the API versions of every CRD the environment's add-ons bring, so a template
-# that checks for one (.Capabilities) renders too. Each chart is pulled once.
-sync_charts="$tmp/sync-charts"
-mkdir -p "$sync_charts"
+# that checks for one (.Capabilities) renders too.
 sync_chart() { # sync_chart <add-on file> <out> [helm template args...]: the chart as Argo CD renders it
-  local f=$1 out=$2 name repo version dir try from file values=()
+  local f=$1 out=$2 name version dir file values=()
   shift 2
   while IFS= read -r file; do values+=(-f "$file"); done < <(chart_values "$f")
-  name="$(yq '.chart.name' "$f")" repo="$(yq '.chart.repoURL' "$f")" version="$(yq '.chart.version' "$f")"
-  dir="$sync_charts/$name-$version"
-  from=("$name" --repo "$repo")
-  [[ $repo == https://* ]] || from=("oci://$repo/$name")
-  for try in 1 2 3; do
-    [ -d "$dir/$name" ] && break
-    rm -rf "$dir" && helm pull "${from[@]}" --version "$version" --untar -d "$dir" >"$out.err" 2>&1 && break
-    [ "$try" = 3 ] || sleep $((try * 5))
-  done
-  [ -d "$dir/$name" ] || return 1
-  helm template "$(yq '.addon' "$f")" "$dir/$name" --kube-version 1.37.0 -n "$(yq '.namespace' "$f")" --include-crds \
+  name="$(yq '.chart.name' "$f")" version="$(yq '.chart.version' "$f")"
+  dir="$(pull_chart "$name" "$(yq '.chart.repoURL' "$f")" "$version")" || { cp "$tmp/charts/$name-$version.log" "$out.err"; return 1; }
+  helm template "$(yq '.addon' "$f")" "$dir" --kube-version 1.37.0 -n "$(yq '.namespace' "$f")" --include-crds \
     "${values[@]}" "$@" >"$out" 2>"$out.err"
 }
 sync_list="$tmp/sync-projects.txt"
@@ -2033,6 +2017,14 @@ for env in "${environments[@]}"; do
 done >"$sync_list"
 echo "previews-base $preview_out" >>"$sync_list"
 for f in "$root"/deploy/argocd/apps/*.yaml; do echo "root $f"; done >>"$sync_list"
+# The copies that stand in for a repository that refuses (deploy/test/charts/README.md): each is the version an
+# add-on pins, and what its repository serves, compared in every run in which it answers.
+pinned_charts="$(for f in "$envs"/*/platform/*.yaml; do yq 'select(has("chart")) | .chart.name + "-" + .chart.version + ".tgz"' "$f"; done | sort -u)"
+for f in "$here"/charts/*.tgz; do
+  assert "deploy/test/charts/$(basename "$f"): a chart an add-on pins at that version (after an update, replace it: deploy/test/charts/README.md)" \
+    grep -qxF "$(basename "$f")" <<<"$pinned_charts"
+  assert_shown "deploy/test/charts/$(basename "$f"): the same as in its repository" copy_matches "$f"
+done
 # Traefik routes to ExternalName Services (a preview's route, ADR 0166), which name any host: only the preview base
 # renders one, into preview-routes, to its own game and web (checked above).
 external="$(while read -r project out; do
