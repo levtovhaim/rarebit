@@ -149,7 +149,7 @@ class RealData(unittest.TestCase):
         largest real group: the real lists pass, and one word more in that group fails."""
         stem, letter, n = largest_group()
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for part in ("data/tools/check_data.py", "data/tools/words.py", "data/categories"):
+        for part in ("data/tools/check_data.py", "data/tools/words.py", "data/categories", "data/voted-words-refused.json"):
             src, dst = ROOT / part, tmp / part
             dst.parent.mkdir(parents=True, exist_ok=True)
             (shutil.copytree if src.is_dir() else shutil.copy)(src, dst)
@@ -169,6 +169,14 @@ class RealData(unittest.TestCase):
         result = run()
         self.assertEqual(result.returncode, 0, result.stderr)
 
+        refused = tmp / "data/voted-words-refused.json"
+        kept = refused.read_bytes()
+        refused.write_text('{"nosuch": ["מילה"]}\n', encoding="utf-8")
+        result = run()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("data/voted-words-refused.json: 'nosuch' isn't a category", result.stderr)
+        refused.write_bytes(kept)
+
         path = tmp / f"data/categories/{stem}.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         taken = {w for lst in doc["lists"] for w in lst["words"]}
@@ -184,6 +192,44 @@ class RealData(unittest.TestCase):
         result = run()
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("can't find the default of VALIDATOR_FUZZY_CANDIDATES", result.stderr)
+
+
+class RefusedWords(unittest.TestCase):
+    """data/voted-words-refused.json (ADR 0195)."""
+
+    DOCS = {"test": category(["אריה", "כף יד"])}
+
+    def errors(self, content) -> list[str]:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "voted-words-refused.json"
+        path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+        return check_data.check_refused(self.DOCS, path)
+
+    def test_rule(self):
+        cases = [
+            # name, the file, what each error says
+            ("none", {}, []),
+            ("words", {"test": ["נמר", "צ'יטה"]}, []),
+            ("a category that isn't there", {"nosuch": ["נמר"]}, ["'nosuch' isn't a category"]),
+            ("a word that's listed", {"test": ["אריה"]}, ["'אריה' is refused, and"]),
+            ("a listed word, written another way", {"test": ["כפיד"]}, ["has 'כף יד'"]),
+            ("not sorted", {"test": ["נמר", "ברדלס"]}, ["isn't sorted"]),
+            ("twice", {"test": ["נמר", "נמר"]}, ["has a word twice"]),
+            ("not clean", {"test": ["tiger"]}, ["isn't clean"]),
+            ("no words", {"test": []}, ["must be a list of words"]),
+            ("not words", {"test": [1]}, ["must be a list of words"]),
+            ("a list", [], ["must be an object"]),
+            ("not JSON", "{", ["can't be read"]),
+        ]
+        for name, content, want in cases:
+            with self.subTest(name):
+                errors = self.errors(content)
+                self.assertEqual(len(errors), len(want), errors)
+                for error, text in zip(errors, want):
+                    self.assertIn(text, error)
+
+    def test_a_missing_file_fails(self):
+        """Losing it would bring every word a person turned down back."""
+        self.assertIn("can't be read", check_data.check_refused(self.DOCS, check_data.ROOT / "data" / "nosuch.json")[0])
 
 
 if __name__ == "__main__":

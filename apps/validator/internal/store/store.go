@@ -363,6 +363,30 @@ func (s *Store) AnswerCounts(ctx context.Context) (string, map[string]map[string
 	return database, months, nil
 }
 
+// VotedWords is the words players voted in and that aren't on their category's list, up to yesterday (UTC): category
+// → the word as typed → how many games accepted it, 2 or more. What may be in it is the rule of migration 0006's
+// view, all the reader role sees of what players typed (ADR 0195).
+func (s *Store) VotedWords(ctx context.Context) (map[string]map[string]int64, error) {
+	rows, err := s.pool.Query(ctx, "SELECT category, word, games FROM voted_words")
+	if err != nil {
+		return nil, err
+	}
+	words := map[string]map[string]int64{}
+	var category, word string
+	var games int64
+	_, err = pgx.ForEachRow(rows, []any{&category, &word, &games}, func() error {
+		if words[category] == nil {
+			words[category] = map[string]int64{}
+		}
+		words[category][word] = games
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return words, nil
+}
+
 func (s *Store) one(ctx context.Context, sql string, args ...any) (string, bool, error) {
 	var word string
 	err := s.pool.QueryRow(ctx, sql, args...).Scan(&word)

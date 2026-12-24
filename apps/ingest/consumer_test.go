@@ -125,6 +125,7 @@ type fakeSink struct {
 	mu         sync.Mutex
 	rows       map[string]row
 	insertErrs []error
+	readyErrs  []error
 	inserts    int
 }
 
@@ -150,7 +151,11 @@ func (f *fakeSink) insert(_ context.Context, rows []row) (int, int, error) {
 	return stored, 0, nil
 }
 
-func (f *fakeSink) ready(context.Context) error { return nil }
+func (f *fakeSink) ready(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return pop(&f.readyErrs)
+}
 
 func (f *fakeSink) count() int {
 	f.mu.Lock()
@@ -295,6 +300,24 @@ func TestRun(t *testing.T) {
 		}
 		if got := testutil.ToFloat64(m.redelivered); got < 2 {
 			t.Fatalf("redelivered = %v, want the failed batch read again", got)
+		}
+	})
+	t.Run("a table without this version's columns: nothing is read until migrate has run", func(t *testing.T) {
+		s, db := newFakeStream(msgs(t, 3)...), newFakeSink()
+		db.readyErrs = []error{errors.New("ingest.answers has no column typed")}
+		c, m := testConsumer(s, db)
+		if c.start() {
+			t.Fatal("start = true on a table that can't take the rows")
+		}
+		if s.next != 0 || len(s.pending) != 0 || c.ready(context.Background()) == nil {
+			t.Fatalf("read %d entries, %d pending: want none, and not ready", s.next, len(s.pending))
+		}
+		if got := testutil.ToFloat64(m.errors.WithLabelValues(opStore)); got != 1 {
+			t.Fatalf("store errors = %v, want 1", got)
+		}
+		runUntil(t, c, s, 3)
+		if db.count() != 3 || c.ready(context.Background()) != nil {
+			t.Fatalf("after migrate: %d rows, ready: %v; want 3 and ready", db.count(), c.ready(context.Background()))
 		}
 	})
 	t.Run("a stream or group that's gone is made again", func(t *testing.T) {

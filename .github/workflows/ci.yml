@@ -477,8 +477,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      # GitHub's merge commit and its base (HEAD^1), with deploy/ for the promotion check below.
-      - name: Check out ci/ and deploy/
+      # GitHub's merge commit and its base (HEAD^1), with deploy/ and data/ for the promotion check below.
+      - name: Check out ci/, deploy/ and data/
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -486,17 +486,21 @@ jobs:
           sparse-checkout: |
             ci
             deploy
+            data
       # A promotion (ADR 0084) merges by itself once ci-ok passes, with no approval: a pull request from a promote/
-      # branch, or any the promoter App opened, may change image tags only, each a main build by digest. The check
-      # is the base commit's copy, run from this file: the App can write any file but a workflow, so a branch that
-      # also rewrote ci/ (this guard, ci-ok.sh) still fails ci-ok here.
-      - name: Check a promotion changes image tags only (the base's own check)
+      # branch, or any the promoter App opened, may change image tags only, each a main build by digest. From the
+      # branch words/voted, and only from it, it adds words to the word lists instead (ADR 0195). The check is the
+      # base commit's copy, run from this file: the App can write any file but a workflow, so a branch that also
+      # rewrote ci/ (this guard, ci-ok.sh) still fails ci-ok here.
+      - name: Check a promotion changes image tags only, and the voted words' branch adds words only (the base's own check)
         if: >-
-          github.event_name == 'pull_request' && (startsWith(github.head_ref, 'promote/') ||
+          github.event_name == 'pull_request' && (startsWith(github.head_ref, 'promote/') || github.head_ref == 'words/voted' ||
           (github.event.pull_request.user.type == 'Bot' && startsWith(github.event.pull_request.user.login, 'rarebit-promoter')))
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           git show 'HEAD^1:ci/promotion-guard.sh' >"$RUNNER_TEMP/promotion-guard.sh"
-          bash "$RUNNER_TEMP/promotion-guard.sh" 'HEAD^1'
+          bash "$RUNNER_TEMP/promotion-guard.sh" 'HEAD^1' "$HEAD_REF"
       - name: Decide
         env:
           NEEDS: ${{ toJSON(needs) }}

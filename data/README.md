@@ -50,6 +50,7 @@ Different words can share a spelling key, e.g. שירה / שרה, תומר / ת�
 | Source | License | How it gets here |
 |---|---|---|
 | Rarebit contributors | MIT (this repository) | Written by hand: common everyday words and spellings |
+| Voted in by players | MIT (this repository) | Accepted by vote in two games or more, proposed by [`tools/voted_words.py`](tools/voted_words.py) and read by a person ([below](#words-from-played-games), [ADR 0195](../docs/adr/0195-words-players-voted-in-are-proposed-for-the-lists.md)) |
 | Wikidata | CC0-1.0 | [`tools/wikidata_seed.py`](tools/wikidata_seed.py), for country, city, animal, plant, given names (שם, boys' and girls' names), surnames, famous people (מפורסם, living) and historical figures (no longer living), from the Wikidata Query Service or [QLever](https://qlever.dev/wikidata) over the same data ([ADR 0137](../docs/adr/0137-open-data-words-come-from-a-script-and-a-reviewed-exclusion-list.md), [ADR 0142](../docs/adr/0142-open-data-words-grow-by-popularity-under-a-per-letter-cap.md)) |
 
 The Wikidata list is the last list in its file and holds only the words no other list has; the script never changes the hand-written lists. Labels that aren't answers (districts, neighborhoods, topics, long official names, scientific names in Hebrew letters, groups in the plural, words that mean something else, a surname in a names list or a given name in the surnames, people known mainly for a crime, a title before a name) go into [`tools/wikidata_exclude.json`](tools/wikidata_exclude.json), by reason, so a refresh drops them again. To refresh, or to add a category (its queries in the script, then read every new word before the PR):
@@ -76,4 +77,16 @@ The validator's `GET /v1/categories` leaves out a letter that has fewer than 3 w
 
 ### Words from played games
 
-Answers that a room accepted by vote are a good source of missing words, but a vote isn't a check: friends accept jokes and reject real answers. Judge each one on its own: is it really in that category, and is this how players write it? Then check that no entry matches it already (`rarebit-cli check <category> <letter> <answer>` exits 1 for an unknown answer, 0 if a list word already matches it, exactly or as a spelling variant or typo). Historical figures are people who have died; living ones go under מפורסם.
+Answers that a room accepted by vote are a good source of missing words, but a vote isn't a check: friends accept jokes and reject real answers, and one person can decide a vote alone.
+
+**A scheduled job brings them** ([`voted-words.yml`](../.github/workflows/voted-words.yml), [ADR 0195](../docs/adr/0195-words-players-voted-in-are-proposed-for-the-lists.md)): a word accepted in two separate games goes into one pull request, "data: add words the players voted in", on a list of its own in the category's file, "Voted in by players". Words that are listed already, that were turned down, that the category refuses, or that the game's filter blocks are left out. It's merged by hand only. Judge each word on its own: is it really in that category, and is this how players write it?
+
+**To turn a word down,** take it off that list and add it to `voted-words-refused.json`, category by category:
+
+```json
+{ "city": ["עיר הקסמים"] }
+```
+
+`check_data.py` fails when a word there is also on its category's lists, by the validator's key. No word comes this way for מפורסם and the historical figures: those answers are people's names, so they aren't kept as typed.
+
+**To add such a word by hand,** first check that no entry matches it already (`rarebit-cli check <category> <letter> <answer>` exits 1 for an unknown answer, 0 if a list word already matches it, exactly or as a spelling variant or typo). Historical figures are people who have died; living ones go under מפורסם.

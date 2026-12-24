@@ -78,13 +78,21 @@ Fewer when the letter has fewer entries, and `{"words": []}` when it has none. O
 
 The game caches it; it changes only with a content load. A 503 means Postgres failed or didn't answer within 3 s.
 
-`GET /answer-counts.json` says how often each word was answered, per month (UTC) and category, in the last three months up to yesterday (ADR 0192). It's the one path the internet reaches, where an environment's Ingress names it (the server, kind); a scheduled job saves it in the repository.
+`GET /answer-counts.json` says how often each word was answered, per month (UTC) and category, in the last three months up to yesterday (ADR 0192). With `/voted-words.json` below, it's all the internet reaches, where an environment's Ingress names them (the server, kind); a scheduled job saves it in the repository.
 
 ```json
 {"database": "0f0e0d0c-0b0a-4908-8706-050403020100", "months": {"2026-12": {"country": {"ישראל": 12, "צרפת": 3}}}}
 ```
 
 It counts valid answers, and only keys an entry of that category has: nothing a player made up shows, a voted answer included. `database` is this database's own name, made once: a new database counts from zero under another name. Each pod asks Postgres at most once every 10 minutes and serves that answer meanwhile (`Cache-Control: public, max-age=600`). A 503 comes with `Retry-After: 30`: `unavailable` when Postgres failed or didn't answer within 3 s, which is served for 30 seconds, and `busy` past 16 requests for this path at once. Those slots are its own, not `VALIDATOR_MAX_IN_FLIGHT`'s, so nobody on the internet can hold the game's.
+
+`GET /voted-words.json` lists the words that players accepted by vote and no list has yet, per category, with the number of games each was accepted in (ADR 0195). A scheduled job proposes them for the lists.
+
+```json
+{"words": {"city": {"כפר הנוער": 3}, "food": {"עוגת גזר": 2}}}
+```
+
+These are words as players typed them. The view `voted_words` (migration 0006) says which: accepted in two games or more, up to yesterday, in the spelling typed most; never in `famous` or `historical-figure`; in `character`, never an answer of several words with a listed first name or surname in it; at most the 500 accepted last. It's cached, limited and refused exactly as the counts are, with 16 slots of its own.
 
 ## Runtime endpoints
 

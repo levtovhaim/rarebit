@@ -14,10 +14,16 @@ NIQQUD = re.compile("[\u0591-\u05bd\u05bf-\u05c7]")  # points and cantillation; 
 QUALIFIER = re.compile(r"\s*[(\[].*?[)\]]\s*")
 ALLOWED = re.compile("^[\u05d0-\u05ea][\u05d0-\u05ea \\-'\"\u05f3\u05f4]*$")
 MAX_LETTERS = 30
+FINALS = str.maketrans("ךםןףץ", "כמנפצ")
 
 
 def letters_in(word: str) -> int:
     return sum(1 for c in word if "\u05d0" <= c <= "\u05ea")
+
+
+def key(word: str) -> str:
+    """What the validator compares a clean word by: its letters alone, finals as regular ones."""
+    return "".join(c for c in word.translate(FINALS) if "\u05d0" <= c <= "\u05ea")
 
 
 def clean(label: str) -> str | None:

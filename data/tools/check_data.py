@@ -13,6 +13,9 @@ when --fix drops duplicates, so put the authoritative source first.
 No starting letter of a category may hold more words than the validator's typo search reads
 (VALIDATOR_FUZZY_CANDIDATES, its default read from the validator's config): past that, a typo of
 a word late in the alphabet would be reported unknown.
+
+data/voted-words-refused.json holds the words players voted in that a person turned down (ADR 0195):
+clean, sorted, and never on the category's list too.
 """
 
 from __future__ import annotations
@@ -23,10 +26,12 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from words import LETTERS, LICENSES, clean
+from words import LETTERS, LICENSES, clean, key
 
 ROOT = Path(__file__).resolve().parents[2]
 CATEGORIES = ROOT / "data" / "categories"
+# Words players voted in and a person turned down, per category: never proposed again (ADR 0195)
+REFUSED = ROOT / "data" / "voted-words-refused.json"
 KINDS = {"regular", "creative"}
 TOP_KEYS = {"id", "name", "kind", "lists"}
 LIST_KEYS = {"source", "license", "words"}
@@ -142,6 +147,36 @@ def check_letter_groups(path: Path, doc: dict, limit: int) -> list[str]:
     ]
 
 
+def check_refused(docs: dict[str, dict], path: Path = REFUSED) -> list[str]:
+    """The refused words: {category: [words]}, clean, sorted, each once, and none of them on the category's list."""
+    where = f"data/{path.name}"
+    try:
+        refused = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [f"{where}: can't be read ({error}): with no refused word it holds {{}}"]
+    if not isinstance(refused, dict):
+        return [f"{where}: must be an object, category id to words"]
+    errors = []
+    for category, words in refused.items():
+        if category not in docs:
+            errors.append(f"{where}: {category!r} isn't a category")
+            continue
+        if not isinstance(words, list) or not words or not all(isinstance(w, str) for w in words):
+            errors.append(f"{where}: {category} must be a list of words, one at least")
+            continue
+        if words != sorted(set(words)):
+            errors.append(f"{where}: {category} isn't sorted, or has a word twice")
+        errors += [f"{where}: {word!r} isn't clean (see words.py)" for word in words if clean(word) != word]
+        lists = [lst for lst in docs[category].get("lists", []) if isinstance(lst, dict)]  # check() reports the rest
+        listed = {key(w): w for lst in lists for w in lst.get("words", []) if isinstance(w, str)}
+        errors += [
+            f"{where}: {word!r} is refused, and data/categories/{category}.json has {listed[key(word)]!r}: take it out of one"
+            for word in words
+            if key(word) in listed
+        ]
+    return errors
+
+
 def coverage(docs: dict[str, dict]) -> None:
     print("words per starting letter (" + f"< {THIN}: the game skips the letter)")
     print("category    total  " + " ".join(LETTERS))
@@ -179,6 +214,7 @@ def main(argv: list[str]) -> int:
         errors += check(path, doc)
         errors += check_letter_groups(path, doc, limit)
         docs[path.stem] = doc
+    errors += check_refused(docs)
     for error in errors:
         print(error, file=sys.stderr)
     if "--coverage" in argv:

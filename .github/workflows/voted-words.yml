@@ -1,0 +1,120 @@
+name: voted words
+
+# Proposes the words players voted in for the word lists (ADR 0195): it reads the words the server publishes
+# (https://tiktakot.app/voted-words.json: accepted by vote in two separate games or more, up to yesterday), and keeps
+# one pull request with the ones the lists don't have, on the branch words/voted (ci/propose-voted-words.sh). A person
+# reads and merges it, or turns a word down in data/voted-words-refused.json. Nothing here merges.
+#
+# Two jobs: the first runs the game's word filter, so code from npm, and holds no credential; the second has the
+# promoter App's token (a pull request opened with a job's own token starts no CI) and runs this repository's scripts
+# alone. The branch may change word lists only: ci-ok checks it (ci/promotion-guard.sh).
+#
+# A run reads every word there is, so one that GitHub starts late or drops loses nothing. A day with no new word is
+# normal, and opens nothing. A run that fails turns red here.
+
+on:
+  schedule:
+    # The words change once a day, at midnight UTC. A few times a day, off the top of the hour, since GitHub drops many
+    # of a schedule's runs (ADR 0118): one a day is enough.
+    - cron: "43 4/6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# One at a time; a run that's waiting is replaced by the next one.
+concurrency:
+  group: voted-words
+  cancel-in-progress: false
+
+jobs:
+  runners:
+    # zizmor suggests the self-repository form ($/...), but actionlint 1.7.12 rejects it (#68).
+    uses: ./.github/workflows/_runners.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
+  collect:
+    name: collect the words
+    needs: runners
+    # Main's code and lists only
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.collect.outputs.changed }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+      - name: Install the tools
+        uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository]
+        with:
+          tools: node python jq
+          github-token: ${{ github.token }}
+      # The lock file's packages, with no install scripts (apps/game/.npmrc), as make game installs them
+      - name: Build the game's word filter
+        working-directory: apps/game
+        run: npm ci --no-fund && npm run build
+      - name: Collect the words
+        id: collect
+        env:
+          VOTED_URL: https://tiktakot.app/voted-words.json
+        run: bash ci/propose-voted-words.sh collect "$RUNNER_TEMP/voted-words"
+      - name: Keep the changed files
+        if: steps.collect.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voted-words
+          path: ${{ runner.temp }}/voted-words
+          if-no-files-found: error
+          retention-days: 3
+
+  propose:
+    name: propose them
+    needs: [runners, collect]
+    if: github.ref == 'refs/heads/main' && needs.collect.outputs.changed == 'true'
+    # gate: a job with a write token never leaves GitHub-hosted runners (ci/runner-policy.yaml).
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    # Main only, a repository setting: it holds the promoter App's key (ADR 0084)
+    environment: promotion
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out ci/ and the word lists
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          sparse-checkout: |
+            .github/actions
+            apps/validator/internal/config
+            ci
+            data
+      - name: Install the tools
+        uses: ./.github/actions/mise-tools # zizmor: ignore[self-repository]
+        with:
+          tools: python jq
+          github-token: ${{ github.token }}
+      - name: Get the changed files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: voted-words
+          path: ${{ runner.temp }}/voted-words
+      - name: Take the promoter's token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PROMOTER_CLIENT_ID }}
+          private-key: ${{ secrets.PROMOTER_PRIVATE_KEY }}
+          # What a proposal needs, whatever the App may do: its branch, its files, its pull request.
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open the pull request, or update it
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: bash ci/propose-voted-words.sh propose "$RUNNER_TEMP/voted-words"

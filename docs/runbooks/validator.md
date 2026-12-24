@@ -82,7 +82,7 @@ Nobody got a 200 from `/answer-counts.json` in 3 days, on an environment that pu
 1. What the workflow did last: `gh run list --workflow answer-counts.yml --limit 5`.
    - **No run in days:** GitHub isn't starting it. It turns a schedule off after 60 days without a commit in the repository (Actions → answer counts → **Enable workflow**), and drops some runs when it's busy. Start one by hand: `gh workflow run answer-counts.yml --ref main`.
    - **Red runs:** the last line of the log says why. `couldn't read https://…`: the next step. `isn't the counts`: the path serves something else, or a word list has a key with a character the script doesn't know (`ci/save-answer-counts.sh`). `couldn't write`: GitHub refused; run it again. `the branch answer-counts isn't there`: **don't start it by hand yet,** that makes an empty branch. Put the deleted one back first, below.
-2. What the server answers: `curl -si https://tiktakot.app/answer-counts.json | head -c 600`. 200 with `"database"` is right. The web UI's 404 means the validator's Ingress is gone (`deploy/envs/ovh/validator/values.yaml`). A 502, a 504, or a 503 without JSON is Traefik's: no validator pod is ready, or the NetworkPolicy doesn't admit Traefik ([network-policies.md](network-policies.md)). A 503 `unavailable` is Postgres: the validator's log has `counting the answers failed` and the error.
+2. What the server answers: `curl -si https://tiktakot.app/answer-counts.json | head -c 600`. 200 with `"database"` is right. The web UI's 404 means the validator's Ingress is gone (`deploy/envs/ovh/validator/values.yaml`). A 502, a 504, or a 503 without JSON is Traefik's: no validator pod is ready, or the NetworkPolicy doesn't admit Traefik ([network-policies.md](network-policies.md)). A 503 `unavailable` is Postgres: the validator's log has `reading the counts failed` and the error.
 
 That request resolves the alert by itself, for 3 days. It's fixed only when a run of the workflow is green.
 
@@ -91,6 +91,33 @@ That request resolves the alert by itself, for 3 days. It's fixed only when a ru
 **The branch was deleted, or its history rewritten:** GitHub still has its last commit for a while. `gh api "repos/levtovhaim/rarebit/activity?ref=refs/heads/answer-counts"` names it, in the newest entry's `before`. Put the branch back there: `git fetch origin <that commit> && git push origin <that commit>:refs/heads/answer-counts`.
 
 **A count that can't be true** (someone was on the server): counts never go down by themselves, so revert the commit that brought it, on the branch: `git switch answer-counts && git revert <commit> && git push`. Stop whoever serves it first, or the next run saves it again.
+
+### Words players voted in
+
+No alert: a day with no new word is normal. The scheduled workflow [`voted-words.yml`](../../.github/workflows/voted-words.yml) reads `https://tiktakot.app/voted-words.json`, the words accepted by vote in two games or more, and keeps one pull request with the new ones, "data: add words the players voted in", from the branch `words/voted` (ADR 0195).
+
+**Review it by hand; it never merges itself.** For each word: is it really in that category, is it how players write it, and is it nobody's private name? Then:
+
+- **Turn a word down:** on the same branch, take it off the list "Voted in by players" and add it under its category in `data/voted-words-refused.json`. Closing the pull request turns nothing down: the next run opens it again.
+- **Correct a word:** change it on that list. If the game takes the two for different words, turn the wrong one down too.
+- A word of a category that's within another (a dessert is a food) is on both lists: change it on both.
+
+What's on that list and in the refused file stays as you leave it. Any other edit on the branch is undone by the next run, and `ci-ok` refuses it anyway.
+
+**A word that must not stay public** (somebody's private name): turning it down keeps it off the lists, but it stays at `/voted-words.json` until its rows go, 13 months at most, and in the branch's history. Removing the rows earlier is a write to the database, a human's step; for the history, ask GitHub's support.
+
+A red run changes nothing it didn't finish, and the next one catches up. Its last lines say why:
+
+| The line | What to do |
+|---|---|
+| `couldn't read https://…` | The same path to the server as the counts': [step 2 above](#answercountsnotsaved), with `/voted-words.json` |
+| `nothing proposed`, after a line that names a word or a category | The server's answer isn't of the form the job takes. A new category the repository doesn't have yet passes with the next promotion; anything else, treat as a server that says what it shouldn't |
+| `the lists with the new words don't pass the check` | The lines above it, from `check_data.py`, name the file and the word. Mostly a letter that's full (500 words): split the category or raise the limit ([data/README.md](../../data/README.md#layout)) |
+| `the change is more than added words` | Main moved while the job ran: the next run starts from there. Twice in a row is a fault in the script |
+| `couldn't …` about the branch or the pull request | GitHub refused; run it again. "Not found" from the token step: the promoter App's key or its installation ([previews.md](previews.md#diagnose-first-5-minutes)) |
+| No run in days | As for the counts: Actions → voted words → **Enable workflow**, or `gh workflow run voted-words.yml --ref main` |
+
+A word that was merged by mistake: remove it from the list and add it to `data/voted-words-refused.json` in one pull request, or the job proposes it again.
 
 ## Fix
 
@@ -139,7 +166,7 @@ In a shared environment a human runs them or approves the exact command (CLAUDE.
 - `curl -s <pod or service>/readyz` → `{"status":"ready"}`;
 - a sample answer: `curl -s -X POST <service>/v1/validate -d '{"category":"country","letter":"י","answer":"ישראל"}'` → `"result":"valid"`;
 - the playable categories: `curl -s <service>/v1/categories` → a non-empty `categories` list;
-- the public counts: `curl -s https://tiktakot.app/answer-counts.json` → `"database"` and `"months"`; while `/v1/categories` and `/metrics` there get the web UI's own answer (a redirect, a 404), never the validator's;
+- the public counts: `curl -s https://tiktakot.app/answer-counts.json` → `"database"` and `"months"`, and `/voted-words.json` there → `"words"`; while `/v1/categories` and `/metrics` there get the web UI's own answer (a redirect, a 404), never the validator's;
 - the bots' words: `curl -s -X POST <service>/v1/words -d '{"category":"country","letter":"י","count":3}'` → up to 3 words in `words`;
 - the migrate Job log ends with `"msg":"migrate done"` with `"reader_role":"validator"` and `"ingest_role":"ingest"`, and a rerun shows `"migrations_applied":0,"content_changed":false`;
 - each validator pod logs `"msg":"database pool"` with `"db_user":"validator"`: it reads as the read-only role (ADR 0155);

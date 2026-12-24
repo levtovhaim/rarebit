@@ -266,9 +266,9 @@ want "on GitHub's own runners" '.jobs.save["runs-on"]' "\${{ fromJSON(needs.runn
 want "one writer at a time" '.concurrency | [.group, .["cancel-in-progress"]] | join(",")' answer-counts,false
 want "only a run a person started makes the branch" '.jobs.save.steps[] | select(.env.COUNTS_URL) | .env.MAKE_BRANCH' "\${{ github.event_name == 'workflow_dispatch' }}"
 want "the checkout keeps no credential" '[.jobs.save.steps[] | select(.uses // "" | test("^actions/checkout@")) | .with["persist-credentials"]] | join(",")' false
-# The address is the server's domain and the one path its Ingress publishes
+# The address is the server's domain and a path its Ingress publishes
 domain="$(yq '.ports.websecure.http.tls.domains[0].main' "$root/deploy/platform/traefik/values-ovh.yaml")"
-path="$(yq '.ingress.paths | map(.path) | join(",")' "$root/deploy/envs/ovh/validator/values.yaml")"
+path="$(yq '.ingress.paths[] | select(.path == "/answer-counts.json" and .pathType == "Exact") | .path' "$root/deploy/envs/ovh/validator/values.yaml")"
 want "it reads what the server publishes" '.jobs.save.steps[] | select(.env.COUNTS_URL) | .env.COUNTS_URL' "https://$domain$path"
 
 echo "save-answer-counts tests: $pass passed, $fail failed"

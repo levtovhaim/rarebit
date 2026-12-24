@@ -94,8 +94,8 @@ func (s *pgSink) maintain(ctx context.Context) (window, error) {
 
 // insertSQL stores rows given as one array per column; ON CONFLICT DO NOTHING skips a row whose answer is
 // already there (the primary key), so an entry read twice is stored once. It needs no privilege but INSERT.
-const insertSQL = `INSERT INTO ingest.answers (answered_at, answer_hash, category, letter, answer_key, verdict)
-SELECT * FROM unnest($1::timestamptz[], $2::bytea[], $3::text[], $4::text[], $5::text[], $6::text[])
+const insertSQL = `INSERT INTO ingest.answers (answered_at, answer_hash, category, letter, answer_key, verdict, typed)
+SELECT * FROM unnest($1::timestamptz[], $2::bytea[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
 ON CONFLICT DO NOTHING`
 
 func (s *pgSink) insert(ctx context.Context, rows []row) (stored, rejected int, err error) {
@@ -126,10 +126,14 @@ func (s *pgSink) insertRows(ctx context.Context, rows []row) (int, error) {
 	letter := make([]string, len(rows))
 	key := make([]string, len(rows))
 	verdict := make([]string, len(rows))
+	typed := make([]*string, len(rows)) // nil is NULL: no word kept
 	for i, r := range rows {
 		at[i], hash[i], category[i], letter[i], key[i], verdict[i] = r.At, r.Hash, r.Category, r.Letter, r.Key, r.Verdict
+		if r.Typed != "" {
+			typed[i] = &r.Typed
+		}
 	}
-	tag, err := s.pool.Exec(ctx, insertSQL, at, hash, category, letter, key, verdict)
+	tag, err := s.pool.Exec(ctx, insertSQL, at, hash, category, letter, key, verdict, typed)
 	if err != nil {
 		return 0, err
 	}
@@ -152,12 +156,17 @@ func (s *pgSink) logRefused(err error) {
 
 func (s *pgSink) ready(ctx context.Context) error {
 	var ok bool
-	if err := s.probe.QueryRow(ctx, "SELECT has_table_privilege('ingest.answers', 'INSERT')").Scan(&ok); err != nil {
+	// The column typed is the last one insertSQL names (migration 0006): a database without it can't take a row.
+	err := s.probe.QueryRow(ctx,
+		"SELECT has_table_privilege('ingest.answers', 'INSERT') AND has_column_privilege('ingest.answers', 'typed', 'INSERT')").Scan(&ok)
+	if err != nil {
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) {
 			switch pg.Code {
 			case "3F000", "42P01": // no schema ingest, no table
 				return errors.New("ingest.answers doesn't exist: has migrate run?")
+			case "42703": // the table is from before this image
+				return errors.New("ingest.answers has no column typed: has this version's migrate run?")
 			case "42501": // no USAGE on the schema: no grant at all
 				return errors.New("this role can't use the schema ingest: has migrate granted it?")
 			}

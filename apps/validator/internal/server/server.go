@@ -1,5 +1,6 @@
-// Package server is the validator's HTTP API, the public counts of the answers (/answer-counts.json) and
-// the runtime endpoints (/healthz, /readyz, /metrics, /version), and runs them with a graceful drain.
+// Package server is the validator's HTTP API, its two public paths (the counts of the answers, /answer-counts.json,
+// and the words players voted in, /voted-words.json) and the runtime endpoints (/healthz, /readyz, /metrics,
+// /version), and runs them with a graceful drain.
 package server
 
 import (
@@ -60,6 +61,7 @@ type Options struct {
 	Validator         Validator
 	Catalog           Catalog
 	Counts            AnswerCounter
+	VotedWords        VotedWordLister
 	Ready             ReadyChecker
 	Log               *slog.Logger
 	Version           Version
@@ -106,8 +108,8 @@ type Server struct {
 	suggestSlots chan struct{}
 	slots        chan struct{} // one per API request being served (MaxInFlight)
 	shed         *prometheus.CounterVec
-	counts       countsCache
-	countsSlots  chan struct{}    // one per request for the counts (countsAtOnce)
+	counts       *published
+	votedWords   *published
 	now          func() time.Time // time.Now but in tests
 	handler      http.Handler
 }
@@ -121,9 +123,10 @@ func New(opts Options) *Server {
 		opts:         opts,
 		suggestSlots: make(chan struct{}, maxConcurrentSuggestions),
 		slots:        make(chan struct{}, opts.MaxInFlight),
-		countsSlots:  make(chan struct{}, countsAtOnce),
 		now:          time.Now,
 	}
+	s.counts = newPublished("the counts", s.readCounts)
+	s.votedWords = newPublished("the voted words", s.readVotedWords)
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
@@ -185,10 +188,11 @@ func New(opts Options) *Server {
 	api("POST /v1/suggest", "/v1/suggest", s.suggest)
 	api("POST /v1/words", "/v1/words", s.words)
 	api("GET /v1/categories", "/v1/categories", s.categories)
-	// Public where an Ingress says so, so it's outside the API's limit (counts.go). The series the alert on a
-	// job that stopped saving reads is there from the start.
+	// Public where an Ingress says so, so they're outside the API's limit (published.go). The series the alert on a
+	// job that stopped saving the counts reads is there from the start.
 	requests.WithLabelValues(answerCountsPath, "get", "200")
-	route("GET "+answerCountsPath, answerCountsPath, s.answerCounts)
+	route("GET "+answerCountsPath, answerCountsPath, s.publish(s.counts))
+	route("GET "+votedWordsPath, votedWordsPath, s.publish(s.votedWords))
 	route("GET /healthz", "/healthz", s.healthz)
 	route("GET /readyz", "/readyz", s.readyz)
 	route("GET /version", "/version", s.version)
