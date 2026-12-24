@@ -41,6 +41,8 @@ export interface Evaluated {
   key: string;
   /** For "unknown" answers, the room vote's outcome. */
   accepted?: boolean;
+  /** And its count, when the room had a vote on it. */
+  votes?: VoteCount;
   /**
    * Scores nothing but costs no strike: an answer nobody could judge (ADR 0127). That's a bot left
    * without a word (the lookup failed or the list ran short), or, in a game with bots and no one to
@@ -137,10 +139,40 @@ export function standings(players: Player[]): Player[] {
   );
 }
 
+/** A round's votes: answer owner -> voter -> accept. */
+export type Votes = ReadonlyMap<string, ReadonlyMap<string, boolean>>;
+
+/** How the votes on one answer went: shown with the round's results (ADR 0193). */
+export interface VoteCount {
+  yes: number;
+  no: number;
+}
+
+export function countVotes(cast: Iterable<boolean>): VoteCount {
+  const count = { yes: 0, no: 0 };
+  for (const accept of cast) count[accept ? "yes" : "no"]++;
+  return count;
+}
+
 /** A majority of the votes cast accepts; no votes, or a tie, rejects. */
-export function voteAccepted(votes: boolean[]): boolean {
-  const yes = votes.filter(Boolean).length;
-  return yes > votes.length - yes;
+export function voteAccepted({ yes, no }: VoteCount): boolean {
+  return yes > no;
+}
+
+/**
+ * Whether the vote on the `open` answers (their owners' ids) can end before its time (ADR 0193): every person who
+ * is connected and still in the room, eliminated or not, has voted on each one that isn't their own, and no answer
+ * that someone in the room could vote on is still without a vote. So a player whose connection dropped doesn't hold
+ * the others up, but an answer only they could vote on waits for them until the vote's time is up.
+ */
+export function everyoneVoted(players: Player[], open: string[], votes: Votes): boolean {
+  const people = players.filter((p) => p.bot !== true && !p.left);
+  return open.every((owner) => {
+    const voters = people.filter((p) => p.id !== owner);
+    if (voters.length === 0) return true;
+    const cast = votes.get(owner);
+    return cast !== undefined && cast.size > 0 && voters.every((p) => !p.connected || cast.has(p.id));
+  });
 }
 
 /**

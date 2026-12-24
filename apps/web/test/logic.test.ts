@@ -114,6 +114,18 @@ describe("the state reducer", () => {
     expect(s.phase).toEqual({ deadline: 160_000, ms: 60_000 });
   });
 
+  it("keeps the vote's length when it ends early: its timer runs out, and doesn't start over (ADR 0193)", () => {
+    const voting = room({ phase: "voting", deadline: 135_000, serverNow: 120_000 });
+    let s = reducer(initialState, { type: "seated", seat, room: voting, receivedAt: 120_000 });
+    expect(s.phase).toEqual({ deadline: 135_000, ms: 15_000 });
+    s = reducer(s, { type: "state", room: { ...voting, deadline: 124_000, serverNow: 124_000 }, receivedAt: 124_000 });
+    expect(s.phase).toEqual({ deadline: 124_000, ms: 15_000 });
+    expect(squares(s.phase!.ms, 0)).toMatchObject({ total: 15, crossed: 15, seconds: 0 });
+    // the next round's vote is measured anew
+    s = reducer(s, { type: "state", room: { ...voting, round: 2, deadline: 170_000, serverNow: 160_000 }, receivedAt: 160_000 });
+    expect(s.phase).toEqual({ deadline: 170_000, ms: 10_000 });
+  });
+
   it("keeps a 'did you mean' offer for the answer it was made for, and drops it after", () => {
     let s = reducer(initialState, { type: "seated", seat, room: room(), receivedAt: 0 });
     s = reducer(s, { type: "answered", round: 1, text: "נורבגיה" });

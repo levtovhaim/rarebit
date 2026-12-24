@@ -154,16 +154,52 @@ test("the vote: unknown answers, votes, a majority accepts, a tie rejects", () =
   engine.vote(code, b, 1, a, true);
   engine.vote(code, c, 1, a, true);
   engine.vote(code, a, 1, b, true);
+  assert.equal(engine.sync(code).deadline, vote.deadline); // c hasn't voted on b's yet
   engine.vote(code, c, 1, b, false);
-  clock.advance(5_001);
-  expectError(() => engine.vote(code, c, 1, a, false), "too_late");
-  clock.advance(GRACE_MS - 1);
+  assert.equal(engine.sync(code).deadline, clock.now()); // everyone has voted: it ends now (ADR 0193)
+  clock.advance(GRACE_MS);
   const [r] = rec.of("round:results");
-  assert.deepEqual(r.answers.map((x) => [x.verdict, x.final, x.points]), [
-    ["unknown", "valid", 10],
-    ["unknown", "invalid", 0],
-    ["valid", "valid", 10],
+  assert.deepEqual(r.answers.map((x) => [x.verdict, x.final, x.points, x.votes]), [
+    ["unknown", "valid", 10, { yes: 2, no: 0 }],
+    ["unknown", "invalid", 0, { yes: 1, no: 1 }],
+    ["valid", "valid", 10, undefined],
   ]);
+  assert.equal(r.answers.filter((x) => "votes" in x).length, 2);
+});
+
+test("the vote's time: it lasts while someone connected hasn't voted, a changed vote counts once, and it's refused after", () => {
+  const { engine, rec, clock, code, players } = started(3);
+  const [a, b] = players;
+  engine.answer(code, a, 1, "אפרוחון");
+  clock.advance(20_000 + GRACE_MS);
+  engine.vote(code, b, 1, a, false);
+  engine.vote(code, b, 1, a, true); // changed: the last one counts, once
+  clock.advance(5_001);
+  expectError(() => engine.vote(code, b, 1, a, false), "too_late");
+  assert.equal(rec.of("round:results").length, 0);
+  clock.advance(GRACE_MS - 1);
+  assert.deepEqual(rec.of("round:results")[0].answers[0].votes, { yes: 1, no: 0 });
+});
+
+test("the vote doesn't wait for a player who dropped or left, but keeps its time for one who alone could vote", () => {
+  for (const gone of ["disconnected", "leave"]) {
+    const t = started(4);
+    const [a, b, c, d] = t.players;
+    t.engine.answer(t.code, a, 1, "אפרוחון");
+    t.clock.advance(20_000 + GRACE_MS);
+    const { deadline } = t.engine.sync(t.code);
+    t.engine[gone](t.code, d, "c3"); // before the others voted
+    t.engine.vote(t.code, b, 1, a, true);
+    assert.equal(t.engine.sync(t.code).deadline, deadline, gone);
+    t.engine[gone](t.code, c, "c2"); // the last one it waited for
+    assert.equal(t.engine.sync(t.code).deadline, t.clock.now(), gone);
+  }
+  const t = started(2);
+  t.engine.answer(t.code, t.players[0], 1, "אפרוחון");
+  t.clock.advance(20_000 + GRACE_MS);
+  const { deadline } = t.engine.sync(t.code);
+  t.engine.disconnected(t.code, t.players[1], "c1");
+  assert.equal(t.engine.sync(t.code).deadline, deadline);
 });
 
 test("strikes eliminate, and the game ends when one player is left", () => {

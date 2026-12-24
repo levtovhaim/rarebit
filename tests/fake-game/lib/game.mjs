@@ -8,6 +8,8 @@ import {
   applyScores,
   cleanAnswer,
   cleanNickname,
+  countVotes,
+  everyoneVoted,
   isActive,
   isGameOver,
   pickRound,
@@ -275,10 +277,20 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
   function finishVote(room) {
     // An answer whose author left is out of the round, even if the leave and the vote's end crossed (ADR 0131).
     const gone = new Set(room.players.filter((p) => p.left).map((p) => p.id));
-    const evaluated = (room.pending ?? []).filter((p) => !gone.has(p.playerId)).map((p) =>
-      p.verdict === "unknown" && !p.unvoted ? { ...p, accepted: voteAccepted([...(room.votes.get(p.playerId)?.values() ?? [])]) } : p,
-    );
+    const evaluated = (room.pending ?? []).filter((p) => !gone.has(p.playerId)).map((p) => {
+      if (p.verdict !== "unknown" || p.unvoted) return p;
+      const count = countVotes(room.votes.get(p.playerId)?.values() ?? []);
+      return { ...p, accepted: voteAccepted(count), votes: count };
+    });
     finish(room, evaluated);
+  }
+
+  /** Ends the vote now once nobody is left to wait for (ADR 0193): after every vote, and when a voter drops or leaves. */
+  function endVoteIfDone(room) {
+    if (room.phase !== "voting" || room.deadline === null || room.deadline <= now()) return;
+    if (!everyoneVoted(room.players, toVote(room.pending ?? []).map((e) => e.playerId), room.votes)) return;
+    room.deadline = now();
+    changed(room);
   }
 
   function finish(room, evaluated) {
@@ -296,6 +308,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
         final: s.final,
         points: s.points,
         strike: s.strike,
+        ...(s.votes ? { votes: s.votes } : {}),
       })),
     };
     room.players = applyScores(room.players, scored, config.maxStrikes);
@@ -471,6 +484,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
       player.conn = null;
       quickplayPhase(room);
       changed(room);
+      endVoteIfDone(room);
     },
 
     start(code, playerId) {
@@ -524,6 +538,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
       if (!room.pending?.some((a) => a.playerId === ownerId && a.verdict === "unknown")) throw new GameError("not_found");
       if (!room.votes.has(ownerId)) room.votes.set(ownerId, new Map());
       room.votes.get(ownerId).set(voterId, accept);
+      endVoteIfDone(room);
     },
 
     /**
@@ -580,6 +595,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
       // A seat came free in quick play: send players here again, unless another room is open (or bots are in).
       if (room.type === "public" && room.round === 0 && openQuickplay === null && !withBots(room)) openQuickplay = code;
       changed(room);
+      endVoteIfDone(room);
     },
 
     sync(code) {

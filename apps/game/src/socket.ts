@@ -237,7 +237,7 @@ export function attachSockets(
     on("quickplay:join", async ({ nickname: nick }) => {
       // The canary plays private rooms only: in quick play it would sit in the players' games (ADR 0140).
       if (data.synthetic) throw new GameError("not_allowed");
-      return seat(await engine.joinQuickplay(nick, socket.id, data.address));
+      return seat(await engine.joinQuickplay(nick, socket.id));
     });
 
     // Quick play against bots (ADR 0127): bots fill the waiting room's empty seats and the game starts now.
@@ -247,7 +247,7 @@ export function attachSockets(
     });
 
     on("room:resume", async ({ roomCode: code, playerId, token }) => {
-      const resumed = await guarded(() => engine.resume(code, playerId, token, socket.id, data.address));
+      const resumed = await guarded(() => engine.resume(code, playerId, token, socket.id));
       await bind(code, playerId);
       // The seat's older connection (another tab, or a socket the pod hasn't noticed is dead) is
       // closed, on whichever pod holds it.

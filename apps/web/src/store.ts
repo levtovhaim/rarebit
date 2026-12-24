@@ -74,13 +74,16 @@ export const initialState: State = {
 
 function withRoom(state: State, room: RoomSnapshot, receivedAt: number): State {
   const offset = clockOffset(room.serverNow, receivedAt);
-  // A new deadline is a new phase: its length is measured once, when it first arrives.
+  // A new deadline is a new phase: its length is measured once, when it first arrives. A vote that ends early
+  // (ADR 0193) moves its own deadline to now: it's still the same phase, so the timer keeps its squares.
+  const endedEarly =
+    room.phase === "voting" && state.room?.phase === "voting" && state.room.code === room.code && state.room.round === room.round;
   const phase =
     room.deadline === null
       ? null
       : state.phase?.deadline === room.deadline
         ? state.phase
-        : { deadline: room.deadline, ms: Math.max(0, room.deadline - room.serverNow) };
+        : { deadline: room.deadline, ms: endedEarly && state.phase ? state.phase.ms : Math.max(0, room.deadline - room.serverNow) };
   const newRound = state.room?.round !== room.round;
   return {
     ...state,

@@ -84,10 +84,31 @@ export function standings(players) {
   );
 }
 
+/** How the votes on one answer went, as the round's results show it (ADR 0193). */
+export function countVotes(cast) {
+  const count = { yes: 0, no: 0 };
+  for (const accept of cast) count[accept ? "yes" : "no"]++;
+  return count;
+}
+
 /** A majority of the votes cast accepts; no votes, or a tie, rejects. */
-export function voteAccepted(votes) {
-  const yes = votes.filter(Boolean).length;
-  return yes > votes.length - yes;
+export function voteAccepted({ yes, no }) {
+  return yes > no;
+}
+
+/**
+ * Whether the vote on the `open` answers (their owners' ids) can end before its time (ADR 0193): every person who
+ * is connected and still in the room has voted on each one that isn't their own, and no answer that someone in
+ * the room could vote on is still without a vote.
+ */
+export function everyoneVoted(players, open, votes) {
+  const people = players.filter((p) => p.bot !== true && !p.left);
+  return open.every((owner) => {
+    const voters = people.filter((p) => p.id !== owner);
+    if (voters.length === 0) return true;
+    const cast = votes.get(owner);
+    return cast !== undefined && cast.size > 0 && voters.every((p) => !p.connected || cast.has(p.id));
+  });
 }
 
 /**

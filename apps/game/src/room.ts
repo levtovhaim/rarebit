@@ -1,5 +1,5 @@
 // The room as stored in Redis, and the part of it clients see.
-import type { Evaluated, Player, Verdict } from "./rules.js";
+import type { Evaluated, Player, Verdict, VoteCount } from "./rules.js";
 
 export type RoomType = "private" | "public";
 
@@ -29,6 +29,11 @@ export interface ResultLine {
   final: "valid" | "invalid";
   points: number;
   strike: boolean;
+  /**
+   * How many voted for the answer and against it, when the room had a vote on it (ADR 0193). Absent on every other
+   * answer, and in a room a game pod from before it wrote.
+   */
+  votes?: VoteCount;
   /**
    * The key the round was scored with (the validator's, or the filter's fallback starting with "~"), for the
    * answers stream (ADR 0169). Absent in a room a game pod from before it wrote. Kept out of the players' snapshot.

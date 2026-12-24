@@ -35,7 +35,7 @@ describe("the startup settings line", () => {
       level: "info",
       service: "game",
       ROUND_SECONDS: 30,
-      VOTE_SECONDS: 5,
+      VOTE_SECONDS: 15,
       RESULTS_SECONDS: 5,
       MAX_ROUNDS: 5,
       MAX_STRIKES: 3,
