@@ -351,11 +351,9 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const started = next(me, "round:start");
     expect(await call(me, "quickplay:bots")).toEqual({ ok: true });
     await started;
-    expect(await redis.exists(`rb:room:${joined.roomCode}:ip`)).toBe(1);
     expect(await call(me, "room:leave")).toEqual({ ok: true });
     expect(await redis.exists(`rb:room:${joined.roomCode}`)).toBe(0);
     expect(await redis.exists(`rb:room:${joined.roomCode}:t`)).toBe(0);
-    expect(await redis.exists(`rb:room:${joined.roomCode}:ip`)).toBe(0);
     expect(await redis.zScore("rb:deadlines", joined.roomCode)).toBeNull();
     // A new player isn't matched into it.
     const other = await player(a);
@@ -379,10 +377,9 @@ run("the game against Redis", { timeout: 60_000 }, () => {
 
     const results = await next(host, "round:results");
     const line = (id: string) => results.answers.find((x: any) => x.playerId === id);
-    expect(line(created.playerId)).toMatchObject({ verdict: "unknown", final: "valid", points: 10 });
+    expect(line(created.playerId)).toMatchObject({ verdict: "unknown", final: "valid", points: 10, votes: { yes: 1, no: 0 } });
     expect(line(joined.playerId)).toMatchObject({ verdict: "valid", points: 10 });
-    // A private room counts every vote and keeps no addresses (ADR 0144).
-    expect(await redis.exists(`rb:room:${created.roomCode}:ip`)).toBe(0);
+    expect(line(joined.playerId)).not.toHaveProperty("votes");
   });
 
   /** A socket on `p` whose address, behind one trusted proxy, is `address`. */
@@ -396,61 +393,86 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     return s;
   }
 
-  it("counts a quick-play vote once per address, and none from the address of the answer's author (ADR 0144)", async () => {
-    const config = testConfig({ TRUSTED_PROXY_HOPS: "1", QUICKPLAY_MIN_PLAYERS: "5" });
+  /**
+   * A quick-play game of five on two pods, all behind one address (one home's network), at the vote on the first
+   * one's answer. The vote has 20 seconds, more than next() waits: results within that wait mean it ended early.
+   */
+  async function voteOnOneNetwork() {
+    const config = testConfig({ TRUSTED_PROXY_HOPS: "1", QUICKPLAY_MIN_PLAYERS: "5", VOTE_SECONDS: "20" });
     const [a, b] = [await pod("a", config), await pod("b", config)];
-    const seats = [
-      await behindProxy(a, "203.0.113.1"), // the author
-      await behindProxy(b, "203.0.113.1"), // another connection from the author's address
-      await behindProxy(a, "203.0.113.2"),
-      await behindProxy(b, "203.0.113.2"), // two connections from one other address
-      await behindProxy(a, "198.51.100.7"),
-    ];
+    const seats: Socket[] = [];
+    for (const p of [a, b, a, b, a]) seats.push(await behindProxy(p, "203.0.113.1"));
     const started = Promise.all(seats.map((s) => next(s, "round:start")));
     const joined: Reply[] = [];
     for (const [i, s] of seats.entries()) joined.push(await call(s, "quickplay:join", { nickname: ["דני", "רותי", "נועה", "גיל", "טל"][i]! }));
-    const code = joined[0]!.roomCode;
+    const code: string = joined[0]!.roomCode;
     expect(joined.every((j) => j.ok && j.roomCode === code), JSON.stringify(joined)).toBe(true);
     await started;
 
-    const author = joined[0]!.playerId;
+    const ids: string[] = joined.map((j) => j.playerId);
     const voting = next(seats[1]!, "vote:start");
     expect((await call(seats[0]!, "answer:submit", { round: 1, answer: "אטלנטיס" })).ok).toBe(true);
     for (const s of seats.slice(1)) expect((await call(s, "answer:submit", { round: 1, answer: "אוסטריה" })).ok).toBe(true);
-    expect((await voting).items).toEqual([expect.objectContaining({ playerId: author })]);
-    const results = next(seats[0]!, "round:results");
-    const vote = (i: number, accept: boolean) => call(seats[i]!, "vote:cast", { round: 1, playerId: author, accept });
-    expect(await vote(1, true)).toEqual({ ok: true }); // the author's address: acknowledged, not counted
-    expect(await vote(2, true)).toEqual({ ok: true });
-    expect(await vote(3, false)).toEqual({ ok: true }); // the same address as the vote before, on another pod: it replaces it
-    expect(await vote(4, true)).toEqual({ ok: true });
-    expect(Object.values(await redis.hGetAll(`rb:room:${code}:v:1`)).sort()).toEqual(["0", "1"]);
+    expect((await voting).items).toEqual([expect.objectContaining({ playerId: ids[0] })]);
+    const results = next(seats[0]!, "round:results").then((r) => r.answers.find((x: any) => x.playerId === ids[0]));
+    results.catch(() => {}); // awaited later: a timeout is reported there
+    const vote = (i: number, accept: boolean) => call(seats[i]!, "vote:cast", { round: 1, playerId: ids[0], accept });
+    return { code, ids, tokens: joined.map((j) => j.token as string), seats, vote, results, votesKey: `rb:room:${code}:v:1` };
+  }
 
-    // Counted: one no and one yes, a tie, so rejected. Every vote counted would accept it, 3 to 1.
-    const line = (await results).answers.find((x: any) => x.playerId === author);
-    expect(line).toMatchObject({ verdict: "unknown", final: "invalid", points: 0 });
+  it("counts every quick-play vote, all from one address, and ends when the last two land at once on two pods", async () => {
+    const g = await voteOnOneNetwork();
+    expect(await g.vote(1, true)).toEqual({ ok: true });
+    expect(await g.vote(2, false)).toEqual({ ok: true });
+    expect(await Promise.all([g.vote(3, true), g.vote(4, true)])).toEqual([{ ok: true }, { ok: true }]);
+    expect(await redis.hGetAll(g.votesKey)).toEqual({
+      [`${g.ids[0]}:${g.ids[1]}`]: "1",
+      [`${g.ids[0]}:${g.ids[2]}`]: "0",
+      [`${g.ids[0]}:${g.ids[3]}`]: "1",
+      [`${g.ids[0]}:${g.ids[4]}`]: "1",
+    });
+    expect(await g.results).toMatchObject({ verdict: "unknown", final: "valid", votes: { yes: 3, no: 1 } });
 
-    // The room keeps a salted hash per seat, never an address, and it expires with the room.
-    const room = `rb:room:${code}`;
-    const ip = await redis.hGetAll(`${room}:ip`);
-    expect(Object.keys(ip).sort()).toEqual([...joined.map((j) => j.playerId), "salt"].sort());
-    const hashes = joined.map((j) => ip[j.playerId]);
-    expect(hashes[0]).toBe(hashes[1]);
-    expect(hashes[2]).toBe(hashes[3]);
-    expect(new Set(hashes).size).toBe(3);
-    for (const key of await redis.keys(`${room}*`)) {
-      const type = await redis.type(key);
-      const value = type === "hash" ? JSON.stringify(await redis.hGetAll(key)) : type === "string" ? await redis.get(key) : "";
-      expect(`${key} ${value}`).not.toMatch(/203\.0\.113|198\.51\.100/);
+    // Nothing the room keeps holds an address, or a hash of one.
+    const keys = await redis.keys(`rb:room:${g.code}*`);
+    expect(keys.map((k) => k.replace(`rb:room:${g.code}`, "")).sort()).toEqual(["", ":a:1", ":t", ":v:1"]);
+    for (const key of keys) {
+      const value = key === `rb:room:${g.code}` ? await redis.get(key) : JSON.stringify(await redis.hGetAll(key));
+      expect(`${key} ${value}`).not.toContain("203.0.113");
     }
-    const [roomTtl, ipTtl] = [await redis.pTTL(room), await redis.pTTL(`${room}:ip`)];
-    expect(ipTtl).toBeGreaterThan(0);
-    expect(Math.abs(roomTtl - ipTtl)).toBeLessThan(5_000);
+  });
 
-    const metrics = (await Promise.all([a, b].map(async (p) => (await fetch(`http://127.0.0.1:${p.port}/metrics`)).text()))).join("\n");
-    const total = (series: string) => metrics.split("\n").filter((l) => l.startsWith(series + " ")).reduce((n, l) => n + Number(l.split(" ").at(-1)), 0);
-    expect(total('game_votes_discounted_total{reason="author_address"}')).toBe(1);
-    expect(total('game_votes_discounted_total{reason="shared_address"}')).toBe(1);
+  it("counts votes an older pod wrote during a rollout, and a vote changed on a new one once", async () => {
+    const g = await voteOnOneNetwork();
+    // "<owner>:<voter>:<address hash>", as a pod from before ADR 0193 writes them in quick play.
+    const old = (i: number) => `${g.ids[0]}:${g.ids[i]}:0123456789abcdef0123456789abcdef`;
+    await redis.hSet(g.votesKey, { [old(1)]: "0", [old(2)]: "1" });
+    expect(await g.vote(1, true)).toEqual({ ok: true }); // changes the vote the older pod took
+    expect(await redis.hGetAll(g.votesKey)).toEqual({ [`${g.ids[0]}:${g.ids[1]}`]: "1", [old(2)]: "1" });
+    expect(await g.vote(3, false)).toEqual({ ok: true });
+    expect(await g.vote(4, true)).toEqual({ ok: true }); // the last one: the older pod's vote is one of the four
+    expect(await g.results).toMatchObject({ final: "valid", votes: { yes: 3, no: 1 } });
+  });
+
+  it("ends the vote a moment after the last player it waits for drops", async () => {
+    const g = await voteOnOneNetwork();
+    for (const i of [1, 2, 3]) expect(await g.vote(i, true)).toEqual({ ok: true });
+    g.seats[4]!.disconnect();
+    expect(await g.results).toMatchObject({ final: "valid", votes: { yes: 3, no: 0 } });
+  });
+
+  it("lets a player who dropped come back in time and vote", async () => {
+    const g = await voteOnOneNetwork();
+    for (const i of [1, 2, 3]) expect(await g.vote(i, i === 1)).toEqual({ ok: true });
+    const soon = next(g.seats[0]!, "room:state", (s) => s.phase === "voting" && s.deadline - s.serverNow <= 5_000);
+    g.seats[4]!.disconnect();
+    await soon;
+    const back = await behindProxy(pods[0]!, "203.0.113.1");
+    const resumed = await call(back, "room:resume", { roomCode: g.code, playerId: g.ids[4], token: g.tokens[4] });
+    expect(resumed.ok).toBe(true);
+    expect(resumed.state.deadline - resumed.state.serverNow).toBeGreaterThan(5_000); // the vote's own time again
+    expect(await call(back, "vote:cast", { round: 1, playerId: g.ids[0], accept: true })).toEqual({ ok: true });
+    expect(await g.results).toMatchObject({ votes: { yes: 2, no: 2 }, final: "invalid" }); // a tie
   });
 
   /** Collects a player's "did you mean" offers. */

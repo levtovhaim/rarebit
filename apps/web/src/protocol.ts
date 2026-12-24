@@ -45,6 +45,8 @@ export interface ResultLine {
   final: "valid" | "invalid";
   points: number;
   strike: boolean;
+  /** How many voted for the answer and against it, when the room had a vote on it (ADR 0193). Absent from a game before it. */
+  votes?: { yes: number; no: number };
 }
 
 export interface RoundResults {

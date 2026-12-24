@@ -172,6 +172,22 @@ describe("each screen's heading", () => {
     expect(html).toContain(`<p id="my-result" class="sr-only">${T.myResult(line({}))}</p>`);
   });
 
+  // The vote's rule on its screen, and its count beside the verdict (ADR 0193).
+  it("the vote says what a tie does", () => {
+    const html = render("vote", "voting", { voting: [{ playerId: "p2", nickname: "רותי", answer: "בבבב" }] });
+    expect(html).toContain(`<p class="lead">${T.voteRule}</p>`);
+  });
+
+  it.each<[string, Partial<ResultLine>, string]>([
+    ["accepted", { final: "valid", votes: { yes: 2, no: 1 } }, "✓ התקבל בהצבעה · 2 בעד, 1 נגד"],
+    ["a tie", { final: "invalid", points: 0, strike: true, votes: { yes: 1, no: 1 } }, "✗ נדחה בהצבעה · 1 בעד, 1 נגד · פסילה"],
+    ["nobody voted", { final: "invalid", points: 0, strike: true, votes: { yes: 0, no: 0 } }, "✗ נדחה בהצבעה · אף אחד לא הצביע · פסילה"],
+    ["a game that sends no count", { final: "invalid", points: 0, strike: true }, "✗ נדחה בהצבעה · פסילה"],
+  ])("the results show the vote's count: %s", (_, over, text) => {
+    const html = render("results", "results", { lastResults: results([line({ answer: "בבבב", verdict: "unknown", ...over })]) });
+    expect(/<span class="verdict[^"]*">([^<]*)<\/span>/.exec(html)?.[1]).toBe(text);
+  });
+
   it("the standings name a player's strikes in words, not as ✗ marks", () => {
     const players = [player("p1", "דני"), { ...player("p2", "רותי"), strikes: 2 }];
     const html = render("end", "ended", { deadline: null, winners: ["p1"], players });
@@ -229,11 +245,16 @@ describe("each screen's heading", () => {
 });
 
 describe("the player's own result, in words", () => {
-  it.each<[string, Pick<ResultLine, "answer" | "verdict" | "final" | "points" | "strike">, string]>([
+  it.each<[string, Pick<ResultLine, "answer" | "verdict" | "final" | "points" | "strike" | "votes">, string]>([
     ["valid", { answer: "בלגיה", verdict: "valid", final: "valid", points: 10, strike: false }, "התשובה שלכם: בלגיה. נכון. 10 נקודות."],
     ["one point", { answer: "בלגיה", verdict: "valid", final: "valid", points: 1, strike: false }, "התשובה שלכם: בלגיה. נכון. נקודה אחת."],
     ["wrong, with a strike", { answer: "ברזיל", verdict: "invalid", final: "invalid", points: 0, strike: true }, "התשובה שלכם: ברזיל. לא נכון. פסילה."],
     ["accepted by the vote", { answer: "בבבב", verdict: "unknown", final: "valid", points: 5, strike: false }, "התשובה שלכם: בבבב. התקבל בהצבעה. 5 נקודות."],
+    [
+      "with the vote's count",
+      { answer: "בבבב", verdict: "unknown", final: "invalid", points: 0, strike: true, votes: { yes: 1, no: 2 } },
+      "התשובה שלכם: בבבב. נדחה בהצבעה, 1 בעד, 2 נגד. פסילה.",
+    ],
     ["no answer", { answer: "", verdict: "empty", final: "invalid", points: 0, strike: true }, "התשובה שלכם: בלי תשובה. פסילה."],
   ])("%s", (_, l, text) => {
     expect(T.myResult(l)).toBe(text);

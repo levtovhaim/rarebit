@@ -74,13 +74,18 @@ export const initialState: State = {
 
 function withRoom(state: State, room: RoomSnapshot, receivedAt: number): State {
   const offset = clockOffset(room.serverNow, receivedAt);
-  // A new deadline is a new phase: its length is measured once, when it first arrives.
+  // A new deadline is a new phase: its length is measured once, when it first arrives. A vote moves its own deadline
+  // (ADR 0193): sooner when it needn't wait, later when a player it waited for only a moment is back. It's still the
+  // same phase, so the timer keeps its squares, with more only if there's more time left than it had.
+  const sameVote =
+    room.phase === "voting" && state.room?.phase === "voting" && state.room.code === room.code && state.room.round === room.round;
+  const left = room.deadline === null ? 0 : Math.max(0, room.deadline - room.serverNow);
   const phase =
     room.deadline === null
       ? null
       : state.phase?.deadline === room.deadline
         ? state.phase
-        : { deadline: room.deadline, ms: Math.max(0, room.deadline - room.serverNow) };
+        : { deadline: room.deadline, ms: sameVote && state.phase ? Math.max(state.phase.ms, left) : left };
   const newRound = state.room?.round !== room.round;
   return {
     ...state,

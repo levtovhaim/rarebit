@@ -36,7 +36,8 @@ const schema = z.object({
   // Which web origins may open a WebSocket. Required, so an unset value can't open it to any site.
   ALLOWED_ORIGINS: origins,
   ROUND_SECONDS: int(20, 3, 120),
-  VOTE_SECONDS: int(5, 2, 60),
+  // At most: the vote ends as soon as everyone connected has voted (ADR 0193).
+  VOTE_SECONDS: int(15, 2, 60),
   RESULTS_SECONDS: int(5, 1, 60),
   MAX_ROUNDS: int(10, 1, 30),
   MAX_STRIKES: int(3, 1, 10),

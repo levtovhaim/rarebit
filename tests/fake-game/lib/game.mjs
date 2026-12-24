@@ -8,6 +8,7 @@ import {
   applyScores,
   cleanAnswer,
   cleanNickname,
+  countVotes,
   isActive,
   isGameOver,
   pickRound,
@@ -15,6 +16,7 @@ import {
   seededRandom,
   standings,
   voteAccepted,
+  voteWaitsFor,
   winners,
 } from "./rules.mjs";
 import { botAnswers, botCount, newBot, newBots } from "./bots.mjs";
@@ -22,6 +24,8 @@ import { suggest as suggestWord, validate } from "./words.mjs";
 
 /** The real game advances a room up to this long after its deadline (its sweeper's grace). */
 export const GRACE_MS = 250;
+/** How long a vote still waits when only people whose connection dropped are missing (ADR 0193), as in the real game. */
+export const VOTE_RETURN_MS = 5_000;
 
 /**
  * The fake's clock when none is given: the wall time the process started at, moved on by a monotonic
@@ -266,7 +270,8 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
     if (toVote(evaluated).length === 0) return finish(room, evaluated);
     room.phase = "voting";
     room.pending = evaluated;
-    room.deadline = now() + config.voteSeconds * 1000;
+    room.voteEnds = now() + config.voteSeconds * 1000;
+    room.deadline = voteDeadline(room, room.voteEnds);
     const items = toVote(evaluated).map(({ playerId, nickname: n, answer }) => ({ playerId, nickname: n, answer }));
     emit(room.code, "vote:start", { round: room.round, items, deadline: room.deadline, serverNow: now() });
     changed(room);
@@ -275,10 +280,36 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
   function finishVote(room) {
     // An answer whose author left is out of the round, even if the leave and the vote's end crossed (ADR 0131).
     const gone = new Set(room.players.filter((p) => p.left).map((p) => p.id));
-    const evaluated = (room.pending ?? []).filter((p) => !gone.has(p.playerId)).map((p) =>
-      p.verdict === "unknown" && !p.unvoted ? { ...p, accepted: voteAccepted([...(room.votes.get(p.playerId)?.values() ?? [])]) } : p,
-    );
+    const evaluated = (room.pending ?? []).filter((p) => !gone.has(p.playerId)).map((p) => {
+      if (p.verdict !== "unknown" || p.unvoted) return p;
+      const count = countVotes(room.votes.get(p.playerId)?.values() ?? []);
+      return { ...p, accepted: voteAccepted(count), votes: count };
+    });
     finish(room, evaluated);
+  }
+
+  /**
+   * When the running vote ends (ADR 0193): now, once everyone has voted; soon, when only people whose connection
+   * dropped are missing; at the end of its time while someone here hasn't voted.
+   */
+  function voteDeadline(room, deadline) {
+    switch (voteWaitsFor(room.players, toVote(room.pending ?? []).map((e) => e.playerId), room.votes)) {
+      case "nobody":
+        return now();
+      case "dropped":
+        return Math.min(deadline, now() + VOTE_RETURN_MS);
+      default:
+        return room.voteEnds;
+    }
+  }
+
+  /** Moves the vote to the deadline it should have now: after every vote, and when a voter drops, comes back or leaves. */
+  function moveVoteDeadline(room) {
+    if (room.phase !== "voting" || room.deadline === null || room.deadline <= now()) return;
+    const deadline = voteDeadline(room, room.deadline);
+    if (deadline === room.deadline) return;
+    room.deadline = deadline;
+    changed(room);
   }
 
   function finish(room, evaluated) {
@@ -297,6 +328,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
         final: s.final,
         points: s.points,
         strike: s.strike,
+        ...(s.votes ? { votes: s.votes } : {}),
       })),
     };
     room.players = applyScores(room.players, scored, config.maxStrikes);
@@ -461,6 +493,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
       quickplayPhase(room);
       const token = issueToken(room, playerId);
       changed(room);
+      moveVoteDeadline(room);
       return { room, token, previousConn, state: snapshot(room) };
     },
 
@@ -472,6 +505,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
       player.conn = null;
       quickplayPhase(room);
       changed(room);
+      moveVoteDeadline(room);
     },
 
     start(code, playerId) {
@@ -525,6 +559,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
       if (!room.pending?.some((a) => a.playerId === ownerId && a.verdict === "unknown")) throw new GameError("not_found");
       if (!room.votes.has(ownerId)) room.votes.set(ownerId, new Map());
       room.votes.get(ownerId).set(voterId, accept);
+      moveVoteDeadline(room);
     },
 
     /**
@@ -581,6 +616,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
       // A seat came free in quick play: send players here again, unless another room is open (or bots are in).
       if (room.type === "public" && room.round === 0 && openQuickplay === null && !withBots(room)) openQuickplay = code;
       changed(room);
+      moveVoteDeadline(room);
     },
 
     sync(code) {

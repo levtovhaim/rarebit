@@ -122,8 +122,9 @@ export class GameConnection {
     const reply = await this.call("vote:cast", { round, playerId: owner, accept }, true);
     if (reply.ok) this.o.dispatch({ type: "voted", round, owner, accept });
     // not_found: its author left, and the answer left the vote with them (ADR 0131); the next room:state
-    // drops it from the screen. Nothing to tell the voter.
-    else if (reply.error !== "not_found") this.o.dispatch({ type: "error", code: String(reply.error) });
+    // drops it from the screen. Nothing to tell the voter. too_late: the vote just ended (with one voter, on their
+    // first tap); that code's own text is about a round's answer.
+    else if (reply.error !== "not_found") this.o.dispatch({ type: "error", code: reply.error === "too_late" ? "not_voting" : String(reply.error) });
   }
 
   /** Mutes or unmutes a player on this phone only, until the room ends (ADR 0134): the game isn't told. */

@@ -84,10 +84,27 @@ export function standings(players) {
   );
 }
 
+/** How the votes on one answer went, as the round's results show it (ADR 0193). */
+export function countVotes(cast) {
+  const count = { yes: 0, no: 0 };
+  for (const accept of cast) count[accept ? "yes" : "no"]++;
+  return count;
+}
+
 /** A majority of the votes cast accepts; no votes, or a tie, rejects. */
-export function voteAccepted(votes) {
-  const yes = votes.filter(Boolean).length;
-  return yes > votes.length - yes;
+export function voteAccepted({ yes, no }) {
+  return yes > no;
+}
+
+/**
+ * Whom the vote on the `open` answers (their owners' ids) still waits for (ADR 0193), of the people in the room who
+ * haven't voted on each one that isn't their own: "connected" (at least one is here), "dropped" (only people whose
+ * connection dropped) or "nobody".
+ */
+export function voteWaitsFor(players, open, votes) {
+  const missing = players.filter((p) => p.bot !== true && !p.left && open.some((owner) => owner !== p.id && !votes.get(owner)?.has(p.id)));
+  if (missing.length === 0) return "nobody";
+  return missing.some((p) => p.connected) ? "connected" : "dropped";
 }
 
 /**

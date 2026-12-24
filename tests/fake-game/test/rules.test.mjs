@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyScores, cleanAnswer, cleanNickname, isGameOver, pickRound, scoreRound, seededRandom, standings, voteAccepted, winners } from "../lib/rules.mjs";
+import { applyScores, cleanAnswer, cleanNickname, countVotes, isGameOver, pickRound, scoreRound, seededRandom, standings, voteAccepted, winners } from "../lib/rules.mjs";
 
 const player = (id, extra = {}) => ({ id, nickname: id, score: 0, strikes: 0, eliminated: false, left: false, connected: true, ...extra });
 
@@ -57,10 +57,11 @@ test("isGameOver, winners and standings", () => {
 });
 
 test("voteAccepted: a majority of the votes cast; a tie or no votes rejects", () => {
-  assert.equal(voteAccepted([true]), true);
-  assert.equal(voteAccepted([true, false]), false);
-  assert.equal(voteAccepted([]), false);
-  assert.equal(voteAccepted([true, true, false]), true);
+  assert.equal(voteAccepted(countVotes([true])), true);
+  assert.equal(voteAccepted(countVotes([true, false])), false);
+  assert.equal(voteAccepted(countVotes([])), false);
+  assert.equal(voteAccepted(countVotes([true, true, false])), true);
+  assert.deepEqual(countVotes([true, true, false]), { yes: 2, no: 1 });
 });
 
 test("cleanNickname and cleanAnswer", () => {

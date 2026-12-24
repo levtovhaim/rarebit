@@ -29,6 +29,8 @@ The game on a phone: Hebrew, right to left, one hand. React + Vite, built to sta
 
 Every screen renders from the room snapshot the server pushes. The app adds only what the server doesn't keep for this player: the connection, the answer sent and any suggestion for it (an `answer:suggest` for an older answer or round is dropped), the votes cast.
 
+**The vote** (ADR [0193](../../docs/adr/0193-every-vote-counts-and-the-vote-ends-when-everyone-has-voted.md)): its screen says that a tie rejects, and the results show the count beside the verdict (`votes` on a result line: "2 בעד, 1 נגד", or that nobody voted), in the player's own line for a screen reader too. A game from before it sends no count, and none is shown. When everyone has voted, the game moves the vote's deadline to now: the timer keeps its squares and runs out.
+
 ## The design
 
 A squared school notebook, the paper the game is played on:
