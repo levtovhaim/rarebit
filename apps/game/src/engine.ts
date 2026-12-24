@@ -17,23 +17,29 @@ import {
   cleanAnswer,
   cleanNickname,
   countVotes,
-  everyoneVoted,
   isActive,
   isGameOver,
   pickRound,
   scoreRound,
   standings,
   voteAccepted,
+  voteWaitsFor,
   winners,
   type CategoryInfo,
   type Player,
   type Scored,
+  type Votes,
 } from "./rules.js";
 import { GameError, type AnswerEvent, type Store } from "./store.js";
 import type { ValidatorClient } from "./validator.js";
 
 /** Answers can still be landing in Redis when a round's deadline passes: wait this long. */
 export const GRACE_MS = 250;
+/**
+ * How long a vote still waits when only people whose connection dropped are missing (ADR 0193): a page reloaded, or a
+ * pod drained, is back within 2 or 3 s; a closed tab isn't coming back.
+ */
+export const VOTE_RETURN_MS = 5_000;
 /** Waiting for the categories to start a round: 2 s, 4 s, 8 s, then every 10 s. */
 const retryDelay = (retries: number) => Math.min(2000 * 2 ** retries, 10_000);
 /** How often a pod refreshes the categories it shares with the others through Redis. */
@@ -231,21 +237,40 @@ export function createEngine(d: EngineDeps) {
   }
 
   /**
-   * Ends the round's vote now if nobody is left to wait for (ADR 0193): called after every vote, and when a voter
-   * drops or leaves. The votes are read after the caller's own write, so of two last votes on two pods, the later
-   * one sees both. The sweeper then finishes the vote, as at its deadline. If this fails, the vote only lasts longer.
+   * When the vote running in `r` ends, by whom it still waits for (ADR 0193): now, once everyone has voted; soon,
+   * when only people whose connection dropped are missing; and at the end of its time while someone here hasn't voted.
    */
-  async function endVoteIfDone(code: string, round: number): Promise<void> {
-    const end = async () => {
+  function voteDeadline(r: Room, deadline: number, votes: Votes): number {
+    const open = (r.pending ?? []).filter((e) => e.verdict === "unknown" && !hasLeft(r, e.playerId)).map((e) => e.playerId);
+    switch (voteWaitsFor(r.players, open, votes)) {
+      case "nobody":
+        return now();
+      case "dropped":
+        return Math.min(deadline, now() + VOTE_RETURN_MS);
+      case "connected":
+        return Math.max(deadline, r.voteEnds ?? 0);
+    }
+  }
+
+  /**
+   * Moves the round's vote to the deadline it should have now: called after every vote, and when a voter drops,
+   * comes back or leaves. The votes are read after the caller's own write, so of two last votes on two pods, the
+   * later one sees both. The sweeper then finishes the vote, as at any deadline. If this fails, the vote keeps the
+   * deadline it had. Returns the room if it changed.
+   */
+  async function moveVoteDeadline(code: string, round: number): Promise<Room | null> {
+    let moved: Room | null = null;
+    const move = async () => {
       const votes = await d.store.votes(code, round);
-      const room = await d.store.updateRoom(code, (r) => {
+      moved = await d.store.updateRoom(code, (r) => {
         if (r.phase !== "voting" || r.round !== round || r.deadline === null || r.deadline <= now()) return null;
-        const open = (r.pending ?? []).filter((e) => e.verdict === "unknown" && !hasLeft(r, e.playerId)).map((e) => e.playerId);
-        return everyoneVoted(r.players, open, votes) ? { ...r, deadline: now() } : null;
+        const deadline = voteDeadline(r, r.deadline, votes);
+        return deadline === r.deadline ? null : { ...r, deadline };
       });
-      if (room) broadcast(room);
+      if (moved) broadcast(moved);
     };
-    await bestEffort("end the vote early", code, end());
+    await bestEffort("move the vote's deadline", code, move());
+    return moved;
   }
 
   function joined(room: Room, player: Player, t: string): Joined {
@@ -472,7 +497,9 @@ export function createEngine(d: EngineDeps) {
       const t = token();
       if (!(await d.store.setToken(code, id, tokenHash(t)))) throw new GameError("not_found");
       broadcast(room);
-      return { room, token: t, previousConn };
+      // Back in the middle of a vote: it has its whole time again, if they haven't voted.
+      const moved = room.phase === "voting" ? await moveVoteDeadline(code, room.round) : null;
+      return { room: moved ?? room, token: t, previousConn };
     },
 
     async disconnected(code: string, id: string, conn: string): Promise<void> {
@@ -483,7 +510,7 @@ export function createEngine(d: EngineDeps) {
       );
       if (!room) return;
       broadcast(room);
-      if (room.phase === "voting") await endVoteIfDone(code, room.round); // the vote may have waited only for them
+      if (room.phase === "voting") await moveVoteDeadline(code, room.round); // it may have waited only for them
     },
 
     async start(code: string, id: string): Promise<void> {
@@ -620,7 +647,7 @@ export function createEngine(d: EngineDeps) {
     async vote(code: string, voterId: string, round: number, ownerId: string, accept: boolean): Promise<void> {
       const result = await d.store.acceptVote(code, round, voterId, ownerId, accept);
       if (result !== "ok") throw new GameError(result);
-      await endVoteIfDone(code, round);
+      await moveVoteDeadline(code, round);
     },
 
     /**
@@ -721,7 +748,7 @@ export function createEngine(d: EngineDeps) {
       await bestEffort("reopen quick play", code, d.store.claimOpenQuickplay("", code));
     }
     broadcast(room);
-    if (room.phase === "voting") await endVoteIfDone(code, room.round); // the vote may have waited only for them
+    if (room.phase === "voting") await moveVoteDeadline(code, room.round); // it may have waited only for them
   }
 
   async function startRound(seen: Room): Promise<void> {
@@ -826,9 +853,9 @@ export function createEngine(d: EngineDeps) {
       if (!same(r, seen)) return null;
       // A leave can land after the round was read (ADR 0131): the leaver's answer stays out of the vote,
       // and a vote that nobody still here can vote on ends at once, as when the leave lands in the vote.
-      const pending = evaluated.filter((e) => !hasLeft(r, e.playerId));
-      const open = pending.some((e) => e.verdict === "unknown" && canVote(r, e.playerId));
-      return { ...r, phase: "voting", pending, deadline: open ? now() + c.VOTE_SECONDS * 1000 : now() };
+      const voteEnds = now() + c.VOTE_SECONDS * 1000;
+      const voting: Room = { ...r, phase: "voting", pending: evaluated.filter((e) => !hasLeft(r, e.playerId)), voteEnds };
+      return { ...voting, deadline: voteDeadline(voting, voteEnds, new Map()) };
     });
     if (!room) return;
     const items = room
@@ -887,6 +914,7 @@ export function createEngine(d: EngineDeps) {
         lastResults: result,
         phase: "results",
         deadline: now() + c.RESULTS_SECONDS * 1000,
+        voteEnds: null,
         winners: null,
         botAnswers: null,
       };

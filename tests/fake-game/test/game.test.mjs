@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { GRACE_MS, createEngine, steadyNow } from "../lib/game.mjs";
+import { GRACE_MS, VOTE_RETURN_MS, createEngine, steadyNow } from "../lib/game.mjs";
 import { loadCategories } from "../lib/words.mjs";
 import { manualClock, recorder, wordsDir } from "./helpers.mjs";
 
@@ -181,9 +181,9 @@ test("the vote's time: it lasts while someone connected hasn't voted, a changed 
   assert.deepEqual(rec.of("round:results")[0].answers[0].votes, { yes: 1, no: 0 });
 });
 
-test("the vote doesn't wait for a player who dropped or left, but keeps its time for one who alone could vote", () => {
-  for (const gone of ["disconnected", "leave"]) {
-    const t = started(4);
+test("the vote doesn't wait for a player who left, and gives one who dropped a moment to come back", () => {
+  for (const [gone, wait] of [["leave", 0], ["disconnected", VOTE_RETURN_MS]]) {
+    const t = started(4, { voteSeconds: 15 });
     const [a, b, c, d] = t.players;
     t.engine.answer(t.code, a, 1, "אפרוחון");
     t.clock.advance(20_000 + GRACE_MS);
@@ -192,14 +192,19 @@ test("the vote doesn't wait for a player who dropped or left, but keeps its time
     t.engine.vote(t.code, b, 1, a, true);
     assert.equal(t.engine.sync(t.code).deadline, deadline, gone);
     t.engine[gone](t.code, c, "c2"); // the last one it waited for
-    assert.equal(t.engine.sync(t.code).deadline, t.clock.now(), gone);
+    assert.equal(t.engine.sync(t.code).deadline, t.clock.now() + wait, gone);
   }
-  const t = started(2);
-  t.engine.answer(t.code, t.players[0], 1, "אפרוחון");
+  // Back in time, the vote has its whole time again, until they vote.
+  const t = started(2, { voteSeconds: 15 });
+  const [a, b] = t.players;
+  t.engine.answer(t.code, a, 1, "אפרוחון");
   t.clock.advance(20_000 + GRACE_MS);
   const { deadline } = t.engine.sync(t.code);
-  t.engine.disconnected(t.code, t.players[1], "c1");
-  assert.equal(t.engine.sync(t.code).deadline, deadline);
+  t.engine.disconnected(t.code, b, "c1");
+  t.clock.advance(2_000);
+  assert.equal(t.engine.resume(t.code, b, t.tokens[1], "c1b").state.deadline, deadline);
+  t.engine.vote(t.code, b, 1, a, true);
+  assert.equal(t.engine.sync(t.code).deadline, t.clock.now());
 });
 
 test("strikes eliminate, and the game ends when one player is left", () => {

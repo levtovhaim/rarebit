@@ -71,6 +71,11 @@ export interface Room {
   category: CategoryRef | null;
   /** When the current phase ends, in epoch milliseconds; null in lobby and ended. */
   deadline: number | null;
+  /**
+   * When the running vote's whole time is up (ADR 0193): its deadline moves back here when a player it gave only a
+   * moment to come back does. Never in a snapshot. Null outside a vote; absent in a room an older pod wrote.
+   */
+  voteEnds?: number | null;
   /** "category:letter" pairs this game has played. */
   used: string[];
   /** Evaluated answers waiting for the vote to finish. */

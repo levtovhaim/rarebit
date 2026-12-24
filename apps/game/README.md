@@ -23,7 +23,7 @@ Operating it: [runbook](../../docs/runbooks/game.md).
   - If no pod can get the categories (the validator down and nothing cached), the room waits and retries after 2, 4, 8, then every 10 seconds; its state shows `notice: "waiting_for_categories"`.
 - **Validation:** answers that are empty or blocked by the offensive-word filter are invalid; a blocked answer's text is never shown to the other players. The validator checks the others: `valid`, `invalid` or `unknown`.
   - Unknown answers go to a room vote ([ADR 0193](../../docs/adr/0193-every-vote-counts-and-the-vote-ends-when-everyone-has-voted.md)); a majority of the votes cast accepts, and a tie or no votes rejects. The author doesn't vote on their own answer. Every vote counts, in every room, a player's once (the last one cast); a player out of the game votes too.
-  - The vote lasts `VOTE_SECONDS` at most: it ends as soon as every person connected has voted on every answer that isn't their own. A player whose connection drops, or who leaves, doesn't hold the others up; but an answer nobody has voted on yet, whose only possible voters dropped, keeps its time, so they can come back and vote. The results show how many voted for and against.
+  - The vote lasts `VOTE_SECONDS` at most: it ends as soon as every person in the room has voted on every answer that isn't their own. It doesn't wait for a player who left. When only players whose connection dropped are missing, it gives them 5 seconds; once one is back, the vote has its whole time again. The results show how many voted for and against.
   - When the validator can't give a verdict within `VALIDATOR_BUDGET_MS`, the answer counts as unknown too: no answer to an attempt within 3.5 s, connection errors and 502/503/504 after their retries, any other error, or a call this pod didn't send (its slots full, or the circuit breaker open). See [Calls to the validator](#calls-to-the-validator).
 - **The offensive-word filter** ([ADR 0129](../../docs/adr/0129-the-word-filter-matches-normalized-letter-runs.md)) checks nicknames (refused as `nickname_blocked`) and answers (`blocked`). It's a filter, not moderation: it narrows evasion, it doesn't end it.
   - **The list is data:** [`src/filter/blocklist.json`](src/filter/blocklist.json), curated by hand (MIT), 72 terms and 26 allowed words. Each term is `anywhere` (inside any text), `inNickname` (a whole word, or inside any word of a nickname), `word` (a whole word) or `nicknameWord` (a whole word, in nicknames only). Hebrew `inNickname` and `word` terms also match after prefix letters (ה ו ב כ ל מ ש). `allow` lists innocent words that hold a term: a match inside one of them doesn't count. The server validates the file at startup and won't start on a bad one.
@@ -196,7 +196,7 @@ Environment variables, checked at startup; the process exits listing every probl
 | `GAME_PORT` | `8080` | HTTP and WebSocket, 1–65535 |
 | `SOCKET_PATH` | `/socket.io` | change it for path-based previews |
 | `ROUND_SECONDS` | `20` | 3–120 |
-| `VOTE_SECONDS` | `15` | 2–60, at most: the vote ends once everyone connected has voted (ADR 0193) |
+| `VOTE_SECONDS` | `15` | 2–60, at most: the vote ends once everyone has voted (ADR 0193) |
 | `RESULTS_SECONDS` | `5` | the pause after a round's results, the last round's included, 1–60 |
 | `MAX_ROUNDS` | `10` | 1–30 |
 | `MAX_STRIKES` | `3` | 1–10 |
@@ -276,7 +276,7 @@ make game-image-smoke  # the image, non-root and read-only, against a throwaway 
 
 The unit tests cover:
 - the rules (scoring, strikes, elimination, the end, winners, ties, the vote, picking rounds, nicknames);
-- the vote (`vote.test.ts`): every vote counted, a changed one once, ties and no votes, the count in the results and never in the answers stream; its early end, and who it waits for: a player out of the game, but no bot, no author on their own answer, nobody who left or dropped; two last votes at once on two pods, a check that comes a round late, and one that fails;
+- the vote (`vote.test.ts`): every vote counted, a changed one once, ties and no votes, the count in the results and never in the answers stream; its early end, and who it waits for: a player out of the game, but no bot, no author on their own answer, nobody who left, and only 5 seconds for one who dropped; everyone's page reloading in the middle of a vote; two last votes at once on two pods, a check that comes a round late, and one that fails;
 - the filter: a table of spellings it must block and innocent text it must let through (`test/filter-cases.ts`), every word in `data/categories` as an answer, every bot name, and the list file itself;
 - config (origins included);
 - the drain's first step (`drain-move.test.ts`): connections without a seat told to move, once; seated ones and ones still waiting for a reply left alone;
@@ -286,7 +286,7 @@ The unit tests cover:
 The Redis tests run game servers in one process as pods:
 - a whole game with the players on different pods;
 - a pod shut down mid-round while the other finishes the round;
-- the vote: in a private room, and in quick play with everyone behind one address, ended by two last votes at once on two pods, or by the last voter's connection dropping; votes an older pod wrote (`<owner>:<voter>:<address hash>`, from before ADR 0193) counted once;
+- the vote: in a private room, and in quick play with everyone behind one address, ended by two last votes at once on two pods, or a moment after the last voter's connection drops, unless they come back in time and vote; votes an older pod wrote (`<owner>:<voter>:<address hash>`, from before ADR 0193) counted once;
 - quick play across pods;
 - the drain: connections without a seat moved at once, a join during the drain served, a player who leaves moved after the reply, the seated ones moved when the delay ends;
 - leftover deadline entries (more than a sweep's batch) that would otherwise block every room;

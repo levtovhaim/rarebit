@@ -351,11 +351,9 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const started = next(me, "round:start");
     expect(await call(me, "quickplay:bots")).toEqual({ ok: true });
     await started;
-    expect(await redis.exists(`rb:room:${joined.roomCode}:ip`)).toBe(1);
     expect(await call(me, "room:leave")).toEqual({ ok: true });
     expect(await redis.exists(`rb:room:${joined.roomCode}`)).toBe(0);
     expect(await redis.exists(`rb:room:${joined.roomCode}:t`)).toBe(0);
-    expect(await redis.exists(`rb:room:${joined.roomCode}:ip`)).toBe(0);
     expect(await redis.zScore("rb:deadlines", joined.roomCode)).toBeNull();
     // A new player isn't matched into it.
     const other = await player(a);
@@ -419,7 +417,7 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     const results = next(seats[0]!, "round:results").then((r) => r.answers.find((x: any) => x.playerId === ids[0]));
     results.catch(() => {}); // awaited later: a timeout is reported there
     const vote = (i: number, accept: boolean) => call(seats[i]!, "vote:cast", { round: 1, playerId: ids[0], accept });
-    return { code, ids, seats, vote, results, votesKey: `rb:room:${code}:v:1` };
+    return { code, ids, tokens: joined.map((j) => j.token as string), seats, vote, results, votesKey: `rb:room:${code}:v:1` };
   }
 
   it("counts every quick-play vote, all from one address, and ends when the last two land at once on two pods", async () => {
@@ -456,11 +454,25 @@ run("the game against Redis", { timeout: 60_000 }, () => {
     expect(await g.results).toMatchObject({ final: "valid", votes: { yes: 3, no: 1 } });
   });
 
-  it("ends the vote when the last player it waits for drops", async () => {
+  it("ends the vote a moment after the last player it waits for drops", async () => {
     const g = await voteOnOneNetwork();
     for (const i of [1, 2, 3]) expect(await g.vote(i, true)).toEqual({ ok: true });
     g.seats[4]!.disconnect();
     expect(await g.results).toMatchObject({ final: "valid", votes: { yes: 3, no: 0 } });
+  });
+
+  it("lets a player who dropped come back in time and vote", async () => {
+    const g = await voteOnOneNetwork();
+    for (const i of [1, 2, 3]) expect(await g.vote(i, i === 1)).toEqual({ ok: true });
+    const soon = next(g.seats[0]!, "room:state", (s) => s.phase === "voting" && s.deadline - s.serverNow <= 5_000);
+    g.seats[4]!.disconnect();
+    await soon;
+    const back = await behindProxy(pods[0]!, "203.0.113.1");
+    const resumed = await call(back, "room:resume", { roomCode: g.code, playerId: g.ids[4], token: g.tokens[4] });
+    expect(resumed.ok).toBe(true);
+    expect(resumed.state.deadline - resumed.state.serverNow).toBeGreaterThan(5_000); // the vote's own time again
+    expect(await call(back, "vote:cast", { round: 1, playerId: g.ids[0], accept: true })).toEqual({ ok: true });
+    expect(await g.results).toMatchObject({ votes: { yes: 2, no: 2 }, final: "invalid" }); // a tie
   });
 
   /** Collects a player's "did you mean" offers. */

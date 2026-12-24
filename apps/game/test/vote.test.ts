@@ -1,10 +1,11 @@
 // The room's vote on an unknown answer (ADR 0193): every vote counts, a voter's once; it ends as soon as everyone
-// connected has voted, or when its time is up; and the results say how many voted each way. The engine on its
-// in-memory store; the Redis script and several pods are tested against Redis in game.integration.test.ts.
+// has voted, a moment later when only people who dropped are missing, or when its time is up; and the results say how
+// many voted each way. The engine on its in-memory store; the Redis script and several pods are tested against Redis
+// in game.integration.test.ts.
 import { describe, expect, it } from "vitest";
-import { GRACE_MS } from "../src/engine.js";
+import { GRACE_MS, VOTE_RETURN_MS } from "../src/engine.js";
 import { snapshot } from "../src/room.js";
-import { countVotes, everyoneVoted, type Player } from "../src/rules.js";
+import { countVotes, voteWaitsFor, type Player } from "../src/rules.js";
 import { readVotes } from "../src/store.js";
 import { engineHarness } from "./engine-harness.js";
 
@@ -163,21 +164,90 @@ describe("ending the vote early", () => {
     expect((await h.room(code)).deadline).toBe(h.now());
   });
 
-  it("doesn't wait for a player who dropped: before the last vote, or as the last one it waited for", async () => {
+  it("waits only a moment for a player who dropped: before the last vote, or as the last one it waited for", async () => {
     const before = await atTheVote(4);
     await before.h.engine.disconnected(before.code, before.ids[3]!, "conn-3");
     await before.vote(1, true);
-    expect(await before.left()).toBe(VOTE_MS);
+    expect(await before.left()).toBe(VOTE_MS); // the third player is here, and hasn't voted
     await before.vote(2, true);
-    expect(await before.left()).toBe(0);
+    expect(await before.left()).toBe(VOTE_RETURN_MS);
 
     const after = await atTheVote(4);
     await after.vote(1, true);
     await after.vote(2, true);
     expect(await after.left()).toBe(VOTE_MS);
     await after.h.engine.disconnected(after.code, after.ids[3]!, "conn-3");
-    expect(await after.left()).toBe(0);
+    expect(await after.left()).toBe(VOTE_RETURN_MS);
     expect((await after.lines())[0]).toMatchObject({ final: "valid", votes: { yes: 2, no: 0 } });
+  });
+
+  it("never gives a player who dropped more than the vote's own time", async () => {
+    const g = await atTheVote(3);
+    g.h.tick(VOTE_MS - 2_000);
+    await g.vote(1, true);
+    await g.h.engine.disconnected(g.code, g.ids[2]!, "conn-2");
+    expect(await g.left()).toBe(2_000);
+  });
+
+  it("survives everyone's page reloading at once, after one early vote: they come back and vote (a rollout)", async () => {
+    const g = await atTheVote(4);
+    g.h.tick(2_000);
+    await g.vote(1, false);
+    await g.h.engine.disconnected(g.code, g.ids[2]!, "conn-2");
+    expect(await g.left()).toBe(VOTE_MS - 2_000); // the fourth player is still here
+    await g.h.engine.disconnected(g.code, g.ids[3]!, "conn-3");
+    expect(await g.left()).toBe(VOTE_RETURN_MS);
+    g.h.tick(2_000);
+    const back = await g.h.engine.resume(g.code, g.ids[2]!, g.seats[2]!.token, "conn-2b");
+    expect(back.room.deadline! - g.h.now()).toBe(VOTE_MS - 4_000); // the whole time again, and their page gets it
+    expect(await g.left()).toBe(VOTE_MS - 4_000);
+    await g.h.engine.resume(g.code, g.ids[3]!, g.seats[3]!.token, "conn-3b");
+    await g.vote(2, true);
+    expect(await g.left()).toBe(VOTE_MS - 4_000);
+    await g.vote(3, true);
+    expect(await g.left()).toBe(0);
+    expect((await g.lines())[0]).toMatchObject({ final: "valid", votes: { yes: 2, no: 1 } });
+  });
+
+  it("doesn't give the time back for a player who had voted, while only others who dropped are missing", async () => {
+    const g = await atTheVote(4);
+    for (const i of [1, 2]) await g.vote(i, true);
+    for (const i of [2, 3]) await g.h.engine.disconnected(g.code, g.ids[i]!, `conn-${i}`);
+    expect(await g.left()).toBe(VOTE_RETURN_MS);
+    g.h.tick(1_000);
+    await g.h.engine.resume(g.code, g.ids[2]!, g.seats[2]!.token, "conn-2b");
+    expect(await g.left()).toBe(VOTE_RETURN_MS - 1_000);
+  });
+
+  it("opens with only that moment when nobody who could vote is connected, every round", async () => {
+    const h = engineHarness({ VOTE_SECONDS: "15", MAX_ROUNDS: "3" });
+    const a = await h.engine.createPrivate("דני", "conn-1");
+    const b = await h.engine.joinPrivate(a.room.code, "רותי", "conn-2");
+    const code = a.room.code;
+    await h.engine.start(code, a.player.id);
+    await h.next(code);
+    await h.engine.disconnected(code, b.player.id, "conn-2"); // closed the tab, without leaving
+    for (const round of [1, 2]) {
+      await h.engine.answer(code, a.player.id, round, "אטלנטיס");
+      const room = await h.next(code);
+      expect(room).toMatchObject({ phase: "voting", round });
+      expect(room.deadline! - h.now()).toBe(VOTE_RETURN_MS);
+      const start = h.events.filter((e) => e.event === "vote:start").at(-1)!.payload as { deadline: number };
+      expect(start.deadline).toBe(room.deadline);
+      expect((await h.next(code)).phase).toBe("results");
+      expect((await h.next(code)).phase).toBe("round");
+    }
+  });
+
+  it("ignores the end of an earlier vote that an older pod left in the room", async () => {
+    const g = await atTheVote(3);
+    // An older pod's vote sets no end of its own, so the room still carries round 0's.
+    await g.h.store.updateRoom(g.code, (r) => ({ ...r, voteEnds: g.h.now() - 60_000 }));
+    await g.vote(1, true);
+    expect(await g.left()).toBe(VOTE_MS);
+    await g.h.engine.disconnected(g.code, g.ids[2]!, "conn-2");
+    await g.h.engine.resume(g.code, g.ids[2]!, g.seats[2]!.token, "conn-2b");
+    expect(await g.left()).toBe(VOTE_RETURN_MS);
   });
 
   it("doesn't wait for a player who left, and counts the vote of one who voted first", async () => {
@@ -191,12 +261,13 @@ describe("ending the vote early", () => {
     expect((await g.lines())[0]).toMatchObject({ final: "valid", votes: { yes: 2, no: 0 } });
   });
 
-  it("keeps its time when the only one who could vote dropped: they can still come back and vote", async () => {
+  it("waits a moment for the only one who could vote, and gives them the vote's time once they're back", async () => {
     const g = await atTheVote(2);
     await g.h.engine.disconnected(g.code, g.ids[1]!, "conn-1");
-    expect(await g.left()).toBe(VOTE_MS);
+    expect(await g.left()).toBe(VOTE_RETURN_MS);
     g.h.tick(3_000);
     await g.h.engine.resume(g.code, g.ids[1]!, g.seats[1]!.token, "conn-1b");
+    expect(await g.left()).toBe(VOTE_MS - 3_000);
     await g.vote(1, true);
     expect(await g.left()).toBe(0);
     expect((await g.lines())[0]).toMatchObject({ final: "valid", votes: { yes: 1, no: 0 } });
@@ -250,7 +321,7 @@ describe("ending the vote early", () => {
   });
 });
 
-describe("everyoneVoted", () => {
+describe("voteWaitsFor", () => {
   const person = (id: string, over: Partial<Player> = {}): Player => ({
     id,
     nickname: id,
@@ -266,25 +337,34 @@ describe("everyoneVoted", () => {
   const cast = (...pairs: string[]) => readVotes(pairs.map((p) => [p, "1"]));
 
   it.each([
-    { name: "nobody voted", players: [person("a"), person("b")], open: ["a"], votes: cast(), want: false },
-    { name: "the only voter did", players: [person("a"), person("b")], open: ["a"], votes: cast("a:b"), want: true },
-    { name: "one of two voters did", players: [person("a"), person("b"), person("c")], open: ["a"], votes: cast("a:b"), want: false },
-    { name: "one of two answers has its votes", players: [person("a"), person("b")], open: ["a", "b"], votes: cast("a:b"), want: false },
-    { name: "each voted on the other's", players: [person("a"), person("b")], open: ["a", "b"], votes: cast("a:b", "b:a"), want: true },
-    { name: "a bot is in the room", players: [person("a"), person("b"), person("x", { bot: true })], open: ["a"], votes: cast("a:b"), want: true },
-    { name: "someone who can't vote left", players: [person("a"), person("b"), person("c", { left: true })], open: ["a"], votes: cast("a:b"), want: true },
-    { name: "someone dropped", players: [person("a"), person("b"), person("c", { connected: false })], open: ["a"], votes: cast("a:b"), want: true },
-    { name: "every voter dropped before voting", players: [person("a"), person("b", { connected: false })], open: ["a"], votes: cast(), want: false },
+    { name: "nobody voted", players: [person("a"), person("b")], open: ["a"], votes: cast(), want: "connected" },
+    { name: "the only voter did", players: [person("a"), person("b")], open: ["a"], votes: cast("a:b"), want: "nobody" },
+    { name: "one of two voters did", players: [person("a"), person("b"), person("c")], open: ["a"], votes: cast("a:b"), want: "connected" },
+    { name: "one of two answers has its votes", players: [person("a"), person("b")], open: ["a", "b"], votes: cast("a:b"), want: "connected" },
+    { name: "each voted on the other's", players: [person("a"), person("b")], open: ["a", "b"], votes: cast("a:b", "b:a"), want: "nobody" },
+    { name: "a bot is in the room", players: [person("a"), person("b"), person("x", { bot: true })], open: ["a"], votes: cast("a:b"), want: "nobody" },
+    { name: "someone who can't vote left", players: [person("a"), person("b"), person("c", { left: true })], open: ["a"], votes: cast("a:b"), want: "nobody" },
+    { name: "someone dropped", players: [person("a"), person("b"), person("c", { connected: false })], open: ["a"], votes: cast("a:b"), want: "dropped" },
+    { name: "someone dropped after voting", players: [person("a"), person("b", { connected: false })], open: ["a"], votes: cast("a:b"), want: "nobody" },
+    {
+      name: "someone dropped, and someone here hasn't voted",
+      players: [person("a"), person("b"), person("c", { connected: false })],
+      open: ["a"],
+      votes: cast(),
+      want: "connected",
+    },
+    { name: "every voter dropped before voting", players: [person("a"), person("b", { connected: false })], open: ["a"], votes: cast(), want: "dropped" },
     {
       name: "one answer waits for a dropped player's vote",
       players: [person("a"), person("b", { connected: false })],
       open: ["a", "b"],
       votes: cast("b:a"),
-      want: false,
+      want: "dropped",
     },
-    { name: "nobody in the room can vote", players: [person("a"), person("b", { left: true })], open: ["a"], votes: cast(), want: true },
-    { name: "nothing is open", players: [person("a"), person("b")], open: [], votes: cast(), want: true },
+    { name: "the author of the only open answer dropped", players: [person("a", { connected: false }), person("b")], open: ["a"], votes: cast("a:b"), want: "nobody" },
+    { name: "nobody in the room can vote", players: [person("a"), person("b", { left: true })], open: ["a"], votes: cast(), want: "nobody" },
+    { name: "nothing is open", players: [person("a"), person("b")], open: [], votes: cast(), want: "nobody" },
   ])("$name: $want", ({ players, open, votes, want }) => {
-    expect(everyoneVoted(players, open, votes)).toBe(want);
+    expect(voteWaitsFor(players, open, votes)).toBe(want);
   });
 });

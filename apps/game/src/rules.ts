@@ -160,19 +160,17 @@ export function voteAccepted({ yes, no }: VoteCount): boolean {
 }
 
 /**
- * Whether the vote on the `open` answers (their owners' ids) can end before its time (ADR 0193): every person who
- * is connected and still in the room, eliminated or not, has voted on each one that isn't their own, and no answer
- * that someone in the room could vote on is still without a vote. So a player whose connection dropped doesn't hold
- * the others up, but an answer only they could vote on waits for them until the vote's time is up.
+ * Whom the vote on the `open` answers (their owners' ids) still waits for (ADR 0193). Every person in the room,
+ * eliminated or not, can vote on each one that isn't their own; bots never do, and nobody waits for a player who
+ * left. "connected": at least one of those who haven't is here. "dropped": only people whose connection dropped are
+ * missing, and they may be back in a moment. "nobody": everyone has voted, or nobody could.
  */
-export function everyoneVoted(players: Player[], open: string[], votes: Votes): boolean {
-  const people = players.filter((p) => p.bot !== true && !p.left);
-  return open.every((owner) => {
-    const voters = people.filter((p) => p.id !== owner);
-    if (voters.length === 0) return true;
-    const cast = votes.get(owner);
-    return cast !== undefined && cast.size > 0 && voters.every((p) => !p.connected || cast.has(p.id));
-  });
+export function voteWaitsFor(players: Player[], open: string[], votes: Votes): "connected" | "dropped" | "nobody" {
+  const missing = players.filter(
+    (p) => p.bot !== true && !p.left && open.some((owner) => owner !== p.id && !votes.get(owner)?.has(p.id)),
+  );
+  if (missing.length === 0) return "nobody";
+  return missing.some((p) => p.connected) ? "connected" : "dropped";
 }
 
 /**

@@ -44,7 +44,8 @@ test("every screen of a game passes axe, and a new screen takes focus to its hea
     if (pending.has("vote") && (await checkA11y(page, "vote", vote)) === "checked") pending.delete("vote");
 
     // The host is the only one who can vote on the guest's answer, so the vote ends with theirs, well before
-    // its 15 seconds are up (ADR 0193), and both see how it went.
+    // its 15 seconds are up (ADR 0193), and both see how it went. When axe took more than 5 of them, the vote's
+    // own end passes here too: apps/game/test/vote.test.ts is what proves the early one.
     await page.getByRole("button", { name: "מקבלים" }).click();
     const results = page.getByRole("heading", { level: 1, name: `תוצאות סיבוב ${round}` });
     await expect(results).toBeVisible({ timeout: 10_000 });
