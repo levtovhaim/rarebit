@@ -8,7 +8,8 @@
 # Inputs (environment): GH_REPO, RUN_ID, RUN_ATTEMPT, RUN_URL, SHA, and GH_TOKEN for gh (actions: read, issues:
 # write). WORKFLOW is the workflow's name in the report (default: ci). JOBS_FILE, when set, is the run's jobs
 # (ci/run-jobs.sh's input) instead of asking the API: for the tests.
-# Exits 0 when there's nothing to report, or the report went out; 1 when it couldn't go out; 2 on bad input.
+# Exits 0 when there's nothing to report, or the report went out; 1 when it couldn't go out, or the API doesn't show
+# yet what failed; 2 on bad input.
 # shellcheck disable=SC2016 # the backticks in single quotes are Markdown code, not command substitutions
 set -euo pipefail
 
@@ -43,6 +44,13 @@ dropped="$(bash "$here/run-jobs.sh" dropped "$jobs")"
 others="$(awk -F'\t' '$1 != "ci-ok"' <<<"$failed")"
 [ -z "$others" ] || failed="$others"
 if [ -z "$failed" ]; then
+  # This job starts because something didn't pass. The API can lag, and still show the job that failed as running: say
+  # so with a red report, instead of taking it for a run with nothing but drops.
+  unfinished="$(jq -r '[.[] | select(.status != "completed" and .name != "report a failure on main") | .name] | join(", ")' "$jobs")"
+  if [ -z "$dropped" ] || [ -n "$unfinished" ]; then
+    printf 'report-on-main: a job did not pass, and the API lists none as failed (not finished: %s): read the run, %s\n' "${unfinished:-none}" "$RUN_URL" >&2
+    exit 1
+  fi
   echo "nothing failed on main at ${SHA:0:7} but dropped macOS jobs: no report"
   [ -z "$dropped" ] || while IFS= read -r leg; do echo "  dropped: $leg"; done <<<"$dropped"
   exit 0

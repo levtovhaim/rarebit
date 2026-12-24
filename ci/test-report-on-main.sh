@@ -168,6 +168,16 @@ if [ "$rc" = 0 ] && said '| ci-ok | failure | Decide |' && said 'Not counted'; t
 run_report "$(jobs "$green_linux" "$dropped_mac")"
 if [ "$rc" = 0 ] && [ ! -s "$tmp/gh/calls" ]; then ok; else bad "nothing red but a drop: no issue at all (exit $rc)"; fi
 
+# The API lags: the job that failed still shows as running, alone or beside a dropped one. Red, never "only drops".
+running_mac="$(job 'native / native macos' - macos-26 1008)"
+this_job="$(job 'report a failure on main' - ubuntu-24.04)"
+run_report "$(jobs "$running_mac" "$this_job")"
+if [ "$rc" = 1 ] && [ ! -s "$tmp/gh/calls" ]; then ok; else bad "nothing failed or dropped yet: the report fails (exit $rc)"; fi
+run_report "$(jobs "$running_mac" "$dropped_mac" "$this_job")"
+if [ "$rc" = 1 ] && grep -q 'native / native macos' "$tmp/out"; then ok; else bad "a drop beside a job still running: the report fails and names it (exit $rc)"; fi
+run_report "$(jobs "$dropped_mac" "$this_job")"
+if [ "$rc" = 0 ] && [ ! -s "$tmp/gh/calls" ]; then ok; else bad "only a drop, and this report itself still running: nothing to report (exit $rc)"; fi
+
 # The report names the workflow: ci unless the job says otherwise.
 # shellcheck disable=SC2016 # literal backticks
 said_workflow() { said "The \`$1\` workflow failed on \`main\`"; }
