@@ -142,8 +142,10 @@ func TestAnswerCountsManyAtOnce(t *testing.T) {
 			}
 		})
 	}
-	for len(s.countsSlots) < countsAtOnce {
-		time.Sleep(time.Millisecond)
+	for deadline := time.Now().Add(10 * time.Second); len(s.countsSlots) < countsAtOnce; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests hold a slot, want %d: some gave up waiting", len(s.countsSlots), countsAtOnce)
+		}
 	}
 	refused := make(chan string, 1)
 	go func() {
