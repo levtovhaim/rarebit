@@ -31,14 +31,15 @@ The same steps and thresholds as `apps/validator/internal/validate`:
 1. **Request checks:** a letter that isn't one of the 22 is an error. An answer over 64 characters is `too_long`. An answer with no letters is `empty`. One whose key doesn't start with the letter is `wrong_letter`.
 2. **Exact:** the normalized key equals an entry's key (niqqud, final forms, spaces and punctuation don't count).
 3. **Spelling variant** (keys of 3+ letters): the spelling keys match, so full and defective spelling count as the same word.
-4. **Typo** (keys of 4+ letters): one edit away from an entry with the same first letter and a key one letter shorter to one longer, among the first 500 such entries.
-5. **Otherwise unknown:** in a game, the room votes.
+4. **Refused:** the same two comparisons against the entries of the categories this one `refuses` (a plant is no food, [ADR 0194](../../docs/adr/0194-a-category-can-refuse-anothers-words.md)). A match is `invalid` with the reason `refused`, and the room doesn't vote.
+5. **Typo** (keys of 4+ letters): one edit away from an entry with the same first letter and a key one letter shorter to one longer, among the first 500 such entries.
+6. **Otherwise unknown:** in a game, the room votes.
 
 The key it prints is the one the game compares answers by. For a valid answer, it's the key of the entry that matched, so a variant or a typo of an entry gets that entry's key. For any other answer, it's the answer's own key.
 
-Each entry's keys are computed the way the validator's content load computes them. The word-list files are read with the content load's rules too: unknown fields, duplicate words, an id that doesn't match the file name, or a key that doesn't start with a round letter are all errors.
+Each entry's keys are computed the way the validator's content load computes them. The word-list files are read with the content load's rules too: unknown fields, duplicate words, an id that doesn't match the file name, a refused category without a file, or a key that doesn't start with a round letter are all errors.
 
-**Parity test:** answers generated from every word (as listed, with niqqud, without a vav or yod, with an extra vav, with the last letter replaced or dropped, with a letter inserted, against the wrong letter), plus edge cases, sent to both the running validator and the CLI:
+**Parity test:** answers generated from every word (as listed, with niqqud, without a vav or yod, with an extra vav, with the last letter replaced or dropped, with a letter inserted, against the wrong letter), in its own category and in each one that refuses it, plus edge cases, sent to both the running validator and the CLI:
 
 ```bash
 make up && make bots-image && make native

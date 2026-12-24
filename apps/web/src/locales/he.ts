@@ -183,6 +183,8 @@ export const he = {
     lastRound: "זה היה הסיבוב האחרון",
     finalRankingIn: "הדירוג הסופי בעוד",
     strike: "פסילה",
+    /** Under a refused word (ADR 0194): the food and dessert categories refuse the plant list's words. */
+    refusedWord: "ירק או פרי לבד לא נחשב",
     standings: "טבלה",
     gameOver: "המשחק נגמר",
     winner: "במקום הראשון",

@@ -306,6 +306,22 @@ func (s *Store) FindBySpellingKey(ctx context.Context, category, spellingKey str
 	return c, err == nil, err
 }
 
+// InRefused reports whether an entry of a category that category refuses (categories.refuses,
+// ADR 0194) has this key or this spelling key ("" for none). Two lookups, one per index: an OR
+// between the keys would read the refused category's whole list. A category that refuses nothing
+// costs its own row.
+func (s *Store) InRefused(ctx context.Context, category, key, spellingKey string) (bool, error) {
+	var refused bool
+	err := s.pool.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM categories c CROSS JOIN LATERAL unnest(c.refuses) AS r(id)
+			JOIN words w ON w.category_id = r.id AND w.key_version = $2 AND w.norm_key = $3
+			WHERE c.id = $1)
+		OR EXISTS (SELECT 1 FROM categories c CROSS JOIN LATERAL unnest(c.refuses) AS r(id)
+			JOIN words w ON w.category_id = r.id AND w.key_version = $2 AND w.spelling_key = NULLIF($4::text, '')
+			WHERE c.id = $1)`, category, s.keyVersion, key, spellingKey).Scan(&refused)
+	return refused, err
+}
+
 // FuzzyCandidates returns up to limit entries that start with firstLetter and whose keys have
 // minLen to maxLen letters, in byte order.
 func (s *Store) FuzzyCandidates(ctx context.Context, category, firstLetter string, minLen, maxLen, limit int) ([]validate.Candidate, error) {

@@ -687,6 +687,7 @@ export function Results(props: ScreenProps) {
         {mine ? (
           <p id="my-result" className="sr-only">
             {T.myResult(mine)}
+            {mine.reason === "refused" ? ` ${T.refusedWord}.` : ""}
           </p>
         ) : null}
         {final ? <p className="lead">{T.lastRound}</p> : null}
@@ -707,6 +708,7 @@ export function Results(props: ScreenProps) {
                     {v.mark} {v.word}
                     {a.strike ? ` · ${T.strike}` : ""}
                   </span>
+                  {a.reason === "refused" ? <span className="reason">{T.refusedWord}</span> : null}
                   <span className={a.strike ? "points points-strike" : "points"}>{a.strike ? "✗" : `+${a.points}`}</span>
                 </li>
               );

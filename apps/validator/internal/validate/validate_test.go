@@ -14,8 +14,10 @@ import (
 // fakeStore holds entries per category, keyed the way the real store indexes them.
 type fakeStore struct {
 	words       map[string][]string // category -> entries
+	refuses     map[string][]string // category -> the categories it refuses
 	err         error
-	randomCalls int // RandomWords calls
+	refusedErr  error // only InRefused fails
+	randomCalls int   // RandomWords calls
 }
 
 func (f *fakeStore) CategoryExists(_ context.Context, c string) (bool, error) {
@@ -48,6 +50,24 @@ func (f *fakeStore) FindBySpellingKey(_ context.Context, c, sk string) (Candidat
 	}, sk)
 	k, _ := hebrew.Normalize(w)
 	return Candidate{Word: w, Key: k}, found, err
+}
+
+func (f *fakeStore) InRefused(ctx context.Context, c, key, sk string) (bool, error) {
+	if err := errors.Join(f.err, f.refusedErr); err != nil {
+		return false, err
+	}
+	for _, refused := range f.refuses[c] {
+		if _, found, _ := f.FindByKey(ctx, refused, key); found {
+			return true, nil
+		}
+		if sk == "" {
+			continue
+		}
+		if _, found, _ := f.FindBySpellingKey(ctx, refused, sk); found {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (f *fakeStore) FuzzyCandidates(_ context.Context, c, first string, minLen, maxLen, limit int) ([]Candidate, error) {
@@ -109,6 +129,59 @@ func TestValidate(t *testing.T) {
 				t.Errorf("Validate() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// A word of a refused category is wrong with a reason of its own and no vote (ADR 0194): after the
+// category's own words and their spelling variants, before the typo match. The whole answer only.
+func TestValidateRefuses(t *testing.T) {
+	store := &fakeStore{
+		words: map[string][]string{
+			"food":  {"פלאפל", "חלה", "אורז לבן", "עוגת תפוחים", "חרדל", "בריוש"},
+			"plant": {"פלפל", "חסה", "אורז", "תפוחים", "חרדל", "ברוש", "עגבנייה", "גת"},
+			"fruit": {"תות"},
+		},
+		refuses: map[string][]string{"food": {"plant", "fruit"}},
+	}
+	v := New(store, 64, 500)
+	refused := func(key string) Outcome { return Outcome{Result: Invalid, Reason: Refused, Key: key} }
+	for _, tt := range []struct {
+		name, category, letter, answer string
+		want                           Outcome
+	}{
+		{"a plant", "food", "א", "אורז", refused("אורז")},
+		{"a plant with niqqud", "food", "א", "אֹרֶז", refused("ארז")},
+		{"a spelling variant of a plant", "food", "ע", "עגבניה", refused("עגבניה")},
+		{"a two-letter plant", "food", "ג", "גת", refused("גת")},
+		{"a word of the second refused category", "food", "ת", "תות", refused("תות")},
+		{"a plant one letter from a dish", "food", "פ", "פלפל", refused("פלפל")},
+		{"a three-letter plant one letter from a dish", "food", "ח", "חסה", refused("חסה")},
+		{"a dish that starts with a plant", "food", "א", "אורז לבן", Outcome{Result: Valid, Match: "exact", Entry: "אורז לבן", Key: "אורזלבנ"}},
+		{"a dish that holds a plant", "food", "ע", "עוגת תפוחים", Outcome{Result: Valid, Match: "exact", Entry: "עוגת תפוחים", Key: "עוגתתפוחימ"}},
+		{"a dish nobody listed, with a plant in it", "food", "א", "אורז ורוד", Outcome{Result: Unknown, Key: "אורזורוד"}},
+		{"in both lists: the category's own word wins", "food", "ח", "חרדל", Outcome{Result: Valid, Match: "exact", Entry: "חרדל", Key: "חרדל"}},
+		{"a plant that spells a dish without its yod: the dish wins", "food", "ב", "ברוש", Outcome{Result: Valid, Match: "variant", Entry: "בריוש", Key: "בריוש"}},
+		{"a typo of a dish", "food", "פ", "פלאפן", Outcome{Result: Valid, Match: "fuzzy", Entry: "פלאפל", Key: "פלאפל"}},
+		{"a typo of a plant isn't the plant", "food", "ע", "עגבנחה", Outcome{Result: Unknown, Key: "עגבנחה"}},
+		{"in the refused category itself", "plant", "א", "אורז", Outcome{Result: Valid, Match: "exact", Entry: "אורז", Key: "אורז"}},
+		{"a category that refuses nothing", "fruit", "א", "אורז", Outcome{Result: Unknown, Key: "אורז"}},
+		{"the wrong letter is said first", "food", "ב", "אורז", Outcome{Result: Invalid, Reason: "wrong_letter", Key: "אורז"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := v.Validate(context.Background(), tt.category, tt.letter, tt.answer)
+			if err != nil {
+				t.Fatalf("Validate() error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("Validate(%q) = %+v, want %+v", tt.answer, got, tt.want)
+			}
+		})
+	}
+
+	boom := errors.New("db down")
+	store.refusedErr = boom
+	if out, err := v.Validate(context.Background(), "food", "א", "אורז"); !errors.Is(err, boom) {
+		t.Errorf("Validate() with a failing InRefused = %+v, %v; want %v", out, err, boom)
 	}
 }
 
@@ -189,7 +262,9 @@ func TestSuggest(t *testing.T) {
 		"company": {"וולוו"},
 		"animal":  {"כלבה", "ממותה"},
 		"tie":     {"אבגדה", "אבגדו"}, // the store's order is alphabetical, as in Postgres
-	}}
+		"food":    {"פלאפל", "אורז לבן"},
+		"plant":   {"פלפלת"}, // two edits from the dish
+	}, refuses: map[string][]string{"food": {"plant"}}}
 	v := New(store, 64, 500)
 	tests := []struct {
 		name, category, letter, answer, want string
@@ -203,6 +278,8 @@ func TestSuggest(t *testing.T) {
 		{"three letters get nothing", "country", "פ", "פרא", ""},
 		{"the wrong letter gets nothing", "country", "א", "נורבגיה", ""},
 		{"ties go to the first entry", "tie", "א", "אבגזז", "אבגדה"},
+		{"a refused word gets nothing", "food", "פ", "פלפלת", ""},
+		{"a word just as far that isn't refused does", "food", "פ", "פלפלז", "פלאפל"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

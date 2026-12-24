@@ -178,6 +178,24 @@ describe("each screen's heading", () => {
     expect(html).toContain('<span class="strikes" role="img" aria-label="2 פסילה">✗✗</span>');
   });
 
+  // A word of a category this one refuses (ADR 0194): its line alone says why, and so does the text read
+  // with the heading when it's the player's own.
+  it.each<[string, Partial<ResultLine>, boolean, boolean]>([
+    ["the player's own refused word", { reason: "refused" }, true, true],
+    ["someone else's", { playerId: "p2", nickname: "רותי", reason: "refused" }, true, false],
+    ["an invalid answer with no reason, or from a game before it", {}, false, false],
+    ["a reason this page doesn't know", { reason: "too_long" }, false, false],
+  ])("the results say why a refused word doesn't count: %s", (_, over, shown, spoken) => {
+    const invalid = line({ answer: "תפוח", verdict: "invalid", final: "invalid", points: 0, strike: true, ...over });
+    const others = invalid.playerId === "p1" ? [line({ playerId: "p2", nickname: "רותי", answer: "עוגה" })] : [line({ answer: "עוגה" })];
+    const html = render("results", "results", { lastResults: results([invalid, ...others]) });
+    const text = "ירק או פרי לבד לא נחשב";
+    expect(T.refusedWord).toBe(text);
+    expect(html.split(`<span class="reason">${text}</span>`)).toHaveLength(shown ? 2 : 1);
+    expect(html.includes(` ${text}.</p>`)).toBe(spoken);
+    expect(html.split(text)).toHaveLength(1 + Number(shown) + Number(spoken));
+  });
+
   // Leaving a game in progress (ADR 0131): a quiet control at the end of the top line, far from the
   // answer field and the clock, on every screen of a game; the lobby keeps its own button at the bottom.
   it.each<[string, Phase | null, Partial<RoomSnapshot>, boolean]>([

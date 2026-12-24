@@ -26,6 +26,8 @@ export interface ResultLine {
   nickname: string;
   answer: string;
   verdict: Verdict;
+  /** Why it's "invalid", for a word of a category this one refuses (ADR 0194). Absent for every other answer. */
+  reason?: "refused";
   final: "valid" | "invalid";
   points: number;
   strike: boolean;

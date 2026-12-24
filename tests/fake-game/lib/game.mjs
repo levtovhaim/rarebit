@@ -258,10 +258,10 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
       const answer = cleanAnswer(room.answers.get(p.id) ?? "");
       const base = { playerId: p.id, nickname: p.nickname, answer };
       if (answer === "") return { ...base, verdict: "empty", key: "" };
-      const { verdict, key } = validate(category, room.letter, answer);
+      const { verdict, reason, key } = validate(category, room.letter, answer);
       // With bots, an unknown answer no person could vote on is rejected at once, without a vote (ADR 0127).
       if (verdict === "unknown" && withBots(room) && !canBeVotedOn(room, p.id)) return { ...base, verdict, key, accepted: false, unvoted: true };
-      return { ...base, verdict, key };
+      return { ...base, verdict, ...(reason ? { reason } : {}), key };
     });
     if (toVote(evaluated).length === 0) return finish(room, evaluated);
     room.phase = "voting";
@@ -293,6 +293,7 @@ export function createEngine({ categories, config, emit, now = steadyNow, schedu
         nickname: nicknames.get(s.playerId) ?? "",
         answer: s.answer,
         verdict: s.verdict,
+        ...(s.reason ? { reason: s.reason } : {}),
         final: s.final,
         points: s.points,
         strike: s.strike,

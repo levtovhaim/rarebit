@@ -805,7 +805,7 @@ export function createEngine(d: EngineDeps) {
         // Without the validator's key, group identical answers by the filter's coarser form.
         const key = check.key || `~${filterCompact(answer)}`;
         if (check.result === "unavailable") return { ...base, verdict: "unknown", key, unchecked: true };
-        return { ...base, verdict: check.result, key };
+        return { ...base, verdict: check.result, ...(check.reason ? { reason: check.reason } : {}), key };
       }),
     );
     const open = evaluated.filter((e) => e.verdict === "unknown");
@@ -871,6 +871,7 @@ export function createEngine(d: EngineDeps) {
           nickname: nicknames.get(s.playerId) ?? "",
           answer: s.answer,
           verdict: s.verdict,
+          ...(s.reason ? { reason: s.reason } : {}),
           final: s.final,
           points: s.points,
           strike: s.strike,

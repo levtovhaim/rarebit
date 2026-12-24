@@ -1,4 +1,4 @@
-"""Tests for check_data.py's rule on words per starting letter (run by `make check`).
+"""Tests for check_data.py's rules on a file's keys and on words per starting letter (run by `make check`).
 
     python -m unittest discover -s data/tools -p "test_*.py"
 """
@@ -95,6 +95,66 @@ class ListKeys(unittest.TestCase):
     def test_rejects_an_open_data_key_that_isnt_a_string(self):
         self.assertIn("url must be a string", self.errors(url=1)[0])
         self.assertIn("retrieved must be a string", self.errors(retrieved=None)[0])
+
+
+class References(unittest.TestCase):
+    """refuses and within name other categories (ADR 0194)."""
+
+    @staticmethod
+    def doc(words: list[str], **extra) -> dict:
+        return category(words) | extra
+
+    def errors(self, **dessert) -> list[str]:
+        return check_data.check_references({
+            "dessert": self.doc(["עוגה", "פודינג"], **dessert),
+            "food": self.doc(["אורז לבן", "עוגה", "פודינג"]),
+            "plant": self.doc(["אורז"]),
+        })
+
+    def test_accepts(self):
+        for name, extra in {
+            "neither": {},
+            "refuses": {"refuses": ["plant"]},
+            "refuses two": {"refuses": ["plant", "food"]},
+            "within": {"within": "food"},
+            "both": {"refuses": ["plant"], "within": "food"},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.errors(**extra), [])
+                doc = self.doc(["עוגה"], id="test", **extra)
+                self.assertEqual(check_data.check(check_data.CATEGORIES / "test.json", doc), [])
+
+    def test_rejects(self):
+        for name, extra, message in [
+            ("an id that doesn't exist", {"refuses": ["plants"]}, "refuses 'plants', which isn't a category"),
+            ("one of two doesn't exist", {"refuses": ["plant", "vegetable"]}, "refuses 'vegetable', which isn't a category"),
+            ("itself", {"refuses": ["dessert"]}, "refuses names itself"),
+            ("twice", {"refuses": ["plant", "plant"]}, "twice"),
+            ("not a list", {"refuses": "plant"}, "must be a list of category ids"),
+            ("empty", {"refuses": []}, "must be a list of category ids"),
+            ("not ids", {"refuses": [1]}, "must be a list of category ids"),
+            ("within: an id that doesn't exist", {"within": "foods"}, "within 'foods', which isn't a category"),
+            ("within: itself", {"within": "dessert"}, "within names itself"),
+            ("within: not an id", {"within": ["food"]}, "within must be a category id"),
+            ("within: a word is missing", {"within": "plant"}, "'עוגה' isn't in data/categories/plant.json"),
+        ]:
+            with self.subTest(name):
+                errors = self.errors(**extra)
+                self.assertIn("data/categories/dessert.json: ", errors[0])
+                self.assertIn(message, errors[0])
+
+    def test_every_missing_word_is_named(self):
+        self.assertEqual(len(self.errors(within="plant")), 2)
+
+    def test_the_real_data(self):
+        """A dessert is a food too, and a plant is neither."""
+        docs = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in check_data.CATEGORIES.glob("*.json")}
+        self.assertEqual(docs["dessert"].get("within"), "food")
+        for stem in ("dessert", "food"):
+            self.assertEqual(docs[stem].get("refuses"), ["plant"])
+        self.assertEqual(check_data.check_references(docs), [])
+        docs["food"]["lists"][0]["words"].remove(docs["dessert"]["lists"][0]["words"][0])
+        self.assertEqual(len(check_data.check_references(docs)), 1)
 
 
 class LetterGroups(unittest.TestCase):

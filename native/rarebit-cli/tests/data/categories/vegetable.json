@@ -1,0 +1,12 @@
+{
+  "id": "vegetable",
+  "name": "ירק",
+  "kind": "regular",
+  "lists": [
+    {
+      "source": "test fixture",
+      "license": "MIT",
+      "words": ["אורז", "ברוש", "גת", "חסה", "חרדל", "עגבנייה", "פלפל"]
+    }
+  ]
+}

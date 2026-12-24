@@ -12,7 +12,8 @@ import type { Metrics } from "./metrics.js";
 import type { CategoryInfo } from "./rules.js";
 
 export type Check =
-  | { result: "valid" | "invalid" | "unknown"; key: string }
+  /** reason: why an invalid answer is one, when the players are told (ADR 0194); absent otherwise. */
+  | { result: "valid" | "invalid" | "unknown"; key: string; reason?: "refused" }
   /** The validator failed or didn't answer within the budget, or this pod didn't ask it (full, or the breaker open): the room votes on it. */
   | { result: "unavailable"; key: string };
 
@@ -368,13 +369,14 @@ export function createValidatorClient(
           body: { category, letter, answer },
           budgetMs: limits.budgetMs,
           attempts: VALIDATE_ATTEMPTS,
-          read: async (res) => (await res.json()) as { result?: string; key?: string },
+          read: async (res) => (await res.json()) as { result?: string; reason?: string; key?: string },
         });
         if (!out.ok) {
           report(out, "no verdict from the validator: the room votes on the answer", category);
           return UNAVAILABLE;
         }
-        const { result, key } = out.value;
+        const { result, reason, key } = out.value;
+        if (result === "invalid" && reason === "refused") return { result, key: key ?? "", reason };
         if (result === "valid" || result === "invalid" || result === "unknown") return { result, key: key ?? "" };
         return UNAVAILABLE;
       } finally {

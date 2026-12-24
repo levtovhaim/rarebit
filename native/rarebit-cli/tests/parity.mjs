@@ -1,7 +1,8 @@
 // Parity: rarebit-cli's `check --json` against the running validator, on the same answers.
 // Run by parity.sh inside the bots image (Node) on the local stack's network. Reads the word lists
 // from /cli/data, generates answers from every word (as listed, with niqqud, spelling variants,
-// one-letter typos, wrong letters, edge cases), asks both, and reports every difference.
+// one-letter typos, wrong letters, edge cases), in its category and in the ones that refuse it, asks
+// both, and reports every difference.
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 
@@ -21,25 +22,36 @@ const firstLetter = (word) => {
 
 function cases() {
   const out = [];
-  for (const file of readdirSync(CASES).filter((f) => f.endsWith(".json")).sort()) {
-    const cat = JSON.parse(readFileSync(`${CASES}/${file}`, "utf8"));
-    for (const list of cat.lists) {
-      for (const word of list.words) {
-        const letter = firstLetter(word);
-        if (!LETTERS.includes(letter)) continue;
-        const chars = [...word];
-        const add = (answer, l = letter) => out.push({ category: cat.id, letter: l, answer });
-        add(word); // exact
-        add(chars[0] + "ָ" + chars.slice(1).join("")); // with a kamatz
-        const vy = chars.findIndex((c, i) => i > 0 && i < chars.length - 1 && (c === "ו" || c === "י"));
-        if (vy > 0) add(chars.filter((_, i) => i !== vy).join("")); // without one vav/yod of full spelling
-        if (chars.length > 2) add(chars[0] + "ו" + chars.slice(1).join("")); // an extra vav
-        if (chars.length > 3) {
-          add(chars.slice(0, -1).join("") + (chars.at(-1) === "א" ? "ה" : "א")); // last letter replaced
-          add(chars.slice(0, -1).join("")); // last letter dropped
-          add(chars.slice(0, 2).join("") + "ש" + chars.slice(2).join("")); // a letter inserted
-        }
-        add(word, LETTERS[(LETTERS.indexOf(letter) + 1) % LETTERS.length]); // the wrong letter
+  const categories = readdirSync(CASES)
+    .filter((f) => f.endsWith(".json"))
+    .sort()
+    .map((f) => JSON.parse(readFileSync(`${CASES}/${f}`, "utf8")));
+  // The answers made from one word, played in a category: its own, or one that refuses its own.
+  const play = (category, word) => {
+    const letter = firstLetter(word);
+    if (!LETTERS.includes(letter)) return;
+    const chars = [...word];
+    const add = (answer, l = letter) => out.push({ category, letter: l, answer });
+    add(word); // exact
+    add(chars[0] + "ָ" + chars.slice(1).join("")); // with a kamatz
+    const vy = chars.findIndex((c, i) => i > 0 && i < chars.length - 1 && (c === "ו" || c === "י"));
+    if (vy > 0) add(chars.filter((_, i) => i !== vy).join("")); // without one vav/yod of full spelling
+    if (chars.length > 2) add(chars[0] + "ו" + chars.slice(1).join("")); // an extra vav
+    if (chars.length > 3) {
+      add(chars.slice(0, -1).join("") + (chars.at(-1) === "א" ? "ה" : "א")); // last letter replaced
+      add(chars.slice(0, -1).join("")); // last letter dropped
+      add(chars.slice(0, 2).join("") + "ש" + chars.slice(2).join("")); // a letter inserted
+    }
+    add(word, LETTERS[(LETTERS.indexOf(letter) + 1) % LETTERS.length]); // the wrong letter
+  };
+  const wordsOf = (cat) => cat.lists.flatMap((l) => l.words);
+  for (const cat of categories) {
+    for (const word of wordsOf(cat)) play(cat.id, word);
+    // Refused words (ADR 0194), and the answers near them, which aren't.
+    for (const refused of cat.refuses ?? []) {
+      for (const word of wordsOf(categories.find((c) => c.id === refused))) {
+        play(cat.id, word);
+        out.push({ category: cat.id, letter: firstLetter(word), answer: `${word} מוקרם` }); // a dish made of it
       }
     }
   }

@@ -28,7 +28,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108, 0153, 0155, 0156, 0157, 0160, 0162, 0165, 0174, 0175, 0177 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102, 0166 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147, 0148, 0149, 0152, 0168, 0169, 0177, 0178, 0192 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147, 0148, 0149, 0152, 0168, 0169, 0177, 0178, 0192, 0194 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -203,3 +203,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0190](0190-the-docs-describe-the-server-and-keep-aws-as-legacy.md) | The docs describe the server the game runs on, and keep AWS as a legacy page: its diagrams as they were, how it worked and how to start it again; the live runbooks and code stay where they are, AWS's measurements stay marked as AWS's, and `prod` still names the environment there | accepted |
 | [0191](0191-macos-tests-in-their-own-workflow-twice-a-week.md) | The macOS tests, the C++ code and the browser tests against the fake game, run in a workflow of their own on Mondays, Thursdays and by hand, not on every push to `main`: GitHub's pool drops their jobs, and one dropped job turns the whole run red whatever `ci-ok` says; a failure still goes to ADR 0132's issue | accepted |
 | [0192](0192-the-counts-of-the-answers-are-saved-in-the-repository.md) | How often each word was answered is saved in the repository, on a branch of its own: the validator publishes the counts of valid answers per month, category and list word at one public path, days that are over only, and a scheduled GitHub job commits what changed, with no credential on either side | accepted |
+| [0194](0194-a-category-can-refuse-anothers-words.md) | A category can refuse another category's words: a raw plant is no food and no dessert, wrong with no vote and with the reason on screen, checked after the category's own words and before the typo match, on the whole answer only | accepted |
