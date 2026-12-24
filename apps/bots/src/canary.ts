@@ -12,9 +12,12 @@ import type { Logger } from "./log.js";
 import { fork } from "./rng.js";
 import { Stats } from "./stats.js";
 
-/** A whole game takes about MAX_ROUNDS × (ROUND_SECONDS + VOTE_SECONDS + RESULTS_SECONDS): 10 × 30 s by default. */
+/**
+ * A whole game takes about MAX_ROUNDS × (ROUND_SECONDS + RESULTS_SECONDS), 10 × 25 s by default. A vote adds little:
+ * the bots vote at once, and it ends once they all have (ADR 0193); one bot that doesn't costs VOTE_SECONDS (15).
+ */
 export const GAME_BUCKETS = [60, 120, 180, 240, 300, 360, 480, 600, 900];
-/** A round: ROUND_SECONDS (20) and a results pause (5), a vote (5) when an answer is unknown. */
+/** A round: ROUND_SECONDS (20) and a results pause (5), a vote (at most 15) when an answer is unknown. */
 export const ROUND_BUCKETS = [5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 90, 120];
 
 class Histogram {

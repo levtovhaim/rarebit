@@ -232,9 +232,17 @@ describe("a vote on an answer whose author left", () => {
     const before = actions.length;
     await conn.vote(1, "p2", true);
     expect(actions.slice(before)).toEqual([]);
+    fake.replies["vote:cast"] = () => ({ ok: false, error: "not_allowed" });
+    await conn.vote(1, "p2", true);
+    expect(actions.at(-1)).toEqual({ type: "error", code: "not_allowed" });
+    conn.close();
+  });
+
+  it("says that the vote is over when it just ended, not that an answer came too late", async () => {
+    const { conn, actions } = await connected();
     fake.replies["vote:cast"] = () => ({ ok: false, error: "too_late" });
     await conn.vote(1, "p2", true);
-    expect(actions.at(-1)).toEqual({ type: "error", code: "too_late" });
+    expect(actions.at(-1)).toEqual({ type: "error", code: "not_voting" });
     conn.close();
   });
 });

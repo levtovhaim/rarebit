@@ -3,6 +3,7 @@ import {
   applyScores,
   cleanAnswer,
   cleanNickname,
+  countVotes,
   isGameOver,
   pickRound,
   scoreRound,
@@ -153,7 +154,7 @@ describe("voteAccepted", () => {
     { votes: [false], want: false },
     { votes: [], want: false },
   ])("$votes → $want", ({ votes, want }) => {
-    expect(voteAccepted(votes)).toBe(want);
+    expect(voteAccepted(countVotes(votes))).toBe(want);
   });
 });
 
