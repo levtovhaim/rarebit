@@ -332,6 +332,37 @@ func (s *Store) RandomWords(ctx context.Context, category, firstLetter string, l
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// AnswerCounts is this database's own name, and how many times each list word was answered in the last three
+// months (UTC), up to yesterday: month ("2026-12") → category → the word's normalized key → count. Both come from migration 0004,
+// whose view is all the reader role sees of the answers (ADR 0192).
+func (s *Store) AnswerCounts(ctx context.Context) (string, map[string]map[string]map[string]int64, error) {
+	var database string
+	if err := s.pool.QueryRow(ctx, "SELECT id::text FROM database_id").Scan(&database); err != nil {
+		return "", nil, err
+	}
+	rows, err := s.pool.Query(ctx, "SELECT month, category, answer_key, answers FROM recent_answer_counts")
+	if err != nil {
+		return "", nil, err
+	}
+	months := map[string]map[string]map[string]int64{}
+	var month, category, key string
+	var answers int64
+	_, err = pgx.ForEachRow(rows, []any{&month, &category, &key, &answers}, func() error {
+		if months[month] == nil {
+			months[month] = map[string]map[string]int64{}
+		}
+		if months[month][category] == nil {
+			months[month][category] = map[string]int64{}
+		}
+		months[month][category][key] = answers
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return database, months, nil
+}
+
 func (s *Store) one(ctx context.Context, sql string, args ...any) (string, bool, error) {
 	var word string
 	err := s.pool.QueryRow(ctx, sql, args...).Scan(&word)

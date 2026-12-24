@@ -78,6 +78,14 @@ Fewer when the letter has fewer entries, and `{"words": []}` when it has none. O
 
 The game caches it; it changes only with a content load. A 503 means Postgres failed or didn't answer within 3 s.
 
+`GET /answer-counts.json` says how often each word was answered, per month (UTC) and category, in the last three months up to yesterday (ADR 0192). It's the one path the internet reaches, where an environment's Ingress names it (the server, kind); a scheduled job saves it in the repository.
+
+```json
+{"database": "0f0e0d0c-0b0a-4908-8706-050403020100", "months": {"2026-12": {"country": {"ישראל": 12, "צרפת": 3}}}}
+```
+
+It counts valid answers, and only keys an entry of that category has: nothing a player made up shows, a voted answer included. `database` is this database's own name, made once: a new database counts from zero under another name. Each pod asks Postgres at most once every 10 minutes and serves that answer meanwhile (`Cache-Control: public, max-age=600`). A 503 comes with `Retry-After: 30`: `unavailable` when Postgres failed or didn't answer within 3 s, which is served for 30 seconds, and `busy` past 16 requests for this path at once. Those slots are its own, not `VALIDATOR_MAX_IN_FLIGHT`'s, so nobody on the internet can hold the game's.
+
 ## Runtime endpoints
 
 | Endpoint | Meaning |
@@ -109,7 +117,7 @@ Environment variables, all checked at startup; the process exits with every prob
 | Variable | Default | Notes |
 |---|---|---|
 | `DATABASE_URL` | required | `postgres://user:pass@host:5432/db?sslmode=verify-full`; its format is checked at startup. In Kubernetes it comes from a Secret: `serve` connects as the read-only role `validator` (`rarebit-pg-validator`), `migrate` as the database's owner (`rarebit-pg-app`) (ADR 0155). `serve` logs the role it connected as (`database pool`, `db_user`). |
-| `VALIDATOR_READER_ROLE` | empty | `migrate` only: the role `serve` connects as. `migrate` waits up to 2 minutes for it to exist, then grants it `SELECT` on the tables it owns, now and later ones, and checks it can't write (ADR 0155). Empty: no grants, for a database where `serve` and `migrate` share a role. |
+| `VALIDATOR_READER_ROLE` | empty | `migrate` only: the role `serve` connects as. `migrate` waits up to 2 minutes for it to exist, then grants it `SELECT` on the tables and views it owns in schema `public`, now and later ones, and checks it can't write (ADR 0155). Empty: no grants, for a database where `serve` and `migrate` share a role. |
 | `VALIDATOR_INGEST_ROLE` | empty | `migrate` only: the role the ingest service connects as. `migrate` waits for it as for the reader role, then grants it `INSERT` on `ingest.answers` and the partitions' upkeep, nothing else, and checks it can do no more (ADR 0177). It must differ from the reader role and from `migrate`'s own. Empty: no grant. |
 | `VALIDATOR_ADDR` | `:8080` | listen address |
 | `VALIDATOR_DATA_DIR` | `/data` | `migrate` only: the directory that holds `categories/` |

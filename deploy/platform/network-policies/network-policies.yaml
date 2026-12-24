@@ -143,6 +143,8 @@ spec:
           port: 8080
 ---
 # 5. The game's rooms in Redis, and its answers checked by the validator. Ingest reads the answers' stream from Redis.
+# Traefik reaches the validator too, for the one path its Ingress names, the counts of the answers (ADR 0192): on the
+# server and on kind. Prod has no namespace traefik, so nothing there.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -203,6 +205,13 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: game
+      ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
       ports:
         - protocol: TCP
           port: 8080

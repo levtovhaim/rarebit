@@ -9,7 +9,7 @@ What the platform costs: the server it runs on, and the AWS account resource by 
 | The server (OVHcloud, 4 vCPU, 7.6 GiB of memory, a 75 GB disk, ADR 0187) | EUR 8.49 a month plus VAT (the plan's price in December 2026) | fixed, whatever the traffic; everything the game needs runs on it |
 | AWS, while it's off | $0 | once a person has emptied the account (ADR 0186) |
 | Images, CI, alerts | $0 | public packages and hosted runners on GitHub, and the free plans of Slack and healthchecks.io |
-| Backup storage outside the server | not used | optional (ADR 0189) |
+| Backup storage outside the server | not used | optional (ADR 0189); how often each word was answered is saved in the repository, for $0 (ADR 0192) |
 
 The domain itself is the registrar's yearly price.
 

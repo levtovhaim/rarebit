@@ -2100,7 +2100,8 @@ for id in "${renders[@]}"; do
 done
 
 # The one load balancer, in deploy/apps and in each environment: every Ingress joins IngressGroup
-# rarebit with the same group settings (CLAUDE.md rule 6), and only the game and the web UI have one.
+# rarebit with the same group settings (CLAUDE.md rule 6), and only the game and the web UI have one. Behind Traefik
+# (kind, the server) the validator has one too, for the counts of the answers alone (ADR 0192).
 for set in - "${environments[@]}"; do
   ingresses="$(for id in "${renders[@]}"; do
     [ "${id%%/*}" = "$set" ] || continue
@@ -2108,10 +2109,19 @@ for set in - "${environments[@]}"; do
   done | jq -s -c 'map(select(has("svc")))')" # yq prints an empty object for a file with no Ingress
   label="${set/#-/deploy\/apps}"
   [ "$set" != - ] && [ "$ingresses" = "[]" ] && continue
-  assert "$label: only game and web have an Ingress" test "$(jq -c '[.[].svc] | sort' <<<"$ingresses")" = '["game","web"]'
   # One entry point per environment: the ALB in AWS, Traefik on kind and on the server, never half and half.
   assert "$label: every Ingress has the same class" test "$(jq '[.[].class] | unique | length' <<<"$ingresses")" = 1
   class="$(jq -r '.[0].class' <<<"$ingresses")"
+  if [ "$class" = alb ]; then
+    assert "$label: only game and web have an Ingress" test "$(jq -c '[.[].svc] | sort' <<<"$ingresses")" = '["game","web"]'
+  else
+    assert "$label: only game, web and the validator have an Ingress" \
+      test "$(jq -c '[.[].svc] | sort' <<<"$ingresses")" = '["game","validator","web"]'
+    # The validator's API and its /metrics are for the cluster alone: one path of it is public, and a Prefix would let
+    # in whatever a later version serves under it.
+    assert "$label: the validator's one Ingress path is /answer-counts.json, Exact" \
+      test "$(jq -c '[.[] | select(.svc == "validator") | [.paths, .types]] | first' <<<"$ingresses")" = '[["/answer-counts.json"],["Exact"]]'
+  fi
   assert "$label: the game takes /socket.io, the web UI /" \
     test "$(jq -c 'map({(.svc): .paths}) | add | [.game, .web]' <<<"$ingresses")" = '[["/socket.io"],["/"]]'
   if [ "$class" = alb ]; then
@@ -2216,7 +2226,7 @@ postgres-clients [Egress] ingest+validator+validator-migrate; out to cnpg.io/clu
 postgres-out [Egress] cnpg.io/cluster=rarebit-pg; out to cnpg.io/cluster=rarebit-pg @ TCP/5432,TCP/8000; out to 10.0.0.0/8 | 172.16.0.0/12 | 192.168.0.0/16 @ TCP/443,TCP/6443; out to 0.0.0.0/0 except 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16 @ TCP/443
 redis [Ingress] redis; in from game+ingest @ TCP/6379
 redis-clients [Egress] game+ingest; out to redis @ TCP/6379
-validator [Ingress] validator; in from game @ TCP/8080
+validator [Ingress] validator; in from game @ TCP/8080; in from traefik/ @ TCP/8080
 validator-clients [Egress] game; out to validator @ TCP/8080
 web [Ingress] web; in from traefik/ @ TCP/8080
 POLICIES

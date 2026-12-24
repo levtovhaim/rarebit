@@ -1,6 +1,7 @@
 // Command validator checks game answers against the word lists in Postgres.
 //
-//	validator serve     the HTTP API (POST /v1/validate) and the runtime endpoints
+//	validator serve     the HTTP API (POST /v1/validate), the public counts of the answers
+//	                    (/answer-counts.json) and the runtime endpoints
 //	validator migrate   apply the schema migrations, then load data/categories into the database
 //	validator version   print the version and exit
 //	validator check-ready   exit 0 if the server on this host is ready (for health checks;
@@ -120,6 +121,7 @@ func serve(ctx context.Context, stopSignals func(), cfg config.Config, log *slog
 	api := server.New(server.Options{
 		Validator: validate.New(db, cfg.MaxAnswerRunes, cfg.FuzzyCandidates),
 		Catalog:   db,
+		Counts:    db,
 		Ready:     db,
 		Log:       log,
 		Version: server.Version{
