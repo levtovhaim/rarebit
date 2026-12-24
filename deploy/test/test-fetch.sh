@@ -38,17 +38,18 @@ cat >"$tmp/bin/helm" <<'EOF'
 #!/usr/bin/env bash
 echo "helm $*" >>"$STUB/calls"
 left="$(cat "$STUB/failures")"
-[ "$left" -gt 0 ] && { echo $((left - 1)) >"$STUB/failures"; echo 'Error: response status code 429: toomanyrequests: Data limit exceeded' >&2; exit 1; }
+[ "$left" -gt 0 ] && { echo $((left - 1)) >"$STUB/failures"; echo "Error: $(cat "$STUB/error")" >&2; exit 1; }
 while [ $# -gt 0 ]; do [ "$1" = -d ] && dir=$2; shift; done
 mkdir -p "$dir/hello" && echo 'name: hello' >"$dir/hello/Chart.yaml"
 EOF
 chmod +x "$tmp/bin/kubeconform" "$tmp/bin/helm"
 export STUB="$tmp" PATH="$tmp/bin:$PATH"
 
-setup() { # setup <failures>: a run of its own
+setup() { # setup <failures> [helm's error]: a run of its own
   rm -rf "$tmp/charts" "$tmp/invalid" "$here/charts"/*.tgz
   : >"$tmp/calls"
   echo "$1" >"$tmp/failures"
+  echo "${2:-response status code 429: toomanyrequests: Data limit exceeded}" >"$tmp/error"
 }
 calls() { test "$(wc -l <"$tmp/calls")" -eq "$1"; }
 
@@ -108,6 +109,15 @@ check "copies: at once" calls 1
 check "copies: and the run says so, with the reason" grep -q "note: hello 1.2.3 is its copy.*Data limit exceeded" "$tmp/note"
 check "copies: nothing to compare it with then" copy_matches "$here/charts/hello-1.2.3.tgz"
 check "copies: another version has none" test -z "$(pull_chart hello registry.example.invalid/charts 1.2.4)"
+
+# A mistake in the add-on file has to fail here: the cluster has no copy.
+for error in 'registry.example.invalid/charts/hello:1.2.3: not found' 'response status code 403: denied' 'dial tcp: lookup registry.example.invalid: no such host'; do
+  setup 99 "$error"
+  copy "name: hello"
+  out="$(pull_chart hello registry.example.invalid/charts 1.2.3 2>"$tmp/note")"
+  check "copies: not for \"$error\"" test -z "$out" -a ! -s "$tmp/note"
+  check "copies: which is tried again, then fails" calls 4
+done
 
 setup 0
 copy "name: hello"

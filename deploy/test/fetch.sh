@@ -5,7 +5,7 @@
 # Those sites refuse now and then, and GitHub's runners share their addresses with everyone else's jobs: on
 # 2026-12-24 public.ecr.aws answered 429 ("Data limit exceeded") to two runs and the schemas' site failed a third,
 # none of them about the change they tested. So: one download per chart and run, several tries, and a copy in the
-# repository of the chart whose registry counts by address.
+# repository of the chart whose registry counts by address (ADR 0196).
 # Needs, from the script that sources it: tmp (a folder it deletes), here (deploy/test) and kube_version.
 
 # Seconds to wait before each further try.
@@ -27,8 +27,9 @@ kconform() {
 
 # pull_chart <chart> <repository> <version>: prints the folder of that chart, downloaded once per run. A repository
 # without a scheme is an OCI registry, as Argo CD writes it (deploy/envs/prod/platform/karpenter.yaml). When the
-# repository refuses, a copy in deploy/test/charts stands in for it, at once, and the run says so. On failure:
-# nothing, and the reason in $tmp/charts/<chart>-<version>.log.
+# repository answers "too many requests", a copy in deploy/test/charts stands in for it, at once, and the run says so
+# (ADR 0196). Never for another error: a chart, a version or a repository that doesn't exist must fail here, not on
+# the cluster. On failure: nothing, and the reason in $tmp/charts/<chart>-<version>.log.
 pull_chart() {
   local name=$1 repo=$2 version=$3 from wait
   local dir="$tmp/charts/$name-$version" copy="$here/charts/$name-$version.tgz"
@@ -40,7 +41,7 @@ pull_chart() {
     rm -rf "$dir"
     helm pull "${from[@]}" --version "$version" --untar -d "$dir" >"$dir.log" 2>&1 && break
     rm -rf "$dir"
-    if [ -f "$copy" ]; then
+    if [ -f "$copy" ] && grep -qiE 'toomanyrequests|status code 429' "$dir.log"; then
       echo "note: $name $version is its copy in deploy/test/charts, since $repo refused: $(grep -m1 -v '^$' "$dir.log" | cut -c1-300)" >&2
       mkdir -p "$dir" && tar -xzf "$copy" -C "$dir" && touch "$dir.copy"
       break

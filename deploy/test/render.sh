@@ -2021,6 +2021,7 @@ for f in "$root"/deploy/argocd/apps/*.yaml; do echo "root $f"; done >>"$sync_lis
 # add-on pins, and what its repository serves, compared in every run in which it answers.
 pinned_charts="$(for f in "$envs"/*/platform/*.yaml; do yq 'select(has("chart")) | .chart.name + "-" + .chart.version + ".tgz"' "$f"; done | sort -u)"
 for f in "$here"/charts/*.tgz; do
+  [ -e "$f" ] || continue
   assert "deploy/test/charts/$(basename "$f"): a chart an add-on pins at that version (after an update, replace it: deploy/test/charts/README.md)" \
     grep -qxF "$(basename "$f")" <<<"$pinned_charts"
   assert_shown "deploy/test/charts/$(basename "$f"): the same as in its repository" copy_matches "$f"

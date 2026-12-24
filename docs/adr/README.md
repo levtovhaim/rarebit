@@ -23,7 +23,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Infrastructure as code | 0001, 0002, 0032–0042, 0046, 0047, 0158, 0173, 0179, 0181 | [03](../tour/03-infrastructure-as-code.md) |
 | Runtime: one server | 0163, 0187–0190 | [04](../tour/04-runtime.md) |
 | Runtime on AWS EKS, on demand | 0048, 0049, 0070–0073, 0075, 0109, 0118, 0125, 0135, 0143, 0151, 0161, 0186 | [legacy](../legacy/aws-eks.md) |
-| GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086, 0124, 0183 | [05](../tour/05-gitops-promotion-previews.md) |
+| GitOps, promotion and previews | 0045, 0051, 0057, 0058, 0060, 0080–0086, 0124, 0183, 0196 | [05](../tour/05-gitops-promotion-previews.md) |
 | Observability, alerts and autoscaling | 0053, 0055, 0059, 0100, 0101, 0105–0107, 0110, 0112, 0113, 0140, 0141 | [06](../tour/06-observability-alerts-autoscaling.md) |
 | Security and policy | 0006, 0007, 0054, 0108, 0153, 0155, 0156, 0157, 0160, 0162, 0165, 0174, 0175, 0177 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
@@ -204,3 +204,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0191](0191-macos-tests-in-their-own-workflow-twice-a-week.md) | The macOS tests, the C++ code and the browser tests against the fake game, run in a workflow of their own on Mondays, Thursdays and by hand, not on every push to `main`: GitHub's pool drops their jobs, and one dropped job turns the whole run red whatever `ci-ok` says; a failure still goes to ADR 0132's issue | accepted |
 | [0192](0192-the-counts-of-the-answers-are-saved-in-the-repository.md) | How often each word was answered is saved in the repository, on a branch of its own: the validator publishes the counts of valid answers per month, category and list word at one public path, days that are over only, and a scheduled GitHub job commits what changed, with no credential on either side | accepted |
 | [0193](0193-every-vote-counts-and-the-vote-ends-when-everyone-has-voted.md) | Every vote counts, in every room: the room vote no longer looks at addresses, since people playing in one room share one; it lasts up to 15 seconds and ends once everyone has voted, and the results show the votes for and against | accepted |
+| [0196](0196-a-copy-of-a-chart-for-the-deploy-check.md) | The deploy check keeps a copy of Karpenter's chart, whose public registry limits downloads by address: used only when the registry answers "too many requests", compared with it in every run in which it answers | accepted |
