@@ -1,0 +1,74 @@
+name: macos
+
+# The C++ code (native) and the browser tests against the fake game (e2e-fake) on macOS, twice a week and by hand
+# (ADR 0191). ci runs both on Linux and Windows for every pull request and every push to main. macOS stays out of it:
+# GitHub's macOS pool often queues a job for 15 minutes and then cancels it with no runner, and one such job turns
+# the whole run red. Run it by hand after a change to native/ or to what the browsers see:
+# Actions → macos → Run workflow, on main or on a branch.
+#
+# A failure on main is reported like ci's, in the issue "ci: a check failed on main" (ADR 0132). A run that's red only
+# because GitHub dropped a job reports nothing: the next run tries again (docs/runbooks/ci-checks.md → macOS).
+
+on:
+  schedule:
+    - cron: "23 4 * * 1,4" # Mondays and Thursdays, 04:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  runners:
+    uses: ./.github/workflows/_runners.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
+  native:
+    needs: runners
+    uses: ./.github/workflows/_build-native.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner-labels: ${{ needs.runners.outputs.labels }}
+      os: macos
+
+  e2e-fake:
+    needs: runners
+    uses: ./.github/workflows/_e2e-fake.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner-labels: ${{ needs.runners.outputs.labels }}
+      os: macos
+
+  # Whenever a job didn't pass, dropped ones included: the script tells a drop from a failure. On main only, so ci/ is
+  # main's own, merged copy.
+  report-on-main:
+    name: report a failure on main
+    needs: [runners, native, e2e-fake]
+    if: github.ref == 'refs/heads/main' && !cancelled() && (needs.native.result != 'success' || needs.e2e-fake.result != 'success')
+    runs-on: ${{ fromJSON(needs.runners.outputs.labels).gate.linux }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the run's jobs
+      issues: write
+    steps:
+      - name: Check out ci/
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          SHA: ${{ github.sha }}
+          WORKFLOW: macos
+        run: bash ci/report-on-main.sh

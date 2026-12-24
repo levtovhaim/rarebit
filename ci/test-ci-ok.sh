@@ -38,7 +38,7 @@ verdict() {
   local name=$1 want=$2 checks=$3 rc=0
   shift 3
   env -u GITHUB_STEP_SUMMARY CI_CHECKS="$tmp/checks.yaml" CHECKS="$checks" NEEDS="$(needs "$@")" \
-    IMAGES="${IMAGES-[]}" EVENT="${EVENT-pull_request}" DROPPED="${DROPPED-}" bash "$script" >"$tmp/out" 2>&1 || rc=$?
+    IMAGES="${IMAGES-[]}" EVENT="${EVENT-pull_request}" bash "$script" >"$tmp/out" 2>&1 || rc=$?
   if [ "$rc" = "$want" ]; then
     pass=$((pass + 1))
   else
@@ -91,24 +91,12 @@ EVENT=push verdict "a promotion that failed" 1 '[]' $ok game=success web=success
 verdict "the report isn't a job ci-ok waits for" 1 '["web"]' $ok game=skipped web=success report-on-main=skipped
 verdict "the old report name isn't special" 1 '["web"]' $ok game=skipped web=success native-on-main=skipped
 
-# A macOS leg GitHub dropped (queued, then cancelled without a runner: ADRs 0103, 0132), on main or in a manual
-# run. GitHub gives the matrix job abandoned (seen on main) or cancelled, and ci/run-jobs.sh lists the check in
-# DROPPED when its dropped legs are the only ones that didn't pass. Such a check passes; anything else still fails.
-EVENT=push DROPPED='["game"]' verdict "main: a dropped macOS leg (abandoned)" 0 '[]' $ok game=abandoned web=success
-EVENT=push DROPPED='["game"]' verdict "main: a dropped macOS leg (cancelled)" 0 '[]' $ok game=cancelled web=success
-EVENT=workflow_dispatch DROPPED='["game","web"]' verdict "a manual run: two checks dropped" 0 '[]' $ok game=abandoned web=cancelled
-EVENT=push DROPPED='["game"]' verdict "main: dropped, but the check failed too" 1 '[]' $ok game=failure web=success
-EVENT=push DROPPED='["game"]' verdict "main: dropped, but the check was skipped" 1 '[]' $ok game=skipped web=success
-EVENT=push DROPPED='["game"]' verdict "main: another check abandoned, not dropped" 1 '[]' $ok game=success web=abandoned
-EVENT=push DROPPED='[]' verdict "main: abandoned, no drop listed" 1 '[]' $ok game=abandoned web=success
-EVENT=push verdict "main: abandoned, and no DROPPED at all" 1 '[]' $ok game=abandoned web=success
-EVENT=push DROPPED='["lint"]' verdict "main: a job every run needs is never a drop" 1 '[]' runners=success changes=success lint=cancelled game=success web=success
-IMAGES='["web"]' EVENT=push DROPPED='["images"]' verdict "main: an image build is never a drop" 1 '[]' $ok game=success web=success images=cancelled
-EVENT=push DROPPED='"game"' verdict "main: DROPPED that isn't a list" 1 '[]' $ok game=abandoned web=success
-EVENT=push DROPPED='["game web"]' verdict "main: DROPPED with a name that isn't a check's" 1 '[]' $ok game=abandoned web=abandoned
-DROPPED='["web"]' verdict "a pull request ignores DROPPED" 1 '["web"]' $ok game=skipped web=abandoned
-EVENT=merge_group DROPPED='["web"]' verdict "the merge queue ignores DROPPED" 1 '["web"]' $ok game=success web=cancelled
-EVENT=schedule DROPPED='["web"]' verdict "any other event ignores DROPPED" 1 '[]' $ok game=success web=abandoned
+# A job GitHub never gave a runner (queued, then cancelled) makes its check cancelled or abandoned: the check didn't
+# run, so it fails, on every event. macOS, where that's common, isn't in ci (ADR 0191).
+for event in pull_request merge_group push workflow_dispatch; do
+  EVENT=$event verdict "$event: a check abandoned" 1 '["web"]' $ok game=success web=abandoned
+  EVENT=$event verdict "$event: a check cancelled" 1 '["web"]' $ok game=success web=cancelled
+done
 
 # When the picked checks are unknown, every check must have passed.
 verdict "the changes job failed" 1 '' runners=success changes=failure lint=success game=skipped web=skipped

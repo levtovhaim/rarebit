@@ -11,7 +11,7 @@ A job declares a class. [`ci/runner-policy.yaml`](../../ci/runner-policy.yaml) m
 | Class | Linux | Windows, macOS |
 |---|---|---|
 | `heavy-build` (today: the `validator` check) | GitHub-hosted | GitHub-hosted |
-| `e2e` (the browser tests: the whole stack and a fake game on Linux, the fake game elsewhere) | GitHub-hosted | GitHub-hosted; macOS on `main` only |
+| `e2e` (the browser tests: the whole stack and a fake game on Linux, the fake game elsewhere) | GitHub-hosted | GitHub-hosted; macOS twice a week (`macos.yml`) |
 | `light` | GitHub-hosted | GitHub-hosted |
 | `docker`, `tf-plan`, `gate` | GitHub-hosted, always (`github_only`) | none |
 
@@ -42,7 +42,7 @@ With `RUNNER_FLEET=github`, only a GitHub-hosted `RUNNER_LABEL` applies. An unkn
 - Time jobs from the Actions API, not from inside them: [ADR 0065](../adr/0065-runner-measurements-from-the-actions-api.md).
 - A probe GitHub dropped passes when another probe proved its label: [ADR 0067](../adr/0067-runner-policy-check-accepts-a-dropped-probe-whose-label-is-proven.md).
 - Every hour, each runner label's p95 wait is judged against its limit, and one issue says when a label slows or stops being served; what to do about it stays a person's call: [ADR 0167](../adr/0167-ci-queue-time-check-per-runner-label.md).
-- C++ on three OSes, macOS on `main` only: [ADR 0064](../adr/0064-native-code-built-on-linux-windows-and-macos.md), [ADR 0103](../adr/0103-macos-builds-on-main-not-on-pull-requests.md).
+- C++ on three OSes, macOS twice a week in a workflow of its own, since GitHub often has no Mac free: [ADR 0064](../adr/0064-native-code-built-on-linux-windows-and-macos.md), [ADR 0191](../adr/0191-macos-tests-in-their-own-workflow-twice-a-week.md).
 
 ## How it fails
 
@@ -100,7 +100,7 @@ The tail matters. Half of the 12 Incredibuild `validator` jobs finished within 5
 | `e2e`, the whole stack | Incredibuild Linux | 11 (11) | 40 s / 328 s | 141 s |
 | `e2e-fake`, Linux | Incredibuild Linux | 4 (4) | 13 s / 313 s | 78 s |
 | `e2e-fake`, Windows | Incredibuild Windows | 4 (3) | 40 s / 658 s | 83 s |
-| `e2e-fake`, macOS, `main` only | GitHub-hosted | 2 (2) | 4 s / 306 s | 184 s |
+| `e2e-fake`, macOS | GitHub-hosted | 2 (2) | 4 s / 306 s | 184 s |
 
 - Incredibuild's queue had two modes that day: 13 of 19 jobs waited 11–44 s, and 5 waited about 5 minutes.
 - The slow mode is the normal start plus a 300-second step in the vendor's service, since 2026-12-02. The machine itself is up 6–7 s before the job's first step ([how a runner arrives](../benchmarks/ci-runner-lifecycle.md)).

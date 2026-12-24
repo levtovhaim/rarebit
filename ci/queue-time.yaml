@@ -39,5 +39,5 @@ p95_minutes:
     linux: 5
     windows: 5
     # macOS waits are routine: a 6-hour p95 past 10 minutes in 5 stretches of the 11 days, past 15 in one. GitHub
-    # starts dropping macOS jobs at 15 minutes (ADR 0103 runs them on main only for that reason).
+    # starts dropping macOS jobs at 15 minutes (so ADR 0191 runs them in a workflow of their own, twice a week).
     macos: 15

@@ -143,7 +143,7 @@ Every step slow at once in a trace, with the processor idle, is this kind of sta
 
 The same suite plays [`tests/fake-game`](../../tests/fake-game) (ADR 0120): one Node process that serves the built web UI and the game's protocol from memory, where the stack's Linux containers can't run. Tests tagged `@stack` are skipped. [`tests/fake-game/run-e2e.sh`](../../tests/fake-game/run-e2e.sh) does the whole run on every OS: it builds the web UI, starts the fake on 127.0.0.1:8081 with two 5-second rounds (8 seconds on Windows in CI), plays the suite with `E2E_TARGET=fake`, and stops the fake.
 
-- **Where it runs:** Linux and Windows on every pull request that touches `tests/e2e/`, `tests/fake-game/`, `apps/web/` or `data/categories/`, and macOS too on `main` and in manual runs. All on GitHub-hosted runners (`ci/runner-policy.yaml`, class `e2e`).
+- **Where it runs:** Linux and Windows on every pull request that touches `tests/e2e/`, `tests/fake-game/`, `apps/web/` or `data/categories/`, and on every push to `main`; macOS twice a week and by hand, in the `macos` workflow (ADR 0191). All on GitHub-hosted runners (`ci/runner-policy.yaml`, class `e2e`).
 - **Locally, no Docker needed:** `make e2e-fake`; on Windows, in Git Bash, `bash tests/fake-game/run-e2e.sh`. `E2E_PROJECTS="chromium webkit"` picks the browsers, `E2E_FAKE_PORT` the port. On Linux, the browsers' system libraries once: `sudo npx playwright install-deps` in `tests/e2e`.
 - **The fake alone:** `node tests/fake-game/server.mjs --port 8081 --web apps/web/dist --round-seconds 5 --rounds 2` (after `make web`), then `E2E_TARGET=fake E2E_BASE_URL=http://127.0.0.1:8081 npx playwright test` in `tests/e2e`. Its options and what it doesn't cover: [`tests/fake-game/README.md`](../../tests/fake-game/README.md).
 
@@ -157,7 +157,7 @@ The same suite plays [`tests/fake-game`](../../tests/fake-game) (ADR 0120): one 
 | `browserType.launch: spawn UNKNOWN` for Firefox on a Windows workstation | Windows won't start Playwright's Firefox build there (above) | the check's Windows runner is where Windows Firefox is tested; run Chromium and WebKit locally |
 | `Install Node (Windows)` fails | `setup-node` couldn't download the `.mise.toml` pin | rerun the job; if the version can't be found, check the pin in `.mise.toml` |
 | `Read the Node pin (Windows)`: `no single node pin in .mise.toml` | the `node = "x.y.z"` line changed shape | keep the pin on one line as `node = "x.y.z"` |
-| the issue `ci: a check failed on main` names an `e2e-fake` job | a leg failed on `main` (a macOS job GitHub dropped isn't counted: the comment lists it apart, and `ci-ok` passes over it) | read the leg's artifact (`e2e-fake-macos`, `e2e-fake-windows`, …) and fix it in a pull request; `docs/runbooks/ci-checks.md` → On main |
+| the issue `ci: a check failed on main` names an `e2e-fake` job | a leg failed on `main`, or in the `macos` workflow (a job GitHub dropped isn't counted: the comment lists it apart) | read the leg's artifact (`e2e-fake-macos`, `e2e-fake-windows`, …) and fix it in a pull request; `docs/runbooks/ci-checks.md` → On main |
 | a job waits minutes for a runner | many jobs at once share GitHub's limit of 20, or its pool is short | [ci-runner-fallback.md](ci-runner-fallback.md#what-it-means) |
 
 A failed run uploads `e2e-fake-linux`, `e2e-fake-windows` or `e2e-fake-macos` (7 days): the HTML report and the traces, as in "The artifact" above. The fake holds no secret, so they aren't scanned.

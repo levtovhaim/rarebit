@@ -50,21 +50,28 @@ The `ci-ok` job's summary has a table with every job's result and verdict, and t
 | `game`, `bots`, `web` or `validator` fails with `<app>: unit-test coverage is N%, below its floor of F%` | The change left code untested and the app's unit-test coverage fell under its floor in `ci/coverage-floors.json` (ADR 0138): line coverage of `src/` for the TypeScript apps, statement coverage for the validator. The test step's output has vitest's coverage summary, or `go test`'s per-package numbers |
 | The same check fails with `coverage-floor.sh: <app>: the measured coverage isn't a percent` | The coverage report is missing or unreadable: `apps/<app>/coverage/coverage-summary.json` wasn't written (vitest), or `apps/validator/build/cover.out` (go test). The step before it in the log says why |
 | A test job fails with `TEST_REDIS_URL isn't set, and this run needs the …` (game, bots) or `VALIDATOR_TEST_DATABASE_URL isn't set, and this run needs …` (validator) | The job ran an integration suite without its service: in CI (`CI` is set) or from a `make *-integration` target (`RAREBIT_REQUIRE_INTEGRATION`), it fails instead of skipping (ADR 0133). The target's container didn't start, or a change dropped the URL from it. Run the same `make` target locally. On a laptop, without either variable, the suite still skips with a `*** SKIPPED` banner |
-| A row in `ci-ok`'s table says `GitHub dropped its macOS leg (no runner): not a failure`, and the run page has a warning `GitHub dropped a macOS leg (no runner)` | On `main` or a manual run, GitHub cancelled a macOS job that never got a runner (ADR 0132). `ci-ok` passes over it; the next push to `main` builds macOS again. See "On main" |
 
 ## On main
 
-Every push to `main` runs every check, macOS legs included (ADRs 0103, 0120). When `ci-ok` fails there, the job `report a failure on main` (`ci/report-on-main.sh`, ADR 0132) comments on the open issue `ci: a check failed on main`, or opens it. Each comment names the commit, the run attempt's link, and every failed job with its failed steps.
+Every push to `main` runs every check. When `ci-ok` fails there, the job `report a failure on main` (`ci/report-on-main.sh`, ADR 0132) comments on the open issue `ci: a check failed on main`, or opens it. Each comment names the commit, the run attempt's link, and every failed job with its failed steps.
 
 | Symptom | What's wrong | What to do |
 |---|---|---|
 | A new issue or comment, `ci: a check failed on main` | A check failed on `main` after its pull request passed: a flaky test or download, a runner fault, or a path its check doesn't cover (so the pull request skipped it) | Open the run from the comment and read the failed job's log. A flake: re-run the failed jobs (rule 2). A real failure: fix it in a pull request, and close the issue once `main` is green |
-| The comment lists `Not counted: GitHub dropped these macOS legs` | Besides the failure, GitHub cancelled a macOS job that never got a runner | Nothing for the drops; the next push builds macOS again |
-| `ci-ok` is green on `main`, and the run page has warnings `GitHub dropped a macOS leg (no runner)` | Only drops: `ci-ok` passes over them and nothing is reported | Nothing. If it happens on most pushes, macOS isn't tested: check the weekly `runner policy` run and `docs/runbooks/ci-runner-fallback.md` |
 | `main` is red and no comment came | The report didn't run: the run was cancelled, or the resolver (`runners`) failed and the report had no runner label; or the report failed (its own log) | Read the run's page; a resolver failure is `docs/runbooks/ci-runner-fallback.md` |
 | `deploy` fails on `main` but passed on the pull request | The change touched a file the render tests read that the `deploy` check doesn't cover, so the pull request skipped `deploy`. `ci/test-changed-checks.sh` now fails for a path `deploy/test/` names that `deploy` doesn't cover | Add the path to `deploy` in `ci/checks.yaml` |
 
-The issue stays open until someone closes it: a later, unrelated failure comments on the same issue. Close it once `main` is green; the next red run opens a new one. A macOS label that stops working altogether looks like a drop on every push, so `main` stays green: the weekly `runner policy` run fails when no probe on a label gets a runner.
+The issue stays open until someone closes it: a later, unrelated failure comments on the same issue. Close it once `main` is green; the next red run opens a new one.
+
+## macOS
+
+The `macos` workflow (`macos.yml`, ADR 0191) runs `native` and `e2e-fake` on macOS on Mondays and Thursdays, and by hand: Actions → macos → Run workflow, or `gh workflow run macos.yml --ref <branch>`. No pull request and no push to `main` waits for it. On `main`, a failure goes to the same issue as above, as the `macos` workflow's.
+
+| Symptom | What's wrong | What to do |
+|---|---|---|
+| The run is red, the red job was cancelled after about 15 minutes and has no steps, and no comment came | GitHub had no Mac free and dropped the job (ADR 0103); the report's log says `nothing failed on main … but dropped macOS jobs` | Nothing: the next run tries again. After a change to `native/`, run it by hand later |
+| The comment lists `Not counted: GitHub dropped these macOS jobs` | One of the two failed, and GitHub dropped the other | Fix the failure; nothing for the drop |
+| Every run drops both jobs for weeks | macOS isn't tested, or its label stopped working | Look at the weekly `runner policy` run, which fails when no probe on a label gets a runner, and `docs/runbooks/ci-runner-fallback.md` |
 
 ## Impact on players
 
@@ -100,6 +107,6 @@ If `ci-ok` blocks merges that should pass, and the fix can't wait for a pull req
 
 ## Prevention
 
-- `make check` runs `ci/test-changed-checks.sh`, `ci/test-ci-ok.sh` and `ci/test-report-on-main.sh`. They check the picker's rules, that every check is a job `ci-ok` waits for, that every path in `ci/checks.yaml` exists and every file the render tests read is covered by `deploy`, `ci-ok`'s decisions (a dropped macOS leg included), and what the report on `main` says and where.
+- `make check` runs `ci/test-changed-checks.sh`, `ci/test-ci-ok.sh` and `ci/test-report-on-main.sh`. They check the picker's rules, that every check is a job `ci-ok` waits for, that every path in `ci/checks.yaml` exists and every file the render tests read is covered by `deploy`, `ci-ok`'s decisions, that nothing in `ci` runs on macOS, and what the report on `main` says and where.
 - `make check` runs `ci/test-coverage-floor.sh`: the floor check's verdicts (a missing or broken report fails, never passes), a floor for every app, and every app's `make` target calling it.
 - Every push to `main` runs every check, so a path missing from `ci/checks.yaml` shows up there, after the merge. Once the merge queue is on (ruleset v2), it runs every check too, before the merge.
