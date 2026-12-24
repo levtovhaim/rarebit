@@ -37,6 +37,8 @@ export interface Evaluated {
   playerId: string;
   answer: string;
   verdict: Verdict;
+  /** Why it's "invalid", when the players are told: a word of a category this one refuses (ADR 0194). */
+  reason?: "refused";
   /** The validator's comparison key: answers with the same key count as the same answer. */
   key: string;
   /** For "unknown" answers, the room vote's outcome. */

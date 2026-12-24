@@ -1,6 +1,7 @@
 // Package validate decides whether an answer is valid, invalid or unknown for a category and
-// letter. It normalizes the answer once and looks it up in order: exact key, spelling variant,
-// then a one-edit typo among a few candidates of similar length (native/hebrew-normalize README).
+// letter. It normalizes the answer once and looks it up in order: exact key, spelling variant, a
+// word of a category this one refuses (ADR 0194), then a one-edit typo among a few candidates of
+// similar length (native/hebrew-normalize README).
 package validate
 
 import (
@@ -23,10 +24,14 @@ const (
 	Unknown Result = "unknown"
 )
 
+// Refused is the reason for an answer that is a word of a category this one refuses (ADR 0194): a
+// plant is no food. The game shows the player why, so it's part of the API.
+const Refused = "refused"
+
 // Outcome is the answer to one validation request.
 type Outcome struct {
 	Result Result `json:"result"`
-	Reason string `json:"reason,omitempty"` // for invalid: empty, too_long, wrong_letter
+	Reason string `json:"reason,omitempty"` // for invalid: empty, too_long, wrong_letter, refused
 	Match  string `json:"match,omitempty"`  // for valid: exact, variant, fuzzy
 	Entry  string `json:"entry,omitempty"`  // for valid: the word-list entry that matched
 	Key    string `json:"key"`              // the comparison key: for valid, the matched entry's; otherwise the answer's own
@@ -57,6 +62,9 @@ type Store interface {
 	CategoryExists(ctx context.Context, category string) (bool, error)
 	FindByKey(ctx context.Context, category, key string) (word string, found bool, err error)
 	FindBySpellingKey(ctx context.Context, category, spellingKey string) (entry Candidate, found bool, err error)
+	// InRefused reports whether an entry of a category that category refuses has this key, or this
+	// spelling key ("" for an answer too short to have one).
+	InRefused(ctx context.Context, category, key, spellingKey string) (bool, error)
 	// FuzzyCandidates returns up to limit entries that start with firstLetter and whose keys have
 	// minLen to maxLen letters, in byte order (whatever the database's collation): the first one that
 	// matches wins a tie, as in rarebit-cli. FindByKey and FindBySpellingKey pick by the same order.
@@ -179,14 +187,21 @@ func (v *Validator) Validate(ctx context.Context, category, letter, answer strin
 		return valid(word, "exact", key), err
 	}
 	letters := utf8.RuneCountInString(key)
+	var spelling string
 	if letters >= minVariantLetters {
-		spelling, err := hebrew.SpellingKey(answer)
-		if err != nil {
+		if spelling, err = hebrew.SpellingKey(answer); err != nil {
 			return Outcome{}, err
 		}
 		if entry, found, err := v.store.FindBySpellingKey(ctx, category, spelling); err != nil || found {
 			return valid(entry.Word, "variant", entry.Key), err
 		}
+	}
+	// Before the typo match: many plants are one letter from a dish (פלפל, פלאפל), and a typo match
+	// would forgive them all. The whole answer, never a part of it: אורז is refused, אורז לבן isn't.
+	if refused, err := v.store.InRefused(ctx, category, key, spelling); err != nil {
+		return Outcome{}, err
+	} else if refused {
+		return Outcome{Result: Invalid, Reason: Refused, Key: key}, nil
 	}
 	if letters >= minFuzzyLetters {
 		candidates, err := v.candidates(ctx, TruncatedMatch, category, letter, letters-1, letters+1)

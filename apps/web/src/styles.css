@@ -1113,7 +1113,7 @@ h2.lead {
 .results li {
   display: grid;
   grid-template-columns: 1fr auto;
-  grid-template-areas: "who points" "answer points" "verdict points";
+  grid-template-areas: "who points" "answer points" "verdict points" "reason points";
   column-gap: 12px;
   padding-block: 10px;
   border-block-end: 1px solid var(--grid);
@@ -1143,6 +1143,13 @@ h2.lead {
 
 .verdict-bad {
   color: var(--red);
+}
+
+/* Why a word was refused, under its verdict: only that line has it. */
+.results .reason {
+  grid-area: reason;
+  font-size: 15px;
+  color: var(--graphite-soft);
 }
 
 .results .points {

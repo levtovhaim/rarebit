@@ -1,0 +1,13 @@
+{
+  "id": "food",
+  "name": "מאכל",
+  "kind": "regular",
+  "refuses": ["vegetable"],
+  "lists": [
+    {
+      "source": "test fixture",
+      "license": "MIT",
+      "words": ["אורז לבן", "בריוש", "חלה", "חרדל", "פלאפל"]
+    }
+  ]
+}

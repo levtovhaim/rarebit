@@ -104,6 +104,7 @@ Match the error in the log:
 | `GLIBCXX_… not found` or `GLIBC_… not found` at container start | the builder's Debian release is newer than the runtime image's | move the builder and the runtime base to the same Debian release (ADR 0017), rebuild |
 | `FailedPreStopHook` in the pod's events, or exec probes failing | the image has no shell or tools: an `exec` hook or probe can't run | `httpGet` probes; `lifecycle.preStop.sleep`, or no preStop (apps/validator/README.md → Settings the chart must get right) |
 | `<file>.json: ...` | a category file the loader rejects (it reads every file before touching the database) | fix the file in a PR (`python data/tools/check_data.py` shows most problems), then rerun the Job |
+| `<file>.json: refuses "x", which isn't another category` | the file's `refuses` (ADR 0194) names an id with no file, or its own: the refused category was renamed or removed, or the id has a typo. Nothing was loaded | correct `refuses`, or bring the file back, in a PR; then rerun the Job |
 | `migration NNNN_x changed after it was applied` | someone edited a merged migration | revert the edit and add a new migration with the change |
 | `take the migration lock: ... deadline exceeded` | another run held the lock for the whole 5-minute run limit | find it: `SELECT pid, state, query_start, query FROM pg_stat_activity WHERE application_name = 'rarebit-validator-migrate';` If it's a stuck run, end it with `SELECT pg_terminate_backend(<pid>);` (state-changing), then rerun the Job |
 | `lock timeout` during a migration | the DDL waited 5 s for a table lock held by a long transaction | rerun the Job when the long transaction ends; find it in `pg_stat_activity` (`xact_start`) |
@@ -138,6 +139,7 @@ In a shared environment a human runs them or approves the exact command (CLAUDE.
 
 - `curl -s <pod or service>/readyz` → `{"status":"ready"}`;
 - a sample answer: `curl -s -X POST <service>/v1/validate -d '{"category":"country","letter":"י","answer":"ישראל"}'` → `"result":"valid"`;
+- a refused word (ADR 0194): `curl -s -X POST <service>/v1/validate -d '{"category":"food","letter":"ת","answer":"תפוח"}'` → `"result":"invalid","reason":"refused"`. `unknown` or `valid` there means the pod runs an image from before the refusal, or the last load came from one: `SELECT id, refuses FROM categories WHERE refuses <> '{}';` lists what the database refuses (`food` and `dessert`, both `plant`);
 - the playable categories: `curl -s <service>/v1/categories` → a non-empty `categories` list;
 - the public counts: `curl -s https://tiktakot.app/answer-counts.json` → `"database"` and `"months"`; while `/v1/categories` and `/metrics` there get the web UI's own answer (a redirect, a 404), never the validator's;
 - the bots' words: `curl -s -X POST <service>/v1/words -d '{"category":"country","letter":"י","count":3}'` → up to 3 words in `words`;

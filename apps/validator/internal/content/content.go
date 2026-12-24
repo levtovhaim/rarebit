@@ -40,6 +40,11 @@ type Category struct {
 	Name  string `json:"name"`
 	Kind  string `json:"kind"`
 	Lists []List `json:"lists"`
+	// Refuses are the categories whose words are wrong here, with no vote (ADR 0194).
+	Refuses []string `json:"refuses,omitempty"`
+	// Within is a category that holds every word of this one: a rule for the files, which
+	// data/tools/check_data.py checks. The database doesn't need it.
+	Within string `json:"within,omitempty"`
 }
 
 // Word is a word-list entry with the keys the lookups use.
@@ -86,8 +91,29 @@ func Read(dir string) (Set, error) {
 		}
 		set.Categories = append(set.Categories, c)
 	}
+	if err := checkRefuses(set.Categories); err != nil {
+		return Set{}, err
+	}
 	set.SHA256 = hex.EncodeToString(hash.Sum(nil))
 	return set, nil
+}
+
+// checkRefuses rejects a refused category that isn't one of the files, or the category itself: the
+// lookup would find nothing to refuse, or never get there, and nothing would say so.
+func checkRefuses(categories []Category) error {
+	ids := make(map[string]bool, len(categories))
+	for _, c := range categories {
+		ids[c.ID] = true
+	}
+	var errs []error
+	for _, c := range categories {
+		for _, refused := range c.Refuses {
+			if refused == c.ID || !ids[refused] {
+				errs = append(errs, fmt.Errorf("%s.json: refuses %q, which isn't another category", c.ID, refused))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func parse(raw []byte, stem string) (Category, error) {
@@ -257,9 +283,11 @@ func prune(ctx context.Context, tx pgx.Tx) ([]string, error) {
 }
 
 func applyCategory(ctx context.Context, tx pgx.Tx, c Category, key string) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO categories (id, name, kind) VALUES ($1, $2, $3)
-		ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, retired_at = NULL`,
-		c.ID, c.Name, c.Kind); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO categories (id, name, kind, refuses)
+		VALUES ($1, $2, $3, coalesce($4::text[], '{}'))
+		ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind,
+			refuses = EXCLUDED.refuses, retired_at = NULL`,
+		c.ID, c.Name, c.Kind, c.Refuses); err != nil {
 		return err
 	}
 	var rows [][]any
