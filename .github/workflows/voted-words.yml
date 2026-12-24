@@ -2,12 +2,14 @@ name: voted words
 
 # Proposes the words players voted in for the word lists (ADR 0195): it reads the words the server publishes
 # (https://tiktakot.app/voted-words.json: accepted by vote in two separate games or more, up to yesterday), and keeps
-# one pull request with the ones the lists don't have, on the branch words/voted (ci/propose-voted-words.sh). A person
-# reads and merges it, or turns a word down in data/voted-words-refused.json. Nothing here merges.
+# one pull request with the ones the lists don't have, 40 at most, on the branch words/voted
+# (ci/propose-voted-words.sh). A person reads and merges it, or turns a word down (docs/runbooks/validator.md). Nothing
+# here merges.
 #
 # Two jobs: the first runs the game's word filter, so code from npm, and holds no credential; the second has the
-# promoter App's token (a pull request opened with a job's own token starts no CI) and runs this repository's scripts
-# alone. The branch may change word lists only: ci-ok checks it (ci/promotion-guard.sh).
+# promoter App's token (a pull request opened with a job's own token starts no CI), checks what the first one hands it,
+# and runs this repository's scripts alone. The branch may change word lists only: ci-ok checks it
+# (ci/promotion-guard.sh).
 #
 # A run reads every word there is, so one that GitHub starts late or drops loses nothing. A day with no new word is
 # normal, and opens nothing. A run that fails turns red here.
@@ -64,7 +66,8 @@ jobs:
         env:
           VOTED_URL: https://tiktakot.app/voted-words.json
         run: bash ci/propose-voted-words.sh collect "$RUNNER_TEMP/voted-words"
-      - name: Keep the changed files
+      # The changed files, the server's answer, how many words wait, and where the branch was
+      - name: Keep what was collected
         if: steps.collect.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -100,7 +103,7 @@ jobs:
         with:
           tools: python jq
           github-token: ${{ github.token }}
-      - name: Get the changed files
+      - name: Get what was collected
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: voted-words

@@ -105,12 +105,12 @@ case "$method $path" in
     git -C "$o" merge-base --is-ancestor words/voted "$(jq -r .sha <<<"$input")" || { echo "gh: Update is not a fast forward (HTTP 422)" >&2; exit 1; }
     git -C "$o" update-ref refs/heads/words/voted "$(jq -r .sha <<<"$input")" ;;
   "GET pulls?state=open&base=main&head=o:words/voted")
-    # A fork may name a branch the same
-    { echo '{"number": 99, "body": "", "head": {"ref": "words/voted", "repo": {"full_name": "someone/r"}}}'; [ ! -f "$STATE/pull.json" ] || cat "$STATE/pull.json"; } | jq -s . | say ;;
+    # A fork may name a branch the same, and what's set on its pull request is nobody's business here
+    { echo '{"number": 99, "body": "", "auto_merge": {"merge_method": "squash"}, "head": {"ref": "words/voted", "repo": {"full_name": "someone/r"}}}'; [ ! -f "$STATE/pull.json" ] || cat "$STATE/pull.json"; } | jq -s . | say ;;
   "POST pulls")
     [ ! -f "$STATE/pull.json" ] || { echo "gh: HTTP 422" >&2; exit 1; }
     jq -e 'keys == ["base", "body", "head", "title"] and .head == "words/voted" and .base == "main"' <<<"$input" >/dev/null
-    jq '. + {number: 7, html_url: "https://github.com/o/r/pull/7", head: {ref: .head, repo: {full_name: "o/r"}}}' <<<"$input" >"$STATE/pull.json"
+    jq '. + {number: 7, auto_merge: null, html_url: "https://github.com/o/r/pull/7", head: {ref: .head, repo: {full_name: "o/r"}}}' <<<"$input" >"$STATE/pull.json"
     say <"$STATE/pull.json" ;;
   "PATCH pulls/7")
     jq -e 'keys == ["body"]' <<<"$input" >/dev/null
@@ -258,6 +258,35 @@ has "a refused word, written another way" "1 turned down before" "$(out)"
 has "a raw plant" "2 a word its category refuses" "$(out)"
 has "words the lists have, in other spellings and in open data" "5 listed already" "$(out)"
 if body | grep -q 'גס\|כיסאשולחן'; then bad "the pull request names a word that isn't proposed"; else ok; fi
+if body | grep -q '\*\*Words'; then bad "the text says words were left out, and none was"; else ok; fi
+
+# More than a person can read: 40, and the others wait
+world
+flood=()
+for a in א ב ג ד ה; do for b in ז ח ט כ ל מ נ פ ע; do flood+=(object "ק$a${b}ת" 2); done; done
+serve "${flood[@]}" city "כפר הים" 3
+run "46 words"
+is "46 words: 39 of two games, and the one of three" "39 כפר הים" "$(voted object | tr ',' '\n' | wc -l) $(voted city)"
+has "46 words: the text says how many wait" "**Words waiting: 6.**" "$(body)"
+has "46 words: the log too" "40 to add, 6 waiting" "$(out)"
+full="$(tip)"
+serve "${flood[@]}" city "כפר הים" 3 city "עמק הים" 9
+run "a word of more games, when it's full"
+is "a word of more games, when it's full: the words that are there stay" "$full" "$(tip)"
+has "a word of more games, when it's full: it waits too" "**Words waiting: 7.**" "$(body)"
+edit words/voted 'del(.lists[1])' data/categories/city.json
+edit words/voted '{city: ["כפר הים"]}' data/voted-words-refused.json
+run "one turned down"
+is "one turned down: the first in line comes" "39 עמק הים" "$(voted object | tr ',' '\n' | wc -l) $(voted city)"
+has "one turned down: one less waits" "**Words waiting: 6.**" "$(body)"
+
+# A letter that's full: main has as many words under it as the validator's typo search reads
+world
+edit main '.lists[0].words = (.lists[0].words + [range(500) | "ק" + ([(. / 100 | floor), (. / 10 | floor % 10), . % 10] | map(. + 1488) | implode)] | sort)' data/categories/object.json
+serve object קנקן 9 object סיר 2
+run "a word whose letter is full"
+is "a word whose letter is full: the others are proposed" סיר "$(voted object)"
+has "a word whose letter is full: the text counts it" "**Words with no room: 1.**" "$(body)"
 
 # --- Part 2: the pull request that's open
 world
@@ -290,6 +319,16 @@ has "one written another way keeps them" "| \`dessert\` | קרם-ברולה | 2 
 edit words/voted '.city = ["כפר הים"]' data/voted-words-refused.json
 run "a word refused and left on the list"
 is "a word refused and left on the list: taken off" "" "$(o diff --name-only main words/voted -- data/categories/city.json)"
+
+# A private name (the runbook's steps): cleared in the database, so no longer published, then taken off the list alone
+serve object מחבת 4 object סיר 2 dessert "קרם ברולה" 2 object "פלוני אלמוני" 2
+run "a private name"
+has "a private name is proposed as any word" "פלוני אלמוני" "$(voted object) $(body)"
+serve object מחבת 4 object סיר 2 dessert "קרם ברולה" 2
+edit words/voted '.lists[1].words -= ["פלוני אלמוני"]' data/categories/object.json
+run "a private name was cleared"
+is "a private name was cleared: it doesn't come back" "מחבת ברזל" "$(voted object)"
+if { body; o diff main words/voted; } | grep -q פלוני; then bad "a merge would write the private name to main"; else ok; fi
 
 # Main moves on
 moved="$(tip)"
@@ -344,7 +383,7 @@ answer() { # answer <name> <what the server serves> <text the output must hold>
 }
 answer "a web page" '<!doctype html>' "isn't JSON"
 answer "an answer cut short" '{"words": {"object": {"מחב' "isn't JSON"
-answer "nested deep" "$(printf '[%.0s' $(seq 100000))" "isn't JSON"
+answer "nested deep" "$(printf '[%.0s' $(seq 40000))" "isn't JSON"
 answer "a list" '["מחבת"]' "isn't {"
 answer "another key" '{"words": {}, "database": "x"}' "isn't {"
 answer "a category that isn't there" '{"words": {"nosuch": {"מחבת": 2}}}' "isn't a category"
@@ -358,8 +397,8 @@ answer "a word with a pipe" '{"words": {"object": {"מחבת | כן": 2}}}' "isn
 answer "a word with markup" '{"words": {"object": {"<b>מחבת</b>": 2}}}' "isn't an answer"
 answer "a word in Latin letters" '{"words": {"object": {"pan": 2}}}' "isn't an answer"
 answer "a word of 31 characters" "{\"words\": {\"object\": {\"$(printf 'א%.0s' $(seq 31))\": 2}}}" "isn't an answer"
-answer "too many words" "$(jq -n '{words: {object: ([range(501) | tostring | explode | map(. - 48 + 1488) | implode | "מח" + . | {(.): 2}] | add)}}')" "more than 500 words"
-answer "too large" "{\"words\": {}$(printf ' %.0s' $(seq 200001))}" "couldn't read https://game.example/voted-words.json"
+answer "too many words" "$(jq -n '{words: {object: ([range(201) | tostring | explode | map(. - 48 + 1488) | implode | "מח" + . | {(.): 2}] | add)}}')" "more than 200 words"
+answer "too large" "{\"words\": {}$(printf ' %.0s' $(seq 50001))}" "couldn't read https://game.example/voted-words.json"
 rm "$tmp/www/voted-words.json"
 refused "an error from the server" "couldn't read https://game.example/voted-words.json"
 serve object מחבת 3 object סיר 2
@@ -382,7 +421,7 @@ fails() {
   is "$1: the run fails" 0 "$rc"
   rm "$STATE/fail"
 }
-for call in 'GET git/matching-refs/*' 'GET compare/*' 'POST git/trees' 'POST git/commits' 'PATCH git/refs/*'; do
+for call in 'GET pulls*' 'GET git/matching-refs/*' 'GET compare/*' 'POST git/trees' 'POST git/commits' 'PATCH git/refs/*'; do
   fails "$call fails" "$call"
   is "$call fails: the branch is as it was" "$kept" "$(tip)"
 done
@@ -397,8 +436,37 @@ collect
 if propose; then bad "a push in between: the run passed"; else ok; fi
 is "a push in between isn't overwritten" "$kept a reviewer" "$(o rev-parse words/voted^) $(o log -1 --format=%s words/voted)"
 rm "$STATE/someone-pushes"
-fails "the pull request can't be read" 'GET pulls*'
-is "the pull request can't be read: the words are on the branch" מחבת,סיר "$(voted object)"
+
+# stops <name> <text its output must hold>: the second job stops before it writes anything
+stops() {
+  local at
+  at="$(o for-each-ref refs/heads/words)"
+  : >"$STATE/calls"
+  if propose; then bad "$1: went on: $(out)"; else ok; fi
+  has "$1" "$2" "$(out)"
+  is "$1: nothing written" "0 $at" "$(calls) $(o for-each-ref refs/heads/words)"
+}
+# auto_merge <jq program>: what GitHub says of the open pull request
+auto_merge() { jq "$1" "$STATE/pull.json" >"$STATE/pull.new" && mv "$STATE/pull.new" "$STATE/pull.json"; }
+auto_merge '.auto_merge = {merge_method: "squash"}'
+collect
+stops "auto-merge is on" "#7 has auto-merge on"
+auto_merge 'del(.auto_merge)'
+stops "GitHub doesn't say whether it is" "#7 has auto-merge on"
+auto_merge '.auto_merge = null'
+
+# Between the two jobs, a reviewer corrects a word: the first job's files still have it as it was
+read_at="$(tip)"
+edit words/voted '.lists[1].words = ["מחבת ברזל"]' data/categories/object.json
+stops "an edit between the two jobs" "was at $read_at when the words were collected, and is at $(tip) now"
+is "an edit between the two jobs stays" "מחבת ברזל" "$(voted object)"
+collect
+o update-ref -d refs/heads/words/voted
+stops "the branch was deleted between the two jobs" "and is at none now"
+o update-ref refs/heads/words/voted "$read_at"
+
+fails "the pull request's text can't be updated" 'PATCH pulls/7'
+is "the pull request's text can't be updated: the words are on the branch" מחבת,סיר "$(voted object)"
 run "the next run"
 has "the next run finishes it" "| \`object\` | סיר | 2 |" "$(body)"
 rm "$STATE/pull.json"
@@ -425,6 +493,25 @@ tampered "a word taken off" 'jq ".lists[0].words = [\"כיסא\"]" "$object" >x 
 tampered "a word that isn't clean" 'jq ".lists[1].words = [\"מחבת \"]" "$object" >x && mv x "$object"' "don't pass the check"
 tampered "nothing" 'rm -r data' "no changed file"
 tampered "main's own file" "cp \"\$STATE/job1/data/voted-words-refused.json\" data/; git -C \"\$STATE/job1\" show \"HEAD:\$object\" >\"\$object\"" "changes nothing"
+# The text is the second job's own: of the first one's, only games and two numbers get in, in a strict form
+tampered "a word in the games that isn't one" 'echo "{\"words\": {\"object\": {\"מחבת @someone\": 3}}}" >voted.json' "isn't an answer"
+tampered "games that aren't a number" 'echo "{\"words\": {\"object\": {\"מחבת\": \"<b>3</b>\"}}}" >voted.json' "couldn't write the pull request's text"
+tampered "no games" 'rm voted.json' "couldn't write the pull request's text"
+tampered "a text for a number" 'echo "{\"waiting\": \"@someone\", \"no_room\": 0}" >left-out.json' "aren't two numbers"
+tampered "no place of the branch" 'rm branch' "doesn't say where the branch words/voted was"
+tampered "another branch's name for its place" 'echo main >branch' "doesn't say where the branch words/voted was"
+tampered "a branch where there's none" 'git -C "$STATE/origin.git" rev-parse main >branch' "and is at none now"
+world
+serve object מחבת 3
+collect
+echo "@someone https://example.invalid" >"$STATE/handed/body.md"
+propose || bad "a text from the first job: the second failed: $(out)"
+if body | grep -q 'someone\|example.invalid'; then bad "the pull request says what the first job wrote"; else ok; fi
+world
+serve object מחבת 3
+collect
+o update-ref refs/heads/words/voted "$(o rev-parse main)"
+stops "someone made the branch between the two jobs" "was at none when the words were collected"
 
 # --- Part 5: the workflow
 # want <name> <yq expression> <expected>

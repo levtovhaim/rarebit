@@ -212,6 +212,8 @@ class RefusedWords(unittest.TestCase):
             ("a category that isn't there", {"nosuch": ["נמר"]}, ["'nosuch' isn't a category"]),
             ("a word that's listed", {"test": ["אריה"]}, ["'אריה' is refused, and"]),
             ("a listed word, written another way", {"test": ["כפיד"]}, ["has 'כף יד'"]),
+            ("a listed word, spelled another way", {"test": ["ארייה"]}, ["has 'אריה', the same word"]),
+            ("two letters aren't spellings of one word", {"test": ["כף"]}, []),
             ("not sorted", {"test": ["נמר", "ברדלס"]}, ["isn't sorted"]),
             ("twice", {"test": ["נמר", "נמר"]}, ["has a word twice"]),
             ("not clean", {"test": ["tiger"]}, ["isn't clean"]),

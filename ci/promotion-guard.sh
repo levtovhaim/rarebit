@@ -54,8 +54,9 @@ fi
 
 # What the branch words/voted may change (ADR 0195): words added to the list "Voted in by players" of a category file
 # that main has, and words added to data/voted-words-refused.json. Nothing removed, no other field or list changed, no
-# other file. Both sides are read from git, as regular files, and the new text must be what jq prints for it: a key
-# written twice, which one parser could read differently from another, isn't.
+# other file. Both sides are read from git, as regular files, and the new text must be one JSON document, as jq prints
+# it: a key written twice, which one parser could read differently from another, isn't. Of two documents, the rules
+# below would judge the last alone.
 words_only() {
   local base=$1 n=0 bad=0 meta path old new status before="$work/before" after="$work/after"
   while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
@@ -74,8 +75,8 @@ words_only() {
     printf '{}\n' >"$before"
     if [ "$status" = M ]; then git show "$base:$path" >"$before" || die "couldn't read $path at $base"; fi
     git show "HEAD:$path" >"$after" || die "couldn't read $path"
-    if ! jq . "$after" 2>/dev/null | cmp -s - "$after"; then
-      printf 'promotion-guard: %q is not written as data/tools/check_data.py --fix writes it\n' "$path" >&2
+    if ! jq -se 'length == 1' "$after" >/dev/null 2>&1 || ! jq . "$after" 2>/dev/null | cmp -s - "$after"; then
+      printf 'promotion-guard: %q is not written as data/tools/check_data.py --fix writes it, one JSON document\n' "$path" >&2
       bad=1
     elif [ "$path" = data/voted-words-refused.json ]; then
       jq -e --slurpfile before "$before" --arg ids "$(git ls-tree --full-tree --name-only "$base" data/categories/)" "$words_jq"'

@@ -79,14 +79,16 @@ The validator's `GET /v1/categories` leaves out a letter that has fewer than 3 w
 
 Answers that a room accepted by vote are a good source of missing words, but a vote isn't a check: friends accept jokes and reject real answers, and one person can decide a vote alone.
 
-**A scheduled job brings them** ([`voted-words.yml`](../.github/workflows/voted-words.yml), [ADR 0195](../docs/adr/0195-words-players-voted-in-are-proposed-for-the-lists.md)): a word accepted in two separate games goes into one pull request, "data: add words the players voted in", on a list of its own in the category's file, "Voted in by players". Words that are listed already, that were turned down, that the category refuses, or that the game's filter blocks are left out. It's merged by hand only. Judge each word on its own: is it really in that category, and is this how players write it?
+**A scheduled job brings them** ([`voted-words.yml`](../.github/workflows/voted-words.yml), [ADR 0195](../docs/adr/0195-words-players-voted-in-are-proposed-for-the-lists.md)): a word accepted in two separate games goes into one pull request, "data: add words the players voted in", on a list of its own in the category's file, "Voted in by players". Words that are listed already, that were turned down, that the category refuses, or that the game's filter blocks are left out. It holds 40 new words at most, and the rest wait their turn. It's merged by hand only. Judge each word on its own: is it really in that category, is this how players write it, and is it nobody's private name?
 
-**To turn a word down,** take it off that list and add it to `voted-words-refused.json`, category by category:
+**A private person's name, or abuse,** goes in no file: [the runbook](../docs/runbooks/validator.md#a-private-name-or-abuse) has steps of its own for it, and the first is in the database.
+
+**To turn any other word down,** take it off that list and add it to `voted-words-refused.json`, category by category:
 
 ```json
 { "city": ["עיר הקסמים"] }
 ```
 
-`check_data.py` fails when a word there is also on its category's lists, by the validator's key. No word comes this way for מפורסם and the historical figures: those answers are people's names, so they aren't kept as typed.
+Any spelling the validator takes for the same word is turned down with it, and `check_data.py` fails when one of them is also on the category's lists. No word comes this way for מפורסם and the historical figures: those answers are people's names, so they aren't kept as typed. Nor does a first name or a surname of more than one word, or what looks like a full name in another category (ADR 0195): add those by hand.
 
 **To add such a word by hand,** first check that no entry matches it already (`rarebit-cli check <category> <letter> <answer>` exits 1 for an unknown answer, 0 if a list word already matches it, exactly or as a spelling variant or typo). Historical figures are people who have died; living ones go under מפורסם.

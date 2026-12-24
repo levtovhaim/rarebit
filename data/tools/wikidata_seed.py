@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from words import clean
+from words import FINALS, clean, spelling_key
 
 ROOT = Path(__file__).resolve().parents[2]
 CATEGORIES = ROOT / "data" / "categories"
@@ -169,22 +169,6 @@ SELECT DISTINCT ?label ?links WHERE {{
 
 # Punctuation that names carry but answers don't, read as a space so the label isn't dropped.
 PUNCTUATION = str.maketrans({c: " " for c in ":,.!?;"})
-FINALS = str.maketrans("ךםןףץ", "כמנפצ")
-HEBREW = set("אבגדהוזחטיכלמנסעפצקרשת")
-
-
-def spelling_key(word: str) -> str:
-    """hebrew-normalize's spelling key: letters only, finals as regular letters, vav and yod
-    between the first and last letter dropped, a doubled vav or yod at either end collapsed."""
-    letters = "".join(c for c in word.translate(FINALS) if c in HEBREW)
-    if len(letters) < 3:
-        return letters
-    for double in ("וו", "יי"):
-        if letters.startswith(double):
-            letters = letters[1:]
-        if letters.endswith(double):
-            letters = letters[:-1]
-    return letters[0] + "".join(c for c in letters[1:-1] if c not in "וי") + letters[-1]
 
 
 def first_letter(word: str) -> str:

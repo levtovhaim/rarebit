@@ -184,6 +184,11 @@ done
 words_case "words/voted: a key written twice" words/voted 1 'sed -i "s/^  \"name\": .*/  \"name\": \"כפר\",\n&/" "$city"' "is not written as"
 words_case "words/voted: JSON on one line" words/voted 1 'jq -c ".lists[1].words += [\"תל הגמד\"]" "$city" >"$tmp/line"; cat "$tmp/line" >"$city"' "is not written as"
 words_case "words/voted: not JSON" words/voted 1 'echo x >>"$city"' "is not written as"
+words_case "words/voted: an empty file" words/voted 1 ': >"$city"' "is not written as"
+words_case "words/voted: another document before a list that only got a word" words/voted 1 \
+  "$add"'; cp "$city" "$tmp/good"; change "$city" ".name = \"כפר\" | .lists = []"; cat "$tmp/good" >>"$city"' "is not written as"
+words_case "words/voted: another document before the refused words" words/voted 1 \
+  'cp "$refused" "$tmp/good"; echo "{}" >"$refused"; jq ".city += [\"שום מקום\"]" "$tmp/good" >>"$refused"' "is not written as"
 for c in \
   'a refused word taken out|.city = ["שום מקום"]' \
   'a refused category taken out|{food: ["נייר"]}' \

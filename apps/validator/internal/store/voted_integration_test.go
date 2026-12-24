@@ -120,15 +120,19 @@ func TestVotedWords(t *testing.T) {
 	d.voted("object", "זרבובית פלא", morning, noon)
 	d.voted("object", "כף הפוכה", morning, morning, noon, evening) // two players of one game, and two games more
 	d.voted("country", "חיפה", morning, noon)                      // a list word, but of another category
-	d.voted("object", "כיסא דוד", morning, noon)                   // a first name in it: a rule for characters only
+	d.voted("object", "כיסא דוד", morning, noon)                   // one name in it, a first name and a surname both
 	d.voted("character", "מפלצת הסלע", morning, noon)
 	d.voted("character", "ז'וז'ובינה", morning, noon) // one word is no full name
-	d.voted("city", "גבעת-הגמד", evening)             // the spelling used most, of one word's
+	d.voted("name", "זרבוביתה", morning, noon)
+	d.voted("surname", "זרבוביתון", morning, noon)
+	d.voted("city", "גבעת-הגמד", evening) // the spelling used most, of one word's
 	d.voted("city", "גבעת הגמד", morning, noon)
 	want := map[string]map[string]int64{
 		"object":    {"זרבובית פלא": 2, "כף הפוכה": 3, "כיסא דוד": 2},
 		"country":   {"חיפה": 2},
 		"character": {"מפלצת הסלע": 2, "ז'וז'ובינה": 2},
+		"name":      {"זרבוביתה": 2},
+		"surname":   {"זרבוביתון": 2},
 		"city":      {"גבעת הגמד": 3},
 	}
 
@@ -144,6 +148,21 @@ func TestVotedWords(t *testing.T) {
 	d.voted("character", "ענקאברהם", evening)                     // and with one spelling of it that hides it
 	d.voted("nosuch", "מילה כלשהי", morning, noon)                // a category nobody has
 	d.voted("retired-one", "מילה כלשהי", morning, noon)           // or has any more
+	// In a category of names, whatever isn't one word, names on the lists or not
+	d.voted("name", "זרבובית פלא", morning, noon)
+	d.voted("boy-name", "זרבובית-פלא", morning, noon)
+	d.voted("girl-name", "זרבובית פלאית", morning, noon)
+	d.voted("surname", "זרבובית-הפלא", morning, noon)
+	d.voted("surname", "זרבוביתהפלא", evening)
+	// Anywhere else, a first name and a surname
+	d.voted("object", "דוד כהן", morning, noon)
+	d.voted("object", "כהן-דוד", morning, noon)
+	d.voted("object", "דוד דוד", morning, noon) // one word that's both, twice
+	d.voted("city", "הרחוב של דוד המלך כהן", morning, noon)
+	d.voted("country", "ארץ דוד כהן", morning)
+	d.voted("country", "ארץדודכהן", noon, evening) // with one spelling of it that hides it
+	d.voted("city", "משה סימן טוב", morning, noon) // a surname of two words, neither a name by itself
+	d.voted("city", "סימן טוב משה", morning, noon)
 	for _, at := range []time.Time{morning, noon} {
 		d.add(at, "object", "accepted", "בליכתיב", "")     // from an ingest that kept no typed word
 		d.add(at, "object", "rejected", "", "")            // nobody voted for it
@@ -173,6 +192,22 @@ func TestVotedWords(t *testing.T) {
 		words, err := db.VotedWords(ctx)
 		if err != nil || words["city"] != nil || len(words["object"]) != 3 {
 			t.Errorf("VotedWords() = %v (%v), want no city", words, err)
+		}
+	})
+
+	// docs/runbooks/validator.md → Words players voted in: a private person's name, or abuse, goes this way
+	t.Run("a word a person takes out of the database leaves it", func(t *testing.T) {
+		tag, err := d.owner.Exec(ctx, "UPDATE ingest.answers SET typed = NULL WHERE category = 'object' AND answer_key = translate('כף הפוכה', 'ךםןףץ ''׳-', 'כמנפצ')")
+		if err != nil || tag.RowsAffected() != 4 {
+			t.Fatalf("%d rows (%v), want the word's 4", tag.RowsAffected(), err)
+		}
+		words, err := db.VotedWords(ctx)
+		if want := map[string]int64{"זרבובית פלא": 2, "כיסא דוד": 2}; err != nil || !reflect.DeepEqual(words["object"], want) {
+			t.Errorf("the object's words = %v (%v), want %v", words["object"], err, want)
+		}
+		d.voted("object", "כף הפוכה", evening.Add(-time.Hour), evening) // and comes back with two more games
+		if words, err := db.VotedWords(ctx); err != nil || words["object"]["כף הפוכה"] != 2 {
+			t.Errorf("the object's words = %v (%v), want the word back, with 2 games", words["object"], err)
 		}
 	})
 
@@ -210,7 +245,47 @@ func TestVotedWords(t *testing.T) {
 	})
 }
 
-// The 500 words voted in last: older ones never hide a new one.
+// What keeps the view fast, read from its plan: it finds the voted answers through their own index, however many
+// others there are beside them, and looks up the newest words alone in the lists, each through an index.
+func TestVotedWordsStaysFast(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	d := newVotedDB(t, ctx)
+	yesterday := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	d.voted("object", "כף הפוכה", yesterday, yesterday.Add(time.Hour))
+	if _, err := d.owner.Exec(ctx, `INSERT INTO ingest.answers (answered_at, answer_hash, category, letter, answer_key, verdict)
+		SELECT $1, sha256(convert_to('valid ' || i, 'UTF8')), 'object', 'כ', 'כיסא', 'valid' FROM generate_series(1, 30000) AS i`, yesterday); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.owner.Exec(ctx, "ANALYZE ingest.answers"); err != nil {
+		t.Fatal(err)
+	}
+	var view string
+	if err := d.owner.QueryRow(ctx, "SELECT pg_get_viewdef('voted_words'::regclass)").Scan(&view); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.owner.Query(ctx, "EXPLAIN "+view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, part := strings.Join(lines, "\n"), yesterday.Format("answers_y2006m01")
+	if !strings.Contains(plan, part+"_category_answer_key_idx") || strings.Contains(plan, "Seq Scan on "+part) {
+		t.Errorf("the view reads all of %s, not its index:\n%s", part, plan)
+	}
+	if strings.Contains(plan, "Seq Scan on words") {
+		t.Errorf("the view reads all of the lists for a word, not their indexes:\n%s", plan)
+	}
+	// In a plan the step that runs first is the lower one
+	if look, sort := strings.Index(plan, "Subquery Scan on v"), strings.Index(plan, "Sort"); look < 0 || sort < look {
+		t.Errorf("the view looks at the lists for every voted word before it sorts them, not for the newest alone:\n%s", plan)
+	}
+}
+
+// The 200 words voted in last: older ones never hide a new one.
 func TestVotedWordsCap(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -219,27 +294,29 @@ func TestVotedWordsCap(t *testing.T) {
 	now := time.Now().UTC()
 	yesterday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
 	letters := []rune("אבגדהזחטכלמנסעפצקרשת")
-	for i := range 510 {
-		word := "צצצצ" + string([]rune{letters[i%20], letters[i/20%20], letters[i/400], 'ת'})
+	for i := range 210 {
+		word := "צצצצ" + string([]rune{letters[i%20], letters[i/20], 'ת'})
 		d.voted("object", word, yesterday.Add(-24*time.Hour), yesterday.Add(-time.Hour))
 	}
 	d.voted("object", "החדשה ביותר", yesterday, yesterday.Add(time.Hour))
 	words, err := db.VotedWords(ctx)
-	if err != nil || len(words["object"]) != 500 || words["object"]["החדשה ביותר"] != 2 {
-		t.Errorf("%d words, the newest %d games (%v); want 500 and 2", len(words["object"]), words["object"]["החדשה ביותר"], err)
+	if err != nil || len(words["object"]) != 200 || words["object"]["החדשה ביותר"] != 2 {
+		t.Errorf("%d words, the newest %d games (%v); want 200 and 2", len(words["object"]), words["object"]["החדשה ביותר"], err)
 	}
 }
 
 // The view reads a word's keys in SQL, the word lists' come from hebrew-normalize: they must agree. Every word of
 // every list that a player's could look like is voted into the category city, and the view must leave out exactly
-// those the library calls the same word as one of city's, by the key or by the spelling key.
+// those the library calls the same word as one of city's, by the key or by the spelling key. Each is typed as one
+// word, with no space and no hyphen: the same key, and never a full name.
 func TestVotedWordsKeysAreTheLibrarys(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	d := newVotedDB(t, ctx)
 	cityKeys, citySpelling := map[string]bool{}, map[string]bool{}
 	typed := map[string]string{} // key → the word
-	form := regexp.MustCompile(`^[א-ת]+(?:['׳][א-ת]+)*['׳]?(?:[ -][א-ת]+(?:['׳][א-ת]+)*['׳]?)*$`)
+	form := regexp.MustCompile(`^[א-ת]+(?:['׳][א-ת]+)*['׳]?$`)
+	oneWord := strings.NewReplacer(" ", "", "-", "")
 	for _, c := range d.set.Categories {
 		for _, l := range c.Lists {
 			for _, w := range l.Words {
@@ -253,8 +330,9 @@ func TestVotedWordsKeysAreTheLibrarys(t *testing.T) {
 						citySpelling[k.SpellingKey] = true
 					}
 				}
-				if n := utf8.RuneCountInString(w); n >= 2 && n <= 30 && k.Letters >= 2 && form.MatchString(w) {
-					typed[k.Key] = w
+				one := oneWord.Replace(w)
+				if n := utf8.RuneCountInString(one); n >= 2 && n <= 30 && k.Letters >= 2 && form.MatchString(one) {
+					typed[k.Key] = one
 				}
 			}
 		}
@@ -288,7 +366,7 @@ func TestVotedWordsKeysAreTheLibrarys(t *testing.T) {
 	if err := d.owner.QueryRow(ctx, "SELECT pg_get_viewdef('voted_words'::regclass)").Scan(&view); err != nil {
 		t.Fatal(err)
 	}
-	uncapped, found := strings.CutSuffix(strings.TrimSpace(view), "LIMIT 500;")
+	uncapped, found := strings.CutSuffix(strings.TrimSpace(view), "LIMIT 200;")
 	if !found {
 		t.Fatalf("the view doesn't end with its cap: %s", view)
 	}

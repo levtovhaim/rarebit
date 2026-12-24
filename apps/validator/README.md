@@ -92,7 +92,7 @@ It counts valid answers, and only keys an entry of that category has: nothing a 
 {"words": {"city": {"כפר הנוער": 3}, "food": {"עוגת גזר": 2}}}
 ```
 
-These are words as players typed them. The view `voted_words` (migration 0006) says which: accepted in two games or more, up to yesterday, in the spelling typed most; never in `famous` or `historical-figure`; in `character`, never an answer of several words with a listed first name or surname in it; at most the 500 accepted last. It's cached, limited and refused exactly as the counts are, with 16 slots of its own.
+These are words as players typed them. The view `voted_words` (migration 0006) says which: accepted in two games or more, up to yesterday, in the spelling typed most; never in `famous` or `historical-figure`; nowhere what can be a person's full name: in the four categories of names no answer of several words, in `character` none with a listed first name or surname in it, elsewhere none with both; at most the 200 accepted last. It's cached, limited and refused exactly as the counts are, with 16 slots of its own.
 
 ## Runtime endpoints
 

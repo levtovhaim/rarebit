@@ -98,13 +98,36 @@ No alert: a day with no new word is normal. The scheduled workflow [`voted-words
 
 **Review it by hand; it never merges itself.** For each word: is it really in that category, is it how players write it, and is it nobody's private name? Then:
 
-- **Turn a word down:** on the same branch, take it off the list "Voted in by players" and add it under its category in `data/voted-words-refused.json`. Closing the pull request turns nothing down: the next run opens it again.
+- **Turn a word down:** on the same branch, take it off the list "Voted in by players" and add it under its category in `data/voted-words-refused.json`. No spelling of it is proposed again. Closing the pull request turns nothing down: the next run opens it again.
+- **A private name, or abuse:** never in the refused file, which would put it on main for good. [Its own steps](#a-private-name-or-abuse) are below.
 - **Correct a word:** change it on that list. If the game takes the two for different words, turn the wrong one down too.
 - A word of a category that's within another (a dessert is a food) is on both lists: change it on both.
+- **Merge the exact commit you read,** since a run may add words while you read: `gh pr merge <number> --squash --match-head-commit <sha>`. Never turn on auto-merge: the next run then stops, and says so.
 
 What's on that list and in the refused file stays as you leave it. Any other edit on the branch is undone by the next run, and `ci-ok` refuses it anyway.
 
-**A word that must not stay public** (somebody's private name): turning it down keeps it off the lists, but it stays at `/voted-words.json` until its rows go, 13 months at most, and in the branch's history. Removing the rows earlier is a write to the database, a human's step; for the history, ask GitHub's support.
+It holds 40 new words at most, the ones of the most games first. The text says how many wait: merge or turn down what's there, and the next run brings them. "Words with no room" are left out because their letter is full in that category (500 words): split the category or raise the limit ([data/README.md](../../data/README.md#layout)).
+
+#### A private name, or abuse
+
+The order matters: a word that's still public is proposed again by the next run.
+
+1. **Clear it in the database,** as its owner, on the server (a write: a person's step, CLAUDE.md rule 2). Take the category and the word from the pull request; write a geresh in the word twice (`''`). `UPDATE 2` or more is right, and `UPDATE 0` means the word or the category is mistyped:
+
+   ```bash
+   sudo k3s kubectl -n rarebit exec rarebit-pg-1 -c postgres -- psql -d app -c \
+     "UPDATE ingest.answers SET typed = NULL WHERE category = '<category>' AND answer_key = translate('<word>', 'ךםןףץ ''׳-', 'כמנפצ')"
+   ```
+
+   The rows stay, and only the word as it was typed goes. For a dessert, clear it in `dessert`, and in `food` too if it was voted in there.
+2. **Wait until it's gone** from `https://tiktakot.app/voted-words.json`: about 20 minutes, since each pod keeps its answer for 10 and so may a cache on the way.
+3. **Take it off the branch's list** (a dessert: off both), and add it nowhere.
+4. **Take it out of the pull request's text too:** a squash merge makes that text main's commit message. Edit it by hand, or let the next run write it again (`gh workflow run voted-words.yml --ref main`).
+5. Read the change and the text once more, then merge. If it was the only word, close the pull request and delete the branch.
+
+**What this doesn't undo:** GitHub still has the word in the branch's earlier commits, in the text's edit history, and for 3 days in the run's artifact. Whoever has the link can read them; to remove them, ask GitHub's support. And the word comes back if players vote it in again, in two more games: then repeat these steps.
+
+#### A red run
 
 A red run changes nothing it didn't finish, and the next one catches up. Its last lines say why:
 
@@ -112,7 +135,9 @@ A red run changes nothing it didn't finish, and the next one catches up. Its las
 |---|---|
 | `couldn't read https://…` | The same path to the server as the counts': [step 2 above](#answercountsnotsaved), with `/voted-words.json` |
 | `nothing proposed`, after a line that names a word or a category | The server's answer isn't of the form the job takes. A new category the repository doesn't have yet passes with the next promotion; anything else, treat as a server that says what it shouldn't |
-| `the lists with the new words don't pass the check` | The lines above it, from `check_data.py`, name the file and the word. Mostly a letter that's full (500 words): split the category or raise the limit ([data/README.md](../../data/README.md#layout)) |
+| `the lists with the new words don't pass the check` | The lines above it, from `check_data.py`, name the file and the word. Mostly an edit on the branch: correct it there |
+| `#<number> has auto-merge on` | Turn it off (`gh pr merge <number> --disable-auto`), then run it again. Nothing was written |
+| `the branch words/voted was at … when the words were collected` | Someone changed the branch while the job ran, and that edit stays. Nothing was written, and the next run starts from there |
 | `the change is more than added words` | Main moved while the job ran: the next run starts from there. Twice in a row is a fault in the script |
 | `couldn't …` about the branch or the pull request | GitHub refused; run it again. "Not found" from the token step: the promoter App's key or its installation ([previews.md](previews.md#diagnose-first-5-minutes)) |
 | No run in days | As for the counts: Actions → voted words → **Enable workflow**, or `gh workflow run voted-words.yml --ref main` |

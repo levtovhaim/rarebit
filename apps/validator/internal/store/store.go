@@ -59,6 +59,9 @@ func Open(ctx context.Context, url string, maxConns int32, wantSchema int, keyVe
 	// without these the query would keep running (or keep waiting for a lock) on the server.
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "2500ms"
 	cfg.ConnConfig.RuntimeParams["lock_timeout"] = "1s"
+	// Compiling a query takes longer than running any of these: 0.7 s for the view voted_words, whose 200 words
+	// take 0.02 s.
+	cfg.ConnConfig.RuntimeParams["jit"] = "off"
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("create the pool: %w", err)

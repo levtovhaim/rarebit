@@ -26,7 +26,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from words import LETTERS, LICENSES, clean, key
+from words import LETTERS, LICENSES, Listed, clean
 
 ROOT = Path(__file__).resolve().parents[2]
 CATEGORIES = ROOT / "data" / "categories"
@@ -168,11 +168,11 @@ def check_refused(docs: dict[str, dict], path: Path = REFUSED) -> list[str]:
             errors.append(f"{where}: {category} isn't sorted, or has a word twice")
         errors += [f"{where}: {word!r} isn't clean (see words.py)" for word in words if clean(word) != word]
         lists = [lst for lst in docs[category].get("lists", []) if isinstance(lst, dict)]  # check() reports the rest
-        listed = {key(w): w for lst in lists for w in lst.get("words", []) if isinstance(w, str)}
+        listed = Listed(w for lst in lists for w in lst.get("words", []) if isinstance(w, str))
         errors += [
-            f"{where}: {word!r} is refused, and data/categories/{category}.json has {listed[key(word)]!r}: take it out of one"
+            f"{where}: {word!r} is refused, and data/categories/{category}.json has {same!r}, the same word: take it out of one"
             for word in words
-            if key(word) in listed
+            if (same := listed.find(word)) is not None
         ]
     return errors
 
