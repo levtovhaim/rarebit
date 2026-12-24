@@ -533,6 +533,14 @@ FOUND
   answers elasticache-describe-cache-clusters-eu-west-1 'error occurred (SubscriptionRequiredException) when calling'
   out="$(run list)"
   if is status=0; then ok; else bad "list, a service that was never on: $out"; fi
+  # Nor has one that AWS keeps from a free account: its words, from the real account. Another refusal of the same
+  # call still means nobody looked
+  answers route53domains-list-domains 'error occurred (AccessDeniedException) when calling the ListDomains operation: Free Tier accounts are not supported for this service'
+  out="$(run list)"
+  if is status=0 && has '^VERDICT: nothing can bill'; then ok; else bad "list, a service kept from free accounts: $out"; fi
+  answers route53domains-list-domains 'error occurred (AccessDeniedException) when calling the ListDomains operation: User is not authorized'
+  out="$(run list)"
+  if is status=2 && has '^  COULD NOT CHECK: .*registered domain'; then ok; else bad "list, another refusal of the domains: $out"; fi
   # A paid plan, or one that couldn't be read, is said, and changes no verdict
   answers freetier-get-account-plan-state '{"accountPlanType":"PAID","accountPlanStatus":"ACTIVE"}'
   out="$(run list)"
