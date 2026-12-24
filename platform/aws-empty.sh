@@ -174,13 +174,13 @@ record() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(printf '%s' "$4" | tr '\n
 
 # ask <region> <what> <jq filter: one line for each thing found> <aws arguments...>
 # In JSON, filtered here, so the tests' stubs go through the same filters. A call that fails is "unknown", but for a
-# service the account never turned on: there's nothing of it. A call that succeeds with an empty answer prints
-# nothing at all, not {}: that's how the CLI says there is none.
+# service the account never turned on, or one AWS keeps from a free account (registering domains): there's nothing of
+# it. A call that succeeds with an empty answer prints nothing at all, not {}: that's how the CLI says there is none.
 ask() {
   local where=$1 what=$2 filter=$3 out lines line err="$work/$BASHPID.err"
   shift 3
   if ! out="$(aws "$@" --region "$where" --output json 2>"$err")"; then
-    grep -qE 'OptInRequired|SubscriptionRequiredException' "$err" ||
+    grep -qE 'OptInRequired|SubscriptionRequiredException|Free Tier accounts are not supported for this service' "$err" ||
       record unknown "$where" "$what" "$(tail -c 300 "$err")"
     return 0
   fi
