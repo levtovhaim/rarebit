@@ -74,6 +74,7 @@ infra: ## Check infra/ with no AWS credentials: validate and test each module (A
 	bash infra/test-deliberate-destroy.sh
 
 deploy: ## Lint and unit-test the shared Helm chart, render every service, validate it with kubeconform and kube-linter
+	bash deploy/test/test-fetch.sh
 	bash deploy/test/render.sh
 	bash deploy/test/add-on-kinds.sh
 
