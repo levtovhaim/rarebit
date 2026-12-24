@@ -21,7 +21,7 @@ const usage = `usage: node server.mjs [options]
   --socket-path <path>               the Socket.IO path (/socket.io)
   --allowed-origins <list>           origins allowed to connect, comma-separated, or * (*)
   --round-seconds <n>                3-120 (20)
-  --vote-seconds <n>                 2-60 (5)
+  --vote-seconds <n>                 2-60 (15), at most: the vote ends once everyone has voted
   --results-seconds <n>              1-60 (5)
   --rounds <n>                       rounds in a game, 1-30 (10)
   --max-strikes <n>                  1-10 (3)
@@ -32,7 +32,7 @@ const usage = `usage: node server.mjs [options]
 const ints = {
   port: [8081, 0, 65535],
   "round-seconds": [20, 3, 120],
-  "vote-seconds": [5, 2, 60],
+  "vote-seconds": [15, 2, 60],
   "results-seconds": [5, 1, 60],
   rounds: [10, 1, 30],
   "max-strikes": [3, 1, 10],

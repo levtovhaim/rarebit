@@ -43,8 +43,14 @@ test("every screen of a game passes axe, and a new screen takes focus to its hea
     await expect.poll(() => focused(page), "the vote's heading takes focus").toBe("h1 הצבעה");
     if (pending.has("vote") && (await checkA11y(page, "vote", vote)) === "checked") pending.delete("vote");
 
+    // The host is the only one who can vote on the guest's answer, so the vote ends with theirs, well before
+    // its 15 seconds are up (ADR 0193), and both see how it went. When axe took more than 5 of them, the vote's
+    // own end passes here too: apps/game/test/vote.test.ts is what proves the early one.
+    await page.getByRole("button", { name: "מקבלים" }).click();
     const results = page.getByRole("heading", { level: 1, name: `תוצאות סיבוב ${round}` });
-    await expect(results).toBeVisible({ timeout: PHASE_TIMEOUT });
+    await expect(results).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("התקבל בהצבעה · 1 בעד, 0 נגד")).toBeVisible();
+    await expect(guest.page.getByText("התקבל בהצבעה · 1 בעד, 0 נגד")).toBeVisible();
     await expect.poll(() => focused(page), "the results' heading takes focus").toBe(`h1 תוצאות סיבוב ${round}`);
     // Read with the heading: the player's own answer, its verdict and the points.
     await expect(results).toHaveAccessibleDescription(new RegExp(`^התשובה שלכם: ${escape(word!)}\\. נכון\\. (\\d+ נקודות|נקודה אחת)\\.$`));

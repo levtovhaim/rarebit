@@ -11,7 +11,7 @@ const base = {
 describe("loadConfig", () => {
   it("fills in the defaults", () => {
     const c = loadConfig(base);
-    expect(c).toMatchObject({ GAME_PORT: 8080, ROUND_SECONDS: 20, VOTE_SECONDS: 5, MAX_ROUNDS: 10, MAX_STRIKES: 3 });
+    expect(c).toMatchObject({ GAME_PORT: 8080, ROUND_SECONDS: 20, VOTE_SECONDS: 15, MAX_ROUNDS: 10, MAX_STRIKES: 3 });
     expect(c).toMatchObject({ QUICKPLAY_MIN_PLAYERS: 3, QUICKPLAY_COUNTDOWN_SECONDS: 15, ROOM_TTL_SECONDS: 7200, LOBBY_TTL_SECONDS: 600 });
     expect(c).toMatchObject({ MAX_CONNECTIONS_PER_IP: 20, TRUSTED_PROXY_HOPS: 1, DRAIN_DELAY_SECONDS: 15, SHUTDOWN_TIMEOUT_SECONDS: 10 });
     expect(c).toMatchObject({ VALIDATOR_MAX_IN_FLIGHT: 32, VALIDATOR_MAX_QUEUED: 256, VALIDATOR_BUDGET_MS: 4000 });

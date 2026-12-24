@@ -41,6 +41,8 @@ export interface Evaluated {
   key: string;
   /** For "unknown" answers, the room vote's outcome. */
   accepted?: boolean;
+  /** And its count, when the room had a vote on it. */
+  votes?: VoteCount;
   /**
    * Scores nothing but costs no strike: an answer nobody could judge (ADR 0127). That's a bot left
    * without a word (the lookup failed or the list ran short), or, in a game with bots and no one to
@@ -137,10 +139,38 @@ export function standings(players: Player[]): Player[] {
   );
 }
 
+/** A round's votes: answer owner -> voter -> accept. */
+export type Votes = ReadonlyMap<string, ReadonlyMap<string, boolean>>;
+
+/** How the votes on one answer went: shown with the round's results (ADR 0193). */
+export interface VoteCount {
+  yes: number;
+  no: number;
+}
+
+export function countVotes(cast: Iterable<boolean>): VoteCount {
+  const count = { yes: 0, no: 0 };
+  for (const accept of cast) count[accept ? "yes" : "no"]++;
+  return count;
+}
+
 /** A majority of the votes cast accepts; no votes, or a tie, rejects. */
-export function voteAccepted(votes: boolean[]): boolean {
-  const yes = votes.filter(Boolean).length;
-  return yes > votes.length - yes;
+export function voteAccepted({ yes, no }: VoteCount): boolean {
+  return yes > no;
+}
+
+/**
+ * Whom the vote on the `open` answers (their owners' ids) still waits for (ADR 0193). Every person in the room,
+ * eliminated or not, can vote on each one that isn't their own; bots never do, and nobody waits for a player who
+ * left. "connected": at least one of those who haven't is here. "dropped": only people whose connection dropped are
+ * missing, and they may be back in a moment. "nobody": everyone has voted, or nobody could.
+ */
+export function voteWaitsFor(players: Player[], open: string[], votes: Votes): "connected" | "dropped" | "nobody" {
+  const missing = players.filter(
+    (p) => p.bot !== true && !p.left && open.some((owner) => owner !== p.id && !votes.get(owner)?.has(p.id)),
+  );
+  if (missing.length === 0) return "nobody";
+  return missing.some((p) => p.connected) ? "connected" : "dropped";
 }
 
 /**

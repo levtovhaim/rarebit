@@ -18,6 +18,9 @@ const verdicts: Record<VerdictKey, string> = {
   blocked: "נחסם",
 };
 
+/** How the room voted on an answer, beside its verdict (ADR 0193). */
+const voteCount = ({ yes, no }: NonNullable<ResultLine["votes"]>) => (yes + no === 0 ? "אף אחד לא הצביע" : `${yes} בעד, ${no} נגד`);
+
 export const he = {
   lang,
   dir: "rtl" as "rtl" | "ltr",
@@ -163,6 +166,9 @@ export const he = {
     waitingForCategories: "מחכים לקטגוריות. ממשיכים בעוד רגע…",
     voteTitle: "הצבעה",
     voteQuestion: (category: string, letter: string) => `זו תשובה טובה ל${category} ב־${letter}׳?`,
+    /** The rule the game counts by (apps/game/src/rules.ts, voteAccepted). */
+    voteRule: "כדי להתקבל צריך יותר בעד מנגד. תיקו פוסל.",
+    voteCount,
     accept: "מקבלים",
     reject: "פוסלים",
     yourAnswerIsVoted: "על התשובה שלכם מצביעים האחרים",
@@ -170,12 +176,13 @@ export const he = {
     noOneToVote: "אין על מה להצביע",
     resultsTitle: (round: number) => `תוצאות סיבוב ${round}`,
     /**
-     * The player's own result line in words, for a screen reader: the answer, its verdict, then the points
-     * or the strike. Read with the results' heading, before everyone else's lines. (The words of yourAnswer
-     * and strike, written out: the strings can't name themselves in their own initializer.)
+     * The player's own result line in words, for a screen reader: the answer, its verdict (with the vote's
+     * count), then the points or the strike. Read with the results' heading, before everyone else's lines.
+     * (The words of yourAnswer and strike, written out: the strings can't name themselves in their own initializer.)
      */
-    myResult: (line: Pick<ResultLine, "answer" | "verdict" | "final" | "points" | "strike">) => {
-      const word = verdicts[verdictKey(line)];
+    myResult: (line: Pick<ResultLine, "answer" | "verdict" | "final" | "points" | "strike" | "votes">) => {
+      const verdict = verdicts[verdictKey(line)];
+      const word = line.votes ? `${verdict}, ${voteCount(line.votes)}` : verdict;
       const answer = line.answer ? `התשובה שלכם: ${line.answer}. ${word}.` : `התשובה שלכם: ${word}.`;
       return `${answer} ${line.strike ? "פסילה" : line.points === 1 ? "נקודה אחת" : `${line.points} נקודות`}.`;
     },
@@ -245,7 +252,6 @@ export const he = {
    *   apps/game/src/config.ts      LOBBY_TTL_SECONDS (600) and ROOM_TTL_SECONDS (7200)
    *   apps/game/src/app.ts         what the client address is used for: the per-pod connection cap
    *   apps/game/src/limits.ts      the per-address counts in Redis, one RATE_LIMIT_WINDOW_SECONDS (60) each
-   *   apps/game/src/ids.ts         addressHash(): what a quick-play room keeps of a seat's address, for the vote (ADR 0144)
    *   apps/game/src/log.ts         the game's logs (no address; nicknames and an answer only in a report)
    *   apps/game/src/engine.ts      report(): the fields of a player report's log line (ADR 0134)
    *   apps/game/src/metrics.ts     the metrics: counts only, no label with a room, player, nickname, answer or address
@@ -291,7 +297,6 @@ export const he = {
         title: "כתובת IP ויומנים",
         items: [
           "כתובת ה־IP משמשת להגבלת מספר החיבורים, החדרים, הכניסות לחדרים והדיווחים מאותה רשת, נגד הצפה. שרת המשחק מחזיק אותה בזיכרון כל עוד החיבור פתוח, וסופר את הניסיונות ממנה בזיכרון השרתים עד דקה.",
-          "במשחק מהיר, החדר שומר לכל שחקן תמצית (hash) של כתובת ה־IP שלו, שמחושבת עם ערך אקראי שונה לכל חדר, ולא את הכתובת עצמה: כך כמה חיבורים מאותה רשת נספרים בהצבעה כקול אחד, והצבעה מהרשת של מי שכתב את התשובה לא נספרת. התמצית נמחקת עם החדר. בחדר פרטי היא לא נשמרת.",
           "שרת האתר רושם ביומן כל בקשה: השעה, כתובת ה־IP, סוג הדפדפן והכתובת שנפתחה, בלי קוד החדר. שרת הכניסה, שכל הבקשות עוברות דרכו, לא רושם אותן. יומני שרת המשחק לא כוללים כתובות IP. כינויים ותשובות נכנסים אליהם רק בדיווח על שחקן (למטה). יומני השרת שבודק את התשובות כוללים רק את הקטגוריה והאות, בלי התשובה עצמה.",
           "היומנים של שרת המשחק ושל השרת שבודק את התשובות נאספים למאגר יומנים אחד בתוך המערכת שלנו, כדי לאתר תקלות. כל שורה נשמרת שם יום אחד ונמחקת לכל המאוחר אחרי יומיים. יומן שרת האתר לא נאסף אליו.",
           "חוץ מזה, כל אחד מהשרתים האלה, וגם שרת האתר, כותב את היומן שלו לקובץ על הדיסק. הקובץ לא נמחק לפי זמן: השורות הישנות נמחקות כשהוא מגיע לכ־30 מגה־בייט, וכולו נמחק כשמותקנת גרסה חדשה של אותו שרת.",

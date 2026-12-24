@@ -606,6 +606,7 @@ export function Vote(props: ScreenProps) {
       <div className="sheet-body">
         <h1 className="display title">{T.voteTitle}</h1>
         <p className="lead">{T.voteQuestion(room.category?.name ?? "", room.letter ?? "")}</p>
+        <p className="lead">{T.voteRule}</p>
         {room.deadline !== null && props.state.phase ? <Timer deadline={room.deadline} phaseMs={props.state.phase.ms} offset={props.state.offset} small /> : null}
         {mineVoted ? <p className="note note-wait">{T.yourAnswerIsVoted}</p> : null}
         {others.length === 0 && !mineVoted ? <p className="note">{T.noOneToVote}</p> : null}
@@ -705,6 +706,7 @@ export function Results(props: ScreenProps) {
                   </span>
                   <span className={a.final === "valid" ? "verdict" : "verdict verdict-bad"}>
                     {v.mark} {v.word}
+                    {a.votes ? ` · ${T.voteCount(a.votes)}` : ""}
                     {a.strike ? ` · ${T.strike}` : ""}
                   </span>
                   <span className={a.strike ? "points points-strike" : "points"}>{a.strike ? "✗" : `+${a.points}`}</span>
