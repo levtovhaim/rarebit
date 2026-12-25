@@ -18,6 +18,7 @@ type row struct {
 	Letter   string
 	Key      string // the validator's key the game scored the answer with (ADR 0169), as keptKey keeps it; "" for none
 	Verdict  string
+	Typed    string // the answer as typed, only for a word players voted in, as keptTyped keeps it (ADR 0195); "" for none
 }
 
 // window is the range of times the answers' partitions cover, as ingest.maintain_partitions returned it.
@@ -26,12 +27,22 @@ type window struct{ From, To time.Time }
 const (
 	maxAnswerID = 200 // <room>:<round>:<player>: about 50 bytes today
 	maxKey      = 256 // the table's check
+	minTyped    = 2   // characters of a typed word that's kept: the table's check, as the next one
+	maxTyped    = 30
 )
 
 var (
 	categoryID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`) // the validator's category ids
 	hebrewOnly = regexp.MustCompile(`^[א-ת]+$`)                // a normalized key of Hebrew letters alone
 	verdicts   = map[string]bool{"valid": true, "invalid": true, "accepted": true, "rejected": true, "empty": true, "blocked": true}
+
+	// typedWord is a word as the lists may hold it: Hebrew letters, with one space, hyphen or geresh (' or ׳)
+	// between them, and a geresh at a word's end. The table's check has the same form (migration 0006).
+	typedWord = regexp.MustCompile(`^[א-ת]+(?:['׳][א-ת]+)*['׳]?(?:[ -][א-ת]+(?:['׳][א-ת]+)*['׳]?)*$`)
+	// typedKey turns such a word into its key, as native/hebrew-normalize does: letters alone, no final forms.
+	typedKey = strings.NewReplacer("ך", "כ", "ם", "מ", "ן", "נ", "ף", "פ", "ץ", "צ", " ", "", "-", "", "'", "", "׳", "")
+	// peoplesNames are the categories whose words are the names of real people: a word typed there is never kept.
+	peoplesNames = map[string]bool{"famous": true, "historical-figure": true}
 
 	errOutOfWindow = errors.New("its time is outside the partitions' window")
 )
@@ -63,6 +74,7 @@ func parseEntry(v map[string]any, w window) (row, error) {
 		return row{}, errors.New("key isn't text of at most 256 bytes")
 	}
 	r.Key = keptKey(r.Verdict, r.Key)
+	r.Typed = keptTyped(r.Category, r.Verdict, r.Key, field("answer"))
 	at, err := time.Parse(time.RFC3339Nano, field("at"))
 	if err != nil {
 		return row{}, errors.New("at isn't an ISO 8601 time")
@@ -91,4 +103,18 @@ func keptKey(verdict, key string) string {
 	default:
 		return ""
 	}
+}
+
+// keptTyped is the answer as typed, for a word players voted in (ADR 0195): the word lists hold words as people
+// write them, and the key has no spaces and no final letters. "" unless the room accepted it, it's a word as the
+// lists may hold it (typedWord, 2 to 30 characters), its category's words aren't real people's names, and it's what
+// the kept key was made of: so it adds only how the word is written, and an answer kept without a key has none.
+func keptTyped(category, verdict, key, answer string) string {
+	if n := utf8.RuneCountInString(answer); n < minTyped || n > maxTyped {
+		return ""
+	}
+	if verdict != "accepted" || peoplesNames[category] || !typedWord.MatchString(answer) || typedKey.Replace(answer) != key {
+		return ""
+	}
+	return answer
 }

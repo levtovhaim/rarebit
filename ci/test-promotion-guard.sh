@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # each case's commands are single-quoted on purpose: eval runs them in the case's repository
 # Tests for ci/promotion-guard.sh, run by make check (the ci-tests hook): a promotion pull request may change
-# image-tags files and nothing else (ADR 0084). Each case is a throwaway repository with a base commit and a
-# branch commit on top.
+# image-tags files and nothing else (ADR 0084), and one from words/voted adds words to the word lists and nothing else
+# (ADR 0195). Each case is a throwaway repository with a base commit and a branch commit on top.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -98,6 +98,119 @@ case_ "nothing changed" 2 ':'
 rc=0
 bash "$guard" no-such-commit >/dev/null 2>&1 || rc=$?
 if [ "$rc" = 2 ]; then pass=$((pass + 1)); else bad "an unknown base: exit $rc, want 2"; fi
+
+# The branch words/voted (ADR 0195): words added to the word lists, and nothing else.
+# words_case <name> <branch> <expected exit> <commands run in the repository after the base commit> [text the output holds]
+city=data/categories/city.json
+refused=data/voted-words-refused.json
+export city refused
+# change <file> <jq program>: a file as the job writes it
+change() { jq "$2" "$1" >"$tmp/changed" && cat "$tmp/changed" >"$1"; }
+words_case() {
+  local name=$1 branch=$2 want=$3 cmds=$4 repo rc=0
+  repo="$(mktemp -d "$tmp/words.XXXX")"
+  (
+    cd "$repo" || exit 99
+    git init -q -b main
+    git config user.email test@example.invalid
+    git config user.name test
+    mkdir -p data/categories data/tools ci deploy/apps/game deploy/envs/prod/game
+    echo 'image: {repository: rarebit/game}' >deploy/apps/game/values.yaml
+    pin "$old" >"$game"
+    jq -n '{id: "city", name: "עיר", kind: "regular", lists: [
+      {source: "Rarebit contributors", license: "MIT", words: ["חיפה", "צפת"]},
+      {source: "Voted in by players", license: "MIT", words: ["כפר הים"]},
+      {source: "Wikidata", license: "CC0-1.0", words: ["עכו"]}]}' >"$city"
+    jq -n '{id: "food", name: "מאכל", kind: "regular", refuses: ["plant"], lists: [
+      {source: "Rarebit contributors", license: "MIT", words: ["עוגה"]}]}' >data/categories/food.json
+    echo '{"city": ["אי שם"]}' | jq . >"$refused"
+    echo 'print()' >data/tools/check_data.py
+    cp "$guard" ci/
+    git add -A && git commit -qm base
+    set -e
+    eval "$cmds"
+    git add -A && git commit -qm change --allow-empty
+  ) >"$tmp/setup" 2>&1 || { bad "$name: setup failed: $(cat "$tmp/setup")"; return; }
+  (cd "$repo" && bash "$guard" HEAD~1 "$branch") >"$tmp/out" 2>&1 || rc=$?
+  if [ "$rc" = "$want" ] && grep -qF -- "${5:-}" "$tmp/out"; then
+    pass=$((pass + 1))
+  else
+    bad "$name: exit $rc, want $want with '${5:-}'"
+    sed 's/^/    /' "$tmp/out" >&2
+  fi
+}
+add='change "$city" ".lists[1].words += [\"תל הגמד\"]"'
+words_case "words/voted: a word" words/voted 0 "$add" "words added to 1 file(s)"
+words_case "words/voted: a word in a category's first voted list, and one turned down" words/voted 0 \
+  "$add"'; change data/categories/food.json ".lists += [{source: \"Voted in by players\", license: \"MIT\", words: [\"קרמבו\"]}]"; change "$refused" ".city += [\"שום מקום\"] | .food = [\"נייר\"]"' "words added to 3 file(s)"
+words_case "words/voted: the first refused word" words/voted 0 'git rm -q "$refused"; git commit -qm "none yet"; echo "{\"city\": [\"אי שם\"]}" | jq . >"$refused"'
+words_case "words/voted: no list where main has none" words/voted 1 'change data/categories/food.json ".lists[0].words += [\"קרמבו\"]"' "may only get more words"
+# Everything else is refused, whatever comes with it
+for c in \
+  'an image tag|pin "$new" >"$game"|is not a word list' \
+  'a script|echo "exit 0" >ci/promotion-guard.sh|is not a word list' \
+  'a workflow|mkdir -p .github/workflows; echo x >.github/workflows/x.yml|is not a word list' \
+  'the checks of the word lists|echo "exit()" >data/tools/check_data.py|is not a word list' \
+  'a new category|jq ".id = \"nowhere\"" "$city" >data/categories/nowhere.json|is new, deleted' \
+  'a category file one level too deep|mkdir data/categories/x; cp "$city" data/categories/x/city.json|is not a word list' \
+  'a deleted category|git rm -q data/categories/food.json|is new, deleted' \
+  'a deleted refused file|git rm -q "$refused"|is new, deleted' \
+  'a renamed category|git mv data/categories/food.json data/categories/meal.json|is new, deleted' \
+  'a symlink to a list|cp data/categories/food.json data/food.txt; git add data/food.txt; git commit -qm target; ln -sf ../food.txt data/categories/food.json|not a regular file' \
+  'an executable list|git update-index --chmod=+x data/categories/food.json; chmod +x data/categories/food.json|not a regular file'; do
+  IFS='|' read -r what cmds text <<<"$c"
+  words_case "words/voted: a word and $what" words/voted 1 "$add; $cmds" "$text"
+done
+for c in \
+  'a word taken off the voted list|.lists[1].words = ["תל הגמד"]' \
+  'a word taken off another list|.lists[0].words = ["חיפה"] | .lists[1].words += ["תל הגמד"]' \
+  'a word added to another list|.lists[0].words += ["תל הגמד"]' \
+  'the voted list taken out|del(.lists[1])' \
+  'another list taken out|del(.lists[2]) | .lists[1].words += ["תל הגמד"]' \
+  'a second voted list|.lists += [{source: "Voted in by players", license: "MIT", words: ["תל הגמד"]}]' \
+  'a changed name|.name = "כפר" | .lists[1].words += ["תל הגמד"]' \
+  'a changed license|.lists[1].license = "CC0-1.0"' \
+  'another list with a changed license|.lists[2].license = "MIT"' \
+  'a field more on the list|.lists[1].url = "https://example.invalid"' \
+  'a field more|.refuses = ["food"]' \
+  'a word that is an object|.lists[1].words += [{}]' \
+  'a word in Latin letters|.lists[1].words += ["city"]' \
+  'a word with a newline|.lists[1].words += ["תל הגמד\n"]' \
+  'a word with a mark for the direction of text|.lists[1].words += ["תל\u202eהגמד"]'; do
+  IFS='|' read -r what program <<<"$c"
+  export program
+  words_case "words/voted: $what" words/voted 1 'change "$city" "$program"' "may only get more words"
+done
+words_case "words/voted: a key written twice" words/voted 1 'sed -i "s/^  \"name\": .*/  \"name\": \"כפר\",\n&/" "$city"' "is not written as"
+words_case "words/voted: JSON on one line" words/voted 1 'jq -c ".lists[1].words += [\"תל הגמד\"]" "$city" >"$tmp/line"; cat "$tmp/line" >"$city"' "is not written as"
+words_case "words/voted: not JSON" words/voted 1 'echo x >>"$city"' "is not written as"
+words_case "words/voted: an empty file" words/voted 1 ': >"$city"' "is not written as"
+words_case "words/voted: another document before a list that only got a word" words/voted 1 \
+  "$add"'; cp "$city" "$tmp/good"; change "$city" ".name = \"כפר\" | .lists = []"; cat "$tmp/good" >>"$city"' "is not written as"
+words_case "words/voted: another document before the refused words" words/voted 1 \
+  'cp "$refused" "$tmp/good"; echo "{}" >"$refused"; jq ".city += [\"שום מקום\"]" "$tmp/good" >>"$refused"' "is not written as"
+for c in \
+  'a refused word taken out|.city = ["שום מקום"]' \
+  'a refused category taken out|{food: ["נייר"]}' \
+  'a refused category that is not one|.nowhere = ["נייר"]' \
+  'a refused category with a path for a name|.["../tools/check_data"] = ["נייר"]' \
+  'a refused category with no words|.food = []' \
+  'a refused word that is not one|.food = [7]' \
+  'a list for a refused file|[]'; do
+  IFS='|' read -r what program <<<"$c"
+  export program
+  words_case "words/voted: $what" words/voted 1 'change "$refused" "$program"' "may only get more words, of categories there are"
+done
+words_case "words/voted: nothing changed" words/voted 2 ':'
+# From any other branch, today's rule: image tags only
+for branch in promote/main-1234567 words/voted2 words/votedx main "" WORDS/VOTED "words/voted "; do
+  words_case "a word from the branch '$branch'" "$branch" 1 "$add" "is not an image-tags file"
+done
+words_case "an image tag from a promotion's branch" promote/main-1234567 0 'pin "$new" >"$game"' "image-tags file(s)"
+words_case "an image tag alone from words/voted" words/voted 1 'pin "$new" >"$game"' "is not a word list"
+rc=0
+bash "$guard" no-such-commit words/voted >/dev/null 2>&1 || rc=$?
+if [ "$rc" = 2 ]; then pass=$((pass + 1)); else bad "words/voted, an unknown base: exit $rc, want 2"; fi
 
 # --stdin: the paths ci/promote.sh reads from GitHub's compare, one per line, checked in the repository it runs in.
 repo="$(mktemp -d "$tmp/stdin.XXXX")"

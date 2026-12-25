@@ -1,19 +1,21 @@
 # ingest
 
-Reads the game's scored answers from the Redis stream and stores them in Postgres, with no room, player or address, for the rarity job.
+Reads the game's scored answers from the Redis stream and stores them in Postgres, with no room, player or address, for the rarity job and for the words players voted in.
 
-The data pipeline's worker (ADRs 0168, 0177, 0178): game → `rb:answers` → **ingest** → `ingest.answers` → the rarity job ([#450](https://github.com/levtovhaim/rarebit/issues/450)). Made by `plat new-service` (ADR 0102), a Go service on the golden path with the runtime contract (CLAUDE.md rule 7).
+The data pipeline's worker (ADRs 0168, 0177, 0178, 0195): game → `rb:answers` → **ingest** → `ingest.answers` → the rarity job ([#450](https://github.com/levtovhaim/rarebit/issues/450)). Made by `plat new-service` (ADR 0102), a Go service on the golden path with the runtime contract (CLAUDE.md rule 7).
 
 ## What it does
 
 - **Reads** the game's answer stream (`ANSWER_STREAM`, `rb:answers`; the events are in the [game's README](../game/README.md) → State in Redis) as one consumer of the group `CONSUMER_GROUP` (`ingest`), named after its pod. It reads its own unacknowledged entries first, then new ones, `BATCH_SIZE` at a time, waiting up to `READ_BLOCK` for one. Every `CLAIM_IDLE`/2 it takes over the entries other consumers read and left unacknowledged for `CLAIM_IDLE` (`XAUTOCLAIM`): a killed pod's batch.
-- **Stores** each batch in one transaction: one row per answer in `ingest.answers`, `INSERT … ON CONFLICT DO NOTHING`. A row is the hour (UTC), sha256 of `answer_id`, the category, the letter, the validator's key (ADR 0169) where it isn't the player's own text, and the verdict. The key is kept for a valid answer (its word-list entry's), and for an answer the room voted for only when it's Hebrew letters alone; every other answer is stored with `""` (`keptKey`). Nothing about the room, the player, the nickname, the points or the address, and not the answer as typed (`event.go`).
+- **Stores** each batch in one transaction: one row per answer in `ingest.answers`, `INSERT … ON CONFLICT DO NOTHING`. A row is the hour (UTC), sha256 of `answer_id`, the category, the letter, the validator's key (ADR 0169) where it isn't the player's own text, and the verdict. The key is kept for a valid answer (its word-list entry's), and for an answer the room voted for only when it's Hebrew letters alone; every other answer is stored with `""` (`keptKey`). Only an answer the room voted for is also kept as it was typed (`keptTyped`, ADR 0195): 2 to 30 characters, Hebrew letters with single spaces, hyphens and geresh, never in `famous` or `historical-figure`; everything else has none. Nothing about the room, the player, the nickname, the points or the address (`event.go`).
 - **Acknowledges** the batch's entries only after the commit. On any failure it acknowledges nothing and reads its own entries again after a backoff (doubling from 0.2 s to 5 s, with jitter): a redelivered entry is the same row, so nothing is counted twice. The Redis client neither retries a command nor dials twice for one; its own log lines come out as JSON warnings (`"msg":"redis client"`) like every other line.
 - **Drops, counted,** what it can never store: a malformed entry, one outside the partitions' window, one Postgres refuses for what it holds (SQLSTATE 22 or 23, found by storing the batch one row at a time), one deleted from the stream before it was stored (its own entry read back without its fields, or another consumer's that `XAUTOCLAIM` reports deleted, which Redis then drops from the pending list). Each leaves the pending list (acknowledged, or dropped by Redis) and is logged with its stream id and the field or the constraint, never a value; Redis's drops are logged as a count.
 - **Keeps the partitions:** `ingest.maintain_partitions()` at start and every `MAINTAIN_EVERY`, which also tells it the window rows may fall in (last month to two months ahead).
 - **Makes the group again** when Redis answers `NOGROUP` (it restarted empty, or the stream was deleted), from the stream's start.
 
-The table, the function and the role's grants are `validator migrate`'s (migration `0003_ingest_answers.sql`, `VALIDATOR_INGEST_ROLE`, ADR 0177): ingest connects as the role `ingest`, which may only insert into `ingest.answers` and call that function.
+The table, the function and the role's grants are `validator migrate`'s (migrations `0003_ingest_answers.sql` and `0006_voted_words.sql`, `VALIDATOR_INGEST_ROLE`, ADR 0177): ingest connects as the role `ingest`, which may only insert into `ingest.answers` and call that function.
+
+**The schema goes first.** An ingest that meets a table without its columns isn't ready and reads nothing from the stream, so during a rollout the older pods go on until `migrate` has run; an older ingest writes to the newer table as before.
 
 ## Run it
 
@@ -51,7 +53,7 @@ Environment variables, checked at start: a bad value stops the process with ever
 | Path | Answer |
 |---|---|
 | `GET /healthz` | 200 while the process answers (liveness: never a dependency's check) |
-| `GET /readyz` | 200 when ready; 503 while draining (`draining`), or naming what failed (`redis`: no `PING`; `postgres`: can't insert into `ingest.answers`, on a pool of its own; `consumer`: its group or its partitions' window isn't set up yet), within 0.8 s |
+| `GET /readyz` | 200 when ready; 503 while draining (`draining`), or naming what failed (`redis`: no `PING`; `postgres`: can't insert into `ingest.answers`, or the table has no column `typed` yet, on a pool of its own; `consumer`: its group or its partitions' window isn't set up yet), within 0.8 s |
 | `GET /version` | the git SHA it was built from |
 | `GET /metrics` | Prometheus: the ones below, `ingest_http_requests_total`, `ingest_http_request_duration_seconds`, `ingest_draining`, `ingest_build_info`, and Go's and the process's |
 

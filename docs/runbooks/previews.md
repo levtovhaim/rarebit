@@ -51,7 +51,7 @@ None: previews are for contributors, and a stuck promotion leaves an environment
 
 **No promotion pull request after a main build:** the run's `promote` job. Skipped means no image was pushed (nothing a service runs changed). Failed: its log. "Not found" from the token step means the `promotion` environment, its `PROMOTER_CLIENT_ID` variable or its `PROMOTER_PRIVATE_KEY` secret.
 
-**A promotion pull request that doesn't merge:** its checks. `pick the checks` failing names a file outside the promotion lane (`ci/promotion-guard.sh`); `deploy` failing names what the new pin broke in the render.
+**A promotion pull request that doesn't merge:** its checks. `pick the checks` failing names a file outside the promotion lane (`ci/promotion-guard.sh`); `deploy` failing names what the new pin broke in the render. The App's other pull request, from `words/voted`, has rules of its own there: [validator.md → Words players voted in](validator.md#words-players-voted-in).
 
 ## Fix
 

@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -83,11 +85,20 @@ type env struct {
 	admin    *pgxpool.Pool // the superuser, in the test's database
 	rdb      *redis.Client
 	dbURL    string // the writer role's
+	ownerURL string // the database owner's, as migrate has it
+	writer   string // the writer role's name
+	migrated string // the last migration applied, "0006"
 	redisURL string
 	stream   string
 }
 
+// newEnv has every migration applied; newEnvAt, those up to last ("0005"), as before an image that brings the next.
 func newEnv(t *testing.T) *env {
+	t.Helper()
+	return newEnvAt(t, "9999")
+}
+
+func newEnvAt(t *testing.T, last string) *env {
 	t.Helper()
 	adminURL, redisURL := os.Getenv("INGEST_TEST_DATABASE_URL"), os.Getenv("INGEST_TEST_REDIS_URL")
 	if adminURL == "" || redisURL == "" {
@@ -128,51 +139,64 @@ func newEnv(t *testing.T) *env {
 		}
 	})
 
-	// The validator's migrations, in order, each in a transaction, as the database's owner: as migrate runs them
-	own, err := pgx.Connect(ctx, as(t, adminURL, owner, ownerPW, db))
+	e := &env{t: t, dbURL: as(t, adminURL, writer, writerPW, db), ownerURL: as(t, adminURL, owner, ownerPW, db),
+		writer: writer, redisURL: redisURL, stream: "test:" + suffix + ":answers"}
+	e.migrate(last)
+
+	e.admin, err = pgxpool.New(ctx, as(t, adminURL, "", "", db))
 	if err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(e.admin.Close)
+	opt, err := redis.ParseURL(redisURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.rdb = redis.NewClient(opt)
+	t.Cleanup(func() {
+		_ = e.rdb.Del(context.Background(), e.stream).Err()
+		_ = e.rdb.Close()
+	})
+	return e
+}
+
+// migrate applies the validator's migrations that aren't applied yet, up to last, each in a transaction, as the
+// database's owner, then grants the writer role and keeps the partitions: as migrate does on every run.
+func (e *env) migrate(last string) {
+	e.t.Helper()
+	ctx := context.Background()
+	own, err := pgx.Connect(ctx, e.ownerURL)
+	if err != nil {
+		e.t.Fatal(err)
 	}
 	defer own.Close(ctx)
 	files, err := filepath.Glob("../validator/internal/migrate/migrations/*.sql")
 	if err != nil || len(files) == 0 {
-		t.Fatalf("no migrations found: %v", err)
+		e.t.Fatalf("no migrations found: %v", err)
 	}
 	slices.Sort(files)
 	for _, f := range files {
+		number, _, _ := strings.Cut(filepath.Base(f), "_")
+		if number <= e.migrated || number > last {
+			continue
+		}
 		sql, err := os.ReadFile(f)
 		if err != nil {
-			t.Fatal(err)
+			e.t.Fatal(err)
 		}
 		if err := pgx.BeginFunc(ctx, own, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, string(sql))
 			return err
 		}); err != nil {
-			t.Fatalf("%s: %v", filepath.Base(f), err)
+			e.t.Fatalf("%s: %v", filepath.Base(f), err)
 		}
+		e.migrated = number
 	}
-	for _, stmt := range []string{"SELECT ingest.grant_writer('" + writer + "')", "SELECT * FROM ingest.maintain_partitions()"} {
+	for _, stmt := range []string{"SELECT ingest.grant_writer('" + e.writer + "')", "SELECT * FROM ingest.maintain_partitions()"} {
 		if _, err := own.Exec(ctx, stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
+			e.t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-
-	admin, err := pgxpool.New(ctx, as(t, adminURL, "", "", db))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(admin.Close)
-	opt, err := redis.ParseURL(redisURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rdb := redis.NewClient(opt)
-	stream := "test:" + suffix + ":answers"
-	t.Cleanup(func() {
-		_ = rdb.Del(context.Background(), stream).Err()
-		_ = rdb.Close()
-	})
-	return &env{t: t, admin: admin, rdb: rdb, dbURL: as(t, adminURL, writer, writerPW, db), redisURL: redisURL, stream: stream}
 }
 
 // consumer makes a consumer of the test's stream, as main does.
@@ -362,8 +386,146 @@ func TestTheGamesEventsBecomeRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"answered_at", "answer_hash", "category", "letter", "answer_key", "verdict"}; !slices.Equal(columns, want) {
+	if want := []string{"answered_at", "answer_hash", "category", "letter", "answer_key", "verdict", "typed"}; !slices.Equal(columns, want) {
 		t.Errorf("columns = %v, want %v", columns, want)
+	}
+	if typed := e.typed(); len(typed) != 0 {
+		t.Errorf("typed answers kept: %v, want none: no room voted for one", typed)
+	}
+}
+
+// typed is every answer kept as typed: category → words, sorted.
+func (e *env) typed() map[string][]string {
+	e.t.Helper()
+	rows, err := e.admin.Query(context.Background(), "SELECT category, typed FROM ingest.answers WHERE typed IS NOT NULL ORDER BY 1, 2")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	out := map[string][]string{}
+	var category, typed string
+	if _, err := pgx.ForEachRow(rows, []any{&category, &typed}, func() error {
+		out[category] = append(out[category], typed)
+		return nil
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	return out
+}
+
+// A word a room voted in is kept as it was typed (ADR 0195), and the table itself holds the rule: a row that breaks
+// it is refused, whoever writes it.
+func TestTheTypedWordIsStored(t *testing.T) {
+	e := newEnv(t)
+	voted := []map[string]any{
+		{"category": "city", "key": "כפרהימ", "answer": "כפר הים"},
+		{"category": "object", "key": "ציפס", "answer": "צ'יפס"},
+		{"category": "object", "key": "סנדוויצ", "answer": "סנדוויץ׳"},
+		{"category": "object", "key": "0521234567", "answer": "052-1234567"},
+		{"category": "famous", "key": "ישראלישראלי", "answer": "ישראל ישראלי"},
+		{"category": "historical-figure", "key": "ישראלישראלי", "answer": "ישראל ישראלי"},
+	}
+	e.publish(len(voted), func(i int, v map[string]any) {
+		v["verdict"] = "accepted"
+		maps.Copy(v, voted[i])
+	})
+	e.publish(1, func(_ int, v map[string]any) { v["verdict"] = "rejected" })
+	c, m, _, _ := e.consumer("pod-a", time.Minute)
+	stop := start(t, c)
+	e.waitFor("every entry acked", e.allAcked)
+	stop()
+	if got := count(m, resultStored); got != 7 || e.rows() != 7 {
+		t.Fatalf("stored %d, rows %d; want 7: an answer whose text isn't kept is still an answer", got, e.rows())
+	}
+	want := map[string][]string{"city": {"כפר הים"}, "object": {"סנדוויץ׳", "צ'יפס"}}
+	if got := e.typed(); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("typed = %v, want %v", got, want)
+	}
+
+	// The writer role, past ingest's own rule: Postgres refuses each
+	for _, tt := range []struct{ name, category, key, verdict, typed string }{
+		{"a valid answer", "object", "כפרהימ", "valid", "כפר הים"},
+		{"a rejected answer", "object", "כפרהימ", "rejected", "כפר הים"},
+		{"a well-known person", "famous", "כפרהימ", "accepted", "כפר הים"},
+		{"a historical figure", "historical-figure", "כפרהימ", "accepted", "כפר הים"},
+		{"another word's key", "object", "כפרהיממ", "accepted", "כפר הים"},
+		{"digits", "object", "כפרהימ", "accepted", "כפר הים 2"},
+		{"Latin letters", "object", "כפרהימ", "accepted", "כפר הים x"},
+		{"two spaces", "object", "כפרהימ", "accepted", "כפר  הים"},
+		{"a space at the end", "object", "כפרהימ", "accepted", "כפר הים "},
+		{"a newline at the end", "object", "כפרהימ", "accepted", "כפר הים\n"},
+		{"a right-to-left mark", "object", "כפרהימ", "accepted", "\u200fכפר הים"},
+		{"one letter", "object", "א", "accepted", "א"},
+		{"31 letters", "object", strings.Repeat("א", 31), "accepted", strings.Repeat("א", 31)},
+		{"empty text", "object", "", "accepted", ""},
+	} {
+		err := e.insertAsWriter(tt.category, tt.key, tt.verdict, tt.typed)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "23514" || pg.ConstraintName != "answers_typed_only_what_players_voted_in" {
+			t.Errorf("%s: %v, want the check to refuse it", tt.name, err)
+		}
+	}
+	if err := e.insertAsWriter("object", "כפרהימ", "accepted", "כפר הים"); err != nil {
+		t.Errorf("the same row with nothing wrong in it: %v", err)
+	}
+}
+
+// insertAsWriter writes one row past ingest's own code, with the writer role's login.
+func (e *env) insertAsWriter(category, key, verdict, typed string) error {
+	e.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, e.dbURL)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	hash := sha256.Sum256([]byte(randomHex(e.t, 8)))
+	_, err = conn.Exec(ctx, insertSQL, []time.Time{time.Now().UTC().Truncate(time.Hour)}, [][]byte{hash[:]},
+		[]string{category}, []string{"כ"}, []string{key}, []string{verdict}, []string{typed})
+	return err
+}
+
+// A rollout in either order (ADR 0195). This ingest on a database from before migration 0006 isn't ready, says why,
+// and reads nothing, so every entry is left to the pods before it; once migrate has run, it starts by itself. The
+// ingest before it, on the new database, goes on writing rows, with no typed word.
+func TestIngestBeforeItsMigration(t *testing.T) {
+	e := newEnvAt(t, "0005")
+	e.publish(3, func(_ int, v map[string]any) {
+		v["verdict"], v["category"], v["key"], v["answer"] = "accepted", "city", "כפרהימ", "כפר הים"
+	})
+	ctx := context.Background()
+	c, _, _, db := e.consumer("pod-new", time.Minute)
+	if err := db.ready(ctx); err == nil || !strings.Contains(err.Error(), "has no column typed: has this version's migrate run?") {
+		t.Fatalf("ready on the older table: %v", err)
+	}
+	stop := start(t, c)
+	time.Sleep(time.Second) // the entries have been there all along: a consumer that reads takes them at once
+	if lag, pending := e.group(); lag != 3 || pending != 0 {
+		t.Fatalf("lag %d, pending %d; want 3 and 0: nothing read before migrate", lag, pending)
+	}
+	if err := c.ready(ctx); err == nil {
+		t.Error("the consumer says it started")
+	}
+	e.migrate("0006")
+	e.waitFor("every entry acked after migrate", e.allAcked)
+	stop()
+	if got := e.typed()["city"]; !slices.Equal(got, []string{"כפר הים", "כפר הים", "כפר הים"}) {
+		t.Errorf("typed = %v, want the three words", got)
+	}
+
+	conn, err := pgx.Connect(ctx, e.dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	hash := sha256.Sum256([]byte("an older ingest"))
+	// The statement ingest had before migration 0006
+	if _, err := conn.Exec(ctx, `INSERT INTO ingest.answers (answered_at, answer_hash, category, letter, answer_key, verdict)
+		SELECT * FROM unnest($1::timestamptz[], $2::bytea[], $3::text[], $4::text[], $5::text[], $6::text[]) ON CONFLICT DO NOTHING`,
+		[]time.Time{time.Now().UTC().Truncate(time.Hour)}, [][]byte{hash[:]}, []string{"city"}, []string{"כ"}, []string{"כפרהימ"}, []string{"accepted"}); err != nil {
+		t.Fatalf("the older ingest on the new table: %v", err)
+	}
+	if e.rows() != 4 || len(e.typed()["city"]) != 3 {
+		t.Errorf("%d rows, %d typed; want 4 and 3", e.rows(), len(e.typed()["city"]))
 	}
 }
 

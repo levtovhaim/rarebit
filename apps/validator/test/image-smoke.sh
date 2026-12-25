@@ -153,6 +153,11 @@ if [ "${counts##*$'\n'}" != 200 ] || ! grep -qE '^\{"database":"[0-9a-f-]{36}","
   fail "answer counts: $counts"
 fi
 pass "serves the counts of the answers (none yet)"
+voted="$(curl -s --max-time 5 -w '\n%{http_code}' "$api/voted-words.json")"
+if [ "$voted" != $'{"words":{}}\n200' ]; then
+  fail "voted words: $voted"
+fi
+pass "serves the words players voted in (none yet)"
 words="$(printf '%s' '{"category":"country","letter":"י","count":3}' | curl -s --max-time 5 -w '\n%{http_code}' \
   -H 'Content-Type: application/json' --data-binary @- "$api/v1/words")"
 if [ "${words##*$'\n'}" != 200 ] || ! grep -q '"words":\["' <<<"$words"; then

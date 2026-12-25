@@ -2094,7 +2094,8 @@ done
 
 # The one load balancer, in deploy/apps and in each environment: every Ingress joins IngressGroup
 # rarebit with the same group settings (CLAUDE.md rule 6), and only the game and the web UI have one. Behind Traefik
-# (kind, the server) the validator has one too, for the counts of the answers alone (ADR 0192).
+# (kind, the server) the validator has one too, for its two public files alone: the counts of the answers (ADR 0192)
+# and the words players voted in (ADR 0195).
 for set in - "${environments[@]}"; do
   ingresses="$(for id in "${renders[@]}"; do
     [ "${id%%/*}" = "$set" ] || continue
@@ -2110,10 +2111,10 @@ for set in - "${environments[@]}"; do
   else
     assert "$label: only game, web and the validator have an Ingress" \
       test "$(jq -c '[.[].svc] | sort' <<<"$ingresses")" = '["game","validator","web"]'
-    # The validator's API and its /metrics are for the cluster alone: one path of it is public, and a Prefix would let
-    # in whatever a later version serves under it.
-    assert "$label: the validator's one Ingress path is /answer-counts.json, Exact" \
-      test "$(jq -c '[.[] | select(.svc == "validator") | [.paths, .types]] | first' <<<"$ingresses")" = '[["/answer-counts.json"],["Exact"]]'
+    # The validator's API and its /metrics are for the cluster alone: two paths of it are public, and a Prefix would
+    # let in whatever a later version serves under it.
+    assert "$label: the validator's only Ingress paths are /answer-counts.json and /voted-words.json, Exact" \
+      test "$(jq -c '[.[] | select(.svc == "validator") | [.paths, .types]] | first' <<<"$ingresses")" = '[["/answer-counts.json","/voted-words.json"],["Exact","Exact"]]'
   fi
   assert "$label: the game takes /socket.io, the web UI /" \
     test "$(jq -c 'map({(.svc): .paths}) | add | [.game, .web]' <<<"$ingresses")" = '[["/socket.io"],["/"]]'

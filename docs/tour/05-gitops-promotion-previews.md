@@ -45,7 +45,7 @@ flowchart TD
   auto --> deploy["Argo CD on the server rolls it out; prod on AWS does too, while it's up"]
 ```
 
-The promotion pull request may change only `image-tags.yaml` files. `ci-ok` runs the base branch's copy of [`ci/promotion-guard.sh`](../../ci/promotion-guard.sh), so the branch can't rewrite its own check. A promotion never moves an environment back to an older build.
+The promotion pull request may change only `image-tags.yaml` files. `ci-ok` runs the base branch's copy of [`ci/promotion-guard.sh`](../../ci/promotion-guard.sh), so the branch can't rewrite its own check. A promotion never moves an environment back to an older build. The same App opens one other pull request, the words players voted in: from its branch the guard admits new words in the category files and nothing else, and a person merges it ([ADR 0195](../adr/0195-words-players-voted-in-are-proposed-for-the-lists.md)).
 
 ## How it fails
 

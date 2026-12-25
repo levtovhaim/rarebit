@@ -49,7 +49,7 @@ func TestParseTheGamesEvent(t *testing.T) {
 	if got := r.At; !got.Equal(time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)) || got.Location() != time.UTC {
 		t.Errorf("at = %s, want the hour, in UTC", got)
 	}
-	if r.Category != "country" || r.Letter != "י" || r.Key != "ישראל" || r.Verdict != "valid" {
+	if r.Category != "country" || r.Letter != "י" || r.Key != "ישראל" || r.Verdict != "valid" || r.Typed != "" {
 		t.Errorf("row = %+v", r)
 	}
 	// Nothing of the room, the player or the answer's own text reaches the row
@@ -60,6 +60,66 @@ func TestParseTheGamesEvent(t *testing.T) {
 				t.Errorf("the row keeps %s", field)
 			}
 		}
+	}
+}
+
+// The answer as typed is kept only for a word a room voted in, written as the lists write words, outside the
+// categories of real people's names (ADR 0195).
+func TestTheTypedWord(t *testing.T) {
+	letters := strings.Repeat("א", 30)
+	tests := []struct {
+		name                           string
+		category, verdict, key, answer string
+		want                           string
+	}{
+		{"one word", "object", "accepted", "מזלג", "מזלג", "מזלג"},
+		{"another word's key", "object", "accepted", "מחשב", "מחשבון", ""},
+		{"a space and final letters", "city", "accepted", "כפרהימ", "כפר הים", "כפר הים"},
+		{"a hyphen", "city", "accepted", "תלאביב", "תל-אביב", "תל-אביב"},
+		{"a geresh as a phone types it", "object", "accepted", "ציפס", "צ'יפס", "צ'יפס"},
+		{"the Hebrew geresh, at a word's end", "object", "accepted", "סנדוויצ", "סנדוויץ׳", "סנדוויץ׳"},
+		{"30 characters", "object", "accepted", letters, letters, letters},
+		{"31 characters", "object", "accepted", letters + "א", letters + "א", ""},
+		{"one letter", "object", "accepted", "א", "א", ""},
+		{"a valid answer", "object", "valid", "מזלג", "מזלג", ""},
+		{"a rejected answer", "object", "rejected", "מזלג", "מזלג", ""},
+		{"an invalid answer", "object", "invalid", "מזלג", "מזלג", ""},
+		{"a blocked answer", "object", "blocked", "", "", ""},
+		{"an answer the validator never saw: no key", "object", "accepted", "~מזלג", "מזלג", ""},
+		{"a well-known person", "famous", "accepted", "ישראלישראלי", "ישראל ישראלי", ""},
+		{"a historical figure", "historical-figure", "accepted", "ישראלישראלי", "ישראל ישראלי", ""},
+		{"digits", "object", "accepted", "מזלג", "מזלג 2", ""},
+		{"Latin letters", "object", "accepted", "מזלג", "מזלג fork", ""},
+		{"gershayim", "object", "accepted", "צהל", `צה"ל`, ""},
+		{"niqqud", "object", "accepted", "שלומ", "שָׁלוֹם", ""},
+		{"a maqaf", "city", "accepted", "תלאביב", "תל־אביב", ""},
+		{"two spaces", "city", "accepted", "תלאביב", "תל  אביב", ""},
+		{"a space at the end", "object", "accepted", "מזלג", "מזלג ", ""},
+		{"a hyphen first", "object", "accepted", "מזלג", "-מזלג", ""},
+		{"a geresh first", "object", "accepted", "מזלג", "'מזלג", ""},
+		{"a newline", "object", "accepted", "מזלגכפ", "מזלג\nכף", ""},
+		{"a newline at the end", "object", "accepted", "מזלג", "מזלג\n", ""},
+		{"a right-to-left mark", "object", "accepted", "מזלג", "\u200fמזלג", ""},
+		{"markup", "object", "accepted", "מזלג", "<b>מזלג</b>", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := maps.Clone(sample(t))
+			v["category"], v["verdict"], v["key"], v["answer"] = tt.category, tt.verdict, tt.key, tt.answer
+			r, err := parseEntry(v, december)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Typed != tt.want {
+				t.Errorf("typed = %q, want %q", r.Typed, tt.want)
+			}
+		})
+	}
+	// An answer that isn't text is no word, and no reason to lose the row
+	v := maps.Clone(sample(t))
+	v["verdict"], v["answer"] = "accepted", nil
+	if r, err := parseEntry(v, december); err != nil || r.Typed != "" || r.Key != "ישראל" {
+		t.Errorf("no answer field: %+v, %v", r, err)
 	}
 }
 

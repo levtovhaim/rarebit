@@ -11,7 +11,7 @@ Every pod in `rarebit` is denied all traffic, both ways, except DNS, Prometheus'
 - **on the server,** k3s's controller rejects the connection: `connection refused` or `ECONNREFUSED`, at once, the same as from a service with no ready pod. Check the callee's pods first;
 - **on kind and in prod,** it's dropped, so it times out: `i/o timeout`, `ETIMEDOUT`, `TimeoutError` or `context deadline exceeded`, never `connection refused`.
 
-The paths today: the entry point (Traefik on kind and the server, the ALB from prod's two public subnets) to the game and the web UI on 8080; Traefik to the validator on 8080, for the one path its Ingress names (ADR 0192); the canary to the game; the game to Redis (6379) and the validator (8080); ingest to Redis (6379) and Postgres (5432); the validator and its migrate Job to Postgres (5432); CloudNativePG's operator to Postgres (8000); Postgres to the Kubernetes API, its backup storage and, in prod, EKS Pod Identity's agent; Prometheus to 8080 and 9113 on every service.
+The paths today: the entry point (Traefik on kind and the server, the ALB from prod's two public subnets) to the game and the web UI on 8080; Traefik to the validator on 8080, for the two paths its Ingress names (ADRs 0192, 0195); the canary to the game; the game to Redis (6379) and the validator (8080); ingest to Redis (6379) and Postgres (5432); the validator and its migrate Job to Postgres (5432); CloudNativePG's operator to Postgres (8000); Postgres to the Kubernetes API, its backup storage and, in prod, EKS Pod Identity's agent; Prometheus to 8080 and 9113 on every service.
 
 ## Impact on players
 

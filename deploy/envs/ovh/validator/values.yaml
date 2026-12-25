@@ -8,14 +8,17 @@ extraEnv:
         name: rarebit-pg-validator
         key: uri
 
-# One path of it is public, https://tiktakot.app/answer-counts.json: how often each word was answered, which
-# .github/workflows/answer-counts.yml saves in the repository (ADR 0192). Exact: its API and its /metrics are the
-# cluster's own, whatever the path's end.
+# Two paths of it are public: https://tiktakot.app/answer-counts.json, how often each word was answered, which
+# .github/workflows/answer-counts.yml saves in the repository (ADR 0192), and /voted-words.json, the words players
+# voted in, which .github/workflows/voted-words.yml proposes for the word lists (ADR 0195). Exact: its API and its
+# /metrics are the cluster's own, whatever the path's end.
 ingress:
   enabled: true
   className: traefik
   paths:
     - path: /answer-counts.json
+      pathType: Exact
+    - path: /voted-words.json
       pathType: Exact
 
 # Prometheus scrapes it (deploy/envs/ovh/platform/kube-prometheus-stack.yaml)

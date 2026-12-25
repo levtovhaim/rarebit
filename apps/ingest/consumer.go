@@ -35,7 +35,7 @@ type consumer struct {
 	now func() time.Time
 
 	window       window      // the partitions' range, from the last maintain_partitions that worked
-	started      atomic.Bool // the group exists and the window is known: /readyz's "consumer" check
+	started      atomic.Bool // start worked (the group, the table, the window): /readyz's "consumer" check
 	nextMaintain time.Time
 	nextClaim    time.Time
 	nextInfo     time.Time
@@ -53,7 +53,7 @@ func newConsumer(cfg config, s stream, db sink, m *metrics, log *slog.Logger) *c
 // and the consumer leaves the group if nothing of its own is pending. It returns only then.
 func (c *consumer) run(ctx context.Context) {
 	b := backoff{}
-	// First the group and the partitions' window: nothing can be stored without both.
+	// First the group, a table that takes its rows and the partitions' window: nothing can be stored without them.
 	for !c.start() {
 		sleep(ctx, b.next())
 		if ctx.Err() != nil {
@@ -110,13 +110,26 @@ func (c *consumer) run(ctx context.Context) {
 	c.leave()
 }
 
-// start makes sure the group exists and the partitions' window is known.
+// start makes sure the group exists, that Postgres takes this version's rows, and that the partitions' window is
+// known. Until migrate has made the table, or a column this version writes, it reads nothing: what it read would
+// only wait, pending to it, while the pods before it in the rollout could store it.
 func (c *consumer) start() bool {
-	if !c.ensureGroup() {
+	if !c.ensureGroup() || !c.storable() {
 		return false
 	}
 	c.maintain()
 	return !c.window.To.IsZero()
+}
+
+func (c *consumer) storable() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	if err := c.db.ready(ctx); err != nil {
+		c.m.errors.WithLabelValues(opStore).Inc()
+		c.log.Warn("Postgres can't take answers yet: not reading the stream", "err", err)
+		return false
+	}
+	return true
 }
 
 func (c *consumer) ensureGroup() bool {
@@ -306,7 +319,7 @@ func (b *backoff) next() time.Duration {
 // pod that can't start consuming (its partitions never kept, say) stays out of a rollout.
 func (c *consumer) ready(context.Context) error {
 	if !c.started.Load() {
-		return errors.New("the consumer hasn't started: making the group or keeping the partitions failed")
+		return errors.New("the consumer hasn't started: making the group, checking its table or keeping the partitions failed")
 	}
 	return nil
 }

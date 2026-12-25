@@ -8,12 +8,15 @@ extraEnv:
         name: rarebit-pg-validator
         key: uri
 
-# The one public path, as on the server (ADR 0192): http://localhost:8090/answer-counts.json. Nothing saves it here.
+# The two public paths, as on the server (ADRs 0192, 0195): http://localhost:8090/answer-counts.json and
+# /voted-words.json. Nothing reads them here.
 ingress:
   enabled: true
   className: traefik
   paths:
     - path: /answer-counts.json
+      pathType: Exact
+    - path: /voted-words.json
       pathType: Exact
 
 # Prometheus scrapes /metrics here (kube-prometheus-stack on kind, ADR 0053).

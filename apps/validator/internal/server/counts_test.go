@@ -38,7 +38,7 @@ func (f *fakeCounts) AnswerCounts(ctx context.Context) (string, monthly, error) 
 
 func newCountsServer(f *fakeCounts) *Server {
 	s := newServer(fakeValidator{}, fakeReady{})
-	s.opts.Counts = f
+	s.opts.Counts, s.opts.VotedWords = f, &fakeVoted{}
 	return s
 }
 
@@ -88,7 +88,7 @@ func TestAnswerCounts(t *testing.T) {
 	}
 }
 
-// Postgres is asked once per countsFresh, however many ask here; once per countsRetry while it fails.
+// Postgres is asked once per publishedFresh, however many ask here; once per publishedRetry while it fails.
 func TestAnswerCountsAskPostgresRarely(t *testing.T) {
 	f := &fakeCounts{database: countsDatabase, months: monthly{}}
 	s := newCountsServer(f)
@@ -103,9 +103,9 @@ func TestAnswerCountsAskPostgresRarely(t *testing.T) {
 	}{
 		{"the first request asks", 0, nil, 200, 1},
 		{"the next one doesn't", 0, nil, 200, 1},
-		{"nor one just before the ten minutes end", countsFresh - time.Second, nil, 200, 1},
+		{"nor one just before the ten minutes end", publishedFresh - time.Second, nil, 200, 1},
 		{"after them it asks again, and fails", time.Second, errors.New("down"), 503, 2},
-		{"a failure is served again too", countsRetry - time.Second, nil, 503, 2},
+		{"a failure is served again too", publishedRetry - time.Second, nil, 503, 2},
 		{"for half a minute", time.Second, nil, 200, 3},
 	}
 	for _, step := range steps {
@@ -135,16 +135,16 @@ func TestAnswerCountsManyAtOnce(t *testing.T) {
 	hangUp()
 	var wg sync.WaitGroup
 	var served atomic.Int64
-	for range countsAtOnce - 1 {
+	for range publishedAtOnce - 1 {
 		wg.Go(func() {
 			if code, _ := do(t, s, "GET", answerCountsPath, ""); code == 200 {
 				served.Add(1)
 			}
 		})
 	}
-	for deadline := time.Now().Add(10 * time.Second); len(s.countsSlots) < countsAtOnce; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); len(s.counts.slots) < publishedAtOnce; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d requests hold a slot, want %d: some gave up waiting", len(s.countsSlots), countsAtOnce)
+			t.Fatalf("%d requests hold a slot, want %d: some gave up waiting", len(s.counts.slots), publishedAtOnce)
 		}
 	}
 	refused := make(chan string, 1)
@@ -160,14 +160,18 @@ func TestAnswerCountsManyAtOnce(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("one past the limit waits, want 503 busy at once")
 	}
+	// The voted words have slots of their own: the counts' being taken holds none of them.
+	if code, _ := do(t, s, "GET", votedWordsPath, ""); code != 200 {
+		t.Errorf("GET %s with every slot of the counts taken = %d, want 200", votedWordsPath, code)
+	}
 	close(f.wait)
 	wg.Wait()
-	if code := <-first; code != 200 || served.Load() != countsAtOnce-1 || f.asked.Load() != 1 {
+	if code := <-first; code != 200 || served.Load() != publishedAtOnce-1 || f.asked.Load() != 1 {
 		t.Errorf("the first got %d and %d of %d others 200, asking Postgres %d times; want 200, all of them and once",
-			code, served.Load(), countsAtOnce-1, f.asked.Load())
+			code, served.Load(), publishedAtOnce-1, f.asked.Load())
 	}
-	if code, _ := do(t, s, "GET", answerCountsPath, ""); code != 200 || len(s.countsSlots) != 0 {
-		t.Errorf("afterwards it got %d with %d slots taken, want 200 and none", code, len(s.countsSlots))
+	if code, _ := do(t, s, "GET", answerCountsPath, ""); code != 200 || len(s.counts.slots) != 0 {
+		t.Errorf("afterwards it got %d with %d slots taken, want 200 and none", code, len(s.counts.slots))
 	}
 }
 
