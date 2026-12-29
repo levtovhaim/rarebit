@@ -26,7 +26,7 @@ Reading the page as a keyboard user or at a high zoom found bugs too: the lobby'
 
 - **The privacy page** (`#privacy`) opens with who runs the site, that giving information is voluntary and what happens without it, what it's for and who sees it; it adds the rights to see, correct and delete, how to have a name or word taken down, and a few lines for children and parents. The contact is an email address (`CONTACT_EMAIL` in `apps/web/src/legal.ts`). A unit test refuses a placeholder there, and checks that each thing section 11 lists is said.
 - **Beside the nickname field,** one line says that a real name isn't needed and that everyone in the room sees it.
-- **The accessibility statement** (`#accessibility`) is linked next to the privacy page at the top of the home. It names the standard, what was done, what isn't good yet (the 20-second round, no session yet with people who use a screen reader daily) and where to write. `tests/e2e/specs/accessibility.spec.ts` plays a round from the keyboard alone and a game at a 400% zoom, on every browser, so the statement can't outlive the truth.
+- **The accessibility statement** (`#accessibility`) is linked next to the privacy page at the top of the home. It names the standard, what was done, what isn't good yet (the 20-second round and the 15-second vote, no session yet with people who use a screen reader daily) and where to write. `tests/e2e/specs/accessibility.spec.ts` plays a round from the keyboard alone and a game at a 400% zoom, on every browser, so the statement can't outlive the truth.
 - **The layout bugs are fixed:** a focused control scrolls clear of the stuck actions, the home's actions follow the nickname field instead of covering it, on a very short screen no actions are stuck, and a round has a smaller layout there.
 - **[docs/data-record.md](../data-record.md)** is the written record of the database. [The runbook](../runbooks/site-requests.md) says how to answer a request, and by when.
 
@@ -47,7 +47,7 @@ Reading the page as a keyboard user or at a high zoom found bugs too: the lobby'
 - **Bad / risks:**
   - a name and an address are public, on the site and in this repository's history; the address gets spam;
   - requests must be answered within 30 days, by a person;
-  - the answers kept can't be matched to a person, by design (ADR 0168), so most requests end with explaining that;
+  - the answers kept have no name, room or address, by design (ADR 0168), so most requests end with explaining that;
   - the law was read in an unofficial consolidated text (Wikisource), and whether a free hobby site counts as a "public service" isn't settled there. A lawyer hasn't looked at it.
 - **Follow-ups:** a game with people who use a screen reader; read the laws again when the site earns money, gets accounts or ads, or a law on minors online passes.
 

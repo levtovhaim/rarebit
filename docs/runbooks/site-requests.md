@@ -20,14 +20,18 @@ Never answer in a public issue, and never put a writer's name, address or words 
 
 ## Their data
 
-1. **Is there anything to find?** After two hours a room is gone, with its nicknames. The answers in Postgres have no player, nickname, room or address, so they can't be matched to anyone.
+1. **Is there anything to find?** After two hours a room is gone, with its nicknames. The answers in Postgres have no player, nickname, room or address. Their hash can be matched only with the room code, the round and the player's random id, which is gone with the room.
 2. **What may still tie to a person:** a report on a player in the game's logs (up to 2 days in Loki, longer in the log file), and lines with their IP address in the web server's log file. Look only if they gave a time and a nickname, a room code or their address ([logs](logs.md)).
 3. **Don't take their word for whose address it is.** Someone who knows another player's nickname could ask about them. Send nothing about anyone else, and when it isn't clear that it's theirs, say so and stop.
 4. **Answer:** what was found, or that nothing was and why; what is kept in general (link `#privacy`); and that they may complain to the Privacy Protection Authority. To delete lines from a log file, wait for it to roll over or for the next release, and tell them when that is.
 
 ## A name or a word
 
-Follow [A private name, or abuse](validator.md#a-private-name-or-abuse): clear it in the database (a person's step), wait until `/voted-words.json` no longer has it, take it off the proposal. If it's already in a list, remove it from `data/categories/` in a pull request, and add it to `data/voted-words-refused.json` so it isn't proposed again. The pull request says "remove a word on request", not who asked. Tell them what stays: the repository's history on GitHub.
+Follow [A private name, or abuse](validator.md#a-private-name-or-abuse): clear it in the database (a person's step), wait until `/voted-words.json` no longer has it, take it off the proposal. If it's already in a list, remove it from `data/categories/` in a pull request that says "remove a word on request", not which word in its title or text, and not who asked.
+
+**Never put a private name or an offensive word in `data/voted-words-refused.json`:** that file is public, and the name would stay on main for good. It's only for ordinary words that don't belong in a category. If players vote the name in again, clear it again.
+
+Tell them what stays: the repository's history on GitHub.
 
 ## Accessibility
 

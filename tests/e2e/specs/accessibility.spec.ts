@@ -22,10 +22,7 @@ async function focusState(page: Page): Promise<{ name: string; ring: boolean; vi
     return {
       name: `${el.tagName.toLowerCase()} ${(el.getAttribute("aria-label") ?? el.id ?? "") || el.textContent}`.slice(0, 60),
       ring: css.outlineStyle !== "none" && parseFloat(css.outlineWidth) >= 2,
-      visible: points.some(([x, y]) => {
-        const top = document.elementFromPoint(x, y);
-        return top !== null && (el.contains(top) || top.contains(el));
-      }),
+      visible: points.some(([x, y]) => el.contains(document.elementFromPoint(x, y))),
     };
   });
 }
@@ -55,9 +52,27 @@ async function tabTo(page: Page, target: Locator): Promise<void> {
  */
 const tabsToLinks = () => test.info().project.name !== "webkit";
 
-/** How far the page can scroll sideways: 0 when nothing is cut off. */
-const overflow = (page: Page) =>
-  page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+/**
+ * What sticks out of the screen sideways: the page itself, a part of the sheet that clips or scrolls its own
+ * content (a round's sheet is fixed, so it never makes the page wider), and any text, field or button whose box
+ * crosses the screen's edge. Empty when nothing is cut off. What only a screen reader sees is left out.
+ */
+const cutOff = (page: Page) =>
+  page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const out: string[] = [];
+    const name = (el: Element) => `${el.tagName.toLowerCase()}.${el.className} ${(el.textContent ?? "").slice(0, 30)}`;
+    if (document.documentElement.scrollWidth > width) out.push(`the page is ${document.documentElement.scrollWidth} px wide`);
+    for (const el of document.querySelectorAll("main, main *")) {
+      if (el.closest(".sr-only") || el.closest("svg")) continue;
+      const box = el.getBoundingClientRect();
+      if (box.width === 0) continue;
+      if (box.left < -0.5 || box.right > width + 0.5) out.push(`${name(el)}: ${Math.round(box.left)} to ${Math.round(box.right)}`);
+      const clips = getComputedStyle(el).overflowX !== "visible" && !el.matches("input");
+      if (clips && el.scrollWidth > el.clientWidth) out.push(`${name(el)}: ${el.scrollWidth} px in ${el.clientWidth}`);
+    }
+    return out;
+  });
 
 test("the accessibility statement opens from the home screen, passes axe, and leads back", async ({ page }) => {
   await openHome(page);
@@ -141,12 +156,12 @@ async function playZoomedIn(host: Player, guest: Player): Promise<void> {
   ] as const) {
     await loadPage(page, path);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
-    expect(await overflow(page), path).toBe(0);
+    expect(await cutOff(page), path).toEqual([]);
     if (tabsToLinks()) await tabTo(page, page.getByRole("link", { name: "חזרה למשחק" }));
   }
 
   await openHome(page);
-  expect(await overflow(page), "home").toBe(0);
+  expect(await cutOff(page), "home").toEqual([]);
   await tabTo(page, page.getByLabel("הכינוי שלכם"));
   await page.keyboard.type(host.nickname);
   await tabTo(page, page.getByRole("button", { name: /^פתיחת חדר/ }));
@@ -154,23 +169,23 @@ async function playZoomedIn(host: Player, guest: Player): Promise<void> {
   await joinRoom(guest, await roomCode(page));
   const start = page.getByRole("button", { name: "התחלת המשחק" });
   await expect(start).toBeEnabled();
-  expect(await overflow(page), "lobby").toBe(0);
+  expect(await cutOff(page), "lobby").toEqual([]);
   await tabTo(page, start);
   await page.keyboard.press("Enter");
 
   const view = await readRound(page);
-  expect(await overflow(page), "round").toBe(0);
+  expect(await cutOff(page), "round").toEqual([]);
   await expect(answerField(page)).toBeFocused();
   await expect.poll(async () => (await focusState(page)).visible, "the answer field is in view").toBe(true);
   await answerField(guest.page).fill(unknownAnswer(view.letter));
   await answerField(guest.page).press("Enter");
   const accept = page.getByRole("button", { name: "מקבלים" });
   await expect(accept).toBeVisible({ timeout: PHASE_TIMEOUT });
-  expect(await overflow(page), "vote").toBe(0);
+  expect(await cutOff(page), "vote").toEqual([]);
   await tabTo(page, accept);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1, name: "תוצאות סיבוב 1" })).toBeVisible({ timeout: PHASE_TIMEOUT });
-  expect(await overflow(page), "results").toBe(0);
+  expect(await cutOff(page), "results").toEqual([]);
   await expect(page.getByRole("heading", { level: 1, name: "המשחק נגמר" })).toBeVisible({ timeout: PHASE_TIMEOUT });
-  expect(await overflow(page), "final ranking").toBe(0);
+  expect(await cutOff(page), "final ranking").toEqual([]);
 }
