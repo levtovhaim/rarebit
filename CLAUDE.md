@@ -135,6 +135,7 @@
 | `docs/adr/NNNN-*.md` | one decision each | a tool or pattern is chosen or reversed. Write a new ADR; supersede old ones, don't edit them. |
 | `docs/runbooks/*.md` | how to operate and fix | an alert, failure mode or ops procedure is added or changed |
 | `docs/postmortems/*.md` | incidents and chaos findings | after every incident or chaos experiment |
+| `docs/data-record.md` | what is kept about players, where and how long, who gets it (ADR 0197) | that changes: together with the privacy page's text (`apps/web/src/locales/he.ts`) |
 | `docs/cost.md` | cost model vs actuals | the server's plan, instance types, sizing or always-on resources change |
 | `docs/benchmarks/*.md` | measured results | CI, load or agent experiments are re-run |
 | `catalog/<service>.yaml` | owner, tier, SLOs, runbook link | a service is added or renamed, or its SLOs change |

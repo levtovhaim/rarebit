@@ -114,7 +114,7 @@ describe("the home's fields and the phone's keyboard", () => {
     expect(nickname).not.toContain("dir=");
     expect(nickname).not.toContain("inputmode");
     // Away from a keyboard (the server's render), the home is the full one.
-    expect(html).toContain('<main class="sheet">');
+    expect(html).toContain('<main class="sheet sheet-home">');
   });
 
   it("joins on Enter when a join link brought a room code", () => {

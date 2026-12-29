@@ -140,7 +140,7 @@ The first two steps run; the rarity job is next ([#450](https://github.com/levto
 - **Voted words, to the lists (ADR 0195):** a word that isn't listed and was accepted by vote in two separate games is published at `/voted-words.json`, as it was typed. A scheduled workflow (`voted-words.yml`) checks the words, leaves out the ones turned down before and the ones the game's filter blocks, and proposes the rest in one pull request from `words/voted`, as the promoter App. A person reads every word and merges.
 - **What's lost:** entries Redis drops before ingest reads them (a teardown or a Redis restart while ingest is behind), and the rows of a preview with its namespace.
 
-Players are told what is kept, and for how long, on the web UI's privacy page (at `#privacy`, its text in `apps/web/src/locales/he.ts`): a change to what the game or ingest keeps changes that page in the same pull request.
+Players are told what is kept, and for how long, on the web UI's privacy page (at `#privacy`, its text in `apps/web/src/locales/he.ts`): a change to what the game or ingest keeps changes that page in the same pull request, and [the database record](data-record.md), the one-page summary the law asks for ([ADR 0197](adr/0197-what-israeli-law-asks-of-the-site.md)).
 
 ## Every service
 

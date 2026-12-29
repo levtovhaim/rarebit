@@ -28,7 +28,7 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | Security and policy | 0006, 0007, 0054, 0108, 0153, 0155, 0156, 0157, 0160, 0162, 0165, 0174, 0175, 0177 | [07](../tour/07-security-and-policy.md) |
 | Many agents | 0004, 0090–0092, 0114–0117 | [09](../tour/09-many-agents.md) |
 | Developer experience | 0003, 0024, 0025, 0052, 0066, 0102, 0166 | [10](../tour/10-developer-experience.md) |
-| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147, 0148, 0149, 0152, 0168, 0169, 0177, 0178, 0192–0195 | [architecture](../architecture.md) |
+| The game and its services | 0008–0023, 0026–0031, 0050, 0056, 0121, 0122, 0123, 0127, 0134, 0136, 0137, 0142, 0144, 0147, 0148, 0149, 0152, 0168, 0169, 0177, 0178, 0192–0195, 0197 | [architecture](../architecture.md) |
 
 ## All decisions
 
@@ -207,3 +207,4 @@ One decision per record. An accepted ADR is never edited; a reversal is a new AD
 | [0194](0194-a-category-can-refuse-anothers-words.md) | A category can refuse another category's words: a raw plant is no food and no dessert, wrong with no vote and with the reason on screen, checked after the category's own words and before the typo match, on the whole answer only | accepted |
 | [0195](0195-words-players-voted-in-are-proposed-for-the-lists.md) | Words players voted in are proposed for the lists, and a person merges them: ingest keeps an answer accepted by vote as it was typed (Hebrew only, never in the categories of real people), the validator publishes at a second public path the words accepted in two separate games that no list has and that aren't full names as far as the lists can tell, and a scheduled job proposes them, 40 at a time, in one pull request from `words/voted`, as the promoter App, whose guard admits added words there and nothing else | accepted |
 | [0196](0196-a-copy-of-a-chart-for-the-deploy-check.md) | The deploy check keeps a copy of Karpenter's chart, whose public registry limits downloads by address: used only when the registry answers "too many requests", compared with it in every run in which it answers | accepted |
+| [0197](0197-what-israeli-law-asks-of-the-site.md) | What Israeli law asks of the site: the privacy page names who runs it, a private address and the player's rights, a line beside the nickname says who sees it, an accessibility statement claims only what a test proves, and a written record says what is kept | accepted |

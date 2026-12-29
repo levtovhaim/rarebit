@@ -98,7 +98,7 @@ Before the upload, `make e2e` checks the report and the traces, archives inside 
 
 ## An axe failure
 
-`specs/a11y.spec.ts` (ADR 0126) plays a game as two players and, on the host's page, runs axe-core (`support/axe.ts`) on the home page, the lobby, a round, the room vote, the results and the final ranking, with the rules tagged `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa` and `wcag22aa`. Any violation fails the test.
+`specs/a11y.spec.ts` (ADR 0126) plays a game as two players and, on the host's page, runs axe-core (`support/axe.ts`) on the home page, the lobby, a round, the room vote, the results and the final ranking, with the rules tagged `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa` and `wcag22aa`. Any violation fails the test. `page.spec.ts` and `accessibility.spec.ts` run it on the privacy page and on the accessibility statement. The second also proves what the statement claims beyond axe (ADR 0197): its "the focus shows on: …" failure lists the controls Tab stopped at, and the last one has no ring, or sits under something or off the screen; its lists of parts "px in" or "to" are what sticks out of the screen at a 400% zoom, with where each starts and ends.
 
 **Reading it.** The error names the screen, then one entry per rule:
 

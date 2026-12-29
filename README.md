@@ -147,7 +147,7 @@ It writes a Go HTTP service with the runtime contract, its image and tests, its 
 | `deploy/` | the shared Helm chart, Argo CD's applications, per-environment values, previews, kind |
 | `platform/` | `server.sh`, which sets up the server; `plat`, the platform's command line; and `env.sh`, for AWS |
 | `ci/`, `.github/workflows/` | the checks, the runner policy and the reusable workflows |
-| `docs/` | [tour](docs/tour/README.md), [architecture](docs/architecture.md), [decisions](docs/adr/README.md), [runbooks](docs/runbooks/), [postmortems](docs/postmortems/), [benchmarks](docs/benchmarks/), [cost](docs/cost.md), [diagrams](docs/diagrams/), and legacy, until December 2026: [AWS EKS](docs/legacy/aws-eks.md), [CI's second fleet](docs/legacy/incredibuild-runners.md) |
+| `docs/` | [tour](docs/tour/README.md), [architecture](docs/architecture.md), [decisions](docs/adr/README.md), [runbooks](docs/runbooks/), [postmortems](docs/postmortems/), [benchmarks](docs/benchmarks/), [cost](docs/cost.md), [what is kept about players](docs/data-record.md), [diagrams](docs/diagrams/), and legacy, until December 2026: [AWS EKS](docs/legacy/aws-eks.md), [CI's second fleet](docs/legacy/incredibuild-runners.md) |
 
 ## Contributing
 
