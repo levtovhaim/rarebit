@@ -65,15 +65,17 @@ export function focusHeading(screen: HeadingHost | null): boolean {
 }
 
 /**
- * Keeps a focused control clear of the actions stuck to the bottom of the screen (WCAG 2.4.11). Its
- * scroll-margin (styles.css) says how far above them it comes to rest; Chromium and Firefox apply that when
- * focus moves, WebKit only when asked to scroll. "nearest" does nothing for a control that is already clear.
+ * Keeps a focused control in view, clear of the actions stuck to the bottom of the screen (WCAG 2.4.11). Its
+ * scroll-margin (styles.css) says how far above them it comes to rest. Chromium does this by itself when focus
+ * moves; WebKit applies the margin only when asked to scroll, and Firefox leaves a control that already shows a
+ * little (the top 20 px of a button, on a zoomed page) where it is. "nearest" does nothing for a control that is
+ * already clear. A round is left out: its sheet is fixed to the visible part of the screen (src/viewport.ts).
  */
 export function useFocusInView(): void {
   useEffect(() => {
     const onFocus = (e: FocusEvent) => {
       const el = e.target;
-      if (el instanceof HTMLElement && el.closest(".sheet-body") && el.matches(":focus-visible")) el.scrollIntoView({ block: "nearest" });
+      if (el instanceof HTMLElement && el.closest(".sheet:not(.sheet-round)") && el.matches(":focus-visible")) el.scrollIntoView({ block: "nearest" });
     };
     document.addEventListener("focusin", onFocus);
     return () => document.removeEventListener("focusin", onFocus);

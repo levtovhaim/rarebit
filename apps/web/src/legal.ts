@@ -37,7 +37,7 @@ export function useInfoPage(): InfoPage | null {
  * about something inaccessible (docs/runbooks/site-requests.md). The privacy law wants it beside the name of
  * who runs the site, which is in the locale (legal.operator). A public issue can't stand in for it.
  */
-export const CONTACT_EMAIL = "contact@example.com";
+export const CONTACT_EMAIL = "tiktakotgame@gmail.com";
 
 /** The page's text, and the code's repository it points questions to (the same in every language). */
 export const LEGAL = { ...locale.legal, repository: "https://github.com/levtovhaim/rarebit" };
