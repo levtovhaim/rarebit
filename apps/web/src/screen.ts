@@ -64,6 +64,22 @@ export function focusHeading(screen: HeadingHost | null): boolean {
   return true;
 }
 
+/**
+ * Keeps a focused control clear of the actions stuck to the bottom of the screen (WCAG 2.4.11). Its
+ * scroll-margin (styles.css) says how far above them it comes to rest; Chromium and Firefox apply that when
+ * focus moves, WebKit only when asked to scroll. "nearest" does nothing for a control that is already clear.
+ */
+export function useFocusInView(): void {
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      const el = e.target;
+      if (el instanceof HTMLElement && el.closest(".sheet-body") && el.matches(":focus-visible")) el.scrollIntoView({ block: "nearest" });
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, []);
+}
+
 /** Moves focus to the new screen's heading when the screen changes (see the top of this file). */
 export function useScreenFocus(key: string): void {
   const shown = useRef<string | null>(null);

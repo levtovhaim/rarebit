@@ -2,11 +2,11 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { GameConnection } from "./connection";
 import { costsTheSeat } from "./leave";
-import { useLegalPage } from "./legal";
+import { useInfoPage } from "./legal";
 import { basePath, roomFromSearch, socketPath } from "./location";
 import { useReconnectNotice } from "./notice";
-import { screenKey, screenOf, useScreenFocus } from "./screen";
-import { End, Home, LeaveDialog, Legal, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
+import { screenKey, screenOf, useFocusInView, useScreenFocus } from "./screen";
+import { Accessibility, End, Home, LeaveDialog, Legal, Lobby, Lost, Reconnecting, Results, Round, Vote } from "./screens";
 import { loadModeration, loadSeat, saveModeration, saveSeat } from "./session";
 import { initialState, reducer } from "./store";
 import { useTabTitle } from "./title";
@@ -17,10 +17,12 @@ export function App() {
   const conn = useRef<GameConnection | null>(null);
   // A join link (?room=CODE) fills in the code once; then the address is cleaned.
   const [prefillCode] = useState(() => roomFromSearch(location.search));
-  // The privacy and terms page (#privacy) shows over whatever screen the game is on; the game goes on.
-  const legal = useLegalPage();
+  // The privacy page (#privacy) and the accessibility statement (#accessibility) show over whatever screen
+  // the game is on; the game goes on.
+  const info = useInfoPage();
   // A new screen takes focus to its heading, so a screen reader says which screen it is (src/screen.ts).
-  useScreenFocus(legal ? "legal" : screenKey(state));
+  useScreenFocus(info ?? screenKey(state));
+  useFocusInView();
   // The room code leads the tab's title while the player is in a room (src/title.ts).
   useTabTitle(state.seat && state.room ? state.seat.roomCode : null);
   // "Leave the game?" (ADR 0131): asked for here, above the screens, so a new phase doesn't close it. It
@@ -48,9 +50,12 @@ export function App() {
   const props = { state, conn: c, askLeave };
 
   let screen;
-  switch (legal ? "legal" : screenOf(state)) {
+  switch (info ?? screenOf(state)) {
     case "legal":
       screen = <Legal />;
+      break;
+    case "accessibility":
+      screen = <Accessibility />;
       break;
     case "lost":
       screen = <Lost {...props} />;

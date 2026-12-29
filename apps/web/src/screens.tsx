@@ -1,6 +1,6 @@
 // The screens. Each renders from the room snapshot (and the few things the reducer adds); none
 // keeps game state of its own beyond what's being typed.
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { canAskForBots, isBot } from "./bots";
 import { remainingMs } from "./clock";
@@ -9,7 +9,7 @@ import { T, errorText, verdictText } from "./copy";
 import { Keyboard } from "./Keyboard";
 import { deleteBack, typeAt, useTouchScreen, usesGameKeyboard, type Edit, type KeyboardChoice } from "./keys";
 import { lastPerson, ranking } from "./leave";
-import { LEGAL, LEGAL_HASH } from "./legal";
+import { ACCESSIBILITY, ACCESSIBILITY_HASH, CONTACT_EMAIL, LEGAL, LEGAL_HASH } from "./legal";
 import { locale } from "./locale";
 import { basePath, hasNonCodeCharacters, joinLink, normalizeCode } from "./location";
 import { canModerate, isMuted, isReported, shownAnswer, shownName } from "./moderation";
@@ -120,11 +120,16 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
   }
 
   return (
-    <main className={typing ? "sheet sheet-typing" : "sheet"}>
+    <main className={typing ? "sheet sheet-home sheet-typing" : "sheet sheet-home"}>
       <header className="sheet-head">
-        <a className="quiet-link" href={LEGAL_HASH}>
-          {LEGAL.link}
-        </a>
+        <nav className="head-links" aria-label={T.aboutLinks}>
+          <a className="quiet-link" href={LEGAL_HASH}>
+            {LEGAL.link}
+          </a>
+          <a className="quiet-link" href={ACCESSIBILITY_HASH}>
+            {ACCESSIBILITY.link}
+          </a>
+        </nav>
         <span aria-live="polite">{online ? "" : T.connecting}</span>
       </header>
       <div className="sheet-body">
@@ -159,10 +164,13 @@ export function Home(props: ScreenProps & { prefillCode: string | null }) {
             enterKeyHint={codeReady ? "go" : "done"}
             onKeyDown={onNicknameKey}
             aria-invalid={showRule}
-            aria-describedby="nickname-rule"
+            aria-describedby="nickname-rule nickname-note"
           />
           <small id="nickname-rule" className="verdict-bad" aria-live="polite">
             {showRule ? errorText("bad_nickname") : ""}
+          </small>
+          <small id="nickname-note" className="field-note">
+            {T.nicknameNote}
           </small>
         </div>
         <ErrorNote code={props.state.error} />
@@ -787,19 +795,20 @@ export function End(props: ScreenProps) {
   );
 }
 
-// ---- Privacy and terms ---------------------------------------------------------------------
+// ---- Privacy and terms, and the accessibility statement ----------------------------------------
 
-/** The privacy notice and the terms (src/legal.ts), at #privacy. The game's connection stays open meanwhile. */
-export function Legal() {
+/** An information page (src/legal.ts): its sections, then who to write to. The game's connection stays open meanwhile. */
+function InfoSheet(props: { text: typeof LEGAL | typeof ACCESSIBILITY; children?: ReactNode }) {
+  const { text } = props;
   return (
     <main className="sheet">
       <header className="sheet-head">
-        <span>{LEGAL.updated}</span>
+        <span>{text.updated}</span>
       </header>
       <div className="sheet-body legal">
-        <h1 className="display title">{LEGAL.title}</h1>
-        <p className="lead">{LEGAL.intro}</p>
-        {LEGAL.sections.map((section, i) => (
+        <h1 className="display title">{text.title}</h1>
+        <p className="lead">{text.intro}</p>
+        {text.sections.map((section, i) => (
           <section key={section.title} aria-labelledby={`legal-${i}`}>
             <h2 id={`legal-${i}`}>{section.title}</h2>
             <ul>
@@ -809,23 +818,43 @@ export function Legal() {
             </ul>
           </section>
         ))}
-        <section aria-labelledby="legal-questions">
-          <h2 id="legal-questions">{LEGAL.questionsTitle}</h2>
+        <section aria-labelledby="legal-contact">
+          <h2 id="legal-contact">{text.contactTitle}</h2>
           <p>
-            {LEGAL.questions}{" "}
-            <a href={LEGAL.repository} dir="ltr" rel="noreferrer">
-              {LEGAL.repository.replace("https://", "")}
+            {text.contact}{" "}
+            <a href={`mailto:${CONTACT_EMAIL}`} dir="ltr">
+              {CONTACT_EMAIL}
             </a>
           </p>
+          {props.children}
         </section>
       </div>
       <div className="thumb">
         <a className="button button-paper" href="#">
-          {LEGAL.back}
+          {text.back}
         </a>
       </div>
     </main>
   );
+}
+
+/** The privacy notice and the terms, at #privacy. */
+export function Legal() {
+  return (
+    <InfoSheet text={LEGAL}>
+      <p>
+        {LEGAL.code}{" "}
+        <a href={LEGAL.repository} dir="ltr" rel="noreferrer">
+          {LEGAL.repository.replace("https://", "")}
+        </a>
+      </p>
+    </InfoSheet>
+  );
+}
+
+/** The accessibility statement, at #accessibility. */
+export function Accessibility() {
+  return <InfoSheet text={ACCESSIBILITY} />;
 }
 
 export function Lost(props: ScreenProps) {

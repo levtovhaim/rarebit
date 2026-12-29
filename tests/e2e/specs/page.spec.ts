@@ -36,6 +36,24 @@ test("the name stays on one line, inside the page, on narrow phones", async ({ p
   }
 });
 
+test("the nickname field is in view when the home opens, not under the buttons", async ({ page }) => {
+  // An iPhone with its browser's bars, and a small phone.
+  for (const viewport of [
+    { width: 393, height: 659 },
+    { width: 320, height: 568 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await openHome(page);
+    const nickname = page.getByLabel("הכינוי שלכם");
+    await expect(nickname).toBeInViewport({ ratio: 1 });
+    const onTop = await nickname.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return [box.top + 4, box.bottom - 4].every((y) => document.elementFromPoint(box.left + box.width / 2, y) === el);
+    });
+    expect(onTop, `nothing over the field at ${viewport.width} by ${viewport.height}`).toBe(true);
+  }
+});
+
 test("a nickname that breaks the rule is explained, not sent", async ({ page }) => {
   await openHome(page);
   const nickname = page.getByLabel("הכינוי שלכם");
@@ -78,7 +96,17 @@ test("the privacy and terms page opens from the home screen, passes axe, and lea
   await expect(heading).toBeVisible();
   await expect(page).toHaveURL(/\/#privacy$/);
   await expect.poll(() => focused(page), "the page's heading takes focus").toBe("h1 פרטיות ותנאי שימוש");
-  for (const name of ["מה נשמר בשרת", "כתובת IP ויומנים", "מה נשמר בטלפון שלכם", "מה לא קורה", "תנאי שימוש", "שאלות"]) {
+  for (const name of [
+    "מי מפעיל את האתר, ולמה נשמר מידע",
+    "מה נשמר בשרת",
+    "כתובת IP ויומנים",
+    "מה נשמר בטלפון שלכם",
+    "מה לא קורה",
+    "הזכויות שלכם",
+    "ילדים",
+    "תנאי שימוש",
+    "יצירת קשר",
+  ]) {
     await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
   }
   expect(await checkA11y(page, "privacy and terms", heading)).toBe("checked");

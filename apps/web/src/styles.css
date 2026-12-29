@@ -135,6 +135,30 @@ h1[tabindex="-1"]:focus {
   background: linear-gradient(transparent, var(--paper) 24px);
 }
 
+/* What the keyboard focus moves to comes to rest above the sticky actions, not under them (WCAG 2.4.11;
+   src/screen.ts, useFocusInView). The lobby's are the tallest, about 200 px. The home's and a round's aren't
+   sticky (below). */
+.sheet:not(.sheet-home, .sheet-round) .sheet-body :is(a, button, input) {
+  scroll-margin-block-end: 230px;
+}
+
+/* The home's actions follow the nickname field in the page: stuck to the bottom, they covered it on a phone
+   659 px high, an iPhone with its browser's bars. On a taller screen the sheet still puts them at its end. */
+.sheet-home .thumb {
+  position: static;
+}
+
+/* On a screen this short (a zoomed-in page, a phone on its side) they'd cover most of it: they scroll along. */
+@media (max-height: 480px) {
+  .thumb {
+    position: static;
+  }
+
+  .sheet:not(.sheet-home, .sheet-round) .sheet-body :is(a, button, input) {
+    scroll-margin-block-end: 12px;
+  }
+}
+
 /* ---- Type ------------------------------------------------------------------------------- */
 
 .display {
@@ -205,7 +229,14 @@ h2.lead {
   color: var(--ink);
 }
 
-/* ---- Privacy and terms (#privacy) -------------------------------------------------------- */
+/* ---- Privacy and terms (#privacy), and the accessibility statement (#accessibility) --------- */
+
+/* The home's two links, side by side; the connecting note beside them never pushes them onto two lines. */
+.head-links {
+  display: flex;
+  gap: 16px;
+  white-space: nowrap;
+}
 
 .quiet-link {
   color: var(--graphite-soft);
@@ -246,6 +277,10 @@ h2.lead {
   font-size: 16px;
 }
 
+.legal p + p {
+  margin-block-start: 10px;
+}
+
 .legal a {
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -262,6 +297,11 @@ h2.lead {
 .field label {
   font-weight: 600;
   font-size: 15px;
+}
+
+.field-note {
+  font-size: 14px;
+  color: var(--graphite-soft);
 }
 
 .input {
@@ -826,6 +866,7 @@ h2.lead {
 .sheet-typing .lead,
 .sheet-typing .howto-title,
 .sheet-typing .howto,
+.sheet-typing .field-note,
 .sheet-typing .choice small {
   display: none;
 }
@@ -913,6 +954,45 @@ h2.lead {
 
   .sheet-head {
     font-size: 14px;
+  }
+}
+
+/* Hardly any room: a page zoomed to 400% on a computer (WCAG 1.4.10), a small phone with the keys up. The
+   letter, the category and the clock shrink to a line each, so the answer field stays in view. */
+@container round (max-height: 300px) {
+  .sheet-body {
+    gap: 6px;
+  }
+
+  .letter {
+    width: 44px;
+    height: 44px;
+    font-size: 46px;
+  }
+
+  .category small {
+    display: none;
+  }
+
+  .category strong {
+    font-size: 26px;
+  }
+
+  .squares {
+    grid-template-columns: repeat(var(--n), minmax(0, 18px));
+  }
+
+  /* As tall as the last seconds' number, so nothing moves when they start. */
+  .timer {
+    min-height: 34px;
+  }
+
+  .seconds {
+    font-size: 28px;
+  }
+
+  .seconds-urgent {
+    font-size: 34px;
   }
 }
 
