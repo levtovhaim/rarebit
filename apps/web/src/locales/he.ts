@@ -8,7 +8,7 @@ const lang = "he";
 /** The game's name as players see it: the home screen, the tab, the share text. */
 const name = "טיק טאק אות";
 /** Who runs the site, as the privacy page names them: the law wants a name beside the contact (src/legal.ts). */
-const operator = "שם המפעיל";
+const operator = "חיים לב טוב";
 
 /** A verdict in words, for the results and for a screen reader (src/copy.ts adds the mark). */
 const verdicts: Record<VerdictKey, string> = {
