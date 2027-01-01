@@ -28,13 +28,19 @@ async function focusState(page: Page): Promise<{ name: string; ring: boolean; vi
 }
 
 /**
+ * WebKit on a Mac: Tab stops only on text fields, as in Safari there, until the user turns on macOS's "Keyboard
+ * navigation". Option+Tab stops on every control and link without that setting, so the tests press it there.
+ */
+const onMacWebkit = () => test.info().project.name === "webkit" && process.platform === "darwin";
+
+/**
  * Presses Tab until `target` has the focus, and checks that every stop on the way shows where the focus is.
  * After the last control the focus leaves the page (its body) and comes back at the top.
  */
 async function tabTo(page: Page, target: Locator): Promise<void> {
   const stops: string[] = [];
   for (let i = 0; i < 25; i++) {
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(onMacWebkit() ? "Alt+Tab" : "Tab");
     const { name } = await focusState(page);
     stops.push(name);
     if (!name.startsWith("body")) {
@@ -47,10 +53,10 @@ async function tabTo(page: Page, target: Locator): Promise<void> {
 }
 
 /**
- * Whether Tab stops on links. WebKit's skips them, as Safari's does until its user turns on "Press Tab to
- * highlight each item on a webpage" (or presses Option+Tab), a setting this build of it doesn't have.
+ * Whether tabTo's key stops on links. On Linux and Windows, WebKit's Tab skips them, as Safari's does until its user
+ * turns on "Press Tab to highlight each item on a webpage", a setting this build of it doesn't have.
  */
-const tabsToLinks = () => test.info().project.name !== "webkit";
+const tabsToLinks = () => test.info().project.name !== "webkit" || onMacWebkit();
 
 /**
  * What sticks out of the screen sideways: the page itself, a part of the sheet that clips or scrolls its own
