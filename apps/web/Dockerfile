@@ -65,7 +65,8 @@ RUN --network=none { expr "$GIT_SHA" : '[0-9a-f]\{7\}$' >/dev/null \
 FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7
 
 # Alpine's security updates the base doesn't have yet (upstream hasn't rebuilt it since
-# 2026-10-19): musl 1.2.6-r3 (CVE-2026-107891), zlib 1.4-r0 (CVE-2026-85091), and OpenSSL's
+# 2026-10-19): musl 1.2.6-r5 (OVE-20261229-0001 and CVE-2026-107891; Alpine built it on 2026-12-30
+# 00:37 UTC and dropped 1.2.6-r3, which has only the second fix), zlib 1.4-r0 (CVE-2026-85091), and OpenSSL's
 # libcrypto3 and libssl3 3.5.10-r0 (CVE-2026-124709; Alpine 3.24 built it on 2026-12-01 15:27 UTC and
 # dropped 3.5.9-r2, the first build with that fix, the same day), and BusyBox 1.37.0-r35 with its
 # split packages busybox-binsh and ssl_client (CVE-2026-140044, CVE-2026-38753, CVE-2026-38754,
@@ -74,7 +75,7 @@ FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24-slim@sha256:a8cb0f33d51fa107c
 # doesn't drift between builds: when Alpine replaces these versions, this step fails and the pins
 # move, or go once the base is rebuilt with them. The only step with network access in this stage.
 USER 0:0
-RUN apk add --no-cache musl=1.2.6-r3 musl-utils=1.2.6-r3 zlib=1.4-r0 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 \
+RUN apk add --no-cache musl=1.2.6-r5 musl-utils=1.2.6-r5 zlib=1.4-r0 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 \
       busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35
 
 ARG GIT_SHA
